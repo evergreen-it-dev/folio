@@ -10,6 +10,10 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 - Install kits for home servers: Unraid (container template), Umbrel (app folder) and CasaOS (Compose with app-store metadata), in `deploy/`.
 - A language switcher (English and Ukrainian) in the corner of the sign-in and first-run setup screens, so the interface language can be changed before signing in.
 
+### Changed
+
+- The VPS installer (`deploy/vps/install.sh`) ends with a link to GitHub Discussions for questions and ideas, and a line asking for a star if Folio is useful.
+
 ### Fixed
 
 - Folio works on a home server opened over plain `http://` without `PUBLIC_URL`. When `PUBLIC_URL` is unset, the sign-in cookie is HTTPS-only only for requests that arrive over HTTPS (directly or via `X-Forwarded-Proto` from a proxy `TRUST_PROXY` trusts), and invitation, share, sign-in and integration links use the address the request came to, port included (before, the port was dropped and such links led nowhere). With `PUBLIC_URL` set, nothing changes. Instances reachable from the internet, and any with single sign-on, should still set `PUBLIC_URL`.

@@ -143,5 +143,8 @@ Folio is running.
   Update:   cd $DIR && ./install.sh update
   Backup:   cd $DIR && ./install.sh backup
 
+Questions and ideas: https://github.com/evergreen-it-dev/folio/discussions
+If Folio is useful, a star on GitHub helps other teams find it.
+
 DONE
 case "$url" in http://*) echo "This address is plain http. Do not expose it to the internet; re-run with FOLIO_DOMAIN=your.domain for HTTPS." ;; esac
