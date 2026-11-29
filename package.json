@@ -18,7 +18,7 @@
     "access:inherit-report": "tsx server/tools/access-inherit-report.ts"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "1.13.0",
+    "@anthropic-ai/sdk": "1.14.0",
     "@aws-sdk/client-s3": "^3.1176.0",
     "@codemirror/lang-css": "^6.3.1",
     "@codemirror/lang-html": "^6.4.12",
