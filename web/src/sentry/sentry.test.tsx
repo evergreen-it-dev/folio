@@ -203,6 +203,8 @@ describe('the report dialog', () => {
     await waitFor(() => expect(sdk.init).toHaveBeenCalled());
     wrap(<ReportProblemDialog onClose={() => {}} />, '/s/eng');
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'broken' } });
+    // jsdom 31 implements createObjectURL itself and rejects a File made outside its own realm; the preview URL is not what this test is about.
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:shot');
     const file = new File([new Uint8Array([1, 2, 3])], 'shot.png', { type: 'image/png' });
     fireEvent.change(screen.getByTestId('feedback-file'), { target: { files: [file] } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));

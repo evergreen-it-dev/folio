@@ -6,12 +6,10 @@
  * print and DOCX export, `server/export/print.ts` / `docx.ts`), which is
  * exactly why this file lives in `shared/` rather than `web/src/markdown/`.
  *
- * PALETTE: the eight tokens below are a deliberate byte-for-byte copy of
- * `BG_TOKENS` in `web/src/markdown/tableSyntax.ts` (the table-cell
- * background palette), NOT an import from it — `shared/` must not reach
- * into `web/`. Keep the two lists in sync by hand if the palette ever
- * changes; a mismatch would only mean a highlight colour falls back to
- * `yellow`, never a crash.
+ * PALETTE: the one shared palette (shared/palette.ts), also used by status
+ * badges and callouts. Older tokens (`gray`, `cyan`) resolve to their
+ * canonical colour. The table-cell background palette (`BG_TOKENS` in
+ * `web/src/markdown/tableSyntax.ts`) is a separate list and stays as it was.
  *
  * ARCHITECTURE: `splitHighlightMarkers` below is a single, tree-shape
  * agnostic core (generic over `TNode`) that both consumers reuse:
@@ -33,18 +31,21 @@
  *   vs bare-tag legacy `<mark>`) to quietly drift apart.
  */
 
+import { PALETTE_TOKENS, resolvePaletteToken, type PaletteToken } from './palette.js';
+
 /* ------------------------------------------------------------------ palette */
 
-/** Exact copy of `BG_TOKENS` (tableSyntax.ts) — see file doc comment above. */
-export const HIGHLIGHT_COLORS = ['yellow', 'green', 'teal', 'blue', 'purple', 'red', 'orange', 'gray'] as const;
+/** The highlight colours ARE the shared palette (shared/palette.ts), in its order. */
+export const HIGHLIGHT_COLORS = PALETTE_TOKENS;
 
-export type HighlightColor = (typeof HIGHLIGHT_COLORS)[number];
+export type HighlightColor = PaletteToken;
 
 /** `==text==` with no `{.token}` renders as this colour. */
 export const DEFAULT_HIGHLIGHT_COLOR: HighlightColor = 'yellow';
 
-export function isHighlightColor(value: string): value is HighlightColor {
-  return (HIGHLIGHT_COLORS as readonly string[]).includes(value);
+/** A canonical palette token or an older spelling of one (`gray`, `cyan`). */
+export function isHighlightColor(value: string): boolean {
+  return resolvePaletteToken(value) !== null;
 }
 
 /**
@@ -55,8 +56,7 @@ export function isHighlightColor(value: string): value is HighlightColor {
  * not an error.
  */
 export function resolveHighlightColor(token: string | null | undefined): HighlightColor {
-  if (token && isHighlightColor(token)) return token;
-  return DEFAULT_HIGHLIGHT_COLOR;
+  return resolvePaletteToken(token) ?? DEFAULT_HIGHLIGHT_COLOR;
 }
 
 /**

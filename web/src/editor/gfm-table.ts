@@ -13,6 +13,7 @@
  * line and without merges parses back to — so nothing downstream has to care.
  */
 
+import { parseCellBlockLine, serializeCellBlock } from '@shared/cellBlocks';
 import {
   EMPTY_ATTRS,
   ROW_SPAN,
@@ -615,6 +616,62 @@ export function expandRange(table: GfmTable, range: CellRange): CellRange {
   return out;
 }
 
+/**
+ * The cells of `input` as a table of their own, for the clipboard. A range
+ * without the header row borrows the table's header for its columns (GFM needs
+ * one, and it names what was copied). Merges inside the range are kept; the
+ * range first grows to whole merged cells. Widths and colours stay behind: a
+ * copy carries the content.
+ */
+export function rangeAsTable(table: GfmTable, input: CellRange): GfmTable {
+  const range = expandRange(table, input);
+  const width = table.header.length;
+  const left = Math.max(0, range.left);
+  const right = Math.min(width - 1, range.right);
+  const top = Math.max(HEADER_ROW, range.top);
+  const bottom = Math.min(table.rows.length - 1, range.bottom);
+  const cols = (cells: readonly string[]) => fit([...cells], width, '').slice(left, right + 1);
+  const spans = spanMatrix(table);
+  const spanCols = (row: readonly boolean[]) => {
+    const out = row.slice(left, right + 1);
+    if (out.length > 0) out[0] = false;
+    return out;
+  };
+  const bodyFrom = top === HEADER_ROW ? 0 : top;
+  const rows: string[][] = [];
+  const spanRows: boolean[][] = [spanCols(spans[0])];
+  for (let row = bodyFrom; row <= bottom; row++) {
+    const cells = cols(table.rows[row] ?? []);
+    // The first copied row cannot continue a merge from above: it would point at nothing.
+    if (row === bodyFrom && top !== HEADER_ROW) {
+      cells.forEach((cell, i) => {
+        if (!isRowSpan(cell)) return;
+        let up = row - 1;
+        while (up >= 0 && isRowSpan(table.rows[up]?.[left + i] ?? '')) up--;
+        cells[i] = up >= 0 ? (table.rows[up]?.[left + i] ?? '') : '';
+      });
+    }
+    rows.push(cells);
+    spanRows.push(spanCols(spans[row + 1]));
+  }
+  const out: GfmTable = { header: cols(table.header), align: table.align.slice(left, right + 1), rows };
+  if (anySpan(spanRows)) out.spanLeft = spanRows;
+  return out;
+}
+
+/**
+ * What a copy of `input` puts on the clipboard as text: one cell is its text
+ * (line breaks as lines), several cells are a Markdown table.
+ */
+export function rangeClipboardText(table: GfmTable, input: CellRange): string {
+  const range = expandRange(table, input);
+  if (range.top === range.bottom && range.left === range.right) {
+    const raw = range.top === HEADER_ROW ? table.header[range.left] : table.rows[range.top]?.[range.left];
+    return splitCellLines(raw ?? '').join('\n');
+  }
+  return serializeGfmTable(rangeAsTable(table, range));
+}
+
 /** A range worth merging: more than one cell, and inside the table. */
 export function canMerge(table: GfmTable, range: CellRange): boolean {
   const clamped = clampRange(table, range);
@@ -805,7 +862,23 @@ export function joinCellLines(lines: readonly string[]): string {
 
 /** Markdown cell -> editable text. */
 export function cellRawToText(raw: string): string {
-  return splitCellLines(raw).join('\n');
+  return splitCellLines(raw).map(cellLineToText).join('\n');
+}
+
+/**
+ * A stored line as the editing surface shows it: `:h2[Title]` / `:quote[Text]`
+ * (shared/cellBlocks.ts) become `## Title` / `> Text`, everything else is
+ * untouched. `cellTextToRaw` is the way back.
+ */
+export function cellLineToText(line: string): string {
+  const parsed = parseCellBlockLine(line);
+  if (!parsed) return line;
+  return `${parsed.kind === 'quote' ? QUOTE_MARKER : `${'#'.repeat(Number(parsed.kind.slice(1)))} `}${parsed.text}`;
+}
+
+/** Heading and quote lines: block lines that are not list items. */
+export function isBlockKind(kind: CellLineKind): boolean {
+  return kind.startsWith('heading') || kind === 'quote';
 }
 
 /**
@@ -848,15 +921,18 @@ function toListLine(line: string): ListLine {
   if (parsed.kind === 'bullet') return { ...shared, marker: 'ul' };
   if (parsed.kind === 'task') return { ...shared, marker: 'task', checked: parsed.checked };
   if (parsed.kind === 'ordered') {
-    // The ordinal is what the file says; `formatCellLines` renumbers each run
-    // itself, so this only has to be honest, not right.
-    return { ...shared, marker: 'ol', ordinal: Number.parseInt(parsed.marker.trimStart(), 10) || 1 };
+    return { ...shared, marker: 'ol', ordinal: Number.parseInt(parsed.marker, 10) };
+  }
+  if (isBlockKind(parsed.kind)) {
+    const tag = parsed.kind === 'quote' ? 'quote' : (`h${parsed.kind.slice(-1)}` as 'h1' | 'h2' | 'h3');
+    // Stored as the directive; an empty heading has nothing to say and stays bare text.
+    if (parsed.text.trim()) return { depth: 0, marker: null, markerWidth: 0, text: serializeCellBlock(tag, parsed.text) };
   }
   return { depth: 0, marker: null, markerWidth: 0, text: line };
 }
 
 /** The little structures a cell line can carry — see `parseCellLine`. */
-export type CellLineKind = 'text' | 'bullet' | 'task' | 'ordered' | 'heading1' | 'heading2' | 'heading3';
+export type CellLineKind = 'text' | 'bullet' | 'task' | 'ordered' | 'heading1' | 'heading2' | 'heading3' | 'quote';
 
 export interface CellLine {
   kind: CellLineKind;
@@ -894,6 +970,9 @@ export const MAX_INDENT = 2;
 const BULLET_LINE = /^([ \t]*[-*+•·◦][ \t]+)(.*)$/;
 const TASK_LINE = /^([ \t]*\[([ xX])\][ \t]+)(.*)$/;
 const ORDERED_LINE = /^([ \t]*(\d+)[.)][ \t]+)(.*)$/;
+/** The marker the cell editor shows for a quote line (stored as `:quote[…]`). */
+export const QUOTE_MARKER = '> ';
+const QUOTE_LINE = /^>[ \t]+(.*)$/;
 const HEADING_LINE = /^(#{1,3})[ \t]+(.*)$/;
 const LEADING = /^[ \t]*/;
 
@@ -914,7 +993,23 @@ function indentOf(marker: string): number {
  * numbered item is `1.` — all of which stay readable as plain text anywhere the
  * file is opened without this editor. Leading spaces nest the item (round 17).
  */
-export function parseCellLine(line: string): CellLine {
+export function parseCellLine(line: string, editing = true): CellLine {
+  // The stored forms: `:h2[Title]` / `:quote[Text]` (shared/cellBlocks.ts).
+  const block = parseCellBlockLine(line);
+  if (block) {
+    const heading = block.kind === 'quote' ? null : Number(block.kind.slice(1));
+    return {
+      kind: heading ? (`heading${heading}` as 'heading1' | 'heading2' | 'heading3') : 'quote',
+      marker: heading ? `${'#'.repeat(heading)} ` : QUOTE_MARKER,
+      text: block.text,
+      indent: 0,
+      checked: false,
+    };
+  }
+  // `> ` is the editing surface's quote marker only: in a stored line it is
+  // just text (GFM shows a literal `>` there too).
+  const quote = editing ? QUOTE_LINE.exec(line) : null;
+  if (quote) return { kind: 'quote', marker: QUOTE_MARKER, text: quote[1], indent: 0, checked: false };
   const heading = HEADING_LINE.exec(line);
   if (heading) {
     return {
@@ -957,7 +1052,7 @@ export function parseCellLine(line: string): CellLine {
  */
 export function shiftCellIndent(line: string, delta: number): string | null {
   const parsed = parseCellLine(line);
-  if (parsed.kind === 'text' || parsed.kind.startsWith('heading')) return null;
+  if (parsed.kind === 'text' || isBlockKind(parsed.kind)) return null;
   const ceiling = Math.max(MAX_INDENT, parsed.indent);
   const level = Math.max(0, Math.min(ceiling, parsed.indent + delta));
   if (level === parsed.indent) return line;
@@ -965,7 +1060,7 @@ export function shiftCellIndent(line: string, delta: number): string | null {
 }
 
 export function parseCellLines(raw: string): CellLine[] {
-  return splitCellLines(raw).map(parseCellLine);
+  return splitCellLines(raw).map((line) => parseCellLine(line));
 }
 
 /**
@@ -991,13 +1086,151 @@ export function toggleCellTask(raw: string, index: number): string {
  */
 export function listContinuation(line: string): string | null {
   const parsed = parseCellLine(line);
-  if (parsed.kind === 'text' || parsed.kind.startsWith('heading')) return null;
+  if (parsed.kind === 'text' || isBlockKind(parsed.kind)) return null;
   if (parsed.text.trim() === '') return '';
   const indent = LEADING.exec(parsed.marker)?.[0] ?? '';
   if (parsed.kind === 'bullet') return indent + BULLET;
   if (parsed.kind === 'task') return indent + TASK_OPEN;
   const n = Number.parseInt(parsed.marker.trimStart(), 10);
   return `${indent}${Number.isFinite(n) ? n + 1 : 1}. `;
+}
+
+/**
+ * The contiguous ordered run around cell line `index` (editing model: lines
+ * joined by `\n`): siblings at the same indent, nested (deeper) lines skipped
+ * over. Ends at a paragraph/heading line, a shallower line, or a bullet/task
+ * at the same level.
+ */
+function orderedRunLines(lines: readonly string[], index: number): number[] {
+  const self = parseCellLine(lines[index] ?? '');
+  if (self.kind !== 'ordered') return [];
+  const walk = (step: 1 | -1): number[] => {
+    const out: number[] = [];
+    for (let i = index + step; i >= 0 && i < lines.length; i += step) {
+      const parsed = parseCellLine(lines[i]);
+      if (parsed.kind === 'text' || isBlockKind(parsed.kind)) break;
+      if (parsed.indent > self.indent) continue;
+      if (parsed.indent < self.indent || parsed.kind !== 'ordered') break;
+      out.push(i);
+    }
+    return out;
+  };
+  return [...walk(-1).reverse(), index, ...walk(1)];
+}
+
+/** The number the ordered run around cell line `index` starts at, or null when the line is not ordered. */
+export function cellOrderedStart(value: string, index: number): number | null {
+  const lines = value.split('\n');
+  const run = orderedRunLines(lines, index);
+  if (run.length === 0) return null;
+  const n = Number.parseInt(parseCellLine(lines[run[0]]).marker, 10);
+  return Number.isFinite(n) ? n : 1;
+}
+
+/** Renumber the ordered run around cell line `index` so it starts at `start` and counts on. */
+export function cellStartEdit(value: string, index: number, start: number): string {
+  const lines = value.split('\n');
+  let num = start;
+  for (const i of orderedRunLines(lines, index)) {
+    const parsed = parseCellLine(lines[i]);
+    const lead = /^[ \t]*/.exec(parsed.marker)?.[0] ?? '';
+    const delimiter = /[.)]/.exec(parsed.marker)?.[0] ?? '.';
+    lines[i] = `${lead}${num}${delimiter} ${parsed.text}`;
+    num++;
+  }
+  return lines.join('\n');
+}
+
+export type CellListKind = 'bullet' | 'ordered' | 'task';
+
+/**
+ * The toolbar's list buttons, for the text of one cell (the editing model:
+ * lines joined by `\n`, markers `• `, `[ ] `, `N. `). Every line the selection
+ * touches is converted to `kind`; when they all already are that kind the
+ * markers come off instead (same toggle as the main editor). Blank lines are
+ * skipped on a multi-line selection but marked when the caret sits on one.
+ * Ordered runs renumber 1..n. Nesting indent is kept.
+ */
+export function cellListEdit(
+  value: string,
+  from: number,
+  to: number,
+  kind: CellListKind,
+): { value: string; from: number; to: number } {
+  const start = Math.max(0, Math.min(from, value.length));
+  const end = Math.max(start, Math.min(to, value.length));
+  const firstFrom = value.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+  const nextBreak = value.indexOf('\n', end);
+  const lastTo = nextBreak === -1 ? value.length : nextBreak;
+  const lines = value.slice(firstFrom, lastTo).split('\n');
+  const single = lines.length === 1;
+  const parsed = lines.map((line) => parseCellLine(line));
+  const targets = parsed.map((p, i) => single || lines[i].trim() !== '');
+  const active = parsed.filter((_, i) => targets[i]);
+  const allSame = active.length > 0 && active.every((p) => p.kind === kind);
+  let n = 0;
+  const out = lines.map((line, i) => {
+    if (!targets[i]) return line;
+    const p = parsed[i];
+    const indent = p.kind === 'text' ? LEADING.exec(line)![0] : (LEADING.exec(p.marker)?.[0] ?? '');
+    const body = p.kind === 'text' ? line.slice(indent.length) : p.text;
+    if (allSame) return indent + body;
+    if (kind === 'bullet') return indent + BULLET + body;
+    if (kind === 'task') return indent + (p.kind === 'task' && p.checked ? TASK_DONE : TASK_OPEN) + body;
+    n += 1;
+    return `${indent}${n}. ${body}`;
+  });
+  const next = out.join('\n');
+  const result = value.slice(0, firstFrom) + next + value.slice(lastTo);
+  if (start === end) {
+    const delta = next.length - (lastTo - firstFrom);
+    const caret = Math.max(firstFrom, start + delta);
+    return { value: result, from: caret, to: caret };
+  }
+  return { value: result, from: firstFrom, to: firstFrom + next.length };
+}
+
+export type CellBlockCommand = 'heading1' | 'heading2' | 'heading3' | 'quote';
+
+/**
+ * The toolbar's H1/H2/H3/Quote buttons for one cell's text (editing model).
+ * Every touched line takes the marker (`# `, `## `, `### `, `> `); when all of
+ * them already carry exactly that one the marker comes off instead, so a second
+ * press unwraps and a different level converts. A heading or quote REPLACES a
+ * list marker on the same line (and loses its nesting): a line is either a list
+ * item or a block line, never both. Stored as `:hN[…]` / `:quote[…]` on commit.
+ */
+export function cellBlockEdit(
+  value: string,
+  from: number,
+  to: number,
+  command: CellBlockCommand,
+): { value: string; from: number; to: number } {
+  const start = Math.max(0, Math.min(from, value.length));
+  const end = Math.max(start, Math.min(to, value.length));
+  const firstFrom = value.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+  const nextBreak = value.indexOf('\n', end);
+  const lastTo = nextBreak === -1 ? value.length : nextBreak;
+  const lines = value.slice(firstFrom, lastTo).split('\n');
+  const single = lines.length === 1;
+  const parsed = lines.map((line) => parseCellLine(line));
+  const marker = command === 'quote' ? QUOTE_MARKER : `${'#'.repeat(Number(command.slice(-1)))} `;
+  const targets = lines.map((line) => single || line.trim() !== '');
+  const active = parsed.filter((_, i) => targets[i]);
+  const allSame = active.length > 0 && active.every((p) => p.kind === command);
+  const out = lines.map((line, i) => {
+    if (!targets[i]) return line;
+    const p = parsed[i];
+    const body = p.kind === 'text' ? line.trimStart() : p.text;
+    return allSame ? body : marker + body;
+  });
+  const next = out.join('\n');
+  const result = value.slice(0, firstFrom) + next + value.slice(lastTo);
+  if (start === end) {
+    const caret = Math.max(firstFrom, start + next.length - (lastTo - firstFrom));
+    return { value: result, from: caret, to: caret };
+  }
+  return { value: result, from: firstFrom, to: firstFrom + next.length };
 }
 
 /* --------------------------------------------------------- inline render -- */
@@ -1014,7 +1247,14 @@ export type InlineTokenType =
   /** `<mark>` — highlight, likewise. */
   | 'mark'
   /** `:status[Text]{color=green}` — the status badge (shared/status.ts). */
-  | 'status';
+  | 'status'
+  /**
+   * `![alt](src)` or `<img src alt width>` (what a sized image is written as).
+   * Its `text` is the whole source, so offsets map one to one while the cell
+   * is edited (it shows as source there); `target` is the src, `alt`/`width`
+   * what the grid draws the <img> with.
+   */
+  | 'image';
 
 export type InlineToken = {
   type: InlineTokenType;
@@ -1023,6 +1263,9 @@ export type InlineToken = {
   target?: string;
   /** Highlight palette token from `==text=={.token}` (`mark`), or the resolved status colour (`status`). */
   color?: string;
+  /** `image` only: the alt text and the width attribute of an `<img>`. */
+  alt?: string;
+  width?: string;
 };
 
 /** An inline token plus the raw-text range it came from. */
@@ -1048,6 +1291,10 @@ const CROSSED_LEGACY = /<(ins|u)>(\*\*|~~|\*)([^<*~]+)<\/\1>\2/iy;
 const CROSSED_EMPHASIS: Record<string, InlineToken['type']> = { '**': 'strong', '*': 'em', '~~': 'del' };
 
 const INLINE_RULES: { re: RegExp; type: InlineToken['type'] }[] = [
+  // An image first: read as a link, `![collage](/a/…/collage.png)` showed a
+  // literal "!" and a link "collage" (owner, 29.11.2026).
+  { re: /!\[((?:\\.|[^\]\\])*)\]\((<[^>]*>|[^)\s]*)(?:\s+"[^"]*")?\)/y, type: 'image' },
+  { re: /<img\b([^>]*?)\/?>/iy, type: 'image' },
   { re: /`([^`]+)`/y, type: 'code' },
   // A bare address is a link too (the owner, 17.09: pasted a URL into a cell —
   // it was not highlighted). It stands BEFORE em/strong: otherwise a `*` or `_`
@@ -1080,6 +1327,19 @@ const INLINE_RULES: { re: RegExp; type: InlineToken['type'] }[] = [
   // (status-widget.ts) rather than as raw syntax. Same grammar as shared/status.ts.
   { re: /:status\[((?:\\.|[^\]\\\n])*)\](?:\{([^}\n]*)\})?/y, type: 'status' },
 ];
+
+const IMG_ATTR = (attrs: string, name: string): string | undefined => {
+  const m = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(attrs);
+  return m ? (m[1] ?? m[2] ?? m[3]) : undefined;
+};
+
+/** The token for an image match: `![alt](src)` (m[1] alt, m[2] src) or `<img …>` (m[1] the attributes). */
+function imageToken(m: RegExpExecArray): InlineToken {
+  if (m[0].startsWith('!')) return { type: 'image', text: m[0], target: m[2] ?? '', alt: unescapeInline(m[1] ?? '') };
+  const attrs = m[1] ?? '';
+  const width = IMG_ATTR(attrs, 'width');
+  return { type: 'image', text: m[0], target: IMG_ATTR(attrs, 'src') ?? '', alt: IMG_ATTR(attrs, 'alt') ?? '', ...(width ? { width } : {}) };
+}
 
 /** An inline token with its nesting: `children` is set only when the text holds more formatting (`**++x++**`). */
 export interface InlineNode extends InlineSpan {
@@ -1143,6 +1403,12 @@ function scanInline(text: string, base: number, nested: boolean): InlineNode[] {
       const m = rule.re.exec(text);
       if (!m) continue;
       flush(i);
+      if (rule.type === 'image') {
+        out.push({ ...imageToken(m), from: base + i, to: base + i + m[0].length, contentFrom: base + i, contentTo: base + i + m[0].length });
+        i += m[0].length;
+        matched = true;
+        break;
+      }
       const contentAt = m[0].indexOf(m[1]);
       const node: InlineNode = {
         type: rule.type,
@@ -1195,7 +1461,12 @@ export function visibleLength(node: InlineNode): number {
 }
 
 export function parseInline(text: string): InlineToken[] {
-  return parseInlineSpans(text).map(({ type, text: value, color }) => ({ type, text: value, ...(color ? { color } : {}) }));
+  return parseInlineSpans(text).map(({ type, text: value, color, target, alt, width }) => ({
+    type,
+    text: value,
+    ...(color ? { color } : {}),
+    ...(type === 'image' ? { target, alt, ...(width ? { width } : {}) } : {}),
+  }));
 }
 
 /**
@@ -1290,6 +1561,62 @@ export function enterSafeRawPos(text: string, pos: number): number {
   const span = linkSpanNear(text, pos);
   if (!span || pos <= span.outerFrom || pos >= span.outerTo) return pos;
   return nearestLinkEdge(pos, span.labelFrom, span.labelTo, span.outerFrom, span.outerTo);
+}
+
+export interface EnterSplit {
+  /** Offset in the line text where the break goes (after any closing markers that directly follow the caret). */
+  at: number;
+  /** Closers written before the break so formatting stays balanced (innermost first). */
+  close: string;
+  /** The matching openers written right after it (outermost first). */
+  open: string;
+}
+
+/**
+ * Where Enter / Shift+Enter should split a cell line's text (marker-less, raw
+ * markdown) at `pos`, so neither half carries a stray `**`. A caret that only
+ * has closing markers after it (visually "after the bold word") splits after
+ * them; one that only has opening markers before it splits before them; one
+ * inside a formatted span closes the span before the break and reopens it after.
+ */
+export function enterSplit(text: string, pos: number): EnterSplit {
+  let at = enterSafeRawPos(text, Math.max(0, Math.min(pos, text.length)));
+  const tree = parseInlineTree(text);
+  const isAtom = (node: InlineNode) => node.type === 'link' || node.type === 'status';
+  const containers: InlineNode[] = [];
+  // Re-descend after every snap: moving past one closing marker can land at the
+  // end of the span that wraps it, which then has to be skipped as well.
+  for (let guard = 0; guard < 64; guard++) {
+    containers.length = 0;
+    let level: readonly InlineNode[] = tree;
+    let snapped = false;
+    while (true) {
+      const node = level.find((n) => n.type !== 'text' && at > n.from && at < n.to);
+      if (!node) break;
+      if (isAtom(node)) {
+        at = at - node.from <= node.to - at ? node.from : node.to;
+        snapped = true;
+        break;
+      }
+      if (at <= node.contentFrom) {
+        at = node.from;
+        snapped = true;
+        break;
+      }
+      if (at >= node.contentTo) {
+        at = node.to;
+        snapped = true;
+        break;
+      }
+      containers.push(node);
+      if (!node.children) break;
+      level = node.children;
+    }
+    if (!snapped) break;
+  }
+  const close = [...containers].reverse().map((n) => text.slice(n.contentTo, n.to)).join('');
+  const open = containers.map((n) => text.slice(n.from, n.contentFrom)).join('');
+  return { at, close, open };
 }
 
 /**

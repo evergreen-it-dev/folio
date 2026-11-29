@@ -33,6 +33,19 @@ describe('reading: callouts (Obsidian and GitHub alike)', () => {
     }
   });
 
+  it('renders [!toggle] as a native details: open only for +, closed for - or no sign', () => {
+    const open = render('> [!toggle]+ Head\n> body');
+    expect(open).toContain('<details class="md-alert');
+    expect(open).toContain('data-callout="toggle"');
+    expect(open).toMatch(/<details[^>]* open/);
+    expect(open).toContain('<summary class="md-alert-title">Head</summary>');
+    expect(render('> [!toggle] Head\n> body')).not.toMatch(/<details[^>]* open/);
+    const closed = render('> [!toggle]- Head\n> body');
+    expect(closed).toContain('<details');
+    expect(closed).not.toMatch(/<details[^>]* open/);
+    expect(render('> [!toggle]-\n> body')).toContain('>Toggle</summary>');
+  });
+
   it('puts a title in a title row and drops the type label', () => {
     const html = render('> [!tip] Remember **this**\n> and that');
     expect(html).toContain('<div class="md-alert-title">Remember <strong>this</strong></div>');
@@ -75,6 +88,27 @@ describe('reading: callouts (Obsidian and GitHub alike)', () => {
       ['note', 'B'],
       ['task', 'task'],
     ]);
+  });
+
+  it('draws a custom emoji and colour: [!note|🚀|purple]', () => {
+    const untitled = render('> [!note|🚀|purple]\n> body');
+    expect(untitled).toContain('class="md-alert md-alert-note"');
+    expect(untitled).toContain('data-callout-color="purple"');
+    expect(untitled).toContain('data-callout-icon="🚀"');
+    expect(untitled).toContain('data-alert-label="🚀 Note"');
+    expect(untitled).not.toContain('[!');
+
+    const titled = render('> [!tip|🔥]- Hot take\n> body');
+    expect(titled).toContain('<details class="md-alert md-alert-tip"');
+    expect(titled).toContain('<span class="md-alert-icon">🔥</span> Hot take</summary>');
+    expect(titled).not.toContain('data-callout-color');
+  });
+
+  it('reads Obsidian metadata as a plain callout', () => {
+    const html = render('> [!note|wide]\n> body');
+    expect(html).toContain('class="md-alert md-alert-note"');
+    expect(html).not.toContain('data-callout-icon');
+    expect(html).not.toContain('[!');
   });
 
   it('turns no callout marker inside code into anything', () => {

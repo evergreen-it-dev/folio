@@ -36,6 +36,12 @@ export interface EditorServices {
    * toast rather than this service throwing.
    */
   createChildPage(request: CreateChildPageRequest): Promise<CreatedChildPage | null>;
+  /**
+   * Go to an in-app URL (`/s/<space>/p/<id>`) without reloading the page — the
+   * hover card's "Open" button. Absent outside a router; the editor then falls
+   * back to a plain navigation.
+   */
+  openPage?(url: string): void;
 }
 
 const NO_SERVICES: EditorServices = {

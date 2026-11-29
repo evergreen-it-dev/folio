@@ -222,16 +222,26 @@ function applyCallout(quote: Blockquote, options: RemarkOfmOptions): void {
     return;
   }
 
-  const foldable = marker.fold !== null;
+  // `[!toggle]` is the Folio expand block: collapsible even without a fold sign, and closed for the reader unless `+`.
+  const isToggle = marker.type === 'toggle';
+  const foldable = marker.fold !== null || isToggle;
   const props: AnyRecord = { className: ['md-alert', `md-alert-${kind}`], dataAlert: kind, dataCallout: marker.type };
-  if (title.length === 0 && !foldable) props.dataAlertLabel = label;
+  // Custom look (`[!note|🚀|purple]`): the colour is a data attribute the stylesheet maps to the callout's accent pair;
+  // the emoji leads the heading (the label text or the title).
+  if (marker.color) props.dataCalloutColor = marker.color;
+  if (marker.emoji) props.dataCalloutIcon = marker.emoji;
+  if (title.length === 0 && !foldable) props.dataAlertLabel = marker.emoji ? `${marker.emoji} ${label}` : label;
   if (marker.fold === '+') props.open = true;
   const data = dataOf(quote);
   data.hName = foldable ? 'details' : 'div';
   data.hProperties = props;
   if (title.length > 0 || foldable) {
+    const heading: PhrasingContent[] = title.length ? title : [text(label)];
+    if (marker.emoji) {
+      heading.unshift(hinted('ofmCalloutIcon', 'span', { className: ['md-alert-icon'] }, [text(marker.emoji)]) as unknown as PhrasingContent, text(' '));
+    }
     quote.children.unshift(
-      hinted('ofmCalloutTitle', foldable ? 'summary' : 'div', { className: ['md-alert-title'] }, title.length ? title : [text(label)]) as unknown as RootContent as Blockquote['children'][number],
+      hinted('ofmCalloutTitle', foldable ? 'summary' : 'div', { className: ['md-alert-title'] }, heading) as unknown as RootContent as Blockquote['children'][number],
     );
   }
 }

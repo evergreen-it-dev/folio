@@ -4,18 +4,56 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ## [Unreleased]
 
+## [0.4.7] - 2026-11-29
+
 ### Added
 
+- Comments on selected text inside a table cell: the cell's format bar has the comment button (⌘⌥M), and the commented words are highlighted in the cell.
+- A Clear formatting button (⌘\) in the selection bar, the pinned toolbar and the table-cell bar removes bold, italic, underline, strike, code and highlight; links stay.
+- The start number of a numbered list can be set: click a list number and choose where the list starts; the rest count on from it.
+- ⌘D duplicates the selected lines.
+- The find and replace panel (⌘F) matches the app: a match counter, case, regular-expression and whole-word toggles, a replace row, translated labels, and it no longer pushes the toolbar down.
 - Pages restricted to named people have their own access flow. A member shut out by the restriction can request access to that page; the request goes to the owner of the restriction (the space admins only when no owner is active), who grants viewer or editor from the notification bell. A Folio admin can give themselves access from the share banner or the "no access" screen: a recorded grant (and a viewer membership if they have no role), shown as `access.self_grant` in the space access log.
 - Install kits for home servers: Unraid (container template), Umbrel (app folder) and CasaOS (Compose with app-store metadata), in `deploy/`.
 - A language switcher (English and Ukrainian) in the corner of the sign-in and first-run setup screens, so the interface language can be changed before signing in.
+- Link cards in the editor: a page link or wiki-link card has an Open button, an e-mail address shows a card with Write, and an external link a card with Open (new tab). ⌘-click (Ctrl-click) opens any link while editing: e-mail in the mail app, everything else in a new tab.
+- A collapsible block in Markdown: `> [!toggle]- Title`. It is closed for readers unless written with `+`; `/expand` inserts it; in the editor a click on its chevron or title folds it, in Reading it is a native disclosure. Tables, code, diagrams, images, dividers and the page tree can be inserted inside it (and inside any callout) and are drawn within the frame. Existing `<details>` blocks still render.
+- Callouts: click the icon to change the type, click the label to write a title in place; a double click selects the title and a triple click the whole callout. A callout can carry its own emoji and colour (`> [!note|🚀|purple]`), picked right in the type menu.
+- One 11-colour palette (grey, brown, orange, yellow, green, teal, blue, indigo, purple, pink, red) for highlights, status badges and callouts, with the same picker everywhere; existing colours keep their look.
+- Table cells take headings and quotes (`:h1[…]`–`:h3[…]`, `:quote[…]`), the list start number, and the pinned toolbar's list, code, heading, quote and inline format buttons.
+- Page link previews in Reading too, and an Open in new tab button on the card; ⌘/Ctrl-click or a middle click opens a page link in a new tab in Reading.
+- The table bar is a + menu (row, column) and a width dropdown, and no longer wraps on narrow tables.
 
 ### Changed
 
+- The four callout buttons on the toolbar are one Callout button with a menu (Note, Tip, Important, Warning), each with its own icon and colour; Important and Warning no longer share an icon, the page tree has a clearer icon, and every toolbar button has a tooltip with its shortcut or Markdown.
+- The side-by-side compare pill appears large and high-contrast, then settles to its size, and pulses each time a page is added.
 - The VPS installer (`deploy/vps/install.sh`) ends with a link to GitHub Discussions for questions and ideas, and a line asking for a star if Folio is useful.
+- Dependencies updated: 58 minor and patch releases, jsdom 31, @fastify/multipart 10; CI and image workflows use current GitHub Actions releases.
 
 ### Fixed
 
+- Enter at the start of a heading opens a line above it instead of turning the heading into plain text.
+- Switching list type converts the whole list under the caret, and selected lines are numbered 1., 2., … instead of all 1.
+- A block inserted from a list item (page tree, table, callout, code, divider and others) goes after the list and renders, instead of becoming text inside the item.
+- The column resize line covers the table header row too.
+- Tab in the last table cell adds a row without jumping the page.
+- The pinned toolbar's list, code and inline format buttons act on the focused table cell instead of editing the page below the table; block buttons that cannot go in a cell are disabled there.
+- A numbered list restarted at a number other than 1 right under a paragraph stays a list: the blank line Markdown requires is added and kept out of the way in the editor; numbering a selection skips blank lines, and numbered-looking text under a paragraph is numbered from 1.
+- Enter at the end of bold or highlighted text in a table cell no longer breaks the markers; turning formatted text into a status badge takes the whole span.
+- A selection over highlighted text is visible; link cards open below the link while text is selected, clear of the format bar; Ctrl-click opens links on macOS too.
+- A click on a table's frame no longer flips the grid to its Markdown source.
+- A selection that crosses or covers a table, diagram or image keeps it drawn and tints it as selected instead of flipping it to Markdown. Toolbar formats on a selection over several blocks change only each block's visible text, never nest or interleave with existing marks, and leave tables and code alone; typing or deleting over such a selection removes a table whole; Esc on a table menu returns focus to the editor.
+- Copying selected table cells (shift-click a range, then ⌘C) puts them on the clipboard as a Markdown table under the table's header, or one cell as its text, with a rendered table for other apps; ⌘X also clears them. A Markdown table pasted into text goes in as a table of its own, split from the paragraph around it.
+- An image's editor has a Delete button. A pasted image or table shows as an image or a grid at once: it goes on its own lines and the caret lands below it, not on its Markdown.
+- Images in table cells: an image pasted or written into a cell shows as an image in the editor and in Reading instead of "!" and a link, and an image file pasted into an open cell is uploaded into it.
+- The property type picker in Add property has room around its arrow instead of pressing it against the border.
+- A round of editor hardening found by randomised clicking and typing: a triple-clicked heading, list item or callout keeps its marker under Bold, Strike, Highlight, Status, Link or typing; a callout's first line survives the caret, the toolbar and inserts; Backspace or Delete between two callouts or at the end of a quoted line no longer merges them or leaves a visible `>`; double and triple clicks beside a table or in the margin no longer open its Markdown; Cmd+Up no longer lands before a heading's hidden `#`; IME text is no longer doubled after an untitled callout; inserted columns and coloured tables no longer show their metadata line in Reading; and a cell left open in one table is no longer lost when another table adds a row.
+- The page link preview opens on the first hover, stays open when the link is clicked, and shows the page at a readable size across the card's width.
+- Double-click selects a whole email address, URL, link or wiki-link; in the page title double-click selects a word and triple-click the whole title.
+- Folio AI on Cursor no longer fails with "Agent … already exists" when a message is sent while the panel's warm-up is still preparing the agent, for example right after switching between Ask and Agent.
+- Ordered lists in table cells keep their starting number in Reading and after a cell edit (thanks @adsd2004, #21).
+- The image editor closes on an outside press, on scroll, or when its image is removed, instead of staying open over the page (thanks @adsd2004, #22).
 - Tool counts in the integration guides, `llms-install.md`, FEATURES and the demo handbook said 40, 45, 49 or 51; the MCP server has 52 tools.
 - Folio works on a home server opened over plain `http://` without `PUBLIC_URL`. When `PUBLIC_URL` is unset, the sign-in cookie is HTTPS-only only for requests that arrive over HTTPS (directly or via `X-Forwarded-Proto` from a proxy `TRUST_PROXY` trusts), and invitation, share, sign-in and integration links use the address the request came to, port included (before, the port was dropped and such links led nowhere). With `PUBLIC_URL` set, nothing changes. Instances reachable from the internet, and any with single sign-on, should still set `PUBLIC_URL`.
 - A share link to a page restricted to named people no longer offers a Folio admin "Add me to the space": a space role, an admin's included, does not open such a page, so the banner says only its owner can let them in.

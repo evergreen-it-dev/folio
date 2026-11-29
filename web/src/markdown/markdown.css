@@ -188,6 +188,43 @@ html[data-theme='dark'] .folio-markdown .md-alert-tip { --alert-accent: #4bd166;
 html[data-theme='dark'] .folio-markdown .md-alert-important { --alert-accent: #b083ff; --alert-bg: rgba(163, 113, 247, 0.14); }
 html[data-theme='dark'] .folio-markdown .md-alert-warning { --alert-accent: #e3b341; --alert-bg: rgba(210, 153, 34, 0.14); }
 html[data-theme='dark'] .folio-markdown .md-alert-caution { --alert-accent: #ff7b72; --alert-bg: rgba(248, 81, 73, 0.12); }
+/* Custom colour (`> [!note|purple]`): the shared palette (shared/palette.ts), after the kind rules so it wins. */
+.folio-markdown .md-alert[data-callout-color='grey'] { --alert-accent: #57606a; --alert-bg: rgba(87, 96, 106, 0.08); }
+.folio-markdown .md-alert[data-callout-color='brown'] { --alert-accent: #8a5a3c; --alert-bg: rgba(138, 90, 60, 0.08); }
+.folio-markdown .md-alert[data-callout-color='orange'] { --alert-accent: #bc4c00; --alert-bg: rgba(188, 76, 0, 0.08); }
+.folio-markdown .md-alert[data-callout-color='yellow'] { --alert-accent: #9a6700; --alert-bg: rgba(154, 103, 0, 0.1); }
+.folio-markdown .md-alert[data-callout-color='green'] { --alert-accent: #1a7f37; --alert-bg: rgba(26, 127, 55, 0.08); }
+.folio-markdown .md-alert[data-callout-color='teal'] { --alert-accent: #0a7c86; --alert-bg: rgba(10, 124, 134, 0.08); }
+.folio-markdown .md-alert[data-callout-color='blue'] { --alert-accent: #0969da; --alert-bg: rgba(9, 105, 218, 0.08); }
+.folio-markdown .md-alert[data-callout-color='indigo'] { --alert-accent: #4c4fcf; --alert-bg: rgba(76, 79, 207, 0.08); }
+.folio-markdown .md-alert[data-callout-color='purple'] { --alert-accent: #8250df; --alert-bg: rgba(130, 80, 223, 0.08); }
+.folio-markdown .md-alert[data-callout-color='pink'] { --alert-accent: #bf3989; --alert-bg: rgba(191, 57, 137, 0.08); }
+.folio-markdown .md-alert[data-callout-color='red'] { --alert-accent: #cf222e; --alert-bg: rgba(207, 34, 46, 0.08); }
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme='light']) .folio-markdown .md-alert[data-callout-color='grey'] { --alert-accent: #9da7b3; --alert-bg: rgba(157, 167, 179, 0.12); }
+  html:not([data-theme='light']) .folio-markdown .md-alert[data-callout-color='brown'] { --alert-accent: #c49a7a; --alert-bg: rgba(196, 154, 122, 0.12); }
+  html:not([data-theme='light']) .folio-markdown .md-alert[data-callout-color='orange'] { --alert-accent: #f0883e; --alert-bg: rgba(240, 136, 62, 0.12); }
+  html:not([data-theme='light']) .folio-markdown .md-alert[data-callout-color='yellow'] { --alert-accent: #e3b341; --alert-bg: rgba(227, 179, 65, 0.14); }
+  html:not([data-theme='light']) .folio-markdown .md-alert[data-callout-color='green'] { --alert-accent: #4bd166; --alert-bg: rgba(75, 209, 102, 0.12); }
+  html:not([data-theme='light']) .folio-markdown .md-alert[data-callout-color='teal'] { --alert-accent: #4cc9cf; --alert-bg: rgba(76, 201, 207, 0.12); }
+  html:not([data-theme='light']) .folio-markdown .md-alert[data-callout-color='blue'] { --alert-accent: #6cb6ff; --alert-bg: rgba(108, 182, 255, 0.12); }
+  html:not([data-theme='light']) .folio-markdown .md-alert[data-callout-color='indigo'] { --alert-accent: #8b93ff; --alert-bg: rgba(139, 147, 255, 0.12); }
+  html:not([data-theme='light']) .folio-markdown .md-alert[data-callout-color='purple'] { --alert-accent: #b083ff; --alert-bg: rgba(176, 131, 255, 0.14); }
+  html:not([data-theme='light']) .folio-markdown .md-alert[data-callout-color='pink'] { --alert-accent: #f778ba; --alert-bg: rgba(247, 120, 186, 0.12); }
+  html:not([data-theme='light']) .folio-markdown .md-alert[data-callout-color='red'] { --alert-accent: #ff7b72; --alert-bg: rgba(255, 123, 114, 0.12); }
+}
+html[data-theme='dark'] .folio-markdown .md-alert[data-callout-color='grey'] { --alert-accent: #9da7b3; --alert-bg: rgba(157, 167, 179, 0.12); }
+html[data-theme='dark'] .folio-markdown .md-alert[data-callout-color='brown'] { --alert-accent: #c49a7a; --alert-bg: rgba(196, 154, 122, 0.12); }
+html[data-theme='dark'] .folio-markdown .md-alert[data-callout-color='orange'] { --alert-accent: #f0883e; --alert-bg: rgba(240, 136, 62, 0.12); }
+html[data-theme='dark'] .folio-markdown .md-alert[data-callout-color='yellow'] { --alert-accent: #e3b341; --alert-bg: rgba(227, 179, 65, 0.14); }
+html[data-theme='dark'] .folio-markdown .md-alert[data-callout-color='green'] { --alert-accent: #4bd166; --alert-bg: rgba(75, 209, 102, 0.12); }
+html[data-theme='dark'] .folio-markdown .md-alert[data-callout-color='teal'] { --alert-accent: #4cc9cf; --alert-bg: rgba(76, 201, 207, 0.12); }
+html[data-theme='dark'] .folio-markdown .md-alert[data-callout-color='blue'] { --alert-accent: #6cb6ff; --alert-bg: rgba(108, 182, 255, 0.12); }
+html[data-theme='dark'] .folio-markdown .md-alert[data-callout-color='indigo'] { --alert-accent: #8b93ff; --alert-bg: rgba(139, 147, 255, 0.12); }
+html[data-theme='dark'] .folio-markdown .md-alert[data-callout-color='purple'] { --alert-accent: #b083ff; --alert-bg: rgba(176, 131, 255, 0.14); }
+html[data-theme='dark'] .folio-markdown .md-alert[data-callout-color='pink'] { --alert-accent: #f778ba; --alert-bg: rgba(247, 120, 186, 0.12); }
+html[data-theme='dark'] .folio-markdown .md-alert[data-callout-color='red'] { --alert-accent: #ff7b72; --alert-bg: rgba(255, 123, 114, 0.12); }
+.folio-markdown .md-alert-icon { font-style: normal; }
 
 /* Stray pipe "table" (round 34, strayTable.ts) -----------------------------
    A pipe table with no blank line before it, sitting right after a callout's
@@ -570,6 +607,11 @@ html[data-theme='dark'] .folio-markdown th[class*='folio-bg-'] { color: var(--md
 .folio-markdown mark.folio-hl-red { background-color: #ffdeeb; }
 .folio-markdown mark.folio-hl-orange { background-color: #ffe8cc; }
 .folio-markdown mark.folio-hl-gray { background-color: #e9ecef; }
+.folio-markdown mark.folio-hl-brown { background-color: #f1e4d9; }
+.folio-markdown mark.folio-hl-indigo { background-color: #dbe0ff; }
+.folio-markdown mark.folio-hl-pink { background-color: #fbd5e8; }
+.folio-markdown mark.folio-hl-grey { background-color: #e9ecef; }
+.folio-markdown mark.folio-hl-cyan { background-color: #c5f6fa; }
 
 @media (prefers-color-scheme: dark) {
   html:not([data-theme='light']) .folio-markdown mark { background-color: #4a3f1a; }
@@ -581,6 +623,11 @@ html[data-theme='dark'] .folio-markdown th[class*='folio-bg-'] { color: var(--md
   html:not([data-theme='light']) .folio-markdown mark.folio-hl-red { background-color: #4a2131; }
   html:not([data-theme='light']) .folio-markdown mark.folio-hl-orange { background-color: #4a3320; }
   html:not([data-theme='light']) .folio-markdown mark.folio-hl-gray { background-color: #2c2a28; }
+  html:not([data-theme='light']) .folio-markdown mark.folio-hl-brown { background-color: #3d2f26; }
+  html:not([data-theme='light']) .folio-markdown mark.folio-hl-indigo { background-color: #262b57; }
+  html:not([data-theme='light']) .folio-markdown mark.folio-hl-pink { background-color: #4d2240; }
+  html:not([data-theme='light']) .folio-markdown mark.folio-hl-grey { background-color: #2c2a28; }
+  html:not([data-theme='light']) .folio-markdown mark.folio-hl-cyan { background-color: #10373d; }
 }
 html[data-theme='dark'] .folio-markdown mark { background-color: #4a3f1a; }
 html[data-theme='dark'] .folio-markdown mark.folio-hl-yellow { background-color: #4a3f1a; }
@@ -591,11 +638,29 @@ html[data-theme='dark'] .folio-markdown mark.folio-hl-purple { background-color:
 html[data-theme='dark'] .folio-markdown mark.folio-hl-red { background-color: #4a2131; }
 html[data-theme='dark'] .folio-markdown mark.folio-hl-orange { background-color: #4a3320; }
 html[data-theme='dark'] .folio-markdown mark.folio-hl-gray { background-color: #2c2a28; }
+html[data-theme='dark'] .folio-markdown mark.folio-hl-brown { background-color: #3d2f26; }
+html[data-theme='dark'] .folio-markdown mark.folio-hl-indigo { background-color: #262b57; }
+html[data-theme='dark'] .folio-markdown mark.folio-hl-pink { background-color: #4d2240; }
+html[data-theme='dark'] .folio-markdown mark.folio-hl-grey { background-color: #2c2a28; }
+html[data-theme='dark'] .folio-markdown mark.folio-hl-cyan { background-color: #10373d; }
 
 /* Round 17: a cell's own list. The `• …` / `[ ] …` lines the table editor
    writes — and the <ul>s a Confluence import brings — are real lists here,
    nesting and all. A card-style cell is mostly list, so the page-level list
    spacing has to tighten or every row grows enormous. */
+/* `:h1[…]` / `:quote[…]` on a cell's own line (cellBlocks.ts): modest block
+   lines inside the cell. The line's own <br> would add a second break. */
+.folio-markdown .folio-cell-block { display: block; line-height: 1.3; }
+.folio-markdown .folio-cell-block + br { display: none; }
+.folio-markdown .folio-cell-block--h1 { font-size: 1.3em; font-weight: 700; }
+.folio-markdown .folio-cell-block--h2 { font-size: 1.15em; font-weight: 700; }
+.folio-markdown .folio-cell-block--h3 { font-size: 1.05em; font-weight: 700; }
+.folio-markdown .folio-cell-block--quote {
+  margin: 0.15em 0;
+  padding-left: 0.6em;
+  border-left: 3px solid var(--md-border);
+  color: var(--md-fg-muted);
+}
 .folio-markdown td ul,
 .folio-markdown td ol,
 .folio-markdown th ul,
@@ -926,6 +991,20 @@ html[data-theme='dark'] .folio-hint { background: #e7e5e4; color: #1c1917; }
 }
 .folio-markdown details.md-alert[open] > summary.md-alert-title::before { transform: rotate(90deg); }
 .folio-markdown details.md-alert:not([open]) > summary.md-alert-title { margin-bottom: 0; }
+
+/* `[!toggle]`: the Folio expand block — a neutral, Notion-like toggle (no colour, no label). */
+.folio-markdown .md-alert[data-callout='toggle'] {
+  --alert-accent: var(--md-fg);
+  --alert-bg: transparent;
+  background: transparent;
+  border-left-color: var(--md-border);
+}
+.folio-markdown .md-alert[data-callout='toggle'] > summary.md-alert-title {
+  font-size: 1em;
+  letter-spacing: 0;
+  font-weight: 600;
+  color: var(--md-fg);
+}
 
 /* Wikilinks. A link to a page that does not exist is dashed and quiet; a click
    offers to create it. Without an answer (a share link, a history preview) the

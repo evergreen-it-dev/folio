@@ -37,6 +37,7 @@ import { rehypeHighlight } from '../../shared/highlight.js';
 import { remarkOfm } from '../../shared/ofm/remark.js';
 import { remarkUnderline } from '../../shared/underline.js';
 import { remarkImageSize } from './imageSize.js';
+import { PALETTE, PALETTE_TOKENS } from '../../shared/palette.js';
 import { STATUS_COLORS, STATUS_PALETTE, remarkStatusInText } from '../../shared/status.js';
 import { escapeHtml, readSpaceExportAssets, renderHeaderFooterTemplate } from './css.js';
 
@@ -201,14 +202,9 @@ li { margin: 0.15em 0; }
 a { color: #0b5fff; text-decoration: none; word-break: break-word; }
 code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.9em; background: #f4f4f5; padding: 0.1em 0.3em; border-radius: 3px; }
 mark { background-color: #fff3bf; color: inherit; padding: 0 0.15em; border-radius: 2px; }
-mark.folio-hl-yellow { background-color: #fff3bf; }
-mark.folio-hl-green { background-color: #d3f9d8; }
-mark.folio-hl-teal { background-color: #c5f6fa; }
-mark.folio-hl-blue { background-color: #d0ebff; }
-mark.folio-hl-purple { background-color: #e5dbff; }
-mark.folio-hl-red { background-color: #ffdeeb; }
-mark.folio-hl-orange { background-color: #ffe8cc; }
-mark.folio-hl-gray { background-color: #e9ecef; }
+${PALETTE_TOKENS.map((c) => `mark.folio-hl-${c} { background-color: ${PALETTE[c].light.highlight}; }`).join('\n')}
+mark.folio-hl-gray { background-color: ${PALETTE.grey.light.highlight}; }
+mark.folio-hl-cyan { background-color: ${PALETTE.teal.light.highlight}; }
 .folio-status { display: inline-block; padding: 0 0.4em; border-radius: 3px; font-size: 0.75em; font-weight: 700; line-height: 1.5; text-transform: uppercase; white-space: nowrap; }
 ${STATUS_COLORS.map((c) => `.folio-status--${c} { background-color: ${STATUS_PALETTE[c].bg}; color: ${STATUS_PALETTE[c].fg}; }`).join('\n')}
 pre { background: #f4f4f5; padding: 0.7em 0.9em; border-radius: 5px; overflow: hidden; white-space: pre-wrap; word-break: break-word; break-inside: avoid; }

@@ -18,7 +18,7 @@ import { syntaxTree } from '@codemirror/language';
 import { EditorState, Prec } from '@codemirror/state';
 import { EditorView, keymap, lineNumbers } from '@codemirror/view';
 import { blockAnchorField, setBlockAnchor, type MermaidEditRequest } from './editor-services';
-import { mermaidFenceAt } from './live-decorations';
+import { mermaidFenceAt, quoteLines } from './live-decorations';
 import { MermaidVisualPane } from './mermaid-visual';
 import { mermaidTemplates } from './mermaid-templates';
 import { ModalShell } from './modal-shell';
@@ -57,7 +57,7 @@ export function MermaidModal({ request, onClose }: { request: MermaidEditRequest
     }
     const body = draft.replace(/\s+$/, '');
     view.dispatch({
-      changes: { from: fence.from, to: fence.to, insert: `${fence.open}\n${body}\n${fence.close}` },
+      changes: { from: fence.from, to: fence.to, insert: quoteLines(`${fence.open}\n${body}\n${fence.close}`, fence.prefix) },
       effects: setBlockAnchor.of(null),
     });
     onClose();

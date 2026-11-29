@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { UNSAFE_NavigationContext } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
 import { Compartment, EditorState } from '@codemirror/state';
@@ -247,12 +248,20 @@ export function PageEditor({
   });
   const mermaid = useMermaidModal();
   const queryClient = useQueryClient();
+  // The editor may be mounted without a router (tests, detached hosts), so the
+  // navigator is read from its context instead of through `useNavigate`, which
+  // throws outside one.
+  const navigator = useContext(UNSAFE_NavigationContext)?.navigator;
   // A stable memo, so the view is never rebuilt for this. `createChildPage`
   // backs paste-chooser.ts's "insert as a link" branch — it never touches
   // app/api.ts, only the existing createPage/updatePage it already exports.
   const services = useMemo<EditorServices>(
     () => ({
       ...mermaid.services,
+      openPage: (url: string) => {
+        if (navigator) navigator.push(url);
+        else window.location.assign(url);
+      },
       createChildPage: async ({ markdown: childMarkdown, title }) => {
         try {
           const meta = await api.createPage({ space, parentPath: childPageDir(pagePath), title, kind: 'doc' });
@@ -264,7 +273,7 @@ export function PageEditor({
         }
       },
     }),
-    [mermaid.services, space, pagePath, queryClient],
+    [mermaid.services, space, pagePath, queryClient, navigator],
   );
   // The shared favourites hook is React-bound; the editor's plain-DOM emoji
   // surfaces read them from a facet instead.

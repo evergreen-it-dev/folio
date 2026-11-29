@@ -29,6 +29,19 @@ function run(text: string, from: number, to: number, format: InlineFormat): stri
 }
 
 describe('inlineFormatEdit', () => {
+  it('takes apart a run of the same format inside the selection instead of nesting it', () => {
+    // `==a ==b== c==` closed the outer highlight at the inner opener in Reading.
+    expect(run('a ==b== c', 0, 9, 'highlight')).toBe('==«a b c»==');
+    expect(run('a ==b=={.green} c', 0, 17, 'highlight')).toBe('==«a b c»==');
+    expect(run('x **b** y', 0, 9, 'bold')).toBe('**«x b y»**');
+  });
+
+  it('takes a run of another format whole when the selection crosses its markers', () => {
+    // `**==bullet on**e==` interleaved the markers; Reading printed the `==`.
+    expect(run('==bullet one== x', 0, 10, 'bold')).toBe('**«==bullet one==»** x');
+    expect(run('a ==bc== d', 5, 10, 'strike')).toBe('a ~~«==bc== d»~~');
+  });
+
   it('writes the marker GFM (and GitHub) understands for each format', () => {
     expect(run('word', 0, 4, 'bold')).toBe('**«word»**');
     expect(run('word', 0, 4, 'italic')).toBe('*«word»*');
@@ -271,6 +284,13 @@ function paint(text: string, from: number, to: number, color: Parameters<typeof 
 }
 
 describe('highlightColorEdit', () => {
+  it('takes a crossed run or a badge whole and does not nest highlights', () => {
+    const paint = (text: string, from: number, to: number) => applyFormatEdit(text, highlightColorEdit(text, from, to, 'green'));
+    expect(paint('a :status[zero] b', 12, 13)).toBe('a ==:status[zero]=={.green} b');
+    expect(paint('**bold x** y', 4, 12)).toBe('==**bold x** y=={.green}');
+    expect(paint('a ==b== c', 0, 9)).toBe('==a b c=={.green}');
+  });
+
   it('wraps plain text with the colour, yellow written plain', () => {
     expect(paint('word', 0, 4, 'green')).toBe('==«word»=={.green}');
     expect(paint('word', 0, 4, 'yellow')).toBe('==«word»==');

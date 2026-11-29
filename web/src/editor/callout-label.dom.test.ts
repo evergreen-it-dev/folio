@@ -20,6 +20,7 @@ import { CALLOUT_TYPES } from './live-decorations';
 import { livePreview, livePreviewConfig } from './live-preview';
 import { markdownEditorExtensions } from './markdown-setup';
 import { CalloutLabelWidget, calloutLabel } from './widgets';
+import { calloutLookAt, setCalloutLook, setCalloutPlainType } from './callout-custom';
 
 /** The heading of a plain, untitled, non-foldable callout of this kind. */
 const render = (type: (typeof CALLOUT_TYPES)[number]): string =>
@@ -233,5 +234,86 @@ describe('Obsidian constructs in a mounted editor', () => {
     const view = mount('go to [[Note]] now', true, 0);
     expect(rendered(view)).toBe('go to [[Note]] now');
     expect(view.dom.querySelector('.cm-md-link')).toBeNull();
+  });
+});
+
+describe('custom callout look', () => {
+  const marker = (doc: string) => doc.indexOf('[!');
+  const click = (view: EditorView, sel: string) => {
+    view.dom.querySelector<HTMLElement>(sel)!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+  };
+
+  it('shows the emoji instead of the SVG icon, and the colour class on every line', () => {
+    const view = mount('> [!note|🚀|purple] Title\n> body');
+    const icon = view.dom.querySelector('.cm-md-callout__icon')!;
+    expect(icon.textContent).toBe('🚀');
+    expect(icon.querySelector('svg')).toBeNull();
+    expect(view.dom.querySelectorAll('.cm-md-callout-c-purple').length).toBe(2);
+    // The literal marker never shows in live mode.
+    expect(view.dom.textContent).not.toContain('[!note');
+  });
+
+  it('keeps the SVG when only a colour is set', () => {
+    const view = mount('> [!note|green]\n> body');
+    expect(view.dom.querySelector('.cm-md-callout__icon svg')).not.toBeNull();
+    expect(view.dom.querySelector('.cm-md-callout-c-green')).not.toBeNull();
+  });
+
+  it('a different emoji is a different widget', () => {
+    const a = new CalloutLabelWidget('note', 'note', null, false, 'en', '🚀');
+    expect(a.eq(new CalloutLabelWidget('note', 'note', null, false, 'en', '🚀'))).toBe(true);
+    expect(a.eq(new CalloutLabelWidget('note', 'note', null, false, 'en', '🔥'))).toBe(false);
+    expect(a.eq(new CalloutLabelWidget('note', 'note', null, false, 'en'))).toBe(false);
+  });
+
+  it('opens the type menu from the emoji, with the custom controls inline (no second level)', () => {
+    const view = mount('> [!note|🚀]\n> body');
+    click(view, '.cm-md-callout__icon');
+    expect(document.querySelector('.folio-callout-pop')).toBeNull();
+    const row = document.querySelector('.folio-callout-custom')!;
+    expect(row.querySelector('.folio-callout-custom__emoji')!.textContent).toBe('🚀');
+    // default + 11 colours, each labelled with its name.
+    const dots = [...row.querySelectorAll<HTMLElement>('.folio-swatch[data-use="callout"]')];
+    expect(dots.length).toBe(12);
+    expect(dots[0].getAttribute('aria-label')).toBe('Default colour');
+    expect(dots.find((d) => d.dataset.color === 'teal')!.getAttribute('aria-label')).toBe('Teal');
+  });
+
+  it('a colour dot writes the marker at once and keeps the menu open; the default dot clears it', () => {
+    const doc = '> [!note]- Keep me\n> body';
+    const view = mount(doc);
+    click(view, '.cm-md-callout__icon');
+    const dot = (c: string) => document.querySelector<HTMLElement>(`.folio-swatch[data-use="callout"][data-color="${c}"]`)!;
+    dot('teal').click();
+    expect(view.state.doc.toString()).toBe('> [!note|teal]- Keep me\n> body');
+    expect(document.querySelector('.folio-tablemenu')).not.toBeNull();
+    expect(dot('teal').dataset.selected).toBe('true');
+    dot('pink').click();
+    expect(view.state.doc.toString()).toBe('> [!note|pink]- Keep me\n> body');
+    expect(dot('teal').dataset.selected).toBe('false');
+    dot('').click();
+    expect(view.state.doc.toString()).toBe(doc);
+  });
+
+  it('the clear × removes the emoji and keeps the menu; the emoji button closes it', () => {
+    const view = mount('> [!note|🚀|red] T\n> body');
+    click(view, '.cm-md-callout__icon');
+    document.querySelector<HTMLElement>('.folio-callout-custom__clear')!.click();
+    expect(view.state.doc.toString()).toBe('> [!note|red] T\n> body');
+    expect(document.querySelector('.folio-tablemenu')).not.toBeNull();
+    expect(document.querySelector('.folio-callout-custom__emoji svg')).not.toBeNull();
+    document.querySelector<HTMLElement>('.folio-callout-custom__emoji')!.click();
+    expect(document.querySelector('.folio-tablemenu')).toBeNull();
+    expect(document.querySelector('.folio-emoji-picker')).not.toBeNull();
+  });
+
+  it('setCalloutLook / plain type: a plain type drops emoji and colour, foreign pieces stay', () => {
+    const doc = '> [!note|wide|🚀|purple]+ T\n> body';
+    const view = mount(doc);
+    expect(calloutLookAt(view, marker(doc))).toEqual({ emoji: '🚀', color: 'purple' });
+    setCalloutLook(view, marker(doc), { emoji: '🔥' });
+    expect(view.state.doc.toString()).toBe('> [!note|🔥|purple|wide]+ T\n> body');
+    setCalloutPlainType(view, marker(view.state.doc.toString()), 'tip');
+    expect(view.state.doc.toString()).toBe('> [!tip|wide]+ T\n> body');
   });
 });

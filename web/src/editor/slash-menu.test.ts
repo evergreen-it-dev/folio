@@ -61,16 +61,12 @@ afterEach(async () => {
 describe('/expand', () => {
   const NAME = 'Expand';
 
-  it('writes a details block whose body stays markdown', () => {
-    // Blank lines around the body are what keep it markdown: CommonMark ends an
-    // HTML block at the first blank line.
-    expect(apply('/exp', NAME).doc.toString()).toBe(
-      '<details><summary>Title</summary>\n\n\n\n</details>\n',
-    );
+  it('writes a [!toggle] callout, closed for readers; Enter after the title starts the body', () => {
+    expect(apply('/exp', NAME).doc.toString()).toBe('> [!toggle]- Title\n');
   });
 
   it('swallows the «/» that opened the menu', () => {
-    expect(apply('/exp', NAME).doc.toString().startsWith('<details>')).toBe(true);
+    expect(apply('/exp', NAME).doc.toString().startsWith('> [!toggle]-')).toBe(true);
   });
 
   it('leaves the caret on the summary, selected for typing over', () => {
@@ -80,13 +76,13 @@ describe('/expand', () => {
   });
 
   it('translates the summary with the interface language', async () => {
-    expect(apply('/exp', 'Expand').doc.toString()).toContain('<summary>Title</summary>');
+    expect(apply('/exp', 'Expand').doc.toString()).toContain('> [!toggle]- Title');
     for (const lang of UI_LANGUAGES.filter((code) => code !== 'en')) {
       await i18next.changeLanguage(lang);
       const summary = i18next.t(`${NS}:slash.expand.summary`);
       expect(summary, lang).not.toBe('Title');
       expect(apply('/exp', i18next.t(`${NS}:slash.expand.name`)).doc.toString()).toContain(
-        `<summary>${summary}</summary>`,
+        `> [!toggle]- ${summary}`,
       );
     }
   });
@@ -102,7 +98,7 @@ describe('/expand', () => {
 
   it('shows the markup it produces as the row hint', () => {
     const { option } = optionNamed('/e', NAME);
-    expect((option as { folio?: { hint?: string } }).folio?.hint).toBe('<details>');
+    expect((option as { folio?: { hint?: string } }).folio?.hint).toBe('> [!toggle]');
     expect((option as { folio?: { description?: string } }).folio?.description).toBe(
       i18next.t(`${NS}:slash.expand.description`),
     );
@@ -141,6 +137,12 @@ describe('/columns', () => {
       const rows = source.split('\n').filter((line) => line.startsWith('|'));
       expect(rows[0].split('|').length - 2).toBe(count);
     }
+  });
+
+  it('keeps the folio-table line apart from text right above it', () => {
+    // Glued to the paragraph, the line was more of its text and Reading printed it raw.
+    const source = apply('Some text.\n/2', '2 columns').doc.toString();
+    expect(source.startsWith('Some text.\n\n[//]: # (folio-table: layout=columns)\n')).toBe(true);
   });
 });
 

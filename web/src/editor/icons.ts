@@ -16,6 +16,7 @@ const PIN = [
 
 const PATHS = {
   heading: ['M6 12h12', 'M6 20V4', 'M18 20V4'],
+  externalLink: ['M21 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h6', 'M15 3h6v6', 'M10 14 21 3'],
   list: ['M8 6h13', 'M8 12h13', 'M8 18h13', 'M3.5 6h.01', 'M3.5 12h.01', 'M3.5 18h.01'],
   listOrdered: ['M10 6h11', 'M10 12h11', 'M10 18h11', 'M4 5.5h1V10', 'M3.5 10h2.5', 'M3.5 15.5h2.5V18H3.5v2H6'],
   listTree: ['M21 6h-9', 'M21 12h-7', 'M21 18h-7', 'M4 4v13a1 1 0 0 0 1 1h2', 'M4 11h3'],
@@ -31,6 +32,14 @@ const PATHS = {
   info: ['M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20', 'M12 16v-4', 'M12 8h.01'],
   smile: ['M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20', 'M8 14s1.5 2 4 2 4-2 4-2', 'M9 9h.01', 'M15 9h.01'],
   bulb: ['M9.5 18h5', 'M10.5 21.5h3', 'M12 2.5a6.5 6.5 0 0 0-3.8 11.8V16h7.6v-1.7A6.5 6.5 0 0 0 12 2.5'],
+  // Lucide's octagon-alert: «Important» — a stop sign, so it no longer wears the Warning triangle.
+  important: [
+    'M12 16h.01',
+    'M12 8v4',
+    'M15.312 2a2 2 0 0 1 1.414.586l4.688 4.688A2 2 0 0 1 22 8.688v6.624a2 2 0 0 1-.586 1.414l-4.688 4.688a2 2 0 0 1-1.414.586H8.688a2 2 0 0 1-1.414-.586l-4.688-4.688A2 2 0 0 1 2 15.312V8.688a2 2 0 0 1 .586-1.414l4.688-4.688A2 2 0 0 1 8.688 2z',
+  ],
+  // A parent node over two children: the page tree (subpages).
+  sitemap: ['M10 3h4v4h-4z', 'M3 17h4v4H3z', 'M17 17h4v4h-4z', 'M12 7v5', 'M5 17v-5h14v5'],
   alert: ['M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0', 'M12 9v4', 'M12 17h.01'],
   divider: ['M4 12h16'],
   text: ['M17 6H3', 'M21 12H3', 'M15 18H3'],
@@ -42,6 +51,7 @@ const PATHS = {
   zoomOut: ['M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16', 'm21 21-4.3-4.3', 'M8 11h6'],
   fit: ['M4 9V4h5', 'M20 9V4h-5', 'M4 15v5h5', 'M20 15v5h-5'],
   close: ['M18 6 6 18', 'M6 6l12 12'],
+  trash: ['M3 6h18', 'M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6', 'M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2', 'M10 11v6', 'M14 11v6'],
   alignLeft: ['M4 6h16', 'M4 12h10', 'M4 18h13'],
   alignCenter: ['M4 6h16', 'M7 12h10', 'M5 18h14'],
   alignRight: ['M4 6h16', 'M10 12h10', 'M7 18h13'],
@@ -64,6 +74,8 @@ const PATHS = {
   ],
   // Lucide's message-square: the Comment button of the selection bar.
   comment: ['M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z'],
+  // Lucide's remove-formatting: a T struck through, the Clear formatting button.
+  clearFormat: ['M4 7V4h16v3', 'M5 20h6', 'M13 4 8 20', 'm15 15 5 5', 'm20 15-5 5'],
   more: ['M5 12h.01', 'M12 12h.01', 'M19 12h.01'],
   // Round 25 — the pinned command toolbar and the button that unpins it.
   pin: PIN,

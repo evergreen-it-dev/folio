@@ -2,6 +2,7 @@ import { useId, useMemo, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
+import { ChevronDown } from 'lucide-react';
 import type { PropertyType } from '@shared/contracts';
 import { api } from '../api';
 import { PROPERTY_TYPES, normalizeKeyInput } from './propertyValues';
@@ -94,20 +95,24 @@ export function AddPropertyForm({ space, existingKeys, canManageTypes, onAdd, on
           </option>
         ))}
       </datalist>
-      <select
-        aria-label={t('properties.typeLabel')}
-        value={type}
-        disabled={knownType !== undefined}
-        title={knownType !== undefined ? t('properties.typeFixed') : undefined}
-        onChange={(e) => setChosenType(e.target.value as PropertyType)}
-        className={FIELD}
-      >
-        {PROPERTY_TYPES.map((option) => (
-          <option key={option} value={option}>
-            {t(`properties.types.${option}`)}
-          </option>
-        ))}
-      </select>
+      {/* The native arrow sits flush against the border in Safari; draw our own with room around it. */}
+      <div className="relative">
+        <select
+          aria-label={t('properties.typeLabel')}
+          value={type}
+          disabled={knownType !== undefined}
+          title={knownType !== undefined ? t('properties.typeFixed') : undefined}
+          onChange={(e) => setChosenType(e.target.value as PropertyType)}
+          className={`${FIELD} appearance-none pr-8 disabled:opacity-60`}
+        >
+          {PROPERTY_TYPES.map((option) => (
+            <option key={option} value={option}>
+              {t(`properties.types.${option}`)}
+            </option>
+          ))}
+        </select>
+        <ChevronDown size={14} className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-neutral-500" aria-hidden="true" />
+      </div>
       {canManageTypes && key && !spaceType && (
         <label className="flex items-center gap-1.5 text-xs text-neutral-600 dark:text-neutral-400">
           <input type="checkbox" checked={saveType} onChange={(e) => setSaveType(e.target.checked)} />

@@ -319,6 +319,39 @@ const constructEnterGuard: Command = (view) => {
 };
 
 /**
+ * Enter at the start of an ATX heading's text opens a line ABOVE the heading.
+ *
+ * In live mode the `## ` marker is folded away, so a caret that looks like it
+ * sits before the first letter is really right after the hidden marker. The
+ * default Enter cut the line there — `## ` stayed on one line and the text
+ * dropped to the next as a plain paragraph. The newline goes to the line's
+ * start instead, and the caret stays at the start of the (now lower) heading
+ * text, as in Notion or Obsidian. Anywhere else in the heading — middle, end,
+ * an empty heading — Enter is untouched.
+ */
+const headingEnterGuard: Command = (view) => {
+  const { state } = view;
+  if (!state.facet(liveModeFacet)) return false;
+  if (state.selection.ranges.length !== 1 || !state.selection.main.empty) return false;
+  const head = state.selection.main.head;
+  const line = state.doc.lineAt(head);
+  const marker = /^#{1,6}[ \t]+/.exec(line.text);
+  if (!marker) return false;
+  const contentFrom = line.from + marker[0].length;
+  if (head > contentFrom || contentFrom >= line.to) return false;
+  let node: SyntaxNode | null = syntaxTree(state).resolveInner(line.from, 1);
+  while (node && !/^ATXHeading[1-6]$/.test(node.name)) node = node.parent;
+  if (!node) return false;
+  view.dispatch({
+    changes: { from: line.from, insert: '\n' },
+    selection: EditorSelection.cursor(contentFrom + 1),
+    scrollIntoView: true,
+    userEvent: 'input',
+  });
+  return true;
+};
+
+/**
  * One grapheme cluster back from / forward of `pos`, or the line break when
  * `pos` sits at the line's edge — what `deleteCharBackward`/`Forward` would
  * take, so a guarded press eats exactly what an unguarded one does.
@@ -634,6 +667,7 @@ const edgeSpaceGuard = EditorState.transactionFilter.of((tr) => {
 export const linkEditingGuard: Extension = [
   Prec.highest(
     keymap.of([
+      { key: 'Enter', run: headingEnterGuard },
       { key: 'Enter', run: constructEnterGuard },
       // Order matters: the construct guard may hand a Backspace at `# **x**`
       // over to the heading guard (see its docblock).

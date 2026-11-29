@@ -17,8 +17,8 @@ import {
 } from './status.js';
 
 describe('resolveStatusColor', () => {
-  it('knows the six Confluence colours', () => {
-    expect([...STATUS_COLORS]).toEqual(['grey', 'blue', 'green', 'yellow', 'red', 'purple']);
+  it('knows the eleven palette colours (the six Confluence ones among them)', () => {
+    expect([...STATUS_COLORS]).toEqual(['grey', 'brown', 'orange', 'yellow', 'green', 'teal', 'blue', 'indigo', 'purple', 'pink', 'red']);
     for (const color of STATUS_COLORS) expect(resolveStatusColor(color)).toBe(color);
   });
 

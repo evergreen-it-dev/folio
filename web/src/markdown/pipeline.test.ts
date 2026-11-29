@@ -705,3 +705,35 @@ describe('renderMarkdownToHtml: a link to a Folio page (round 22.09.2026)', () =
     expect(html).not.toContain('data-folio-nav');
   });
 });
+
+describe('renderMarkdownToHtml: a table in a toggle', () => {
+  it('renders the table inside the <details> of `> [!toggle]-`', () => {
+    const html = renderMarkdownToHtml('> [!toggle]- Title\n>\n> | a | b |\n> | --- | --- |\n> | 1 | 2 |\n', opts);
+    const details = html.slice(html.indexOf('<details'), html.indexOf('</details>'));
+    expect(details).toContain('<table');
+    expect(details).toContain('<th>a</th>');
+  });
+});
+
+describe('renderMarkdownToHtml: blocks in a toggle body', () => {
+  it('keeps a code fence, a divider and an image inside the <details>', () => {
+    const md = '> [!toggle]- T\n>\n> ```js\n> x\n> ```\n>\n> ---\n>\n> ![alt](a.png)\n\nafter\n';
+    const html = renderMarkdownToHtml(md, opts);
+    const details = html.slice(html.indexOf('<details'), html.indexOf('</details>'));
+    expect(details).toContain('<pre');
+    expect(details).toContain('<hr');
+    expect(details).toContain('<img');
+    expect(html.indexOf('after')).toBeGreaterThan(html.indexOf('</details>'));
+  });
+
+  // The mermaid and pagetree splitters only see top-level blocks, so inside a
+  // toggle these degrade: the diagram source as a plain code block, the page
+  // tree as a placeholder. Pinned so a change here is a decision.
+  it('degrades a mermaid fence to a code block and a ::pagetree to a placeholder inside the <details>', () => {
+    const md = '> [!toggle]- T\n>\n> ```mermaid\n> graph TD\n> ```\n>\n> ::pagetree{depth=2}\n\nafter\n';
+    const html = renderMarkdownToHtml(md, opts);
+    const details = html.slice(html.indexOf('<details'), html.indexOf('</details>'));
+    expect(details).toContain('language-mermaid');
+    expect(details).toContain('folio-directive-fallback');
+  });
+});

@@ -12,7 +12,7 @@
  * the format toolbar offers the Comment button only when a bridge that may
  * comment is installed.
  */
-import { Compartment, Facet, StateEffect, StateField, type Extension } from '@codemirror/state';
+import { Compartment, Facet, StateEffect, StateField, type EditorState, type Extension } from '@codemirror/state';
 import { Decoration, EditorView, type DecorationSet } from '@codemirror/view';
 
 export interface CommentsBridge {
@@ -84,6 +84,13 @@ const commentsField = StateField.define<CommentsValue>({
   },
   provide: (field) => EditorView.decorations.from(field, (value) => value.decorations),
 });
+
+/** The ranges and the active thread as the view holds them now (the table cells paint theirs from this). */
+export function commentMarksOf(state: EditorState): { marks: readonly CommentMark[]; activeId: string | null } {
+  // An editor without comments (compare columns, public pages, tests) has no such field: no marks.
+  const field = state.field(commentsField, false);
+  return field ? { marks: field.marks, activeId: field.activeId } : { marks: [], activeId: null };
+}
 
 /** Scroll to a thread's highlight and flash it for a moment. False when the thread has no range here. */
 export function scrollToComment(view: EditorView, id: string): boolean {

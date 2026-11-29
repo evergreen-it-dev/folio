@@ -37,7 +37,7 @@ function mount(doc: string, selection: EditorSelection | number = 0, live = true
 const badges = (view: EditorView) => [...view.contentDOM.querySelectorAll<HTMLElement>('.cm-md-status')];
 const popover = () => document.querySelector<HTMLElement>('.folio-status-pop');
 const input = () => document.querySelector<HTMLInputElement>('.folio-status-pop__input')!;
-const swatch = (color: string) => document.querySelector<HTMLButtonElement>(`.folio-status-pop__swatch.folio-status--${color}`)!;
+const swatch = (color: string) => document.querySelector<HTMLButtonElement>(`.folio-swatch[data-use="status"][data-color="${color}"]`)!;
 
 function type(text: string): void {
   const field = input();
@@ -117,10 +117,10 @@ describe('popover', () => {
     expect(swatch('grey').dataset.selected).toBe('false');
   });
 
-  it('offers the six colours', () => {
+  it('offers the eleven palette colours', () => {
     const view = mount(':status[Done]');
     openStatusPopover(view, 0);
-    expect(document.querySelectorAll('.folio-status-pop__swatch').length).toBe(6);
+    expect(document.querySelectorAll('.folio-swatch[data-use="status"]').length).toBe(11);
   });
 
   it('writes a colour change into the source', () => {
@@ -294,6 +294,21 @@ describe('insertStatus', () => {
     const view = mount('one\ntwo', EditorSelection.single(0, 7));
     insertStatus(view);
     expect(view.state.doc.toString()).toBe(':status[one two]');
+  });
+
+  it('takes a highlighted word whole instead of nesting inside its markers', () => {
+    const view = mount('a ==Rating== b', EditorSelection.single(4, 10));
+    insertStatus(view);
+    expect(view.state.doc.toString()).toBe('a :status[Rating] b');
+    const whole = mount('a ==Rating== b', EditorSelection.single(2, 12));
+    insertStatus(whole);
+    expect(whole.state.doc.toString()).toBe('a :status[Rating] b');
+  });
+
+  it('recolours a selected badge rather than nesting one in it', () => {
+    const view = mount(':status[Go]{color=red}', EditorSelection.single(9, 11));
+    insertStatus(view);
+    expect(view.state.doc.toString()).toBe(':status[Go]');
   });
 
   it('does nothing in a read-only editor', () => {

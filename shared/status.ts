@@ -17,35 +17,31 @@
  * copy/paste keep the original characters.
  */
 
-/** Confluence's six lozenge colours, in palette order. `grey` is the default. */
-export const STATUS_COLORS = ['grey', 'blue', 'green', 'yellow', 'red', 'purple'] as const;
-export type StatusColor = (typeof STATUS_COLORS)[number];
+import { flattenCellBlocks } from './cellBlocks.js';
+import { PALETTE, PALETTE_TOKENS, resolvePaletteToken, type PaletteToken } from './palette.js';
+
+/** The status colours ARE the shared palette (shared/palette.ts), in its order. `grey` is the default. */
+export const STATUS_COLORS = PALETTE_TOKENS;
+export type StatusColor = PaletteToken;
 export const DEFAULT_STATUS_COLOR: StatusColor = 'grey';
 
 /**
  * Anything that is not a palette colour — a typo, a colour removed later, no
- * attribute at all — renders grey rather than failing the render. `gray` (the
- * American spelling, which the highlight palette uses) is accepted as grey.
+ * attribute at all — renders grey rather than failing the render. `gray` and
+ * `cyan` (older spellings) are `grey` and `teal`.
  */
 export function resolveStatusColor(raw: string | null | undefined): StatusColor {
-  const value = (raw ?? '').trim().toLowerCase();
-  if (value === 'gray') return 'grey';
-  return (STATUS_COLORS as readonly string[]).includes(value) ? (value as StatusColor) : DEFAULT_STATUS_COLOR;
+  return resolvePaletteToken(raw) ?? DEFAULT_STATUS_COLOR;
 }
 
 /**
  * Light-theme lozenge colours (background / text), for the surfaces that cannot
- * read the app's stylesheet: the PDF print document and DOCX runs. Kept equal to
- * the values in web/src/markdown/status.css by hand.
+ * read the app's stylesheet: the PDF print document and DOCX runs. Derived from
+ * the shared palette, like web/src/markdown/status.css.
  */
-export const STATUS_PALETTE: Record<StatusColor, { bg: string; fg: string }> = {
-  grey: { bg: '#dfe1e6', fg: '#42526e' },
-  blue: { bg: '#deebff', fg: '#0747a6' },
-  green: { bg: '#e3fcef', fg: '#006644' },
-  yellow: { bg: '#fff0b3', fg: '#5e4500' },
-  red: { bg: '#ffebe6', fg: '#bf2600' },
-  purple: { bg: '#eae6ff', fg: '#403294' },
-};
+export const STATUS_PALETTE = Object.fromEntries(
+  PALETTE_TOKENS.map((token) => [token, PALETTE[token].light.badge]),
+) as Record<StatusColor, { bg: string; fg: string }>;
 
 /** Class list of the rendered badge, everywhere: `folio-status folio-status--green`. */
 export function statusClassNames(color: string | null | undefined): string[] {
@@ -121,6 +117,8 @@ export function parseStatusAt(text: string): ParsedStatus | null {
  * is indexed as `x`, and nothing is ever lost from the document itself.
  */
 export function stripStatusDirectives(markdown: string): string {
+  // The cell block directives (`:h1[…]`, `:quote[…]`) flatten the same way.
+  markdown = flattenCellBlocks(markdown);
   if (!markdown.includes(':status[')) return markdown;
   return markdown.replace(new RegExp(STATUS_SOURCE, 'g'), (_whole, label: string) => unescapeStatusLabel(label));
 }
@@ -155,6 +153,8 @@ export function remarkStatusInText() {
     if (!parent.children) return;
     const next: MdastLike[] = [];
     for (const child of parent.children) {
+      // Exports have no block styling for a cell's `:h1[…]` / `:quote[…]` line: the bare text is the fallback.
+      if (child.type === 'text' && child.value) child.value = flattenCellBlocks(child.value);
       if (child.type !== 'text' || !child.value?.includes(':status[')) {
         walk(child);
         next.push(child);

@@ -31,6 +31,7 @@
     "search": " — search and navigation"
   },
   "table": {
+    "addMenu": "Add…",
     "addRow": "Row",
     "addRowTitle": "Add row",
     "addColumn": "Column",
@@ -101,6 +102,7 @@
     "highlight": "Highlight",
     "highlightColor": "Highlight colour",
     "highlightNone": "No highlight",
+    "clear": "Clear formatting",
     "quote": "Quote",
     "link": "Link",
     "status": "Status",
@@ -112,6 +114,7 @@
     "unpin": "Hide the toolbar ({{key}})",
     "show": "Show the command toolbar ({{key}})",
     "hint": "Toolbar hidden. Bring it back with the button beside the mode switch, or {{key}}; «/» inserts a block.",
+    "callout": "Callout",
     "indent": "Nest list item",
     "dedent": "Un-nest list item"
   },
@@ -132,7 +135,10 @@
   },
   "preview": {
     "loading": "Loading…",
-    "missing": "Page not found"
+    "missing": "Page not found",
+    "open": "Open",
+    "openNewTab": "Open in new tab",
+    "write": "Write"
   },
   "image": {
     "clickToEdit": "Click to open the markdown source",
@@ -143,6 +149,8 @@
     "sizeAuto": "Automatic",
     "cancel": "Cancel",
     "save": "Save",
+    "delete": "Delete",
+    "deleteTitle": "Delete image",
     "notFound": "Image not found: {{src}}"
   },
   "task": {
@@ -354,7 +362,7 @@
       "description": "A horizontal rule between blocks"
     },
     "pagetree": {
-      "name": "Page tree",
+      "name": "Page tree (subpages)",
       "description": "Child pages of this page as a list"
     },
     "status": {
@@ -391,5 +399,46 @@
     "hint": "Enter a web address or start typing a page title",
     "linkTo": "Link to {{url}}",
     "noPages": "No pages found"
+  },
+  "listStart": {
+    "label": "Start at",
+    "apply": "Apply"
+  },
+  "find": {
+    "find": "Find",
+    "replace": "Replace with",
+    "matchCase": "Match case",
+    "regexp": "Regular expression",
+    "wholeWord": "Whole word",
+    "previous": "Previous match",
+    "next": "Next match",
+    "close": "Close",
+    "toggleReplace": "Show replace",
+    "replaceOne": "Replace",
+    "replaceAll": "Replace all",
+    "noResults": "No results",
+    "count": "{{current}} / {{total}}",
+    "total": "{{total}} found"
+  },
+  "callout": {
+    "changeType": "Change the callout type",
+    "custom": "Custom…",
+    "pickEmoji": "Pick an emoji",
+    "clearEmoji": "Remove emoji",
+    "color": "Callout colour",
+    "defaultColor": "Default colour",
+    "colors": {
+      "grey": "Grey",
+      "brown": "Brown",
+      "orange": "Orange",
+      "yellow": "Yellow",
+      "green": "Green",
+      "teal": "Teal",
+      "blue": "Blue",
+      "indigo": "Indigo",
+      "purple": "Purple",
+      "pink": "Pink",
+      "red": "Red"
+    }
   }
 }

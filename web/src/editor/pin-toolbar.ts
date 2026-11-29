@@ -28,9 +28,10 @@
  */
 import { StateEffect, StateField, Prec, type EditorState, type Extension } from '@codemirror/state';
 import { EditorView, ViewPlugin, showPanel, type Command, type Panel } from '@codemirror/view';
-import { runBlockCommand, toolbarOverflowItems, toolbarPrimaryItems, type BlockItem } from './block-commands';
+import { CALLOUT_IDS, blockItemById, runBlockCommand, toolbarOverflowItems, toolbarPrimaryItems, type BlockItem } from './block-commands';
 import {
   buildFormatBar,
+  clearFormatCommand,
   formatCommand,
   highlightColorCommand,
   highlightColorOf,
@@ -38,6 +39,7 @@ import {
   linkCommand,
   quoteCommand,
 } from './format-toolbar';
+import { CELL_COMMAND_IDS, focusedCellField, runCellCommand, runCellFormat } from './cell-command';
 import { createIcon } from './icons';
 import { t } from './i18n';
 import { currentLanguage, languageChangedEffect } from './i18n-reload';
@@ -220,13 +222,24 @@ const pinnedSync = ViewPlugin.define((view) => {
 
 /* ----------------------------------------------------------------- panel -- */
 
+/**
+ * A block button's action. While a table cell has focus the document is not
+ * what the author is editing: lists and code act on the cell, everything else
+ * (headings, table, callouts…) has no meaning inside a pipe row and does nothing.
+ */
+function runItem(view: EditorView, item: BlockItem): void {
+  if (runCellCommand(item.id)) return;
+  runBlockCommand(view, item);
+}
+
 function iconButton(item: BlockItem, run: () => void): HTMLButtonElement {
   const button = document.createElement('button');
   button.type = 'button';
   button.className = 'cm-folio-toolbar__btn';
   button.dataset.command = item.id;
   const label = t(`slash.${item.id}.name`);
-  button.title = label;
+  // The Markdown spelling, where there is one: «Divider (---)».
+  button.title = item.hint ? `${label} (${item.hint})` : label;
   button.setAttribute('aria-label', label);
   button.appendChild(createIcon(item.icon, item.badge));
   button.addEventListener('click', (event) => {
@@ -267,6 +280,44 @@ function listNudgeButton(kind: 'indent' | 'dedent', view: EditorView): HTMLButto
   return button;
 }
 
+/**
+ * One «Callout» button: the main part inserts a Note (the common one), the
+ * chevron opens the four kinds — the highlight button's pattern. Each entry
+ * carries its own icon, tinted with the callout's colour.
+ */
+function calloutButton(view: EditorView): HTMLElement[] {
+  const note = blockItemById('note')!;
+  const main = iconButton(note, () => runItem(view, note));
+  main.dataset.command = 'callout';
+  const label = t('toolbar.callout');
+  main.title = `${label} (${note.hint})`;
+  main.setAttribute('aria-label', label);
+
+  const chevron = document.createElement('button');
+  chevron.type = 'button';
+  chevron.className = 'cm-folio-toolbar__btn cm-folio-toolbar__btn--chevron';
+  chevron.dataset.command = 'calloutMenu';
+  chevron.title = label;
+  chevron.setAttribute('aria-label', label);
+  chevron.setAttribute('aria-haspopup', 'menu');
+  chevron.appendChild(createIcon('chevronDown'));
+  chevron.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const rect = chevron.getBoundingClientRect();
+    const items: MenuEntry[] = CALLOUT_IDS.map(blockItemById)
+      .filter((item): item is BlockItem => item != null)
+      .map((item) => ({
+        label: t(`slash.${item.id}.name`),
+        icon: item.icon,
+        tone: item.id,
+        onSelect: () => runItem(view, item),
+      }));
+    openMenu({ x: rect.left, y: rect.bottom + 4, ariaLabel: label, items });
+  });
+  return [main, chevron];
+}
+
 function toolbarPanel(view: EditorView): Panel {
   const dom = document.createElement('div');
   dom.className = 'cm-folio-toolbar';
@@ -291,13 +342,16 @@ function toolbarPanel(view: EditorView): Panel {
     formatSlot.replaceChildren(
       buildFormatBar({
         quote: true,
-        isActive: (kind) => isFormatActive(view.state, kind),
-        onFormat: (kind) => formatCommand(kind)(view),
-        onQuote: () => quoteCommand(view),
-        onLink: () => linkCommand(view),
-        onStatus: () => void insertStatus(view),
-        onHighlightColor: (pick) => highlightColorCommand(pick)(view),
-        highlightColor: () => highlightColorOf(view.state),
+        // While a cell has focus the strip drives the cell's own bar commands;
+        // `Quote` becomes a `:quote[…]` line there.
+        isActive: (kind) => focusedCellField() === null && isFormatActive(view.state, kind),
+        onFormat: (kind) => void (runCellFormat({ kind: 'format', format: kind }) || formatCommand(kind)(view)),
+        onClear: () => void (runCellFormat({ kind: 'clear' }) || clearFormatCommand(view)),
+        onQuote: () => void (runCellCommand('quote') || quoteCommand(view)),
+        onLink: () => void (runCellFormat({ kind: 'link' }) || linkCommand(view)),
+        onStatus: () => void (runCellFormat({ kind: 'status' }) || insertStatus(view)),
+        onHighlightColor: (pick) => void (runCellFormat({ kind: 'highlight', pick }) || highlightColorCommand(pick)(view)),
+        highlightColor: () => (focusedCellField() ? null : highlightColorOf(view.state)),
       }),
     );
   };
@@ -308,24 +362,50 @@ function toolbarPanel(view: EditorView): Panel {
   /** Cheap: two buttons, run on every selection change so the enabled state
    *  tracks the caret without rebuilding the whole block group. */
   const updateListButtons = (): void => {
-    const enabled = listIndentAvailable(view.state);
+    const enabled = focusedCellField() === null && listIndentAvailable(view.state);
     if (indentBtn) indentBtn.disabled = !enabled;
     if (dedentBtn) dedentBtn.disabled = !enabled;
+  };
+
+  /** Greys out what has no meaning while a cell has focus (see runItem). */
+  const syncCellFocus = (): void => {
+    const inCell = focusedCellField() !== null;
+    blockSlot.querySelectorAll<HTMLButtonElement>('button').forEach((button) => {
+      const id = button.dataset.command ?? '';
+      const meaningless = inCell && !CELL_COMMAND_IDS.includes(id);
+      if (meaningless) button.setAttribute('aria-disabled', 'true');
+      else button.removeAttribute('aria-disabled');
+      button.classList.toggle('cm-folio-toolbar__btn--inert', meaningless);
+      if (id === 'listIndent' || id === 'listDedent') button.disabled = inCell || !listIndentAvailable(view.state);
+    });
+    // A quote is a block too: a pipe row cannot hold one.
+    const quote = formatSlot.querySelector<HTMLButtonElement>('button[data-format="quote"]');
+    if (quote) {
+      if (inCell) quote.setAttribute('aria-disabled', 'true');
+      else quote.removeAttribute('aria-disabled');
+      quote.classList.toggle('cm-folio-toolbar__btn--inert', inCell);
+    }
   };
 
   const renderBlocks = (): void => {
     const primary = toolbarPrimaryItems();
     const rest = toolbarOverflowItems();
 
-    const buttons = primary.map((item) => iconButton(item, () => runBlockCommand(view, item)));
+    // The four callouts share one button (Note) with a menu for the rest.
+    const buttons: (HTMLElement | HTMLElement[] | null)[] = primary.map((item) =>
+      CALLOUT_IDS.includes(item.id) ? null : iconButton(item, () => runItem(view, item)),
+    );
+    const firstCallout = primary.findIndex((item) => CALLOUT_IDS.includes(item.id));
+    if (firstCallout >= 0) buttons[firstCallout] = calloutButton(view);
     // Next to the three list kinds (list/ordered/task), right before table.
     indentBtn = listNudgeButton('indent', view);
     dedentBtn = listNudgeButton('dedent', view);
     const afterTask = primary.findIndex((item) => item.id === 'task') + 1;
     buttons.splice(afterTask, 0, indentBtn, dedentBtn);
+    const nodes = buttons.flat().filter((node): node is HTMLElement => node !== null);
     updateListButtons();
 
-    blockSlot.replaceChildren(...buttons);
+    blockSlot.replaceChildren(...nodes);
 
     if (rest.length > 0) {
       const more = document.createElement('button');
@@ -341,7 +421,7 @@ function toolbarPanel(view: EditorView): Panel {
         const items: MenuEntry[] = rest.map((item) => ({
           label: t(`slash.${item.id}.name`),
           icon: item.icon,
-          onSelect: () => runBlockCommand(view, item),
+          onSelect: () => runItem(view, item),
         }));
         openMenu({ x: rect.left, y: rect.bottom + 4, ariaLabel: t('toolbar.more'), items });
       });
@@ -374,14 +454,24 @@ function toolbarPanel(view: EditorView): Panel {
 
   renderAll();
   dom.append(formatSlot, blockSlot, tail);
+  syncCellFocus();
+  // Focus moving into or out of a cell field changes what the buttons mean.
+  const onFocusChange = (): void => queueMicrotask(syncCellFocus);
+  document.addEventListener('focusin', onFocusChange);
+  document.addEventListener('focusout', onFocusChange);
 
   return {
     dom,
     top: true,
+    destroy() {
+      document.removeEventListener('focusin', onFocusChange);
+      document.removeEventListener('focusout', onFocusChange);
+    },
     update(update) {
       if (update.transactions.some((tr) => tr.effects.some((effect) => effect.is(languageChangedEffect)))) {
         language = currentLanguage();
         renderAll();
+        syncCellFocus();
         return;
       }
       // Cheap: seven buttons, and the pressed states are wrong the moment the

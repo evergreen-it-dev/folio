@@ -122,7 +122,11 @@ const DOCX_HIGHLIGHT_BY_TOKEN: Record<HighlightColor, DocxHighlightName> = {
   purple: DocxHighlightColor.MAGENTA,
   red: DocxHighlightColor.MAGENTA,
   orange: DocxHighlightColor.YELLOW,
-  gray: DocxHighlightColor.LIGHT_GRAY,
+  grey: DocxHighlightColor.LIGHT_GRAY,
+  // docx's highlight enum has no brown, indigo or pink: the nearest of its sixteen.
+  brown: DocxHighlightColor.YELLOW,
+  indigo: DocxHighlightColor.CYAN,
+  pink: DocxHighlightColor.MAGENTA,
 };
 
 interface DocxContext {

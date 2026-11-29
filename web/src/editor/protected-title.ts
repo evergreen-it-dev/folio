@@ -122,25 +122,53 @@ export function protectPageTitle(): Extension {
 }
 
 /**
- * Double-click on the H1 selects the TITLE TEXT (after the `# ` marker, before
- * the line break), so typing replaces the title in place. CodeMirror's own
- * word/line selection on this line ended up spanning the line break — the
- * caret landed on the next line and the title could not be retyped
- * (06.09.2026, owner: "the caret is at the bottom anyway").
+ * What a multi-click on the H1 selects: two clicks the word under the pointer,
+ * three (or more) the whole TITLE TEXT — after the hidden `# ` marker and
+ * before the line break. CodeMirror's own word/line selection on this line
+ * ended up spanning the line break — the caret landed on the next line and the
+ * title could not be retyped (06.09.2026, owner). That is why the title has a
+ * handler at all; it used to select the whole text on a double-click as well,
+ * which made two clicks act like a line select and left no word selection.
+ * Null when the line is not the title.
  */
+export function titleClickSelection(
+  state: EditorState,
+  pos: number,
+  detail: number,
+): { anchor: number; head: number } | null {
+  const line = state.doc.lineAt(pos);
+  if (line.number !== 1) return null;
+  const marker = /^#\s*/.exec(line.text);
+  if (!marker) return null;
+  const start = line.from + marker[0].length;
+  if (detail === 2) {
+    const word = state.wordAt(Math.max(start, Math.min(pos, line.to)));
+    if (word && word.from >= start && word.to <= line.to) return { anchor: word.from, head: word.to };
+  }
+  return { anchor: start, head: line.to };
+}
+
 export function selectTitleOnDoubleClick(): Extension {
   return EditorView.domEventHandlers({
     mousedown(event, view) {
       if (event.detail < 2 || event.button !== 0) return false;
       const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
       if (pos == null) return false;
-      const line = view.state.doc.lineAt(pos);
-      if (line.number !== 1) return false;
-      const marker = /^#\s*/.exec(line.text);
-      if (!marker) return false;
+      const selection = titleClickSelection(view.state, pos, event.detail);
+      if (!selection) return false;
       event.preventDefault();
-      view.dispatch({ selection: { anchor: line.from + marker[0].length, head: line.to } });
+      view.dispatch({ selection });
       view.focus();
+      // While the button is down CodeMirror leaves the DOM selection alone, and on release its DOM
+      // observer reads the stale one back (a triple click then collapsed to the first click's caret).
+      // Re-apply ours once the press is over.
+      const reapply = () => {
+        requestAnimationFrame(() => {
+          const now = view.state.selection.main;
+          if (now.anchor !== selection.anchor || now.head !== selection.head) view.dispatch({ selection });
+        });
+      };
+      window.addEventListener('mouseup', reapply, { once: true, capture: true });
       return true;
     },
   });

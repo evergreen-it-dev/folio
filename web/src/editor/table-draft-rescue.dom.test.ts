@@ -159,7 +159,8 @@ describe('a cell edit that was never committed', () => {
 
     // The bar buttons suppress the field's blur on purpose (mousedown is
     // prevented), so this is the other way a live grid loses a draft.
-    const addRow = [...document.querySelectorAll<HTMLButtonElement>('.cm-md-table-barbtn')][0];
+    document.querySelector<HTMLButtonElement>('.cm-md-table-addbtn')!.click();
+    const addRow = document.querySelector<HTMLElement>('.folio-tablemenu__item')!;
     withBlinkFocusLoss(() => addRow.click());
 
     expect(h.rows()).toEqual([

@@ -3,6 +3,10 @@ import {
   BULLET,
   HEADER_ROW,
   TASK_OPEN,
+  cellOrderedStart,
+  cellStartEdit,
+  enterSplit,
+  cellBlockEdit,
   cellRawToText,
   cellTextToRaw,
   displayToRawOffset,
@@ -534,10 +538,10 @@ describe('round 28: cell lists', () => {
     expect(cellTextToRaw('[ ] todo\n   [x] done')).toBe('[ ] todo<br>  [x] done');
   });
 
-  it('renumbers each ordered run from one, the way the contract says', () => {
+  it('saves each ordered run from its own starting number', () => {
     // Nesting does not end the outer run; a paragraph does.
-    expect(cellTextToRaw('3. a\n  1. n\n7. b\ntext\n9. c')).toBe(
-      '1. a<br>  1. n<br>2. b<br>text<br>1. c',
+    expect(cellTextToRaw('3. a\n  0. n\n7. b\ntext\n9. c')).toBe(
+      '3. a<br>  0. n<br>4. b<br>text<br>9. c',
     );
   });
 
@@ -639,5 +643,65 @@ describe('parseInlineSpans: bare addresses', () => {
     expect(link?.target).toBe('<https://example.com/a(1)>');
     expect(raw.slice(link!.from, link!.to)).toBe('[page](<https://example.com/a(1)>)');
     expect(spans.at(-1)).toMatchObject({ type: 'text', text: ' now' });
+  });
+});
+
+describe('enterSplit', () => {
+  const apply = (text: string, pos: number): [string, string] => {
+    const s = enterSplit(text, pos);
+    return [text.slice(0, s.at) + s.close, s.open + text.slice(s.at)];
+  };
+
+  it('splits after closing markers when only they follow the caret', () => {
+    expect(apply('**word**', 6)).toEqual(['**word**', '']);
+    expect(apply('**++word++**', 8)).toEqual(['**++word++**', '']);
+    expect(apply('a `code`', 7)).toEqual(['a `code`', '']);
+    expect(apply('==hi==', 4)).toEqual(['==hi==', '']);
+  });
+
+  it('splits before opening markers when the caret sits right after them', () => {
+    expect(apply('x **word**', 4)).toEqual(['x ', '**word**']);
+  });
+
+  it('closes and reopens a span the caret is inside of', () => {
+    expect(apply('**abcd**', 4)).toEqual(['**ab**', '**cd**']);
+    expect(apply('**a ++bc++ d**', 7)).toEqual(['**a ++b++**', '**++c++ d**']);
+    expect(apply('~~abcd~~', 4)).toEqual(['~~ab~~', '~~cd~~']);
+  });
+
+  it('leaves plain text alone', () => {
+    expect(apply('plain', 2)).toEqual(['pl', 'ain']);
+  });
+});
+
+describe('cell start number', () => {
+  it('renumbers the run around a line and leaves nested and other lists alone', () => {
+    const value = '1. a\n  • x\n2. b\n3. c\ntext\n7. z';
+    expect(cellOrderedStart(value, 2)).toBe(1);
+    expect(cellStartEdit(value, 2, 5)).toBe('5. a\n  • x\n6. b\n7. c\ntext\n7. z');
+    expect(cellStartEdit(value, 5, 1)).toBe('1. a\n  • x\n2. b\n3. c\ntext\n1. z');
+    expect(cellOrderedStart('• a', 0)).toBeNull();
+  });
+});
+
+describe('heading and quote lines in a cell', () => {
+  it('stores them as directives and reads them back as editing markers', () => {
+    expect(cellTextToRaw('## Plan\n> said\nplain')).toBe(':h2[Plan]<br>:quote[said]<br>plain');
+    expect(cellRawToText(':h2[Plan]<br>:quote[said]<br>plain')).toBe('## Plan\n> said\nplain');
+    expect(cellTextToRaw('# a ] b')).toBe(':h1[a \\] b]');
+    expect(cellRawToText(':h1[a \\] b]')).toBe('# a ] b');
+  });
+
+  it('a stored `> x` line stays plain text; only the editing surface reads it as a quote', () => {
+    expect(parseCellLine('> x', false).kind).toBe('text');
+    expect(parseCellLine('> x').kind).toBe('quote');
+    expect(parseCellLine(':h3[x]', false).kind).toBe('heading3');
+  });
+
+  it('cellBlockEdit toggles, converts and replaces list markers', () => {
+    expect(cellBlockEdit('a\nb', 0, 3, 'heading1').value).toBe('# a\n# b');
+    expect(cellBlockEdit('# a\n# b', 0, 7, 'heading1').value).toBe('a\nb');
+    expect(cellBlockEdit('# a', 0, 0, 'heading3').value).toBe('### a');
+    expect(cellBlockEdit('• a\n1. b', 0, 8, 'quote').value).toBe('> a\n> b');
   });
 });

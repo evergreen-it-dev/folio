@@ -31,8 +31,11 @@
  * lands in the file is the shape `markdown/tableSyntax.ts` defines — the same
  * one the reading renderer and the Confluence importer speak.
  */
+import { openStartPopover } from './list-start';
 import { syntaxTree } from '@codemirror/language';
 import { EditorView, WidgetType } from '@codemirror/view';
+import type { Extension } from '@codemirror/state';
+import { clipboardHtml } from './copy-html';
 import { yUndoManagerKeymap } from 'y-codemirror.next';
 import { revealSource } from './editor-services';
 import {
@@ -50,9 +53,14 @@ import {
   deleteColumn,
   deleteRow,
   displayToRawOffset,
-  enterSafeRawPos,
+  enterSplit,
+  cellOrderedStart,
+  cellStartEdit,
   insertColumn,
   insertRow,
+  cellBlockEdit,
+  cellListEdit,
+  cellLineToText,
   listContinuation,
   mergeRange,
   moveColumn,
@@ -65,6 +73,10 @@ import {
   riskyLinkSpan,
   sanitizeCellPaste,
   serializeGfmTable,
+  rangeClipboardText,
+  expandRange,
+  isRowSpan,
+  spanMatrix,
   setAlign,
   setCell,
   setColumnWidths,
@@ -86,16 +98,23 @@ import {
 import { bgClass } from '../markdown/tableSyntax';
 import { emojiFavouritesFacet } from './emoji-complete';
 import { linkOverSelectionEdit, pastedUrl } from './format';
-import { pageContextFacet } from './live-preview';
+import { liveModeFacet, pageContextFacet } from './live-preview';
+import { resolveAssetSrc } from './paths';
+import { assetLinkTarget, isImageFile, markdownFor, placeholderFor, replacePlaceholderEdit, uploadAsset } from './uploads';
 import { openFieldLinkPopover } from './link-popover';
 import { knownPageLink, pageRefOf, resolvePageLink } from './paste-page-link';
 import { attachFieldFormatting, formatForEvent } from './format-toolbar';
+import { applyFormatEdit, inlineFormatEdit } from './format';
+import { CELL_COMMAND_EVENT, type CellCommand } from './cell-command';
 import { t } from './i18n';
 import { attachEmojiInput, openEmojiPicker } from './emoji-popover';
 import { isBgToken } from '../markdown/tableSyntax';
+import { resolvePaletteToken } from '@shared/palette';
 import { serializeStatus, statusClassNames } from '@shared/status';
 import { createIcon, type IconName } from './icons';
-import { tableRangeAt } from './live-decorations';
+import { quoteLines, tableRangeAt, unquoteLines } from './live-decorations';
+import { commentsBridge } from './comment-highlights';
+import { cellSelectionInSource } from './table-cell-comment';
 import { isTablePinned, toggleTablePinned } from '../markdown/tablePin';
 import { openMenu, type MenuEntry, type MenuHandle } from './popup-menu';
 import { horizontalMove, verticalMove, type CellMove, type CellRef } from './table-nav';
@@ -332,6 +351,19 @@ function holdViewport(view: EditorView): () => void {
 }
 
 /**
+ * Scroll a cell into view only when it is outside the viewport. Runs after
+ * `holdViewport`'s own restore frame (it queues its frame first), so the held
+ * position wins unless the cell really is off screen.
+ */
+function revealCell(wrap: HTMLElement, ref: CellRef): void {
+  if (typeof requestAnimationFrame !== 'function') return;
+  requestAnimationFrame(() => {
+    const cell = findCell(wrap, ref);
+    cell?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  });
+}
+
+/**
  * Re-resolve the table at commit time — remote peers may have moved it — then
  * write the regenerated markdown. Returns whether a document change was made.
  */
@@ -341,13 +373,27 @@ function applyEdit(
   mutate: Mutation,
   options: EditOptions = {},
 ): boolean {
+  // Called while a grid renders: opening the cell a `+` asked for focuses it,
+  // which blurs a cell still open in ANOTHER table, and that cell's commit
+  // landed here inside CodeMirror's update ("Calls to EditorView.update are
+  // not allowed while an update is in progress" — the draft was lost). The
+  // edit waits until the update is over.
+  if (rendering) {
+    queueMicrotask(() => {
+      if (wrap.isConnected) applyEdit(view, wrap, mutate, options);
+    });
+    return true;
+  }
   const at = options.at ?? view.posAtDOM(wrap);
   const range = tableRangeAt(view.state.doc, syntaxTree(view.state), at);
   if (!range) {
     showToast(view, t('table.errorMoved'));
     return false;
   }
-  const source = view.state.doc.sliceString(range.from, range.to);
+  // A table inside a callout is written as `> …` lines: parse without the
+  // prefix, put it back on every line (blank ones included) when writing.
+  const written = view.state.doc.sliceString(range.from, range.to);
+  const source = range.prefix ? unquoteLines(written) : written;
   const table = parseGfmTable(source);
   if (!table) {
     showToast(view, t('table.errorParse'));
@@ -355,6 +401,7 @@ function applyEdit(
   }
   const next = serializeGfmTable(mutate(table));
   if (next === source) return false;
+  const insert = quoteLines(next, range.prefix);
 
   if (options.focus) {
     wrap.dataset.focusRow = String(options.focus.row);
@@ -362,7 +409,7 @@ function applyEdit(
   }
   const release = options.hold === false ? null : holdViewport(view);
   try {
-    view.dispatch({ changes: { from: range.from, to: range.to, insert: next } });
+    view.dispatch({ changes: { from: range.from, to: range.to, insert } });
   } finally {
     release?.();
     // The request belongs to the render this edit causes; a widget CodeMirror
@@ -374,6 +421,188 @@ function applyEdit(
   }
   return true;
 }
+
+/* ------------------------------------------------------ range clipboard -- */
+
+/*
+ * A shift-click range of cells lives on the widget's dataset, out of
+ * CodeMirror's sight: its copy found an empty editor selection and put nothing
+ * on the clipboard (the owner, 29.11: "selected a few rows, Ctrl+C, Ctrl+V in
+ * the text below, and nothing"). Copy now takes the cells as a Markdown table
+ * (one cell as its text), with the rendered table as the HTML twin, and a
+ * table pasted into text goes in as a block of its own (`tablePasteAsBlock`).
+ */
+
+function rangedWraps(view: EditorView): HTMLElement[] {
+  return [...view.contentDOM.querySelectorAll<HTMLElement>('.cm-md-table-widget[data-range]')];
+}
+
+function clearRanges(view: EditorView, keep?: Node | null): void {
+  for (const wrap of rangedWraps(view)) {
+    if (keep && wrap.contains(keep)) continue;
+    writeRange(wrap, null);
+    paintSelection(wrap);
+  }
+}
+
+/** The table a widget draws, read from the document the way `applyEdit` reads it. */
+function tableOf(view: EditorView, wrap: HTMLElement): GfmTable | null {
+  let at: number;
+  try {
+    at = view.posAtDOM(wrap);
+  } catch {
+    return null;
+  }
+  const range = tableRangeAt(view.state.doc, syntaxTree(view.state), at);
+  if (!range) return null;
+  const written = view.state.doc.sliceString(range.from, range.to);
+  return parseGfmTable(range.prefix ? unquoteLines(written) : written);
+}
+
+function copyCellRange(event: ClipboardEvent, view: EditorView, cut: boolean): boolean {
+  const data = event.clipboardData;
+  if (!data) return false;
+  // An open cell editor copies its own text.
+  const active = document.activeElement;
+  if (active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) return false;
+  const wrap = rangedWraps(view)[0];
+  const picked = wrap && readRange(wrap);
+  if (!wrap || !picked) return false;
+  const table = tableOf(view, wrap);
+  if (!table) return false;
+  const text = rangeClipboardText(table, picked);
+  event.preventDefault();
+  data.clearData();
+  data.setData('text/plain', text);
+  try {
+    data.setData('text/html', clipboardHtml(text, view.state.facet(pageContextFacet)));
+  } catch {
+    // The HTML twin is an enhancement; the Markdown alone is a correct copy.
+  }
+  if (cut && !view.state.readOnly) {
+    const range = expandRange(table, picked);
+    applyEdit(view, wrap, (current) => {
+      const spans = spanMatrix(current);
+      let next = current;
+      for (let row = range.top; row <= range.bottom; row++) {
+        for (let col = range.left; col <= range.right; col++) {
+          const raw = row === HEADER_ROW ? current.header[col] : current.rows[row]?.[col];
+          if (raw === undefined || isRowSpan(raw) || spans[row + 1]?.[col]) continue;
+          next = setCell(next, row, col, '');
+        }
+      }
+      return next;
+    });
+  }
+  return true;
+}
+
+/** A pasted Markdown table, or null: the rows, with an optional folio-table line on top. */
+export function pastedTable(text: string): string | null {
+  const trimmed = text.replace(/^\s*\n/, '').replace(/\s+$/, '');
+  const lines = trimmed.split('\n');
+  const body = /^\[\/\/\]: # \(folio-table:/.test(lines[0] ?? '') ? lines.slice(1) : lines;
+  if (body.length < 2 || !body.every((line) => line.trim().startsWith('|'))) return null;
+  return parseGfmTable(body.join('\n')) ? trimmed : null;
+}
+
+const IMAGE_LINE = /^(?:!\[(?:[^\]\\\n]|\\.)*\]\([^)\n]*\)|!\[\[[^\]\n]+\]\]|<img\b[^>\n]*>)$/i;
+
+/**
+ * Pasted image lines (one or more, nothing else), or null. Drawn as a block
+ * like a table, they take the same paste: their own lines, caret below.
+ */
+export function pastedImages(text: string): string | null {
+  const lines = text.split('\n').map((line) => line.trim()).filter((line) => line !== '');
+  if (lines.length === 0 || !lines.every((line) => IMAGE_LINE.test(line))) return null;
+  return lines.join('\n\n');
+}
+
+/**
+ * The edit that puts a pasted table at [from, to] as a block: blank lines
+ * where text would otherwise run into its rows, and the quote prefix of the
+ * line it lands on (a callout or a quote) on every line.
+ */
+export function tablePasteEdit(
+  doc: EditorView['state']['doc'],
+  from: number,
+  to: number,
+  table: string,
+): { from: number; to: number; insert: string; caret: number } {
+  const startLine = doc.lineAt(from);
+  const endLine = doc.lineAt(to);
+  const prefix = /^(?:\s*>\s?)+/.exec(startLine.text)?.[0] ?? '';
+  const blank = prefix.trimEnd();
+  const before = doc.sliceString(startLine.from + prefix.length, from);
+  const after = doc.sliceString(to, endLine.to);
+  const prevText = startLine.number > 1 ? doc.line(startLine.number - 1).text.slice(prefix.length).trim() : '';
+  const nextText = endLine.number < doc.lines ? doc.line(endLine.number + 1).text.slice(prefix.length).trim() : '';
+  // The caret's line already carries the prefix; every further line needs it.
+  const rows = table.split('\n').join(`\n${prefix}`);
+  let insert = rows;
+  if (before.trim()) insert = `\n${blank}\n${prefix}${rows}`;
+  else if (prevText) insert = `\n${prefix}${rows}`;
+  // The caret ends below the table, never on its last row: a caret in the
+  // rows shows them as Markdown source (the owner, 29.11: "after Ctrl+V,
+  // this — took the focus away, fine").
+  let caret: number;
+  if (after.trim()) {
+    insert += `\n${blank}\n${prefix}`;
+    caret = from + insert.length;
+  } else if (endLine.number < doc.lines) {
+    if (nextText) {
+      // The blank line just added under the rows.
+      insert += `\n${blank}`;
+      caret = from + insert.length;
+    } else {
+      // The blank line already there under the rows.
+      caret = from + insert.length + 1;
+    }
+  } else {
+    insert += `\n${prefix}`;
+    caret = from + insert.length;
+  }
+  return { from, to, insert, caret };
+}
+
+export const tableRangeClipboard: Extension = [
+  EditorView.domEventHandlers({
+    copy: (event, view) => copyCellRange(event, view, false),
+    cut: (event, view) => copyCellRange(event, view, true),
+    // A press anywhere outside the table lets its range go: a later copy of
+    // text must not still find the cells.
+    mousedown: (event, view) => {
+      clearRanges(view, event.target as Node);
+      return false;
+    },
+    paste: (event, view) => {
+      // Source mode pastes exactly what was copied.
+      if (view.state.readOnly || !view.state.facet(liveModeFacet)) return false;
+      // Files are uploads (uploads.ts), whatever text rides along.
+      if ((event.clipboardData?.files.length ?? 0) > 0) return false;
+      const plain = event.clipboardData?.getData('text/plain') ?? '';
+      const table = pastedTable(plain) ?? pastedImages(plain);
+      if (!table) return false;
+      const main = view.state.selection.main;
+      // Inside revealed table source the rows are text like any other.
+      if (tableRangeAt(view.state.doc, syntaxTree(view.state), main.from)) return false;
+      event.preventDefault();
+      const edit = tablePasteEdit(view.state.doc, main.from, main.to, table);
+      view.dispatch({
+        changes: { from: edit.from, to: edit.to, insert: edit.insert },
+        selection: { anchor: edit.caret },
+        scrollIntoView: true,
+        userEvent: 'input.paste',
+      });
+      return true;
+    },
+  }),
+  EditorView.updateListener.of((update) => {
+    if (update.transactions.some((tr) => tr.isUserEvent('select') || tr.isUserEvent('input') || tr.isUserEvent('delete'))) {
+      clearRanges(update.view);
+    }
+  }),
+];
 
 /* ---------------------------------------------------------- draft rescue -- */
 
@@ -596,50 +825,69 @@ function buildBar(view: EditorView, wrap: HTMLElement, table: GfmTable): HTMLEle
   const bar = document.createElement('div');
   bar.className = 'cm-md-table-bar';
 
-  bar.appendChild(
-    barButton('plus', t('table.addRow'), t('table.addRowTitle'), () =>
-      applyEdit(view, wrap, (table) => insertRow(table, table.rows.length - 1), {
-        focus: { row: gridSize(wrap).rows, col: 0 },
-      }),
-    ),
+  const addRowAtEnd = () =>
+    applyEdit(view, wrap, (table) => insertRow(table, table.rows.length - 1), {
+      focus: { row: gridSize(wrap).rows, col: 0 },
+    });
+  const addColumnAtEnd = () =>
+    applyEdit(view, wrap, (table) => insertColumn(table, table.header.length - 1), {
+      focus: { row: HEADER_ROW, col: gridSize(wrap).cols },
+    });
+
+  // One icon-only "+" instead of two labelled buttons: a narrow table used to
+  // crush "Row"/"Column" letter by letter.
+  const add = menuButton('plus', t('table.addMenu'), null, (anchor, onClose) =>
+    openMenu({
+      returnFocusTo: view.contentDOM,
+      ...menuAnchor(anchor),
+      onClose,
+      ariaLabel: t('table.addMenu'),
+      items: [
+        { label: t('table.addRow'), icon: 'plus', onSelect: addRowAtEnd },
+        { label: t('table.addColumn'), icon: 'plus', onSelect: addColumnAtEnd },
+      ],
+    }),
   );
-  bar.appendChild(
-    barButton('plus', t('table.addColumn'), t('table.addColumnTitle'), () =>
-      applyEdit(view, wrap, (table) => insertColumn(table, table.header.length - 1), {
-        focus: { row: HEADER_ROW, col: gridSize(wrap).cols },
-      }),
-    ),
-  );
+  add.classList.add('cm-md-table-addbtn');
+  bar.appendChild(add);
 
   const spacer = document.createElement('span');
   spacer.className = 'cm-md-table-bar__spacer';
   bar.appendChild(spacer);
 
-  const widthGroup = document.createElement('span');
-  widthGroup.className = 'cm-md-table-widths';
-  widthGroup.setAttribute('role', 'group');
-  widthGroup.setAttribute('aria-label', t('table.widthGroup'));
   const current = table.attrs?.display ?? 'narrow';
   const widths: Array<{ display: TableDisplay; icon: IconName; label: string }> = [
     { display: 'narrow', icon: 'widthNarrow', label: t('table.widthNarrow') },
     { display: 'medium', icon: 'widthMedium', label: t('table.widthMedium') },
     { display: 'full', icon: 'widthFull', label: t('table.widthFull') },
   ];
-  for (const { display, icon, label } of widths) {
-    const button = barButton(icon, label, label, () => {
-      if (current !== display) applyEdit(view, wrap, (next) => setTableDisplay(next, display));
-    });
-    button.classList.add('cm-md-table-widthbtn');
-    button.setAttribute('aria-label', label);
-    button.setAttribute('aria-pressed', String(current === display));
-    widthGroup.appendChild(button);
-  }
-  bar.appendChild(widthGroup);
+  const active = widths.find((w) => w.display === current) ?? widths[0];
+  const widthBtn = menuButton(active.icon, `${t('table.widthGroup')}: ${active.label}`, active.label, (anchor, onClose) =>
+    openMenu({
+      returnFocusTo: view.contentDOM,
+      ...menuAnchor(anchor),
+      onClose,
+      ariaLabel: t('table.widthGroup'),
+      items: widths.map(({ display, icon, label }) => ({
+        label,
+        icon,
+        selected: current === display,
+        onSelect: () => {
+          if (current !== display) applyEdit(view, wrap, (next) => setTableDisplay(next, display));
+        },
+      })),
+    }),
+  );
+  widthBtn.classList.add('cm-md-table-widthbtn');
+  bar.appendChild(widthBtn);
 
   bar.appendChild(pinButton(view, wrap));
-  bar.appendChild(
-    barButton('code', t('table.source'), t('table.sourceTitle'), () => revealSource(view, wrap)),
+  const sourceBtn = barButton('code', t('table.source'), t('table.sourceTitle'), () =>
+    revealSource(view, wrap),
   );
+  sourceBtn.classList.add('cm-md-table-sourcebtn');
+  sourceBtn.setAttribute('aria-label', t('table.sourceTitle'));
+  bar.appendChild(sourceBtn);
   return bar;
 }
 
@@ -701,6 +949,47 @@ function pinButton(view: EditorView, wrap: HTMLElement): HTMLButtonElement {
   button.classList.add('cm-md-table-pinbtn');
   // Icon-only: the bar is already busy and the label lives in title/aria-label.
   button.querySelector('span')?.remove();
+  return button;
+}
+
+/** Where a menu hangs off its button: just under the button's left edge. */
+function menuAnchor(button: HTMLElement): { x: number; y: number } {
+  const rect = button.getBoundingClientRect();
+  return { x: rect.left, y: rect.bottom + 4 };
+}
+
+/**
+ * A bar button that opens a popup menu. `text` is the optional short label
+ * (hidden by CSS when the bar is tight); the chevron marks it as a dropdown.
+ */
+function menuButton(
+  icon: IconName,
+  label: string,
+  text: string | null,
+  open: (anchor: HTMLButtonElement, onClose: () => void) => MenuHandle,
+): HTMLButtonElement {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'cm-md-table-barbtn cm-md-table-menubtn';
+  button.title = label;
+  button.setAttribute('aria-label', label);
+  button.setAttribute('aria-haspopup', 'menu');
+  button.setAttribute('aria-expanded', 'false');
+  button.appendChild(createIcon(icon));
+  if (text) {
+    const span = document.createElement('span');
+    span.className = 'cm-md-table-barbtn__text';
+    span.textContent = text;
+    button.appendChild(span);
+  }
+  button.appendChild(createIcon('chevronDown'));
+  button.addEventListener('mousedown', (event) => event.preventDefault());
+  button.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    button.setAttribute('aria-expanded', 'true');
+    open(button, () => button.setAttribute('aria-expanded', 'false'));
+  });
   return button;
 }
 
@@ -1208,6 +1497,7 @@ function mountControls(
 
   const openColumnMenu = (event: MouseEvent, col: number) => {
     openMenu({
+      returnFocusTo: view.contentDOM,
       x: event.clientX,
       y: event.clientY + 6,
       ariaLabel: t('table.columnMenu', { n: col + 1 }),
@@ -1245,6 +1535,7 @@ function mountControls(
   const openRowMenu = (event: MouseEvent, row: number) => {
     const whole: CellRange = { top: row, bottom: row, left: 0, right: table.header.length - 1 };
     openMenu({
+      returnFocusTo: view.contentDOM,
       x: event.clientX,
       y: event.clientY + 6,
       ariaLabel: t('table.rowMenu', { n: row + 1 }),
@@ -1346,6 +1637,7 @@ function mountControls(
     const range = rangeFor(wrap, here);
 
     openMenu({
+      returnFocusTo: view.contentDOM,
       x: event.clientX,
       y: event.clientY + 4,
       ariaLabel: t('table.cellMenu'),
@@ -1679,8 +1971,15 @@ function prepareCell(
 
   const content = document.createElement('div');
   content.className = 'cm-md-cell';
-  renderCell(content, raw, row, col, (line) =>
-    applyEdit(view, wrap, (table) => setCell(table, row, col, toggleCellTask(raw, line))),
+  const ctx = view.state.facet(pageContextFacet);
+  renderCell(
+    content,
+    raw,
+    row,
+    col,
+    (line) => applyEdit(view, wrap, (table) => setCell(table, row, col, toggleCellTask(raw, line))),
+    false,
+    (src) => resolveAssetSrc(src, ctx.space, ctx.pagePath, ctx.shareToken, ctx.attachment),
   );
   cell.appendChild(content);
 
@@ -1708,6 +2007,9 @@ function prepareCell(
       const anchor = readAnchor(wrap) ?? { row, col };
       writeRange(wrap, normalizeRange(anchor, { row, col }));
       paintSelection(wrap);
+      // The press was prevented, so focus fell to the page; the editor takes
+      // it back, so Cmd/Ctrl+C reaches `tableRangeClipboard`.
+      view.focus();
       return;
     }
     writeAnchor(wrap, { row, col });
@@ -1729,7 +2031,15 @@ function prepareCell(
       wrap.dataset.focusCol = String(col);
       wrap.dataset.focusMode = String(focus);
     }
+    const markerLine = orderedMarkerLine(event);
+    const markerBox = (event.target as HTMLElement).getBoundingClientRect();
     beginEdit(view, wrap, cell, focus);
+    // The number of an ordered line on the rendered cell: the editor opens and
+    // asks where the numbering starts.
+    const opened = cell.querySelector<HTMLTextAreaElement>('.cm-md-cellinput');
+    if (markerLine !== null && opened && !open) {
+      openCellStartPopover(opened, markerLine, { x: markerBox.left, y: markerBox.bottom + 4 });
+    }
   });
 
   cell.addEventListener('dblclick', (event) => {
@@ -1768,6 +2078,10 @@ function renderCell(
   row: number,
   col: number,
   onToggleTask: (line: number) => void,
+  /** The cell editor's own surface: its text carries `> ` quote markers, which a stored line never does. */
+  editing = false,
+  /** Draws images as <img> (the grid); absent, they show as their markdown (the cell editor). */
+  resolveSrc?: ResolveSrc,
 ): void {
   if (!raw) {
     if (row === HEADER_ROW) {
@@ -1788,10 +2102,7 @@ function renderCell(
   const openList = (ordered: boolean, start: number): void => {
     const list = document.createElement(ordered ? 'ol' : 'ul');
     list.className = 'cm-md-cell-list';
-    // The browser numbers the items; the file's own numbers only matter when a
-    // run does not start at 1 — an import can do that, and until its cell is
-    // edited (`formatCellLines` renumbers each run) it should still read as 3, 4.
-    if (ordered && Number.isFinite(start) && start > 1) list.setAttribute('start', String(start));
+    if (ordered && Number.isFinite(start) && start !== 1) list.setAttribute('start', String(start));
 
     const parent = stack.length > 0 ? stack[stack.length - 1].list : null;
     const last = parent?.lastElementChild;
@@ -1810,7 +2121,7 @@ function renderCell(
   };
 
   splitCellLines(raw).forEach((source, index) => {
-    const parsed = parseCellLine(source);
+    const parsed = parseCellLine(source, editing);
     const item = parsed.kind === 'bullet' || parsed.kind === 'task' || parsed.kind === 'ordered';
     const heading = /^heading([1-3])$/.exec(parsed.kind);
     const line = document.createElement(item ? 'li' : heading ? `h${heading[1]}` : 'div');
@@ -1837,7 +2148,7 @@ function renderCell(
 
     const text = document.createElement('span');
     text.className = 'cm-md-cell-text';
-    renderInline(text, parsed.text);
+    renderInline(text, parsed.text, resolveSrc);
     line.appendChild(text);
 
     if (!item) {
@@ -1870,20 +2181,61 @@ const INLINE_CLASSES: Partial<Record<InlineTokenType, string>> = {
   mark: 'cm-md-mark',
 };
 
-function renderInline(host: HTMLElement, text: string): void {
+/**
+ * How a cell's images are drawn: in the grid as <img> with the src resolved
+ * the way the image widget resolves it (`resolveAssetSrc`); in the cell editor
+ * (no resolver) as their markdown, so typing around one keeps it intact and the
+ * editor's offsets stay one to one with the text.
+ */
+type ResolveSrc = (src: string) => string;
+
+function renderInline(host: HTMLElement, text: string, resolveSrc?: ResolveSrc): void {
   if (!text) {
     host.dataset.empty = 'true';
     host.appendChild(document.createTextNode(' '));
     return;
   }
-  appendInlineNodes(host, parseInlineTree(text));
+  appendInlineNodes(host, parseInlineTree(text), resolveSrc);
+}
+
+function cellImage(token: InlineNode, resolveSrc: ResolveSrc): HTMLImageElement {
+  const img = document.createElement('img');
+  img.className = 'cm-md-cell-img';
+  img.src = resolveSrc(token.target ?? '');
+  img.alt = token.alt ?? '';
+  if (token.alt) img.title = token.alt;
+  if (token.width && /^\d+(?:px)?$/.test(token.width)) img.style.width = `${parseInt(token.width, 10)}px`;
+  img.loading = 'lazy';
+  img.draggable = false;
+  img.dataset.sourceFrom = String(token.from);
+  img.dataset.sourceTo = String(token.to);
+  return img;
 }
 
 /** Draw inline nodes into `host`; a node with `children` (`**++x++**`) nests its own elements. */
-function appendInlineNodes(host: HTMLElement, nodes: readonly InlineNode[]): void {
+function appendInlineNodes(host: HTMLElement, nodes: readonly InlineNode[], resolveSrc?: ResolveSrc): void {
   for (const token of nodes) {
     if (token.type === 'text') {
       host.appendChild(document.createTextNode(token.text));
+      continue;
+    }
+    if (token.type === 'image') {
+      if (resolveSrc && token.target) {
+        host.appendChild(cellImage(token, resolveSrc));
+      } else if (resolveSrc) {
+        // No src yet (an upload's placeholder): its alt, quietly.
+        const pending = document.createElement('span');
+        pending.className = 'cm-md-cell-imgsrc';
+        pending.textContent = token.alt ?? '';
+        host.appendChild(pending);
+      } else {
+        const source = document.createElement('span');
+        source.className = 'cm-md-cell-imgsrc';
+        source.dataset.sourceFrom = String(token.from);
+        source.dataset.sourceTo = String(token.to);
+        source.textContent = token.text;
+        host.appendChild(source);
+      }
       continue;
     }
     const node = document.createElement(INLINE_TAGS[token.type] ?? 'span');
@@ -1892,12 +2244,12 @@ function appendInlineNodes(host: HTMLElement, nodes: readonly InlineNode[]): voi
     const cls = INLINE_CLASSES[token.type];
     if (cls) node.className = cls;
     if (token.type === 'link' && token.target !== undefined) node.dataset.target = token.target;
-    if (token.type === 'mark' && token.color && isBgToken(token.color)) {
-      node.classList.add(`cm-md-mark--${token.color}`);
+    if (token.type === 'mark' && token.color && resolvePaletteToken(token.color)) {
+      node.classList.add(`cm-md-mark--${resolvePaletteToken(token.color)}`);
       node.dataset.color = token.color;
     }
     if (token.type === 'status') node.className = statusClassNames(token.color).join(' ');
-    if (token.children) appendInlineNodes(node, token.children);
+    if (token.children) appendInlineNodes(node, token.children, resolveSrc);
     else node.textContent = token.text;
     host.appendChild(node);
   }
@@ -1910,7 +2262,8 @@ function appendInlineNodes(host: HTMLElement, nodes: readonly InlineNode[]): voi
  * prefix) are counted back in.
  */
 function caretFromPoint(content: HTMLElement, raw: string, event: MouseEvent): FocusMode {
-  const lines = splitCellLines(raw);
+  // Offsets address the editing text, where block directives read as `## Title` / `> Text`.
+  const lines = splitCellLines(raw).map(cellLineToText);
   const hit = (event.target as HTMLElement).closest<HTMLElement>('.cm-md-cell-line');
   const index = hit ? Number(hit.dataset.line) : lines.length - 1;
   if (!Number.isFinite(index) || index < 0 || index >= lines.length) return 'all';
@@ -2204,6 +2557,7 @@ function editableCellText(field: HTMLElement): string {
         case 'heading1':
         case 'heading2':
         case 'heading3':
+        case 'quote':
           // `renderCell` draws these as real `<h1>`-`<h3>` elements with no
           // visible `#` — without the marker, a keystroke on any other line
           // (which reruns this whole read-back) silently downgrades the
@@ -2301,7 +2655,7 @@ function createCellInput(raw: string, row: number, col: number): HTMLTextAreaEle
     const isBlank = value === '';
     // Unlike the commit serializer, the editing surface must preserve a blank
     // first/last line: that is where the caret lives immediately after Enter.
-    renderCell(rich, isBlank ? ' ' : value.split('\n').join('<br>'), row, col, () => undefined);
+    renderCell(rich, isBlank ? ' ' : value.split('\n').join('<br>'), row, col, () => undefined, true);
     if (isBlank) {
       // `renderCell` takes this substitute space as real text (it is not the
       // empty string), so it never gets `renderInline`'s own `data-empty`
@@ -2466,6 +2820,105 @@ function createCellInput(raw: string, row: number, col: number): HTMLTextAreaEle
   return field;
 }
 
+/** Start an inline comment on the selected text of an open cell: anchored to its range in the table's markdown source. */
+function commentOnCellText(
+  view: EditorView,
+  wrap: HTMLElement,
+  ref: CellRef,
+  value: string,
+  selected: { from: number; to: number },
+): void {
+  const bridge = view.state.facet(commentsBridge);
+  const at = safePosAtDOM(view, wrap);
+  const range = bridge?.canComment && at !== null ? tableRangeAt(view.state.doc, syntaxTree(view.state), at) : null;
+  // Offsets into a quoted table's source would be off by its prefixes: no comment anchors there.
+  if (!bridge || !range || range.prefix) return;
+  const found = cellSelectionInSource(view.state.doc.sliceString(range.from, range.to), ref, value, selected.from, selected.to);
+  if (found) bridge.onStart({ from: range.from + found.from, to: range.from + found.to });
+}
+
+/**
+ * The index of the ordered cell line whose NUMBER the press landed on: the list
+ * marker is the browser's own `::marker`, so it shows as a press on the `<li>`
+ * itself, to the left of the line's text.
+ */
+function orderedMarkerLine(event: MouseEvent): number | null {
+  const target = event.target as HTMLElement | null;
+  const item = target?.closest<HTMLElement>('li.cm-md-cell-line');
+  if (!item || target !== item || item.dataset.kind !== 'ordered') return null;
+  if (event.button !== 0 || event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return null;
+  const text = item.querySelector<HTMLElement>('.cm-md-cell-text');
+  if (text && event.clientX > text.getBoundingClientRect().left) return null;
+  const index = Number(item.dataset.line);
+  return Number.isFinite(index) ? index : null;
+}
+
+/**
+ * "Start at" for the ordered run around line `index` of an open cell. The
+ * numbers are rewritten through the field, so they commit, undo and sync like
+ * any other edit of the cell; the cell keeps focus.
+ */
+function openCellStartPopover(field: HTMLTextAreaElement, index: number, anchor: { x: number; y: number }): void {
+  const current = cellOrderedStart(field.value, index);
+  if (current === null) return;
+  field.dataset.listStartPopover = 'open';
+  openStartPopover({
+    anchor,
+    current,
+    onApply: (start) => {
+      const next = cellStartEdit(field.value, index, start);
+      if (next === field.value) return;
+      field.setRangeText(next, 0, field.value.length, 'end');
+      const line = next.split('\n').slice(0, index + 1).join('\n');
+      field.setSelectionRange(line.length, line.length);
+      field.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    },
+    onClose: (reason) => {
+      delete field.dataset.listStartPopover;
+      if (reason !== 'outside') {
+        field.focus();
+        return;
+      }
+      // A press elsewhere: the blur the popover held back goes through now,
+      // unless the press landed back in the cell.
+      setTimeout(() => {
+        if (field.isConnected && !field.contains(document.activeElement) && document.activeElement !== field) {
+          field.dispatchEvent(new FocusEvent('blur'));
+        }
+      }, 0);
+    },
+  });
+}
+
+/** Upload pasted image files into an open cell; see the field's paste handler. */
+async function pasteCellImages(view: EditorView, field: HTMLTextAreaElement, files: readonly File[], autosize: () => void): Promise<void> {
+  const { space, pagePath } = view.state.facet(pageContextFacet);
+  for (const file of files) {
+    const placeholder = placeholderFor(file.name);
+    if (field.isConnected) {
+      const start = field.selectionStart ?? field.value.length;
+      field.setRangeText(placeholder, start, field.selectionEnd ?? start, 'end');
+      autosize();
+    }
+    let markdown = '';
+    try {
+      markdown = markdownFor(file.name, assetLinkTarget(await uploadAsset(space, file), pagePath), true);
+    } catch {
+      if (view.dom.isConnected) showToast(view, t('upload.failed', { name: file.name }));
+    }
+    if (field.isConnected && field.value.includes(placeholder)) {
+      const at = field.value.indexOf(placeholder);
+      field.setRangeText(markdown, at, at + placeholder.length, 'end');
+      autosize();
+      continue;
+    }
+    // The cell was committed meanwhile: the placeholder is in the document now.
+    if (!view.dom.isConnected) return;
+    const edit = replacePlaceholderEdit(view.state.doc.toString(), placeholder, markdown);
+    if (edit) view.dispatch({ changes: edit });
+  }
+}
+
 function beginEdit(
   view: EditorView,
   wrap: HTMLElement,
@@ -2586,7 +3039,10 @@ function beginEdit(
   // Attached before the grid's own key handling: while the emoji dropdown is
   // open it swallows Enter/Tab/arrows so they never reach cell navigation.
   const emoji = attachEmojiInput(field, view.state.facet(emojiFavouritesFacet));
-  const formatting = attachFieldFormatting(field, autosize, () => view.state.facet(pageContextFacet));
+  const formatting = attachFieldFormatting(field, autosize, () => view.state.facet(pageContextFacet), {
+    can: () => view.state.facet(commentsBridge)?.canComment === true,
+    start: (selected) => commentOnCellText(view, wrap, { row: Number(cell.dataset.row), col: Number(cell.dataset.col) }, field.value, selected),
+  });
   let slash: MenuHandle | null = null;
 
   field.focus();
@@ -2652,20 +3108,18 @@ function beginEdit(
     // stack) untouched, and hand focus on to the next cell directly.
     const unchanged = value === originalValue && move?.kind !== 'newRow';
 
-    // `hold: false`: this edit hands focus straight to the next cell, so the
-    // caret is what the viewport should follow — Tab off the last row is meant
-    // to bring the new row into view.
+    // The viewport is held, not left to follow the caret: the dispatch carries
+    // no selection change, so CodeMirror has no anchor and pins the scroller to
+    // the bottom of the document — "Tab in the last cell throws the page
+    // somewhere else". Once the held offsets are back, only the new cell is
+    // brought into view, and only if it is outside the viewport.
     const wrote = unchanged
       ? false
-      : applyEdit(
-          view,
-          wrap,
-          (table) => {
-            const next = setCell(table, ref.row, ref.col, value);
-            return move?.kind === 'newRow' ? insertRow(next, move.row - 1) : next;
-          },
-          { hold: false },
-        );
+      : applyEdit(view, wrap, (table) => {
+          const next = setCell(table, ref.row, ref.col, value);
+          return move?.kind === 'newRow' ? insertRow(next, move.row - 1) : next;
+        });
+    if (wrote && target && move?.kind === 'newRow') revealCell(wrap, target);
     if (wrote) return; // updateDOM re-renders and picks the pending focus up
 
     clearPendingFocus(wrap);
@@ -2712,18 +3166,23 @@ function beginEdit(
     // A collapsed caret can legally sit right at a folded link's label edge
     // (`rawOffsetAtDom` puts it there for what looks like the visual end/start
     // of the line) — splitting exactly there would tear `[label](url)` in
-    // half. Snap the split point to the link's near edge first; see
-    // `enterSafeRawPos` in gfm-table.ts.
+    // half. The same goes for `**bold**`: a caret visually after the word sits
+    // before the closing `**` in the source. `enterSplit` (gfm-table.ts) moves
+    // the split past closing markers, or closes and reopens a span it is inside.
     let from = caret;
     let to = end;
+    let before = '';
+    let after = '';
     if (caret === end) {
       const parsed = parseCellLine(line.text);
       const local = caret - line.from - parsed.marker.length;
-      const safeLocal = enterSafeRawPos(parsed.text, local);
-      if (safeLocal !== local) from = to = line.from + parsed.marker.length + safeLocal;
+      const split = enterSplit(parsed.text, local);
+      from = to = line.from + parsed.marker.length + split.at;
+      before = split.close;
+      after = split.open;
     }
 
-    field.setRangeText(`\n${continuation ?? ''}`, from, to, 'end');
+    field.setRangeText(`${before}\n${continuation ?? ''}${after}`, from, to, 'end');
     autosize();
   };
 
@@ -2817,6 +3276,63 @@ function beginEdit(
     // Only at the start of a line — a slash inside a sentence is just a slash.
     if (field.value.slice(line.from, caret - 1).trim() !== '') return;
     openSlash(caret - 1);
+  });
+
+  // Commands from the pinned top toolbar while this cell has focus (lists,
+  // inline code): they act on the cell's text, never on the document.
+  field.addEventListener(CELL_COMMAND_EVENT, (event) => {
+    const command = (event as CustomEvent<CellCommand>).detail;
+    if (typeof command === 'object') {
+      formatting.exec(command);
+      return;
+    }
+    if (command === 'heading1' || command === 'heading2' || command === 'heading3' || command === 'quote') {
+      const edit = cellBlockEdit(field.value, field.selectionStart ?? 0, field.selectionEnd ?? 0, command);
+      field.value = edit.value;
+      field.setSelectionRange(edit.from, edit.to);
+      field.focus();
+      autosize();
+      formatting.refresh();
+      return;
+    }
+    const from = field.selectionStart ?? 0;
+    const to = field.selectionEnd ?? from;
+    if (command === 'code') {
+      // A fenced block cannot live in a pipe row: the button wraps inline code, line by line.
+      const text = field.value;
+      const segments: { from: number; to: number }[] = [];
+      let at = 0;
+      for (const line of text.split('\n')) {
+        const lo = Math.max(from, at);
+        const hi = Math.min(to, at + line.length);
+        if (from === to ? from >= at && from <= at + line.length : lo < hi) segments.push({ from: lo, to: hi });
+        at += line.length + 1;
+      }
+      let next = text;
+      let start = from;
+      let end = to;
+      let total = 0;
+      for (const seg of [...segments].reverse()) {
+        const edit = inlineFormatEdit(next, seg.from, seg.to, 'code');
+        const before = next.length;
+        next = applyFormatEdit(next, edit);
+        total += next.length - before;
+        if (segments.length === 1) {
+          start = edit.selection.from;
+          end = edit.selection.to;
+        }
+      }
+      if (segments.length > 1) end = to + total;
+      field.value = next;
+      field.setSelectionRange(start, Math.max(start, Math.min(end, next.length)));
+    } else {
+      const edit = cellListEdit(field.value, from, to, command);
+      field.value = edit.value;
+      field.setSelectionRange(edit.from, edit.to);
+    }
+    field.focus();
+    autosize();
+    formatting.refresh();
   });
 
   field.addEventListener('keydown', (event) => {
@@ -2965,6 +3481,15 @@ function beginEdit(
   });
 
   field.addEventListener('paste', (event) => {
+    // An image file (a screenshot, a copied picture) is uploaded like one pasted
+    // into the page (uploads.ts): a placeholder now, its markdown once the
+    // server has it — in the field while it is open, in the document after.
+    const images = Array.from(event.clipboardData?.files ?? []).filter(isImageFile);
+    if (images.length > 0) {
+      event.preventDefault();
+      void pasteCellImages(view, field, images, autosize);
+      return;
+    }
     const text = event.clipboardData?.getData('text/plain');
     if (text === undefined) return;
     event.preventDefault();
@@ -3018,10 +3543,18 @@ function beginEdit(
   // `commit` returns at its own guard — the `isConnected` test below is just
   // the cheap half of that and never was enough on its own: Blink drops focus
   // from `WillRemoveChild`, while the node is still in the document.
+  // The number of an ordered line opens "Start at" for its run.
+  field.addEventListener('click', (event) => {
+    const index = orderedMarkerLine(event);
+    if (index === null) return;
+    const item = (event.target as HTMLElement).getBoundingClientRect();
+    openCellStartPopover(field, index, { x: item.left, y: item.bottom + 4 });
+  });
+
   field.addEventListener('blur', () => {
     // The link popover has the focus for a moment; committing now would rebuild
     // the cell under it (`openFieldLinkPopover` re-sends the blur if needed).
-    if (field.dataset.linkPopover === 'open') return;
+    if (field.dataset.linkPopover === 'open' || field.dataset.listStartPopover === 'open') return;
     if (field.isConnected) commit(null);
   });
 }

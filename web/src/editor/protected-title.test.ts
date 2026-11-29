@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { EditorState } from '@codemirror/state';
-import { ensureProtectedPageTitle, protectPageTitle } from './protected-title';
+import { ensureProtectedPageTitle, protectPageTitle, titleClickSelection } from './protected-title';
 
 describe('protected page title', () => {
   it('repairs an erased title without losing the body', () => {
@@ -63,5 +63,26 @@ describe('protected page title', () => {
     // Whole first line (marker included) selected and typed over: marker restored.
     state = state.update({ changes: { from: 0, to: 7, insert: 'Typed' }, userEvent: 'input.type' }).state;
     expect(state.doc.toString()).toBe('# Typed\n\nBody');
+  });
+});
+
+describe('multi-click on the page title', () => {
+  const state = EditorState.create({ doc: '# Tasks and requests for 30 days\n\nBody text' });
+  const text = (sel: { anchor: number; head: number } | null) => (sel ? state.sliceDoc(sel.anchor, sel.head) : null);
+
+  it('selects the word on two clicks and the whole title text on three', () => {
+    const pos = state.doc.toString().indexOf('requests') + 3;
+    expect(text(titleClickSelection(state, pos, 2))).toBe('requests');
+    expect(text(titleClickSelection(state, pos, 3))).toBe('Tasks and requests for 30 days');
+  });
+
+  it('never reaches past the line break or into the hidden marker', () => {
+    const end = state.doc.line(1).to;
+    expect(text(titleClickSelection(state, end, 3))).toBe('Tasks and requests for 30 days');
+    expect(text(titleClickSelection(state, 1, 2))).toBe('Tasks');
+  });
+
+  it('leaves other lines to the default selection', () => {
+    expect(titleClickSelection(state, state.doc.length - 2, 2)).toBeNull();
   });
 });

@@ -384,12 +384,23 @@ describe('computeBlockSpecs', () => {
     ]);
   });
 
-  it('still leaves a table as source after a blank line inside the callout, `>` prefixes and all', () => {
-    // A real table (the general blockquote-nesting limit above applies), and
-    // in particular NOT caught by the lazy-continuation check: the blank line
-    // properly closed the callout's paragraph before the table started.
+  it('draws a table after a blank line inside the callout as a grid, `>` prefixes stripped from its source', () => {
+    // A real table, and in particular NOT caught by the lazy-continuation
+    // check: the blank line properly closed the callout's paragraph before the
+    // table started. The block covers the quoted lines; the widget gets the
+    // prefix-free markdown and re-adds `> ` when it writes back.
     const src = '> [!NOTE]\n> ExpertHospital handed over to the WG\n>\n> | Key | Status |\n> |---|---|\n> | a | b |\n';
-    expect(blocks(src)).toEqual([]);
+    const first = src.indexOf('> | Key');
+    expect(blocks(src)).toEqual([
+      {
+        kind: 'table',
+        from: first,
+        to: src.length - 1,
+        source: '| Key | Status |\n|---|---|\n| a | b |',
+        prefix: '> ',
+        frame: 'cm-md-callout cm-md-callout-note cm-md-callout-last',
+      },
+    ]);
   });
 
   it('renders a top-level raw HTML block', () => {
@@ -637,6 +648,7 @@ describe('callouts', () => {
       rawType: 'note',
       fold: null,
       hasTitle: false,
+      emoji: null,
     });
     expect(specs).toContainEqual({ kind: 'line', pos: 7, cls: 'cm-md-callout cm-md-callout-note' });
     expect(specs).toContainEqual({ kind: 'line', pos: 7, cls: 'cm-md-callout-first' });
@@ -710,8 +722,21 @@ describe('callouts', () => {
       rawType: 'info',
       fold: '+',
       hasTitle: false,
+      emoji: null,
     });
     expect(callout('> [!tip]-\n> body\n')).toMatchObject({ type: 'tip', fold: '-', from: 2, to: 2 + '[!tip]-'.length });
+  });
+
+  it('reads custom metadata: the emoji goes to the label spec, the colour to a line class', () => {
+    const doc = '> [!note|🚀|purple]- Title\n> body\n';
+    expect(callout(doc)).toMatchObject({ rawType: 'note', fold: '-', emoji: '🚀', hasTitle: true, from: 2, to: 2 + '[!note|🚀|purple]-'.length });
+    const specs = inline(doc);
+    expect(specs).toContainEqual({ kind: 'line', pos: 0, cls: 'cm-md-callout-c-purple' });
+    expect(specs).toContainEqual({ kind: 'line', pos: doc.indexOf('> body'), cls: 'cm-md-callout-c-purple' });
+    // Foreign metadata is a callout with no custom look; a toggle never takes a colour.
+    expect(callout('> [!note|wide]\n> x\n')).toMatchObject({ rawType: 'note', emoji: null });
+    expect(inline('> [!note|wide]\n> x\n').some((spec) => spec.kind === 'line' && spec.cls.includes('-c-'))).toBe(false);
+    expect(inline('> [!toggle|red]\n> x\n').some((spec) => spec.kind === 'line' && spec.cls.includes('-c-'))).toBe(false);
   });
 
   it('reads a title after the marker and dresses it, source mode included', () => {
@@ -725,6 +750,7 @@ describe('callouts', () => {
       rawType: 'warning',
       fold: '-',
       hasTitle: true,
+      emoji: null,
     });
     // The title is trimmed, and only the marker line has one.
     expect(markedText(inline(doc), doc, 'cm-md-callout-title')).toEqual(['Careful  here']);
@@ -839,6 +865,7 @@ describe('commit-time lookups', () => {
       open: '```mermaid',
       close: '```',
       code: 'flowchart TD',
+      prefix: '',
     };
     // block start, inside the code, and the very end of the closing fence line
     for (const pos of [7, 20, 34]) {
@@ -857,7 +884,7 @@ describe('commit-time lookups', () => {
     const src = 'text\n\n| a | b |\n| - | - |\n| 1 | 2 |\n';
     const { doc, tree } = resolve(src);
     for (const pos of [6, 15, 35]) {
-      expect(tableRangeAt(doc, tree, pos)).toEqual({ from: 6, to: 35 });
+      expect(tableRangeAt(doc, tree, pos)).toEqual({ from: 6, to: 35, prefix: '' });
     }
     expect(tableRangeAt(doc, tree, 2)).toBeNull();
   });
@@ -870,7 +897,7 @@ describe('commit-time lookups', () => {
     const attr = '[//]: # (folio-table: bg=A1:yellow)';
     const src = `${attr}\n\n| a | b |\n| - | - |\n| 1 | 2 |\n`;
     const { doc, tree } = resolve(src);
-    const range = { from: 0, to: src.length - 1 };
+    const range = { from: 0, to: src.length - 1, prefix: '' };
     expect(tableRangeAt(doc, tree, 0)).toEqual(range);
     expect(tableRangeAt(doc, tree, attr.length + 5)).toEqual(range);
   });

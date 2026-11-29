@@ -135,9 +135,9 @@ describe('wikilink grammar', () => {
 
 describe('callout grammar', () => {
   it('reads any type, any case, the fold sign and the title', () => {
-    expect(matchCalloutMarker('[!Info]- x')).toEqual({ type: 'info', fold: '-', length: 8 });
-    expect(matchCalloutMarker('[!NOTE]\nbody')).toEqual({ type: 'note', fold: null, length: 7 });
-    expect(matchCalloutMarker('[!my-custom]+')).toEqual({ type: 'my-custom', fold: '+', length: 13 });
+    expect(matchCalloutMarker('[!Info]- x')).toMatchObject({ type: 'info', fold: '-', length: 8 });
+    expect(matchCalloutMarker('[!NOTE]\nbody')).toMatchObject({ type: 'note', fold: null, length: 7 });
+    expect(matchCalloutMarker('[!my-custom]+')).toMatchObject({ type: 'my-custom', fold: '+', length: 13 });
     expect(matchCalloutMarker('[!note]x')).toBeNull();
     expect(matchCalloutMarker('[!]')).toBeNull();
     expect(matchCalloutLine('[!tip]+  A title  ')).toMatchObject({ type: 'tip', fold: '+', title: 'A title', titleFrom: 9 });

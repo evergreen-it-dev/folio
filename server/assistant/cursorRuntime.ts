@@ -118,8 +118,13 @@ export async function listCursorModels(apiKey: string): Promise<Array<{ id: stri
   );
 }
 
-async function resumeOrCreateAgent(
-  sdk: Awaited<ReturnType<typeof loadCursorSdk>>,
+/**
+ * Resume the conversation's agent, creating it on first use. A warm-up (or a run whose warm slot did not match) may
+ * create the same agent id at the same moment: when the create loses that race, the agent exists and is resumed.
+ * The SDK reports the lost race as "Agent <id> already exists" (older builds: a SQLite unique-constraint error).
+ */
+export async function resumeOrCreateAgent(
+  sdk: Pick<Awaited<ReturnType<typeof loadCursorSdk>>, 'Agent'>,
   agentId: string,
   options: Parameters<typeof sdk.Agent.create>[0],
 ): Promise<SDKAgent> {
@@ -133,7 +138,7 @@ async function resumeOrCreateAgent(
     return await sdk.Agent.create({ ...options, agentId });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (!/unique constraint|SQLITE_CONSTRAINT|agents\.agent_id/i.test(message)) throw error;
+    if (!/already exists|unique constraint|SQLITE_CONSTRAINT|agents\.agent_id/i.test(message)) throw error;
     return sdk.Agent.resume(agentId, options);
   }
 }

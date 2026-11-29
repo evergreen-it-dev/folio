@@ -31,6 +31,7 @@ import {
   type HighlightItem,
   type HighlightTextAdapter,
 } from './highlight.js';
+import { flattenCellBlocks } from './cellBlocks.js';
 import { DECODED_STATUS_RE, cleanStatusLabel } from './status.js';
 import { remarkUnderline } from './underline.js';
 
@@ -94,7 +95,7 @@ function textOfNode(node: PhrasingContent, breakText: string): string {
 /** Plain text of a run of sibling inline nodes (a heading's, a paragraph's, a list item's children). */
 export function phrasingToPlainText(nodes: readonly PhrasingContent[], options: PlainTextOptions = {}): string {
   const { breakText = ' ', collapse = true } = options;
-  let text = textOfNodes(nodes, breakText).replace(DECODED_STATUS_RE, (whole, label: string) => cleanStatusLabel(label) || whole);
+  let text = flattenCellBlocks(textOfNodes(nodes, breakText)).replace(DECODED_STATUS_RE, (whole, label: string) => cleanStatusLabel(label) || whole);
   if (collapse) text = text.replace(/\s+/g, ' ').trim();
   return text;
 }

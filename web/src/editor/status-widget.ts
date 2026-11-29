@@ -22,7 +22,10 @@ import {
   type StatusColor,
 } from '@shared/status';
 import { clipboardHtml } from './copy-html';
+import { statusTarget } from './format';
+import { visibleBlocks } from './visible-text';
 import { t } from './i18n';
+import { buildPaletteSwatches } from './palette-swatches';
 import { pageContextFacet } from './live-preview';
 
 /* ----------------------------------------------------------------- widget -- */
@@ -145,39 +148,20 @@ export function openStatusPopover(view: EditorView, from: number): void {
   input.setAttribute('aria-label', t('statusTag.text'));
   input.autocomplete = 'off';
 
-  const swatches = document.createElement('div');
-  swatches.className = 'folio-status-pop__swatches';
-  swatches.setAttribute('role', 'radiogroup');
-  swatches.setAttribute('aria-label', t('statusTag.color'));
-  const buttons = new Map<StatusColor, HTMLButtonElement>();
-  for (const name of STATUS_COLORS) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    // Only the colour class: the base `.folio-status` would turn the dot into a lozenge.
-    button.className = `folio-status-pop__swatch folio-status--${name}`;
-    button.title = t(`statusTag.colors.${name}`);
-    button.setAttribute('role', 'radio');
-    button.setAttribute('aria-label', t(`statusTag.colors.${name}`));
-    // Keeps the text field focused (and its IME state intact) through a click.
-    button.addEventListener('mousedown', (event) => event.preventDefault());
-    button.addEventListener('click', (event) => {
-      event.preventDefault();
-      color = name;
+  const swatches = buildPaletteSwatches({
+    use: 'status',
+    label: t('statusTag.color'),
+    current: color,
+    onPick: (choice) => {
+      if (choice === 'none') return;
+      color = choice;
       markSelected();
       write();
-    });
-    buttons.set(name, button);
-    swatches.appendChild(button);
-  }
-  const markSelected = () => {
-    for (const [name, button] of buttons) {
-      button.setAttribute('aria-checked', String(name === color));
-      button.dataset.selected = name === color ? 'true' : 'false';
-    }
-  };
-  markSelected();
+    },
+  });
+  const markSelected = () => swatches.setCurrent(color);
 
-  dom.append(input, swatches);
+  dom.append(input, swatches.el);
 
   /** Writes label + colour to the document; a transiently empty label waits. */
   const write = () => {
@@ -316,7 +300,7 @@ export function openStatusPopover(view: EditorView, from: number): void {
       dispose(true);
     } else if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && event.target !== input) {
       event.preventDefault();
-      const order = [...buttons.values()];
+      const order = [...swatches.el.querySelectorAll<HTMLButtonElement>('.folio-swatch')];
       const index = order.indexOf(event.target as HTMLButtonElement);
       const step = event.key === 'ArrowRight' ? 1 : -1;
       order[(index + step + order.length) % order.length]?.focus();
@@ -350,21 +334,51 @@ export function insertStatus(view: EditorView, from?: number, to?: number): bool
   const range = view.state.selection.main;
   // Padding stays outside the tag, like every other inline format; a selection
   // of nothing but blanks has nothing to tag.
-  const picked = view.state.doc.sliceString(from ?? range.from, to ?? range.to);
-  if (picked !== '' && !/\S/.test(picked)) return false;
-  const lead = picked.length - picked.trimStart().length;
-  const start = (from ?? range.from) + lead;
-  const end = start + picked.trim().length;
-  const selected = cleanStatusLabel(view.state.doc.sliceString(start, end));
-  const label = selected || t('statusTag.defaultText');
-  const insert = serializeStatus(label, 'grey');
+  const rawFrom = from ?? range.from;
+  const rawTo = to ?? range.to;
+  // The badge never takes a line's hidden marker (`## `, `- `, `> [!NOTE] `)
+  // with it — a triple-clicked heading became `:status[## Heading]`, a
+  // paragraph showing its `##` — nor a block that cannot hold one: across a
+  // paragraph and a table, one badge swallowed the table's markdown. One badge
+  // per prose block, on its visible text.
+  const spans = rawFrom < rawTo ? visibleBlocks(view.state, rawFrom, rawTo) : [{ from: rawFrom, to: rawTo }];
+  if (spans.length === 0) return false;
+  const changes: { from: number; to: number; insert: string }[] = [];
+  for (const span of spans) {
+    const picked = view.state.doc.sliceString(span.from, span.to);
+    if (picked !== '' && !/\S/.test(picked)) continue;
+    // The span the selection covers or crosses (`==word==`, `**x**`, a badge)
+    // is taken whole, markers and all — see `statusTarget` in format.ts. Offsets
+    // are worked out on the touched lines only, so a long page costs nothing.
+    const first = view.state.doc.lineAt(span.from);
+    const last = view.state.doc.lineAt(span.to);
+    const window = view.state.doc.sliceString(first.from, last.to);
+    let start = span.from;
+    let end = span.to;
+    let selected = '';
+    if (picked !== '') {
+      const target = statusTarget(window, span.from - first.from, span.to - first.from);
+      start = first.from + target.from;
+      end = first.from + target.to;
+      selected = cleanStatusLabel(target.label);
+    }
+    const label = selected || t('statusTag.defaultText');
+    // `::status[…]` (right after a colon, «Owner:») is no badge to Reading at all.
+    const glue = start > 0 && view.state.doc.sliceString(start - 1, start) === ':' ? ' ' : '';
+    changes.push({ from: start, to: end, insert: glue + serializeStatus(label, 'grey') });
+  }
+  if (changes.length === 0) return false;
+  const set = view.state.changes(changes);
+  const firstChange = changes[0];
+  const start = set.mapPos(firstChange.from, -1);
+  const glue = firstChange.insert.startsWith(' ') ? ' ' : '';
   view.dispatch({
-    changes: { from: start, to: end, insert },
-    selection: { anchor: start + insert.length },
+    changes: set,
+    selection: { anchor: start + firstChange.insert.length },
     scrollIntoView: true,
     userEvent: 'input.status',
   });
   view.focus();
-  openStatusPopover(view, start);
+  openStatusPopover(view, start + glue.length);
   return true;
 }

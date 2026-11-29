@@ -7,25 +7,36 @@
  * card instead.
  */
 import { MemoryRouter } from 'react-router';
-import { syntaxTree } from '@codemirror/language';
 import type { Extension } from '@codemirror/state';
-import { EditorView, hoverTooltip, type Tooltip } from '@codemirror/view';
-import type { PageDoc, PageMeta } from '@shared/contracts';
+import { closeHoverTooltips, EditorView, hoverTooltip, type Tooltip } from '@codemirror/view';
 import { Markdown } from '../markdown';
+import {
+  card,
+  cardButton,
+  cardHeader,
+  clearPreviewCache,
+  clearWikilinkPreviewCache,
+  createPreviewCard,
+  hoverPreviewsSupported,
+  pageUrl,
+  preview,
+  resolveWikilinkPage,
+  wikilinkPreview,
+  type LinkPreview,
+} from '../markdown/pagePreview';
+import { fragmentHash } from '../markdown/wikilinks';
+import { editorServicesFacet } from './editor-services';
 import { t } from './i18n';
+import { linkTargetAt, type LinkTarget } from './link-target';
 import { pageContextFacet } from './live-preview';
 import { dirname, normalizeRelative } from './paths';
-import { mountReact, unmountReact } from './react-host';
 
 const HOVER_DELAY_MS = 400;
-const PREVIEW_LINES = 15;
-const CACHE_LIMIT = 50;
 
-export interface LinkPreview {
-  title: string;
-  markdown: string;
-  path: string;
-}
+/** The loading, cache and card live in markdown/pagePreview.tsx (Reading shares them); re-exported for this zone's callers. */
+export { clearPreviewCache, clearWikilinkPreviewCache, hoverPreviewsSupported, pageUrl, resolveWikilinkPage };
+export { firstLines, LruCache, stripLeadingHeading } from '../markdown/pagePreview';
+export type { LinkPreview };
 
 /* ------------------------------------------------------------------ pure -- */
 
@@ -48,215 +59,130 @@ export function linkTargetPath(url: string, pagePath: string): string | null {
   return joined || null;
 }
 
-/** Drop the leading H1: the card shows the title itself, right above the body. */
-export function stripLeadingHeading(markdown: string): string {
-  return markdown.replace(/^\s*#[ \t]+[^\n]*\n?/, '');
-}
-
-export function firstLines(markdown: string, count = PREVIEW_LINES): string {
-  const lines = markdown.split('\n');
-  if (lines.length <= count) return markdown;
-  return `${lines.slice(0, count).join('\n')}\n`;
-}
-
-/**
- * Whether this device can hover at all. A touch screen synthesises a hover on
- * tap, so the card would open over the very link the reader just tapped and sit
- * there until the next tap elsewhere — `(hover: none)` is the standard signal
- * for that pointer. Checked per hover rather than once at setup, so plugging a
- * mouse into a tablet brings previews back without reloading the editor.
- */
-export function hoverPreviewsSupported(): boolean {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return true;
-  return !window.matchMedia('(hover: none)').matches;
-}
-
-/** Insertion-ordered cache that drops its oldest entry past `limit`. */
-export class LruCache<V> {
-  private readonly entries = new Map<string, V>();
-
-  constructor(private readonly limit: number) {}
-
-  get size(): number {
-    return this.entries.size;
-  }
-
-  has(key: string): boolean {
-    return this.entries.has(key);
-  }
-
-  get(key: string): V | undefined {
-    const value = this.entries.get(key);
-    // Re-insert so recently used keys move to the young end.
-    if (value !== undefined) {
-      this.entries.delete(key);
-      this.entries.set(key, value);
-    }
-    return value;
-  }
-
-  set(key: string, value: V): void {
-    this.entries.delete(key);
-    this.entries.set(key, value);
-    while (this.entries.size > this.limit) {
-      const oldest = this.entries.keys().next();
-      if (oldest.done) break;
-      this.entries.delete(oldest.value);
-    }
-  }
-
-  keys(): string[] {
-    return [...this.entries.keys()];
-  }
-
-  clear(): void {
-    this.entries.clear();
-  }
-}
-
-/* --------------------------------------------------------------- loading -- */
-
-const previews = new LruCache<Promise<LinkPreview | null>>(CACHE_LIMIT);
-
-export function clearPreviewCache(): void {
-  previews.clear();
-}
-
-async function load(space: string, path: string): Promise<LinkPreview | null> {
-  const query = `space=${encodeURIComponent(space)}&path=${encodeURIComponent(path)}`;
-  const resolved = await fetch(`/api/resolve?${query}`, { credentials: 'same-origin' });
-  if (!resolved.ok) return null;
-  const meta = (await resolved.json()) as PageMeta;
-  if (!meta?.id) return null;
-
-  const page = await fetch(`/api/pages/${encodeURIComponent(meta.id)}`, {
-    credentials: 'same-origin',
-  });
-  if (!page.ok) return null;
-  const doc = (await page.json()) as PageDoc;
-
-  return {
-    title: meta.title || path,
-    path: meta.path ?? path,
-    markdown: firstLines(stripLeadingHeading(doc.markdown ?? '')),
-  };
-}
-
-function preview(space: string, path: string): Promise<LinkPreview | null> {
-  const key = `${space}\u0000${path}`;
-  const cached = previews.get(key);
-  if (cached) return cached;
-  // A rejected request must not poison the entry forever, so failures memoise
-  // as null and are retried after eviction.
-  const pending = load(space, path).catch(() => null);
-  previews.set(key, pending);
-  return pending;
-}
-
 /* --------------------------------------------------------------- tooltip -- */
 
-interface LinkAtPos {
-  url: string;
-  from: number;
-  to: number;
+function shorten(text: string, max = 60): string {
+  return text.length > max ? `${text.slice(0, max - 1)}\u2026` : text;
+}
+
+/** Open an in-app URL through the host's router, or by a plain navigation without one. */
+export function openInApp(view: EditorView, url: string): void {
+  const services = view.state.facet(editorServicesFacet);
+  if (services.openPage) services.openPage(url);
+  else window.location.assign(url);
+}
+
+function closeCards(view: EditorView): void {
+  view.dispatch({ effects: closeHoverTooltips });
 }
 
 /**
- * The markdown Link node covering `pos`, with its URL. Both sides are tried
- * because a caret sitting exactly on a link boundary resolves outwards.
+ * Above the link, unless text is selected: the selection's format bar then sits
+ * right above the line, and the pointer could not reach a card beyond it
+ * without crossing the bar and closing the card.
  */
-function linkAt(view: EditorView, pos: number): LinkAtPos | null {
-  const tree = syntaxTree(view.state);
-  for (const side of [1, -1] as const) {
-    for (let node = tree.resolveInner(pos, side); node; node = node.parent!) {
-      if (node.name === 'Link') {
-        const url = node.getChild('URL');
-        if (!url) return null;
-        return { url: view.state.sliceDoc(url.from, url.to), from: node.from, to: node.to };
-      }
-      if (!node.parent) break;
-    }
-  }
-  return null;
+function cardAbove(view: EditorView): boolean {
+  return view.state.selection.ranges.every((range) => range.empty);
 }
 
-function card(modifier: string): HTMLElement {
-  const dom = document.createElement('div');
-  dom.className = `cm-folio-preview ${modifier}`;
-  return dom;
-}
-
-function fill(dom: HTMLElement, data: LinkPreview, space: string): void {
-  dom.classList.remove('cm-folio-preview--loading');
-  dom.replaceChildren();
-
-  const title = document.createElement('div');
-  title.className = 'cm-folio-preview__title';
-  title.textContent = data.title;
-  dom.appendChild(title);
-
-  const body = document.createElement('div');
-  body.className = 'cm-folio-preview__body';
-  dom.appendChild(body);
-
-  // Markdown uses react-router hooks and the tooltip lives outside the app's
-  // router, so give it a throwaway one.
-  mountReact(
-    body,
-    <MemoryRouter>
-      <Markdown markdown={data.markdown} space={space} pagePath={data.path} />
-    </MemoryRouter>,
-  );
-}
-
-function previewTooltip(space: string, target: string, from: number, to: number): Tooltip {
+/** The compact card of an e-mail or external address: the address and one button. */
+function addressTooltip(view: EditorView, target: LinkTarget & { kind: 'mail' | 'web' }): Tooltip {
   return {
-    pos: from,
-    end: to,
-    above: true,
+    pos: target.from,
+    end: target.to,
+    above: cardAbove(view),
     create() {
-      const dom = card('cm-folio-preview--loading');
-      dom.textContent = t('preview.loading');
-
-      void preview(space, target).then((data) => {
-        if (!dom.isConnected) return;
-        if (data) fill(dom, data, space);
-        else {
-          dom.className = 'cm-folio-preview cm-folio-preview--missing';
-          dom.textContent = t('preview.missing');
-        }
+      const dom = card('cm-folio-preview--address');
+      const mail = target.kind === 'mail';
+      const label = mail ? target.address : target.href;
+      const button = cardButton(t(mail ? 'preview.write' : 'preview.open'), () => {
+        if (mail) window.location.href = target.href;
+        else window.open(target.href, '_blank', 'noopener,noreferrer');
+        closeCards(view);
       });
-
-      return {
-        dom,
-        destroy() {
-          const body = dom.querySelector<HTMLElement>('.cm-folio-preview__body');
-          if (body) unmountReact(body);
-        },
-      };
+      dom.appendChild(cardHeader(shorten(label), button, 'cm-folio-preview__addr'));
+      return { dom };
     },
   };
 }
 
-/** Hover preview over internal relative `.md` links. */
+function previewTooltip(
+  view: EditorView,
+  space: string,
+  load: () => Promise<LinkPreview | null>,
+  from: number,
+  to: number,
+  hash = '',
+): Tooltip {
+  return {
+    pos: from,
+    end: to,
+    above: cardAbove(view),
+    create() {
+      return createPreviewCard({
+        load,
+        space,
+        hash,
+        // Markdown uses react-router hooks and the tooltip lives outside the
+        // app's router, so give it a throwaway one.
+        body: (data) => (
+          <MemoryRouter>
+            <Markdown markdown={data.markdown} space={space} pagePath={data.path} />
+          </MemoryRouter>
+        ),
+        onOpen: (data) => {
+          openInApp(view, pageUrl(space, data.id, hash));
+          closeCards(view);
+        },
+      });
+    },
+  };
+}
+
+/**
+ * Hover cards over links: internal `.md` links and wikilinks (page preview), e-mail and external addresses (compact card).
+ *
+ * `hideOnChange` is deliberately off: it also closes the card on any selection
+ * change, and a click on the link moves the caret — so the card that the
+ * pointer resting on the link had just opened (still on "Loading…") vanished
+ * under the click. Only a real edit closes it here; leaving the link does so
+ * through the hover logic itself.
+ */
 export function linkPreview(): Extension {
-  return hoverTooltip(
+  const closeOnEdit = EditorView.updateListener.of((update) => {
+    if (!update.docChanged) return;
+    const view = update.view;
+    // Effects cannot be dispatched from inside an update.
+    queueMicrotask(() => view.dom.isConnected && view.dispatch({ effects: closeHoverTooltips }));
+  });
+  const hover = hoverTooltip(
     (view, pos) => {
       try {
         if (!hoverPreviewsSupported()) return null;
-        const link = linkAt(view, pos);
+        const link = linkTargetAt(view, pos);
         if (!link) return null;
-        const { space, pagePath } = view.state.facet(pageContextFacet);
+        if (link.kind === 'mail' || link.kind === 'web') return addressTooltip(view, link);
+        const { space, pageId } = view.state.facet(pageContextFacet);
         if (!space) return null;
-        const target = linkTargetPath(link.url, pagePath);
-        if (!target) return null;
         // Anchored to the link itself, so the card follows the link and not the
         // whole line when the pointer moves on.
-        return previewTooltip(space, target, link.from, link.to);
+        if (link.kind === 'wikilink') {
+          if (!pageId) return null;
+          return previewTooltip(
+            view,
+            space,
+            () => wikilinkPreview(space, pageId, link.path, link.fragment),
+            link.from,
+            link.to,
+            fragmentHash(link.fragment),
+          );
+        }
+        return previewTooltip(view, space, () => preview(space, link.path), link.from, link.to);
       } catch {
         return null; // a preview is never worth breaking the editor over
       }
     },
-    { hoverTime: HOVER_DELAY_MS, hideOnChange: true },
+    { hoverTime: HOVER_DELAY_MS },
   );
+  return [closeOnEdit, hover];
 }

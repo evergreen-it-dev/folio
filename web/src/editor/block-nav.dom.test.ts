@@ -112,6 +112,17 @@ describe('a pointer caret never rests on a folded table', () => {
     expect(folded(view)).toBe(true);
   });
 
+  it('a double click beside the grid (a "word" of its markdown) goes outside it too', () => {
+    const view = mount(DOC, 0);
+    view.dispatch({ selection: EditorSelection.range(from, from + 1), userEvent: 'select.pointer' });
+    expect(view.state.selection.main.empty).toBe(true);
+    expect(view.state.selection.main.head).toBe(from - 1);
+    expect(folded(view)).toBe(true);
+    // A drag from above across the table is a real selection and stays one.
+    view.dispatch({ selection: EditorSelection.range(2, from + 3), userEvent: 'select.pointer' });
+    expect(view.state.selection.main.anchor).toBe(2);
+  });
+
   it('a click resolved to the table end lands on the line below', () => {
     const view = mount(DOC, 0);
     point(view, to);
@@ -274,7 +285,9 @@ describe('text typed on the line right under a folded table', () => {
       const view = mount(DOC, gap);
       view.dispatch({ selection: EditorSelection.range(gap, gap + 1 + 'below'.length) });
       compositionStart(view);
-      expect(view.state.doc.toString()).toBe(DOC);
+      // CodeMirror itself replaces a multi-line selection when a composition starts (as the browser would);
+      // what this guard must not do is open its own blank line on top of that.
+      expect(view.state.doc.toString()).toBe(DOC.slice(0, -'below'.length));
     });
   });
 

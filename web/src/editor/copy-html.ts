@@ -13,20 +13,9 @@
  * instead of converting the HTML back (html-paste.ts, `isFolioClipboardHtml`).
  */
 import { renderMarkdownToHtml } from '../markdown/pipeline';
+import { PALETTE, resolvePaletteToken } from '@shared/palette';
 import { STATUS_PALETTE, resolveStatusColor } from '@shared/status';
 import type { PageContext } from './live-preview';
-
-/** Light-theme fills of `mark.folio-hl-<token>` (markdown.css); the pasted-into app has no dark variant. */
-const HIGHLIGHT_FILL: Record<string, string> = {
-  yellow: '#fff3bf',
-  green: '#d3f9d8',
-  teal: '#c5f6fa',
-  blue: '#d0ebff',
-  purple: '#e5dbff',
-  red: '#ffdeeb',
-  orange: '#ffe8cc',
-  gray: '#e9ecef',
-};
 
 /** Attribute that marks clipboard HTML written by Folio itself. */
 export const FOLIO_CLIP_ATTR = 'data-folio-clip';
@@ -49,7 +38,8 @@ function makeSelfContained(root: HTMLElement, origin: string): void {
     const token = Array.from(mark.classList)
       .map((cls) => /^folio-hl-(.+)$/.exec(cls)?.[1])
       .find((value): value is string => !!value);
-    mark.style.backgroundColor = HIGHLIGHT_FILL[token ?? 'yellow'] ?? HIGHLIGHT_FILL.yellow;
+    // The pasted-into app has no dark variant: the light fill of the shared palette.
+    mark.style.backgroundColor = PALETTE[resolvePaletteToken(token) ?? 'yellow'].light.highlight;
   }
   for (const badge of Array.from(root.querySelectorAll<HTMLElement>('.folio-status'))) {
     const color = Array.from(badge.classList)

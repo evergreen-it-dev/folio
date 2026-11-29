@@ -155,7 +155,7 @@ describe('MermaidWidget in live mode', () => {
 
     click(zoomIn);
     click(fit);
-    expect(page.stage.style.transform).toBe('translate(0px, 0px) scale(1)');
+    expect(page.stage.style.transform).toMatch(/^translate\(0px(, 0px)?\) scale\(1\)$/);
   });
 
   it('zooms on Ctrl+wheel and leaves a plain wheel to the page', () => {

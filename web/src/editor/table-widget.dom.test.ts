@@ -8,13 +8,17 @@
  * point of these features: multi-line cells, checklists and column drags must
  * all still leave one valid GFM pipe row per row.
  */
-import { EditorState } from '@codemirror/state';
+import { EditorState, type Extension } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { commentHighlights, commentsBridge, setCommentMarks, type CommentsBridge } from './comment-highlights';
+import { cellCommentRanges } from './table-cell-highlights';
 import { emojiFavouritesFacet } from './emoji-complete';
+import { t } from './i18n';
 import { HEADER_ROW, parseGfmTable, serializeGfmTable } from './gfm-table';
 import { TableWidget } from './table-widget';
+import { runCellCommand, runCellFormat } from './cell-command';
 
 const SIMPLE = ['| a | b |', '| --- | --- |', '| 1 | 2 |'].join('\n');
 
@@ -55,10 +59,10 @@ function fakeScroller(): HTMLElement {
   return dom;
 }
 
-function mount(source = SIMPLE): Harness {
+function mount(source = SIMPLE, extensions: Extension[] = []): Harness {
   let state = EditorState.create({
     doc: source,
-    extensions: [markdown({ base: markdownLanguage }), emojiFavouritesFacet.of([])],
+    extensions: [markdown({ base: markdownLanguage }), emojiFavouritesFacet.of([]), ...extensions],
   });
   let dom: HTMLElement | null = null;
   const scroller = fakeScroller();
@@ -532,7 +536,7 @@ describe('cell editing', () => {
     // every keystroke.
     field.dispatchEvent(new InputEvent('input', { bubbles: true, data: 'e' }));
     commit(field);
-    expect(parseGfmTable(h.text())?.rows[0][0]).toBe('# Heading<br>more');
+    expect(parseGfmTable(h.text())?.rows[0][0]).toBe(':h1[Heading]<br>more');
   });
 
   it('a real keystroke into an empty cell does not strand the caret-anchor space', () => {
@@ -582,6 +586,24 @@ describe('cell editing', () => {
     field.value = 'z';
     press(field, 'Tab');
     expect(parseGfmTable(h.text())?.rows).toEqual([['1', 'z'], ['', '']]);
+  });
+
+  it('Tab off the last cell keeps the page where it was and only reveals the new cell', async () => {
+    const h = mount();
+    const field = openCell(h, 0, 1);
+    h.scroller.scrollTop = 240;
+    const reveal = vi.fn();
+    (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView = reveal;
+    press(field, 'Tab');
+    expect(parseGfmTable(h.text())?.rows).toHaveLength(2);
+    expect(h.scroller.scrollTop).toBe(240);
+    await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+    await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+    expect(h.scroller.scrollTop).toBe(240);
+    expect(reveal).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
+    expect(h.field().closest('td')?.dataset.row).toBe('1');
+    expect(h.field().closest('td')?.dataset.col).toBe('0');
+    delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
   });
 
   it('Escape throws the draft away', () => {
@@ -689,11 +711,77 @@ describe('cell mini-slash', () => {
     expect(field.value).toBe('1. one\n2. ');
     type(field, 'two');
     commit(field);
-    // The file holds the round-28 shape, which renumbers each run from 1 —
-    // here that is exactly what was typed.
     expect(h.text()).toContain('1. one<br>2. two');
     const items = h.cell(0, 0).querySelectorAll('ol.cm-md-cell-list > .cm-md-cell-line');
     expect(items).toHaveLength(2);
+  });
+
+  it('keeps the starting number when editing a numbered table cell', () => {
+    const h = mount('| Step |\n| --- |\n| 2. Review |');
+    const field = openCell(h, 0, 0);
+    field.setSelectionRange(field.value.length, field.value.length);
+    type(field, ' draft');
+    commit(field);
+    expect(h.text()).toContain('2. Review draft');
+    expect(h.cell(0, 0).querySelector('ol')?.start).toBe(2);
+  });
+
+  it('Enter with the caret after a bold word breaks after the markers, not inside them', () => {
+    const h = mount('| Step |\n| --- |\n| 1. **word** |');
+    const field = openCell(h, 0, 0);
+    expect(field.value).toBe('1. **word**');
+    field.setSelectionRange(field.value.length - 2, field.value.length - 2);
+    press(field, 'Enter');
+    expect(field.value).toBe('1. **word**\n2. ');
+    commit(field);
+    expect(h.text()).toContain('1. **word**<br>2.');
+  });
+
+  it('Enter inside a bold word closes the span before the break and reopens it after', () => {
+    const h = mount('| Step |\n| --- |\n| 1. **abcd** |');
+    const field = openCell(h, 0, 0);
+    field.setSelectionRange(7, 7);
+    press(field, 'Enter');
+    expect(field.value).toBe('1. **ab**\n2. **cd**');
+    field.setSelectionRange(0, 0);
+    field.value = '**abcd**';
+    field.setSelectionRange(4, 4);
+    press(field, 'Enter', { shiftKey: true });
+    expect(field.value).toBe('**ab**\n**cd**');
+  });
+
+  it('clicking the number of an ordered line in an open cell sets where the list starts', () => {
+    const h = mount('| Step |\n| --- |\n| 1. a<br>2. b |');
+    const field = openCell(h, 0, 0);
+    const item = field.querySelector<HTMLElement>('li[data-line="1"]')!;
+    mouse(item, 'click');
+    const pop = document.querySelector<HTMLElement>('.folio-list-start')!;
+    expect(pop).toBeTruthy();
+    const input = pop.querySelector<HTMLInputElement>('input')!;
+    expect(input.value).toBe('1');
+    // Moving focus into the popover must not commit and close the cell.
+    field.dispatchEvent(new FocusEvent('blur'));
+    expect(h.field()).toBe(field);
+    input.value = '5';
+    pop.querySelector<HTMLButtonElement>('.folio-list-start__apply')!.click();
+    expect(document.querySelector('.folio-list-start')).toBeNull();
+    expect(field.value).toBe('5. a\n6. b');
+    commit(field);
+    expect(h.text()).toContain('5. a<br>6. b');
+    expect(h.cell(0, 0).querySelector('ol')?.start).toBe(5);
+  });
+
+  it('clicking the number on the rendered cell opens the editor and the popover; Escape changes nothing', () => {
+    const h = mount('| Step |\n| --- |\n| 3. a<br>4. b |');
+    mouse(h.cell(0, 0).querySelector('li[data-line="0"]')!, 'mousedown');
+    expect(h.field()).toBeTruthy();
+    const input = document.querySelector<HTMLInputElement>('.folio-list-start input')!;
+    expect(input.value).toBe('3');
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(document.querySelector('.folio-list-start')).toBeNull();
+    expect(h.field().value).toBe('3. a\n4. b');
+    commit(h.field());
+    expect(h.text()).toContain('3. a<br>4. b');
   });
 
   it('inserts Heading 1–3 and renders them as headings without HTML table fallback', () => {
@@ -705,7 +793,7 @@ describe('cell mini-slash', () => {
       expect(field.value).toBe(marker);
       type(field, 'Title');
       commit(field);
-      expect(h.text()).toContain(`${marker}Title`);
+      expect(h.text()).toContain(`:${tag}[Title]`);
       expect(h.cell(0, 0).querySelector(tag)?.textContent).toBe('Title');
     }
   });
@@ -753,8 +841,9 @@ describe('formatting inside a cell', () => {
     expect(bar).toBeTruthy();
     // Six formats plus the link. No block quote inside a cell — a pipe row
     // cannot hold one.
-    // …plus the highlight colour chevron (24.09.2026).
-    expect(bar.querySelectorAll('.cm-folio-format__btn')).toHaveLength(9);
+    // …plus the highlight colour chevron (24.09.2026) and Clear formatting (28.11.2026).
+    // No comment button here: this test mounts without a comments bridge.
+    expect(bar.querySelectorAll('.cm-folio-format__btn')).toHaveLength(10);
 
     mouse(bar.querySelectorAll('.cm-folio-format__btn')[0], 'click');
     expect(field.value).toBe('**word**');
@@ -793,7 +882,7 @@ describe('formatting inside a cell', () => {
 
     const bar = document.querySelector<HTMLElement>('.cm-folio-format')!;
     mouse(bar.querySelector('[aria-label="Status"]')!, 'click');
-    const green = document.querySelector<HTMLElement>('.folio-status--green')!;
+    const green = document.querySelector<HTMLElement>('.folio-swatch[data-use="status"][data-color="green"]')!;
     expect(green).toBeTruthy();
     mouse(green, 'click');
     expect(field.value).toBe(':status[Live]{color=green}');
@@ -870,14 +959,14 @@ describe('rendering', () => {
       (button) => button.getAttribute('aria-label') ?? button.textContent,
     );
     expect(labels).toEqual([
-      'Row',
-      'Column',
-      'Narrow table',
-      'Medium table',
-      'Full-width table',
+      'Add…',
+      'Table width: Narrow table',
       'Unpin table (page scroll only)',
-      'Source',
+      'Show markdown source',
     ]);
+    const popups = [...h.dom.querySelectorAll('[aria-haspopup]')];
+    expect(popups).toHaveLength(2);
+    expect(popups.every((b) => b.getAttribute('aria-haspopup') === 'menu')).toBe(true);
   });
 
   it('falls back to the source when the block does not parse as a table', () => {
@@ -1122,7 +1211,8 @@ describe('cell backgrounds and column widths', () => {
 
   it('keeps the metadata line through an unrelated structural edit', () => {
     const h = mount(['[//]: # (folio-table: bg=A1:green)', '', GRID].join('\n'));
-    mouse(h.dom.querySelectorAll<HTMLElement>('.cm-md-table-barbtn')[0], 'click'); // add row
+    mouse(h.dom.querySelector('.cm-md-table-addbtn')!, 'click');
+    mouse(document.querySelectorAll('.folio-tablemenu__item')[0], 'click'); // add row
     const lines = h.text().split('\n');
     expect(lines[0]).toBe('[//]: # (folio-table: bg=A1:green)');
     expect(lines).toHaveLength(6);
@@ -1173,32 +1263,55 @@ describe('cell backgrounds and column widths', () => {
 });
 
 describe('table display width', () => {
-  it('offers narrow, medium and full-width buttons and persists the choice', () => {
+  it('offers narrow, medium and full-width in one dropdown and persists the choice', () => {
     const h = mount();
-    const buttons = () => [...h.dom.querySelectorAll<HTMLButtonElement>('.cm-md-table-widthbtn')];
+    const button = () => h.dom.querySelector<HTMLButtonElement>('.cm-md-table-widthbtn')!;
+    const pick = (index: number) => {
+      mouse(button(), 'click');
+      const items = [...document.querySelectorAll('.folio-tablemenu__item')];
+      expect(items.map((item) => item.textContent)).toEqual([
+        'Narrow table',
+        'Medium table',
+        'Full-width table',
+      ]);
+      expect(items.map((item) => (item as HTMLElement).dataset.selected)).toContain('true');
+      mouse(items[index], 'click');
+    };
 
-    expect(buttons()).toHaveLength(3);
-    expect(buttons().map((button) => button.textContent)).toEqual([
-      'Narrow table',
-      'Medium table',
-      'Full-width table',
-    ]);
-    expect(buttons().map((button) => button.getAttribute('aria-pressed'))).toEqual(['true', 'false', 'false']);
+    expect(document.querySelectorAll('.cm-md-table-widthbtn')).toHaveLength(1);
+    expect(button().getAttribute('aria-haspopup')).toBe('menu');
     expect(h.dom.dataset.display).toBe('narrow');
 
-    mouse(buttons()[1], 'click');
+    pick(1);
     expect(h.text().split('\n')[0]).toBe('[//]: # (folio-table: display=medium)');
     expect(h.dom.dataset.display).toBe('medium');
-    expect(buttons().map((button) => button.getAttribute('aria-pressed'))).toEqual(['false', 'true', 'false']);
+    expect(button().title).toBe('Table width: Medium table');
 
-    mouse(buttons()[2], 'click');
+    pick(2);
     expect(h.text().split('\n')[0]).toBe('[//]: # (folio-table: display=full)');
     expect(h.dom.dataset.display).toBe('full');
 
-    mouse(buttons()[0], 'click');
+    pick(0);
     expect(parseGfmTable(h.text())?.attrs).toBeUndefined();
     expect(h.text()).not.toContain('folio-table:');
     expect(h.dom.dataset.display).toBe('narrow');
+  });
+
+  it('adds a row or a column from the "+" menu', () => {
+    const h = mount();
+    const before = parseGfmTable(h.text())!;
+    const plus = () => h.dom.querySelector<HTMLElement>('.cm-md-table-addbtn')!;
+    expect(plus().getAttribute('aria-haspopup')).toBe('menu');
+
+    mouse(plus(), 'click');
+    const items = [...document.querySelectorAll('.folio-tablemenu__item')];
+    expect(items.map((item) => item.textContent)).toEqual(['Row', 'Column']);
+    mouse(items[0], 'click');
+    expect(parseGfmTable(h.text())!.rows).toHaveLength(before.rows.length + 1);
+
+    mouse(plus(), 'click');
+    mouse(document.querySelectorAll('.folio-tablemenu__item')[1], 'click');
+    expect(parseGfmTable(h.text())!.header).toHaveLength(before.header.length + 1);
   });
 
   it('shrinks a narrow table from its highlighted right edge', async () => {
@@ -1473,23 +1586,13 @@ describe('inserting a row', () => {
   it('holds it for the bar button and for the row menu as well', () => {
     const h = mount();
     h.scroller.scrollTop = 90;
-    mouse(h.dom.querySelectorAll<HTMLElement>('.cm-md-table-barbtn')[0], 'click');
+    mouse(h.dom.querySelector('.cm-md-table-addbtn')!, 'click');
+    mouse(document.querySelectorAll('.folio-tablemenu__item')[0], 'click');
     expect(h.scroller.scrollTop).toBe(90);
     expect(parseGfmTable(h.text())?.rows).toHaveLength(2);
     expect(h.dom.querySelector('.cm-md-cellinput')?.closest('td')).toBe(h.cell(1, 0));
   });
 
-  it('still lets a Tab commit follow the caret out of the table', () => {
-    const h = mount();
-    const field = openCell(h, 0, 1);
-    field.value = 'z';
-    h.scroller.scrollTop = 10;
-    press(field, 'Tab');
-    // Deliberately NOT held: this edit hands focus to the appended row, and the
-    // view is supposed to come along.
-    expect(h.scroller.scrollTop).toBe(h.scroller.scrollHeight);
-    expect(parseGfmTable(h.text())?.rows).toHaveLength(2);
-  });
 });
 
 /**
@@ -1554,7 +1657,8 @@ describe('inserting a column', () => {
 
   it('opens the new column header for editing', () => {
     const h = mount();
-    mouse(h.dom.querySelectorAll<HTMLElement>('.cm-md-table-barbtn')[1], 'click');
+    mouse(h.dom.querySelector('.cm-md-table-addbtn')!, 'click');
+    mouse(document.querySelectorAll('.folio-tablemenu__item')[1], 'click');
     expect(h.dom.querySelector('.cm-md-cellinput')?.closest('th')).toBe(h.cell(HEADER_ROW, 2));
   });
 
@@ -1931,3 +2035,220 @@ describe('table pin (inner scroll + sticky header)', () => {
     expect(dom.dataset.pinned).toBe('true');
   });
 });
+
+describe('inline comments on text in a cell', () => {
+  const TABLE = ['| Grades | b |', '| --- | --- |', '| 1 | two words |'].join('\n');
+  const bridge = (canComment: boolean) => ({ canComment, onStart: vi.fn(), onOpenThread: vi.fn() }) satisfies CommentsBridge;
+  const commentButton = () => document.querySelector<HTMLElement>('.cm-folio-format [aria-label="' + t('format.comment') + '"]');
+  const select = (field: HTMLTextAreaElement, from: number, to: number) => {
+    field.setSelectionRange(from, to);
+    document.dispatchEvent(new Event('selectionchange'));
+  };
+
+  it('offers the comment button only where the user may comment', () => {
+    const allowed = mount(TABLE, [commentsBridge.of(bridge(true))]);
+    select(openCell(allowed, 0, 1), 0, 3);
+    expect(commentButton()).toBeTruthy();
+    document.body.replaceChildren();
+
+    const denied = mount(TABLE, [commentsBridge.of(bridge(false))]);
+    select(openCell(denied, 0, 1), 0, 3);
+    expect(document.querySelector('.cm-folio-format')).toBeTruthy();
+    expect(commentButton()).toBeNull();
+    document.body.replaceChildren();
+
+    const none = mount(TABLE);
+    select(openCell(none, 0, 1), 0, 3);
+    expect(commentButton()).toBeNull();
+  });
+
+  it('starts the comment on the selected text, as a range of the document source', () => {
+    const b = bridge(true);
+    const h = mount(TABLE, [commentsBridge.of(b)]);
+    const field = openCell(h, 0, 1);
+    select(field, 4, 9); // "words"
+    mouse(commentButton()!, 'click');
+    const { from, to } = b.onStart.mock.calls[0][0];
+    expect(TABLE.slice(from, to)).toBe('words');
+    expect(from).toBe(TABLE.lastIndexOf('words'));
+  });
+
+  it('starts it from the keyboard too, and for the header row', () => {
+    const b = bridge(true);
+    const h = mount(TABLE, [commentsBridge.of(b)]);
+    const field = openCell(h, -1, 0);
+    select(field, 0, 6);
+    press(field, 'm', { code: 'KeyM', metaKey: true, altKey: true });
+    const { from, to } = b.onStart.mock.calls[0][0];
+    expect(TABLE.slice(from, to)).toBe('Grades');
+  });
+
+  it('finds the painted range of a comment that sits in a cell', () => {
+    const h = mount(TABLE, [commentHighlights]);
+    const from = TABLE.lastIndexOf('words');
+    h.view.dispatch({ effects: setCommentMarks.of({ marks: [{ id: 'c1', from, to: from + 5 }], activeId: 'c1' }) });
+    const { ranges, activeId } = cellCommentRanges(h.view);
+    expect(activeId).toBe('c1');
+    expect(ranges.get('c1')?.toString()).toBe('words');
+    expect(h.cell(0, 1).contains(ranges.get('c1')!.commonAncestorContainer)).toBe(true);
+  });
+});
+
+describe('top-toolbar commands inside a cell', () => {
+  const select = (field: HTMLTextAreaElement, value: string, from: number, to: number) => {
+    field.value = value;
+    field.setSelectionRange(from, to);
+  };
+
+  it('bullet, numbered and task act on the selected lines and toggle off', () => {
+    const h = mount();
+    const field = openCell(h, 0, 0);
+    select(field, 'a\nb', 0, 3);
+    field.focus();
+    expect(runCellCommand('list')).toBe(true);
+    expect(field.value).toBe('• a\n• b');
+    runCellCommand('ordered');
+    expect(field.value).toBe('1. a\n2. b');
+    runCellCommand('task');
+    expect(field.value).toBe('[ ] a\n[ ] b');
+    runCellCommand('task');
+    expect(field.value).toBe('a\nb');
+    runCellCommand('list');
+    commit(field);
+    expect(h.text()).toContain('• a<br>• b');
+    expect(h.cell(0, 0).querySelectorAll('li')).toHaveLength(2);
+  });
+
+  it('acts on the caret line only when nothing is selected', () => {
+    const h = mount();
+    const field = openCell(h, 0, 0);
+    select(field, 'a\nb', 3, 3);
+    field.focus();
+    runCellCommand('ordered');
+    expect(field.value).toBe('a\n1. b');
+  });
+
+  it('code wraps the selection in backticks, unwraps, and renders as code', () => {
+    const h = mount();
+    const field = openCell(h, 0, 0);
+    select(field, 'run ls now', 4, 6);
+    field.focus();
+    runCellCommand('code');
+    expect(field.value).toBe('run `ls` now');
+    runCellCommand('code');
+    expect(field.value).toBe('run ls now');
+    runCellCommand('code');
+    commit(field);
+    expect(h.text()).toContain('run `ls` now');
+    expect(h.cell(0, 0).querySelector('code')?.textContent).toBe('ls');
+  });
+
+  it('the cell format bar code button wraps and unwraps', () => {
+    const h = mount();
+    const field = openCell(h, 0, 0);
+    select(field, 'word', 0, 4);
+    document.dispatchEvent(new Event('selectionchange'));
+    const code = () =>
+      [...document.querySelectorAll('.cm-folio-format__btn')].find((b) => b.getAttribute('aria-label') === t('format.code'))!;
+    mouse(code(), 'click');
+    expect(field.value).toBe('`word`');
+    mouse(code(), 'click');
+    expect(field.value).toBe('word');
+  });
+
+  it('does nothing and reports false when no cell has focus', () => {
+    expect(runCellCommand('list')).toBe(false);
+  });
+
+  it('inline format buttons of the top toolbar act on the cell', () => {
+    const h = mount();
+    const field = openCell(h, 0, 0);
+    select(field, 'word', 0, 4);
+    field.focus();
+    expect(runCellFormat({ kind: 'format', format: 'bold' })).toBe(true);
+    expect(field.value).toBe('**word**');
+    runCellFormat({ kind: 'format', format: 'bold' });
+    expect(field.value).toBe('word');
+    runCellFormat({ kind: 'format', format: 'strike' });
+    expect(field.value).toBe('~~word~~');
+    runCellFormat({ kind: 'clear' });
+    expect(field.value).toBe('word');
+    runCellFormat({ kind: 'highlight', pick: 'green' });
+    expect(field.value).toBe('==word=={.green}');
+    runCellFormat({ kind: 'format', format: 'code' });
+    commit(field);
+    expect(h.text()).toContain('word');
+  });
+
+  it('reports false for inline formats when no cell has focus', () => {
+    expect(runCellFormat({ kind: 'clear' })).toBe(false);
+  });
+
+  it('headings and quotes: toolbar buttons wrap the touched lines in directives, toggle, convert', () => {
+    const h = mount();
+    const field = openCell(h, 0, 0);
+    select(field, 'a\nb', 0, 3);
+    field.focus();
+    runCellCommand('heading2');
+    expect(field.value).toBe('## a\n## b');
+    runCellCommand('heading3');
+    expect(field.value).toBe('### a\n### b');
+    runCellCommand('quote');
+    expect(field.value).toBe('> a\n> b');
+    runCellCommand('quote');
+    expect(field.value).toBe('a\nb');
+    runCellCommand('heading1');
+    commit(field);
+    expect(h.text()).toContain(':h1[a]<br>:h1[b]');
+    expect(h.cell(0, 0).querySelectorAll('h1')).toHaveLength(2);
+  });
+
+  it('a heading replaces a list marker on the same line, and the cell reopens as text', () => {
+    const h = mount();
+    const field = openCell(h, 0, 0);
+    select(field, '• item', 2, 2);
+    field.focus();
+    runCellCommand('heading2');
+    expect(field.value).toBe('## item');
+    runCellCommand('quote');
+    commit(field);
+    expect(h.text()).toContain(':quote[item]');
+    expect(h.cell(0, 0).querySelector('.cm-md-cell-line[data-kind="quote"]')?.textContent).toBe('item');
+    const again = openCell(h, 0, 0);
+    expect(again.value).toBe('> item');
+  });
+
+  it('round-trips a bracket inside a heading', () => {
+    const h = mount();
+    const field = openCell(h, 0, 0);
+    select(field, 'a ] b', 0, 5);
+    field.focus();
+    runCellCommand('heading1');
+    commit(field);
+    expect(h.text()).toContain(':h1[a \\] b]');
+    expect(openCell(h, 0, 0).value).toBe('# a ] b');
+  });
+
+  it('a stored line starting with > is plain text, not a quote', () => {
+    const h = mount('| a |\n| --- |\n| > 5 items |');
+    expect(h.cell(0, 0).querySelector('.cm-md-cell-line')?.getAttribute('data-kind')).toBe('text');
+  });
+});
+
+describe('status over formatted text in a cell', () => {
+  it('replaces a highlighted word with the badge, markers included', () => {
+    const h = mount();
+    const field = openCell(h, 0, 0);
+    field.value = '==Rating==';
+    field.setSelectionRange(2, 8);
+    document.dispatchEvent(new Event('selectionchange'));
+    const bar = document.querySelector<HTMLElement>('.cm-folio-format')!;
+    mouse(bar.querySelector('[aria-label="Status"]')!, 'click');
+    mouse(document.querySelector<HTMLElement>('.folio-swatch[data-use="status"][data-color="green"]')!, 'click');
+    expect(field.value).toBe(':status[Rating]{color=green}');
+    commit(field);
+    expect(h.text()).toContain(':status[Rating]{color=green}');
+    expect(h.text()).not.toContain('==');
+  });
+});
+

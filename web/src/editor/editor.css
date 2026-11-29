@@ -635,14 +635,48 @@ html[data-width='wide'] .folio-editor[data-mode='live'] .folio-props-body {
   padding: 0 0.15em;
   background: var(--folio-bg-yellow);
 }
-.folio-editor .cm-md-mark--yellow { background: var(--folio-bg-yellow); }
-.folio-editor .cm-md-mark--green { background: var(--folio-bg-green); }
-.folio-editor .cm-md-mark--teal { background: var(--folio-bg-teal); }
-.folio-editor .cm-md-mark--blue { background: var(--folio-bg-blue); }
-.folio-editor .cm-md-mark--purple { background: var(--folio-bg-purple); }
-.folio-editor .cm-md-mark--red { background: var(--folio-bg-red); }
-.folio-editor .cm-md-mark--orange { background: var(--folio-bg-orange); }
-.folio-editor .cm-md-mark--gray { background: var(--folio-bg-gray); }
+/* Highlight colours: the shared palette (shared/palette.ts); `gray` / `cyan` are older spellings. */
+.folio-editor .cm-md-mark--grey { background: #e9ecef; }
+.folio-editor .cm-md-mark--brown { background: #f1e4d9; }
+.folio-editor .cm-md-mark--orange { background: #ffe8cc; }
+.folio-editor .cm-md-mark--yellow { background: #fff3bf; }
+.folio-editor .cm-md-mark--green { background: #d3f9d8; }
+.folio-editor .cm-md-mark--teal { background: #c5f6fa; }
+.folio-editor .cm-md-mark--blue { background: #d0ebff; }
+.folio-editor .cm-md-mark--indigo { background: #dbe0ff; }
+.folio-editor .cm-md-mark--purple { background: #e5dbff; }
+.folio-editor .cm-md-mark--pink { background: #fbd5e8; }
+.folio-editor .cm-md-mark--red { background: #ffdeeb; }
+.folio-editor .cm-md-mark--gray { background: #e9ecef; }
+.folio-editor .cm-md-mark--cyan { background: #c5f6fa; }
+@media (prefers-color-scheme: dark) {
+html:not([data-theme='light']) .folio-editor .cm-md-mark--grey { background: #2c2a28; }
+html:not([data-theme='light']) .folio-editor .cm-md-mark--brown { background: #3d2f26; }
+html:not([data-theme='light']) .folio-editor .cm-md-mark--orange { background: #4a3320; }
+html:not([data-theme='light']) .folio-editor .cm-md-mark--yellow { background: #4a3f1a; }
+html:not([data-theme='light']) .folio-editor .cm-md-mark--green { background: #1e3d24; }
+html:not([data-theme='light']) .folio-editor .cm-md-mark--teal { background: #10373d; }
+html:not([data-theme='light']) .folio-editor .cm-md-mark--blue { background: #16324f; }
+html:not([data-theme='light']) .folio-editor .cm-md-mark--indigo { background: #262b57; }
+html:not([data-theme='light']) .folio-editor .cm-md-mark--purple { background: #2e2551; }
+html:not([data-theme='light']) .folio-editor .cm-md-mark--pink { background: #4d2240; }
+html:not([data-theme='light']) .folio-editor .cm-md-mark--red { background: #4a2131; }
+  html:not([data-theme='light']) .folio-editor .cm-md-mark--gray { background: #2c2a28; }
+  html:not([data-theme='light']) .folio-editor .cm-md-mark--cyan { background: #10373d; }
+}
+html[data-theme='dark'] .folio-editor .cm-md-mark--grey { background: #2c2a28; }
+html[data-theme='dark'] .folio-editor .cm-md-mark--brown { background: #3d2f26; }
+html[data-theme='dark'] .folio-editor .cm-md-mark--orange { background: #4a3320; }
+html[data-theme='dark'] .folio-editor .cm-md-mark--yellow { background: #4a3f1a; }
+html[data-theme='dark'] .folio-editor .cm-md-mark--green { background: #1e3d24; }
+html[data-theme='dark'] .folio-editor .cm-md-mark--teal { background: #10373d; }
+html[data-theme='dark'] .folio-editor .cm-md-mark--blue { background: #16324f; }
+html[data-theme='dark'] .folio-editor .cm-md-mark--indigo { background: #262b57; }
+html[data-theme='dark'] .folio-editor .cm-md-mark--purple { background: #2e2551; }
+html[data-theme='dark'] .folio-editor .cm-md-mark--pink { background: #4d2240; }
+html[data-theme='dark'] .folio-editor .cm-md-mark--red { background: #4a2131; }
+html[data-theme='dark'] .folio-editor .cm-md-mark--gray { background: #2c2a28; }
+html[data-theme='dark'] .folio-editor .cm-md-mark--cyan { background: #10373d; }
 
 /*
  * A mention is stored as plain `@handle` text — the pill is a view detail, and
@@ -791,6 +825,12 @@ html[data-width='wide'] .folio-editor[data-mode='live'] .folio-props-body {
   letter-spacing: 0.03em;
 }
 
+/* An inline-flex box sits on the icon's bottom edge, which lifted the bare name
+   ("Note") above a typed title on the same kind of line; this lines them up. */
+.folio-editor .cm-md-callout__label:not(.cm-md-toggle__label) {
+  vertical-align: -0.2em;
+}
+
 .folio-editor .cm-md-callout__label svg {
   width: 1.15em;
   height: 1.15em;
@@ -798,9 +838,17 @@ html[data-width='wide'] .folio-editor[data-mode='live'] .folio-props-body {
 
 /* `> [!tip] Title`: the title stays ordinary editable text after the label (the
    label then carries only the icon), dressed as the callout's heading. */
-.folio-editor .cm-md-callout-title {
+.folio-editor .cm-md-callout-title,
+.folio-editor .cm-md-callout-title * {
+  /* `*`: the quote highlight span inside would paint the title in body colour. */
   color: var(--folio-ed-callout);
+}
+/* Same type as the bare label ("Note"), so a typed title reads as the callout's name. */
+.folio-editor .cm-md-callout-title {
+  font-family: var(--folio-ed-sans);
+  font-size: 0.8em;
   font-weight: 700;
+  letter-spacing: 0.03em;
 }
 
 /* `+` / `-` after the marker. The editor never folds a callout's body; the
@@ -819,6 +867,87 @@ html[data-width='wide'] .folio-editor[data-mode='live'] .folio-props-body {
 .folio-editor .cm-md-callout__fold[data-fold='-'] {
   margin: 0 0.3em 0 0;
   transform: rotate(-45deg);
+}
+
+/* `> [!toggle]`: the Folio expand block — a neutral toggle, no colour, icon or name. */
+.folio-editor .cm-md-callout-toggle {
+  --folio-ed-callout: var(--folio-ed-border);
+  --folio-ed-callout-bg: transparent;
+  border-left-width: 3px;
+  padding-left: calc(1.5rem - 3px);
+}
+.folio-editor .cm-md-callout-toggle .cm-md-callout-title,
+.folio-editor .cm-md-callout-toggle .cm-md-callout-title * {
+  color: var(--folio-ed-fg);
+}
+.folio-editor .cm-md-callout-toggle .cm-md-callout-title {
+  font-size: 1em;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+/* The chevron sits centred on the title's line, and the body starts under the title, not under the chevron. */
+.folio-editor .cm-md-toggle__label {
+  vertical-align: middle;
+}
+.folio-editor .cm-md-callout-toggle:not(.cm-md-callout-first) {
+  padding-left: calc(1.5rem - 3px + 1.4em + 0.2rem);
+}
+.folio-editor .cm-md-toggle--collapsed {
+  padding-bottom: 0.35rem;
+  border-bottom-right-radius: 8px;
+}
+.folio-editor .cm-md-toggle__tail {
+  height: 0;
+}
+.folio-editor .cm-md-toggle__label {
+  color: var(--folio-ed-muted);
+  font-size: 1em;
+  font-weight: 600;
+}
+.folio-editor .cm-md-toggle__chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.4em;
+  height: 1.4em;
+  margin-right: 0.2rem;
+  border-radius: 4px;
+  cursor: pointer;
+  user-select: none;
+}
+.folio-editor .cm-md-toggle__chevron {
+  color: var(--folio-ed-fg);
+}
+/* A drawn chevron: the ▾ glyph was too small to read as a control and looked like a list bullet. */
+.folio-editor .cm-md-toggle__chevron::before {
+  content: '';
+  display: block;
+  width: 0.42em;
+  height: 0.42em;
+  margin-left: -0.12em;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 0.12s ease;
+}
+.folio-editor .cm-md-toggle__chevron--open::before {
+  margin-left: 0;
+  margin-top: -0.2em;
+  transform: rotate(45deg);
+}
+.folio-editor .cm-md-toggle__chevron:hover {
+  background: var(--folio-ed-border);
+  color: var(--folio-ed-fg);
+}
+.folio-editor .cm-md-toggle__placeholder {
+  color: var(--folio-ed-faint);
+  font-weight: 600;
+  cursor: text;
+}
+@media (prefers-reduced-motion: reduce) {
+  .folio-editor .cm-md-toggle__chevron::before {
+    transition: none;
+  }
 }
 
 .folio-editor .cm-md-callout-note {
@@ -884,6 +1013,147 @@ html[data-theme='dark'] .folio-editor .cm-md-callout-warning {
 html[data-theme='dark'] .folio-editor .cm-md-callout-caution {
   --folio-ed-callout: #ff7b72;
   --folio-ed-callout-bg: rgb(248 81 73 / 12%);
+}
+
+/* Custom colour (`> [!note|purple]`): the shared palette (shared/palette.ts) on the line, after the kind rules so it wins. */
+.folio-editor .cm-md-callout.cm-md-callout-c-grey {
+  --folio-ed-callout: #57606a;
+  --folio-ed-callout-bg: rgb(87 96 106 / 8%);
+}
+.folio-editor .cm-md-callout.cm-md-callout-c-brown {
+  --folio-ed-callout: #8a5a3c;
+  --folio-ed-callout-bg: rgb(138 90 60 / 8%);
+}
+.folio-editor .cm-md-callout.cm-md-callout-c-orange {
+  --folio-ed-callout: #bc4c00;
+  --folio-ed-callout-bg: rgb(188 76 0 / 8%);
+}
+.folio-editor .cm-md-callout.cm-md-callout-c-yellow {
+  --folio-ed-callout: #9a6700;
+  --folio-ed-callout-bg: rgb(154 103 0 / 10%);
+}
+.folio-editor .cm-md-callout.cm-md-callout-c-green {
+  --folio-ed-callout: #1a7f37;
+  --folio-ed-callout-bg: rgb(26 127 55 / 8%);
+}
+.folio-editor .cm-md-callout.cm-md-callout-c-teal {
+  --folio-ed-callout: #0a7c86;
+  --folio-ed-callout-bg: rgb(10 124 134 / 8%);
+}
+.folio-editor .cm-md-callout.cm-md-callout-c-blue {
+  --folio-ed-callout: #0969da;
+  --folio-ed-callout-bg: rgb(9 105 218 / 8%);
+}
+.folio-editor .cm-md-callout.cm-md-callout-c-indigo {
+  --folio-ed-callout: #4c4fcf;
+  --folio-ed-callout-bg: rgb(76 79 207 / 8%);
+}
+.folio-editor .cm-md-callout.cm-md-callout-c-purple {
+  --folio-ed-callout: #8250df;
+  --folio-ed-callout-bg: rgb(130 80 223 / 8%);
+}
+.folio-editor .cm-md-callout.cm-md-callout-c-pink {
+  --folio-ed-callout: #bf3989;
+  --folio-ed-callout-bg: rgb(191 57 137 / 8%);
+}
+.folio-editor .cm-md-callout.cm-md-callout-c-red {
+  --folio-ed-callout: #cf222e;
+  --folio-ed-callout-bg: rgb(207 34 46 / 8%);
+}
+@media (prefers-color-scheme: dark) {
+html:not([data-theme='light']) .folio-editor .cm-md-callout.cm-md-callout-c-grey {
+  --folio-ed-callout: #9da7b3;
+  --folio-ed-callout-bg: rgb(157 167 179 / 12%);
+}
+html:not([data-theme='light']) .folio-editor .cm-md-callout.cm-md-callout-c-brown {
+  --folio-ed-callout: #c49a7a;
+  --folio-ed-callout-bg: rgb(196 154 122 / 12%);
+}
+html:not([data-theme='light']) .folio-editor .cm-md-callout.cm-md-callout-c-orange {
+  --folio-ed-callout: #f0883e;
+  --folio-ed-callout-bg: rgb(240 136 62 / 12%);
+}
+html:not([data-theme='light']) .folio-editor .cm-md-callout.cm-md-callout-c-yellow {
+  --folio-ed-callout: #e3b341;
+  --folio-ed-callout-bg: rgb(227 179 65 / 14%);
+}
+html:not([data-theme='light']) .folio-editor .cm-md-callout.cm-md-callout-c-green {
+  --folio-ed-callout: #4bd166;
+  --folio-ed-callout-bg: rgb(75 209 102 / 12%);
+}
+html:not([data-theme='light']) .folio-editor .cm-md-callout.cm-md-callout-c-teal {
+  --folio-ed-callout: #4cc9cf;
+  --folio-ed-callout-bg: rgb(76 201 207 / 12%);
+}
+html:not([data-theme='light']) .folio-editor .cm-md-callout.cm-md-callout-c-blue {
+  --folio-ed-callout: #6cb6ff;
+  --folio-ed-callout-bg: rgb(108 182 255 / 12%);
+}
+html:not([data-theme='light']) .folio-editor .cm-md-callout.cm-md-callout-c-indigo {
+  --folio-ed-callout: #8b93ff;
+  --folio-ed-callout-bg: rgb(139 147 255 / 12%);
+}
+html:not([data-theme='light']) .folio-editor .cm-md-callout.cm-md-callout-c-purple {
+  --folio-ed-callout: #b083ff;
+  --folio-ed-callout-bg: rgb(176 131 255 / 14%);
+}
+html:not([data-theme='light']) .folio-editor .cm-md-callout.cm-md-callout-c-pink {
+  --folio-ed-callout: #f778ba;
+  --folio-ed-callout-bg: rgb(247 120 186 / 12%);
+}
+html:not([data-theme='light']) .folio-editor .cm-md-callout.cm-md-callout-c-red {
+  --folio-ed-callout: #ff7b72;
+  --folio-ed-callout-bg: rgb(255 123 114 / 12%);
+}
+}
+html[data-theme='dark'] .folio-editor .cm-md-callout.cm-md-callout-c-grey {
+  --folio-ed-callout: #9da7b3;
+  --folio-ed-callout-bg: rgb(157 167 179 / 12%);
+}
+html[data-theme='dark'] .folio-editor .cm-md-callout.cm-md-callout-c-brown {
+  --folio-ed-callout: #c49a7a;
+  --folio-ed-callout-bg: rgb(196 154 122 / 12%);
+}
+html[data-theme='dark'] .folio-editor .cm-md-callout.cm-md-callout-c-orange {
+  --folio-ed-callout: #f0883e;
+  --folio-ed-callout-bg: rgb(240 136 62 / 12%);
+}
+html[data-theme='dark'] .folio-editor .cm-md-callout.cm-md-callout-c-yellow {
+  --folio-ed-callout: #e3b341;
+  --folio-ed-callout-bg: rgb(227 179 65 / 14%);
+}
+html[data-theme='dark'] .folio-editor .cm-md-callout.cm-md-callout-c-green {
+  --folio-ed-callout: #4bd166;
+  --folio-ed-callout-bg: rgb(75 209 102 / 12%);
+}
+html[data-theme='dark'] .folio-editor .cm-md-callout.cm-md-callout-c-teal {
+  --folio-ed-callout: #4cc9cf;
+  --folio-ed-callout-bg: rgb(76 201 207 / 12%);
+}
+html[data-theme='dark'] .folio-editor .cm-md-callout.cm-md-callout-c-blue {
+  --folio-ed-callout: #6cb6ff;
+  --folio-ed-callout-bg: rgb(108 182 255 / 12%);
+}
+html[data-theme='dark'] .folio-editor .cm-md-callout.cm-md-callout-c-indigo {
+  --folio-ed-callout: #8b93ff;
+  --folio-ed-callout-bg: rgb(139 147 255 / 12%);
+}
+html[data-theme='dark'] .folio-editor .cm-md-callout.cm-md-callout-c-purple {
+  --folio-ed-callout: #b083ff;
+  --folio-ed-callout-bg: rgb(176 131 255 / 14%);
+}
+html[data-theme='dark'] .folio-editor .cm-md-callout.cm-md-callout-c-pink {
+  --folio-ed-callout: #f778ba;
+  --folio-ed-callout-bg: rgb(247 120 186 / 12%);
+}
+html[data-theme='dark'] .folio-editor .cm-md-callout.cm-md-callout-c-red {
+  --folio-ed-callout: #ff7b72;
+  --folio-ed-callout-bg: rgb(255 123 114 / 12%);
+}
+
+.folio-editor .cm-md-callout__emoji {
+  font-size: 1.05em;
+  line-height: 1;
 }
 
 /* ------------------------------------------------- Obsidian constructs -- */
@@ -979,6 +1249,13 @@ html[data-theme='dark'] .folio-editor .cm-md-callout-caution {
   border: 1px solid transparent;
   border-radius: 8px;
   background: var(--folio-ed-surface);
+}
+
+/* A grid inside a callout or toggle: its slot wears the callout's line classes
+   (.cm-md-callout …), so the stripe, tint and indent carry on around it; the
+   widget's own left margin would only double the indent. */
+.folio-editor .cm-md-block-slot.cm-md-callout > .cm-md-block {
+  margin-left: 0;
 }
 
 .folio-editor .cm-md-block:hover {
@@ -1096,6 +1373,19 @@ html[data-theme='dark'] .folio-editor .cm-md-callout-caution {
   border-radius: 6px;
   background: transparent;
   color: inherit;
+}
+
+.folio-image-editor__delete {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-right: auto;
+  color: #dc2626 !important;
+}
+
+.folio-image-editor__delete svg {
+  width: 14px;
+  height: 14px;
 }
 
 .folio-image-editor__save {
@@ -1407,6 +1697,10 @@ html[data-theme='dark'] .folio-editor .cm-md-callout-caution {
      inside them take pointer events, so text next to a cell edge is still
      text. */
   pointer-events: none;
+  /* Above the pinned header's sticky `th` (z-index 3): without this the header
+     row painted over the column-resize line and the border was ungrabbable
+     there. */
+  z-index: 4;
 }
 
 .cm-md-grid {
@@ -1472,11 +1766,18 @@ html[data-theme='dark'] .folio-editor .cm-md-callout-caution {
   display: block;
 }
 
-.cm-md-cell-line[data-kind^='heading'] {
+.cm-md-cell-line[data-kind^='heading'],
+.cm-md-cell-line[data-kind='quote'] {
   display: block;
   margin: 0;
   font-weight: 700;
   line-height: 1.25;
+}
+.cm-md-cell-line[data-kind='quote'] {
+  font-weight: 400;
+  padding-left: 0.6em;
+  border-left: 3px solid currentColor;
+  opacity: 0.75;
 }
 .cm-md-cell-line[data-kind='heading1'] { font-size: 1.45em; }
 .cm-md-cell-line[data-kind='heading2'] { font-size: 1.25em; }
@@ -1738,34 +2039,19 @@ ol.cm-md-cell-list > .cm-md-cell-line { list-style: decimal; }
   flex: 1;
 }
 
-.cm-md-table-widths {
-  display: inline-flex;
+.cm-md-table-menubtn {
   flex: none;
-  border: 1px solid var(--folio-ed-border);
-  border-radius: 6px;
-  overflow: hidden;
 }
 
-.cm-md-table-widths .cm-md-table-widthbtn {
-  min-width: 28px;
-  padding-inline: 0.45rem;
-  justify-content: center;
-  border: 0;
-  border-radius: 0;
-}
-
-.cm-md-table-widths .cm-md-table-widthbtn + .cm-md-table-widthbtn {
-  border-left: 1px solid var(--folio-ed-border);
-}
-
-.cm-md-table-widthbtn[aria-pressed='true'] {
+.cm-md-table-menubtn[aria-expanded='true'] {
   background: var(--folio-ed-selection);
   color: var(--folio-ed-accent);
 }
 
-.cm-md-table-widthbtn svg {
-  width: 13px;
-  height: 13px;
+.cm-md-table-menubtn svg:last-child:not(:first-child) {
+  width: 9px;
+  height: 9px;
+  opacity: 0.7;
 }
 
 .cm-md-table-barbtn {
@@ -1787,6 +2073,37 @@ ol.cm-md-cell-list > .cm-md-cell-line { list-style: decimal; }
 .cm-md-table-barbtn svg {
   width: 11px;
   height: 11px;
+  flex: none;
+}
+
+/* Nothing in the bar ever wraps; when it is tight the labels go and the
+   tooltips (title / aria-label) stay. */
+.cm-md-table-bar {
+  flex-wrap: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  container-type: inline-size;
+}
+
+.cm-md-table-barbtn,
+.cm-md-table-barbtn span {
+  white-space: nowrap;
+}
+
+.cm-md-table-barbtn {
+  flex: none;
+}
+
+@container (max-width: 340px) {
+  .cm-md-table-barbtn__text {
+    display: none;
+  }
+}
+
+@container (max-width: 220px) {
+  .cm-md-table-sourcebtn span {
+    display: none;
+  }
 }
 
 .cm-md-table-barbtn:hover {
@@ -1919,6 +2236,32 @@ ol.cm-md-cell-list > .cm-md-cell-line { list-style: decimal; }
   width: 13px;
   height: 13px;
   color: var(--folio-ed-muted);
+}
+
+/* The callout kinds in the toolbar's Callout menu: icon tinted like the callout itself. */
+.folio-tablemenu__item[data-tone='note'] svg { color: #0969da; }
+.folio-tablemenu__item[data-tone='tip'] svg { color: #1a7f37; }
+.folio-tablemenu__item[data-tone='important'] svg { color: #8250df; }
+.folio-tablemenu__item[data-tone='warning'] svg { color: #9a6700; }
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme='light']) .folio-tablemenu__item[data-tone='note'] svg { color: #6cb6ff; }
+  html:not([data-theme='light']) .folio-tablemenu__item[data-tone='tip'] svg { color: #4bd166; }
+  html:not([data-theme='light']) .folio-tablemenu__item[data-tone='important'] svg { color: #b083ff; }
+  html:not([data-theme='light']) .folio-tablemenu__item[data-tone='warning'] svg { color: #e3b341; }
+}
+html[data-theme='dark'] .folio-tablemenu__item[data-tone='note'] svg { color: #6cb6ff; }
+html[data-theme='dark'] .folio-tablemenu__item[data-tone='tip'] svg { color: #4bd166; }
+html[data-theme='dark'] .folio-tablemenu__item[data-tone='important'] svg { color: #b083ff; }
+html[data-theme='dark'] .folio-tablemenu__item[data-tone='warning'] svg { color: #e3b341; }
+
+/* The Callout button's chevron hangs off it like the highlight colour one. */
+.cm-folio-toolbar__btn--chevron {
+  width: 14px;
+  margin-left: -4px;
+}
+.cm-folio-toolbar__btn--chevron svg {
+  width: 11px;
+  height: 11px;
 }
 
 .folio-tablemenu__label {
@@ -2268,72 +2611,6 @@ ol.cm-md-cell-list > .cm-md-cell-line { list-style: decimal; }
   grid-template-areas: 'icon label hint';
 }
 
-/* ------------------------------------------------------- hover preview -- */
-
-/* The card carries the whole visual; CodeMirror's tooltip chrome steps aside. */
-.cm-tooltip:has(> .cm-folio-preview) {
-  background: transparent;
-  border: 0;
-}
-
-.cm-folio-preview {
-  position: relative;
-  box-sizing: border-box;
-  max-width: min(360px, var(--folio-ed-popmax));
-  max-height: min(280px, 60vh);
-  overflow: hidden;
-  padding: 0.7rem 0.85rem;
-  border: 1px solid var(--folio-ed-border);
-  border-radius: 10px;
-  background: var(--folio-ed-panel);
-  box-shadow: var(--folio-ed-shadow);
-  color: var(--folio-ed-fg);
-  font-family: var(--folio-ed-sans);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.cm-folio-preview--loading,
-.cm-folio-preview--missing {
-  color: var(--folio-ed-muted);
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.cm-folio-preview__title {
-  margin-bottom: 0.35rem;
-  font-size: 13px;
-  font-weight: 650;
-  color: var(--folio-ed-fg);
-}
-
-.cm-folio-preview__body {
-  max-height: 210px;
-  overflow: hidden;
-  color: var(--folio-ed-muted);
-  /* Fades the clipped bottom edge instead of cutting a line in half. */
-  mask-image: linear-gradient(to bottom, #000 78%, transparent 100%);
-}
-
-.cm-folio-preview__body :is(h1, h2, h3, h4, h5, h6) {
-  font-size: 12.5px;
-  margin: 0.4rem 0 0.2rem;
-}
-
-.cm-folio-preview__body :is(p, ul, ol, pre, blockquote, table) {
-  margin: 0.25rem 0;
-}
-
-.cm-folio-preview__body :is(img, svg) {
-  max-width: 100%;
-  height: auto;
-}
-
-.cm-folio-preview__body a {
-  color: var(--folio-ed-accent);
-  pointer-events: none;
-}
-
 /* -------------------------------------------------------- pinned toolbar -- */
 
 /*
@@ -2430,12 +2707,14 @@ ol.cm-md-cell-list > .cm-md-cell-line { list-style: decimal; }
 
 /* Indent/dedent off a list line: visible (the owner needs to see the action
    exists) but inert — no hover highlight, no click. */
-.cm-folio-toolbar__btn:disabled {
+.cm-folio-toolbar__btn:disabled,
+.cm-folio-toolbar__btn--inert {
   opacity: 0.35;
   cursor: default;
 }
 
-.cm-folio-toolbar__btn:disabled:hover {
+.cm-folio-toolbar__btn:disabled:hover,
+.cm-folio-toolbar__btn--inert:hover {
   background: transparent;
   color: var(--folio-ed-muted);
 }
@@ -2527,34 +2806,6 @@ ol.cm-md-cell-list > .cm-md-cell-line { list-style: decimal; }
   outline-offset: -1px;
 }
 
-.folio-status-pop__swatches {
-  display: flex;
-  gap: 0.4rem;
-}
-
-/* A dot in the lozenge's own colours: fill = badge background, ring = its text. */
-.folio-status-pop__swatch {
-  appearance: none;
-  width: 1.35rem;
-  height: 1.35rem;
-  padding: 0;
-  border: 2px solid var(--folio-status-fg);
-  border-radius: 50%;
-  background: var(--folio-status-bg);
-  cursor: pointer;
-  opacity: 0.8;
-}
-.folio-status-pop__swatch:hover {
-  opacity: 1;
-}
-.folio-status-pop__swatch[data-selected='true'] {
-  opacity: 1;
-  box-shadow: 0 0 0 2px var(--folio-ed-panel), 0 0 0 4px var(--folio-status-fg);
-}
-.folio-status-pop__swatch:focus-visible {
-  outline: 2px solid var(--folio-ed-accent);
-  outline-offset: 2px;
-}
 
 /* ------------------------------------------------------------ emoji UI -- */
 
@@ -3590,3 +3841,359 @@ body:has([data-app-modal]) :is(
   color: var(--folio-ed-muted);
   font-size: 12px;
 }
+
+/* The start-number popover of an ordered list (reuses the link popover's look). */
+.folio-list-start {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: auto;
+  padding: 0.4rem 0.5rem;
+}
+.folio-list-start__label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  white-space: nowrap;
+}
+.folio-list-start__input {
+  width: 5rem;
+}
+.folio-list-start__apply {
+  padding: 0.35rem 0.7rem;
+  border: 1px solid var(--folio-ed-accent);
+  border-radius: 6px;
+  background: var(--folio-ed-accent);
+  color: var(--folio-ed-accent-fg);
+  font: inherit;
+  cursor: pointer;
+}
+
+/* ------------------------------------------------------- find and replace -- */
+
+/*
+ * The floating find panel (search-panel.ts). It lives in CodeMirror's top panel
+ * slot so the package keeps managing it, but it is taken out of the flow and
+ * anchored to the bottom of the panel stack: under the pinned toolbar when
+ * there is one, at the top of the text otherwise. It never pushes the layout.
+ */
+.folio-editor .cm-panels-top:not(:has(.cm-folio-toolbar)) {
+  border-bottom: none;
+}
+.folio-editor .cm-panels-top {
+  position: sticky;
+}
+.folio-find {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 12px;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  box-sizing: border-box;
+  max-width: calc(100% - 24px);
+  padding: 0.4rem;
+  border: 1px solid var(--folio-ed-border);
+  border-radius: 10px;
+  background: var(--folio-ed-panel);
+  color: var(--folio-ed-fg);
+  box-shadow: var(--folio-ed-shadow);
+  font-family: var(--folio-ed-sans);
+  font-size: 13px;
+}
+.folio-find__row {
+  display: flex;
+  align-items: center;
+  gap: 0.2rem;
+}
+.folio-find__row[hidden] {
+  display: none;
+}
+.folio-find__row--replace {
+  padding-left: 1.7rem;
+}
+.folio-find__box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.folio-find__input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 9rem;
+  padding: 0.3rem 0.5rem;
+  border: 1px solid var(--folio-ed-border);
+  border-radius: 6px;
+  background: var(--folio-ed-bg);
+  color: inherit;
+  font: inherit;
+  outline: none;
+}
+.folio-find__input:focus {
+  border-color: var(--folio-ed-accent);
+}
+.folio-find__box .folio-find__input {
+  width: 14rem;
+  padding-right: 5.2rem;
+}
+.folio-find__count {
+  position: absolute;
+  right: 0.5rem;
+  color: var(--folio-ed-muted);
+  font-size: 12px;
+  pointer-events: none;
+  white-space: nowrap;
+}
+.folio-find__count[data-empty='true'] {
+  color: var(--folio-ed-danger);
+}
+.folio-find__chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.6rem;
+  height: 1.6rem;
+  padding: 0 0.3rem;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--folio-ed-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.folio-find__chip:hover {
+  background: var(--folio-ed-selection-match);
+  color: var(--folio-ed-fg);
+}
+.folio-find__chip[aria-pressed='true'] {
+  border-color: var(--folio-ed-accent);
+  background: color-mix(in srgb, var(--folio-ed-accent) 16%, transparent);
+  color: var(--folio-ed-accent);
+}
+.folio-find__chevron {
+  margin-left: -0.2rem;
+}
+.folio-find__chevron[aria-expanded='true'] {
+  transform: rotate(90deg);
+}
+.folio-find__btn {
+  padding: 0.3rem 0.6rem;
+  border: 1px solid var(--folio-ed-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--folio-ed-fg);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.folio-find__btn:hover {
+  background: var(--folio-ed-selection-match);
+}
+.folio-find__row--replace .folio-find__input {
+  flex: 1 1 auto;
+}
+
+/* The callout label's icon opens the type menu. */
+.folio-editor .cm-md-callout__icon {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.1em;
+  margin: -0.1em;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.folio-editor .cm-md-callout__icon:hover {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+.folio-tablemenu__item[data-tone='caution'] svg { color: #cf222e; }
+html:not([data-theme='light']) .folio-tablemenu__item[data-tone='caution'] svg { color: #ff7b72; }
+/* selection-tint.ts: the selection layer sits behind the text, so opaque inline backgrounds hid it. */
+/* Whichever way the spans nest (CodeMirror orders them by precedence), the selected part of a highlight takes the selection colour. */
+.folio-editor :is(.cm-md-mark, .cm-comment) .cm-sel-tint,
+.folio-editor .cm-sel-tint :is(.cm-md-mark, .cm-comment),
+.folio-editor .cm-sel-tint:is(.cm-md-mark, .cm-comment) {
+  background: color-mix(in srgb, var(--folio-ed-selection) 85%, transparent);
+}
+
+/* selection-tint.ts: a block widget inside a selection that crosses or covers it (its markdown stays folded). */
+.folio-editor .cm-md-block[data-selected] {
+  position: relative;
+}
+.folio-editor .cm-md-block[data-selected]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--folio-ed-selection) 55%, transparent);
+  border-radius: 4px;
+  pointer-events: none;
+}
+
+/* The custom look rows at the bottom of the callout type menu: emoji button + colour dots. */
+.folio-callout-custom {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 8px 6px;
+}
+.folio-callout-custom__emoji-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.folio-callout-custom__emoji,
+.folio-callout-custom__clear {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--folio-ed-border);
+  border-radius: 6px;
+  background: var(--folio-ed-bg);
+  color: var(--folio-ed-fg);
+  font: inherit;
+  cursor: pointer;
+}
+.folio-callout-custom__emoji {
+  min-width: 2rem;
+  height: 1.7rem;
+  padding: 0 0.4rem;
+  font-size: 1.05rem;
+}
+.folio-callout-custom__emoji svg {
+  width: 1.1rem;
+  height: 1.1rem;
+  color: var(--folio-ed-muted);
+}
+.folio-callout-custom__clear {
+  width: 1.4rem;
+  height: 1.4rem;
+  border-radius: 50%;
+  color: var(--folio-ed-muted);
+  font-size: 0.9rem;
+  line-height: 1;
+}
+.folio-callout-custom__emoji:hover,
+.folio-callout-custom__clear:hover,
+.folio-callout-custom [data-active='true'] {
+  outline: 2px solid var(--folio-ed-accent);
+  outline-offset: 1px;
+}
+.folio-callout-custom__dots {
+  display: grid;
+  grid-template-columns: repeat(6, 1.25rem);
+  gap: 6px;
+}
+
+/*
+ * The one swatch row of the shared palette (palette-swatches.ts): the highlight, status and callout pickers.
+ * Small rounded squares, the current one ringed; `data-use` picks which of the palette's colours fills them.
+ */
+.folio-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.folio-swatch-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px 6px;
+}
+.folio-swatch {
+  appearance: none;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 1px solid var(--folio-ed-border);
+  border-radius: 4px;
+  background: var(--folio-ed-panel);
+  cursor: pointer;
+}
+.folio-swatch[data-use='highlight'] { background-color: var(--sw-hl); }
+.folio-swatch[data-use='status'] { background-color: var(--sw-badge); }
+.folio-swatch[data-use='callout'] { background-color: var(--sw-accent); }
+.folio-swatch:hover,
+.folio-swatch[data-active='true'],
+.folio-swatch:focus-visible {
+  outline: 2px solid var(--folio-ed-accent);
+  outline-offset: 1px;
+}
+.folio-swatch[data-selected='true'] {
+  border-color: var(--folio-ed-accent);
+  box-shadow: inset 0 0 0 2px var(--folio-ed-panel);
+}
+/* «None» (no highlight): an empty swatch with a red diagonal. */
+.folio-swatch.folio-swatch--none {
+  background:
+    linear-gradient(
+      to top right,
+      transparent calc(50% - 1px),
+      var(--folio-ed-danger) calc(50% - 1px),
+      var(--folio-ed-danger) calc(50% + 1px),
+      transparent calc(50% + 1px)
+    ),
+    var(--folio-ed-panel);
+}
+/* «Default» (a callout's own colour): an empty swatch with a dashed edge. */
+.folio-swatch.folio-swatch--default {
+  border-style: dashed;
+  border-color: var(--folio-ed-muted);
+  background: var(--folio-ed-panel);
+}
+.folio-swatch--grey { --sw-hl: #e9ecef; --sw-badge: #dfe1e6; --sw-accent: #57606a; }
+.folio-swatch--brown { --sw-hl: #f1e4d9; --sw-badge: #f0e2d6; --sw-accent: #8a5a3c; }
+.folio-swatch--orange { --sw-hl: #ffe8cc; --sw-badge: #ffe8cc; --sw-accent: #bc4c00; }
+.folio-swatch--yellow { --sw-hl: #fff3bf; --sw-badge: #fff0b3; --sw-accent: #9a6700; }
+.folio-swatch--green { --sw-hl: #d3f9d8; --sw-badge: #e3fcef; --sw-accent: #1a7f37; }
+.folio-swatch--teal { --sw-hl: #c5f6fa; --sw-badge: #d3f5f7; --sw-accent: #0a7c86; }
+.folio-swatch--blue { --sw-hl: #d0ebff; --sw-badge: #deebff; --sw-accent: #0969da; }
+.folio-swatch--indigo { --sw-hl: #dbe0ff; --sw-badge: #e0e4ff; --sw-accent: #4c4fcf; }
+.folio-swatch--purple { --sw-hl: #e5dbff; --sw-badge: #eae6ff; --sw-accent: #8250df; }
+.folio-swatch--pink { --sw-hl: #fbd5e8; --sw-badge: #ffe0f0; --sw-accent: #bf3989; }
+.folio-swatch--red { --sw-hl: #ffdeeb; --sw-badge: #ffebe6; --sw-accent: #cf222e; }
+@media (prefers-color-scheme: dark) {
+html:not([data-theme='light']) .folio-swatch--grey { --sw-hl: #2c2a28; --sw-badge: #3a3835; --sw-accent: #9da7b3; }
+html:not([data-theme='light']) .folio-swatch--brown { --sw-hl: #3d2f26; --sw-badge: #3b2d22; --sw-accent: #c49a7a; }
+html:not([data-theme='light']) .folio-swatch--orange { --sw-hl: #4a3320; --sw-badge: #4a3320; --sw-accent: #f0883e; }
+html:not([data-theme='light']) .folio-swatch--yellow { --sw-hl: #4a3f1a; --sw-badge: #4a3f1a; --sw-accent: #e3b341; }
+html:not([data-theme='light']) .folio-swatch--green { --sw-hl: #1e3d24; --sw-badge: #1e3d24; --sw-accent: #4bd166; }
+html:not([data-theme='light']) .folio-swatch--teal { --sw-hl: #10373d; --sw-badge: #10373d; --sw-accent: #4cc9cf; }
+html:not([data-theme='light']) .folio-swatch--blue { --sw-hl: #16324f; --sw-badge: #16324f; --sw-accent: #6cb6ff; }
+html:not([data-theme='light']) .folio-swatch--indigo { --sw-hl: #262b57; --sw-badge: #262b57; --sw-accent: #8b93ff; }
+html:not([data-theme='light']) .folio-swatch--purple { --sw-hl: #2e2551; --sw-badge: #2e2551; --sw-accent: #b083ff; }
+html:not([data-theme='light']) .folio-swatch--pink { --sw-hl: #4d2240; --sw-badge: #4d2240; --sw-accent: #f778ba; }
+html:not([data-theme='light']) .folio-swatch--red { --sw-hl: #4a2131; --sw-badge: #4a2131; --sw-accent: #ff7b72; }
+}
+html[data-theme='dark'] .folio-swatch--grey { --sw-hl: #2c2a28; --sw-badge: #3a3835; --sw-accent: #9da7b3; }
+html[data-theme='dark'] .folio-swatch--brown { --sw-hl: #3d2f26; --sw-badge: #3b2d22; --sw-accent: #c49a7a; }
+html[data-theme='dark'] .folio-swatch--orange { --sw-hl: #4a3320; --sw-badge: #4a3320; --sw-accent: #f0883e; }
+html[data-theme='dark'] .folio-swatch--yellow { --sw-hl: #4a3f1a; --sw-badge: #4a3f1a; --sw-accent: #e3b341; }
+html[data-theme='dark'] .folio-swatch--green { --sw-hl: #1e3d24; --sw-badge: #1e3d24; --sw-accent: #4bd166; }
+html[data-theme='dark'] .folio-swatch--teal { --sw-hl: #10373d; --sw-badge: #10373d; --sw-accent: #4cc9cf; }
+html[data-theme='dark'] .folio-swatch--blue { --sw-hl: #16324f; --sw-badge: #16324f; --sw-accent: #6cb6ff; }
+html[data-theme='dark'] .folio-swatch--indigo { --sw-hl: #262b57; --sw-badge: #262b57; --sw-accent: #8b93ff; }
+html[data-theme='dark'] .folio-swatch--purple { --sw-hl: #2e2551; --sw-badge: #2e2551; --sw-accent: #b083ff; }
+html[data-theme='dark'] .folio-swatch--pink { --sw-hl: #4d2240; --sw-badge: #4d2240; --sw-accent: #f778ba; }
+html[data-theme='dark'] .folio-swatch--red { --sw-hl: #4a2131; --sw-badge: #4a2131; --sw-accent: #ff7b72; }
+
+/* An image in a table cell (table-widget.ts `cellImage`): fits the column, never towers over the row. */
+.folio-editor .cm-md-cell-img {
+  display: inline-block;
+  max-width: 100%;
+  max-height: 16rem;
+  height: auto;
+  vertical-align: middle;
+  border-radius: 4px;
+}
+/* The same image while the cell is edited: its markdown, quietly. */
+.folio-editor .cm-md-cell-imgsrc {
+  color: var(--folio-ed-muted, #6b7280);
+  word-break: break-all;
+}
+

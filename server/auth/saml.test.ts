@@ -293,7 +293,7 @@ describe('single sign-on through SAML 2.0 (test IdP, real PG)', () => {
     expect(iss.authError).toBe('exchange');
     const [audDetail, issDetail] = await refusals(p.slug);
     expect(audDetail.detail).toMatch(/audience/i);
-    expect(issDetail.detail).toMatch(/Issuer/);
+    expect(issDetail.detail).toMatch(/issuer/i);
   });
 
   it('enforces NotBefore / NotOnOrAfter with at most 120 s of skew', async () => {

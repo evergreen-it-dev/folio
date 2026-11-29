@@ -20,12 +20,16 @@ import { WidgetType, type EditorView } from '@codemirror/view';
 const BLOCK_MARGIN_ESTIMATE = 19.2;
 
 export class BlockSlotWidget extends WidgetType {
-  constructor(readonly inner: WidgetType) {
+  constructor(
+    readonly inner: WidgetType,
+    /** Extra classes on the slot — a block inside a callout wears the callout's line classes so its frame goes on around it. */
+    readonly frame = '',
+  ) {
     super();
   }
 
   eq(other: WidgetType): boolean {
-    return other instanceof BlockSlotWidget && this.inner.eq(other.inner);
+    return other instanceof BlockSlotWidget && other.frame === this.frame && this.inner.eq(other.inner);
   }
 
   get estimatedHeight(): number {
@@ -39,7 +43,7 @@ export class BlockSlotWidget extends WidgetType {
 
   toDOM(view: EditorView): HTMLElement {
     const slot = document.createElement('div');
-    slot.className = 'cm-md-block-slot';
+    slot.className = this.frame ? `cm-md-block-slot ${this.frame}` : 'cm-md-block-slot';
     slot.contentEditable = 'false';
     slot.appendChild(this.inner.toDOM(view));
     return slot;
@@ -47,6 +51,7 @@ export class BlockSlotWidget extends WidgetType {
 
   updateDOM(slot: HTMLElement, view: EditorView, from: this): boolean {
     const dom = slot.firstElementChild as HTMLElement | null;
+    slot.className = this.frame ? `cm-md-block-slot ${this.frame}` : 'cm-md-block-slot';
     return dom !== null && this.inner.updateDOM(dom, view, from.inner);
   }
 

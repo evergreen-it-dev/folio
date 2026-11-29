@@ -28,7 +28,8 @@
     "danger": "Danger",
     "bug": "Bug",
     "example": "Example",
-    "quote": "Quote"
+    "quote": "Quote",
+    "toggle": "Toggle"
   },
   "table": {
     "switchToScroll": "Show original column widths (scroll)",

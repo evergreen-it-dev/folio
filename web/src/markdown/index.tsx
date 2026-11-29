@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { useLocation, useNavigate } from 'react-router';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import type { PageMeta } from '@shared/contracts';
 import { splitMermaidFences } from './mermaidSplit';
@@ -39,6 +39,7 @@ import {
 import { readUnpinnedTables, writeUnpinnedTables } from './tablePin';
 import { ensureMentionIndex, mentionName, onMentionsLoaded } from './mentionIndex';
 import { onFolioLinkSettled } from './folioLinkIndex';
+import { useReadingPreview } from './readingPreview';
 import { MermaidBlock } from '../diagrams';
 import { Backlinks } from './Backlinks';
 import { PageTree } from './PageTree';
@@ -109,6 +110,11 @@ export interface MarkdownProps {
    * heading and note numbering alone.
    */
   embedded?: { depth: number; chain: readonly string[] };
+}
+
+/** A click that asks for a new tab: Cmd (macOS) or Ctrl, or Shift (a new window). */
+function opensInNewTab(event: MouseEvent): boolean {
+  return event.metaKey || event.ctrlKey || event.shiftKey;
 }
 
 /** How many times a wikilink the index had no row for yet is asked about again (the page was edited a moment ago and indexing lags the save). */
@@ -187,6 +193,18 @@ export function Markdown({ markdown, space, pagePath, pageId, shareLinksPageId, 
   const { t, i18n } = useTranslation('markdown');
   const containerRef = useRef<HTMLDivElement>(null);
   const [hint, setHint] = useState<string | null>(null);
+  // Hover cards over internal page links, as in the editor. Not for a guest without a session, a note embedded in another page, or the card's own body.
+  useReadingPreview(containerRef, {
+    enabled: !shareToken && !publicSite && !isEmbedded,
+    space,
+    navigate,
+    locationKey: location.pathname,
+    renderBody: (data, cardSpace) => (
+      <MemoryRouter>
+        <Markdown markdown={data.markdown} space={cardSpace} pagePath={data.path} />
+      </MemoryRouter>
+    ),
+  });
   const [lightbox, setLightbox] = useState<{ src: string; alt: string; zoom: number } | null>(null);
   const hintTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const [collapsedSlugs, setCollapsedSlugs] = useState<Set<string>>(() => (ownPageId ? readCollapsedSlugs(ownPageId) : new Set()));
@@ -532,6 +550,72 @@ export function Markdown({ markdown, space, pagePath, pageId, shareLinksPageId, 
     }
   }
 
+  /**
+   * Opens the page an internal link points at in a new tab (Cmd/Ctrl/Shift+click,
+   * middle button). The tab is opened synchronously, inside the user gesture, so
+   * a popup blocker lets it through; a path that still needs resolving sets the
+   * tab's address once the answer arrives.
+   */
+  function openInNewTab(anchor: HTMLAnchorElement) {
+    const nav = anchor.getAttribute('data-folio-nav');
+    if (nav) {
+      window.open(nav, '_blank', 'noopener');
+      return;
+    }
+    const relPath = anchor.getAttribute('data-folio-link') ?? '';
+    const fileFallback = anchor.hasAttribute('data-folio-file');
+    const tab = window.open('about:blank', '_blank');
+    if (tab) tab.opener = null;
+    const fail = () => {
+      if (fileFallback) {
+        if (tab) tab.location.href = anchor.href;
+        else window.open(anchor.href, '_blank', 'noopener,noreferrer');
+        return;
+      }
+      tab?.close();
+      showHint(t('link.notFound', { path: relPath }));
+    };
+    void (async () => {
+      try {
+        let url: string;
+        if (publicSite) {
+          url = publicSite.pageUrl(await publicSite.resolvePath(relPath));
+        } else {
+          const res = await fetch(`/api/resolve?space=${encodeURIComponent(space)}&path=${encodeURIComponent(relPath)}`);
+          if (!res.ok) throw new Error('unresolved');
+          const meta = (await res.json()) as PageMeta;
+          url = `/s/${meta.space}/p/${meta.id}`;
+        }
+        if (tab) tab.location.href = url;
+        else window.open(url, '_blank', 'noopener');
+      } catch {
+        fail();
+      }
+    })();
+  }
+
+  // macOS reports Ctrl+click as a context menu (and sends no click): treat it as the new-tab click on a Folio link.
+  function handleContextMenu(event: MouseEvent<HTMLDivElement>) {
+    const target = event.target as HTMLElement;
+    if (target.closest('.folio-markdown') !== event.currentTarget) return;
+    if (!event.ctrlKey || event.button !== 0) return;
+    const anchor = target.closest<HTMLAnchorElement>('a[data-folio-nav], a[data-folio-link]');
+    if (!anchor || (shareToken && !anchor.hasAttribute('data-folio-nav'))) return;
+    event.preventDefault();
+    openInNewTab(anchor);
+  }
+
+  // Middle button: `click` never fires for it, `auxclick` does.
+  function handleAuxClick(event: MouseEvent<HTMLDivElement>) {
+    if (event.button !== 1) return;
+    const target = event.target as HTMLElement;
+    if (target.closest('.folio-markdown') !== event.currentTarget) return;
+    const anchor = target.closest<HTMLAnchorElement>('a[data-folio-nav], a[data-folio-link]');
+    if (!anchor || (shareToken && !anchor.hasAttribute('data-folio-nav'))) return;
+    event.preventDefault();
+    openInNewTab(anchor);
+  }
+
   async function handleClick(event: MouseEvent<HTMLDivElement>) {
     const target = event.target as HTMLElement;
     // A click inside a note embedded further down belongs to that <Markdown> (React bubbles it to us through the portal too).
@@ -597,12 +681,29 @@ export function Markdown({ markdown, space, pagePath, pageId, shareLinksPageId, 
     const navAnchor = target.closest<HTMLAnchorElement>('a[data-folio-nav]');
     if (navAnchor) {
       event.preventDefault();
+      if (opensInNewTab(event)) {
+        openInNewTab(navAnchor);
+        return;
+      }
       navigate(navAnchor.getAttribute('data-folio-nav') ?? '/');
       return;
     }
 
     const anchor = target.closest<HTMLAnchorElement>('a[data-folio-link]');
     if (!anchor) return;
+    if (opensInNewTab(event)) {
+      // A share guest cannot resolve pages: the plain link (or the hint) as for an ordinary click.
+      if (shareToken) {
+        if (!anchor.hasAttribute('data-folio-file')) {
+          event.preventDefault();
+          showHint(t('link.shareUnavailable'));
+        }
+        return;
+      }
+      event.preventDefault();
+      openInNewTab(anchor);
+      return;
+    }
     // An extensionless link (`../getting-started`, `../LICENSE`) may name a page
     // or a plain file: the page wins when one resolves, otherwise the raw-file
     // link the anchor carries (relativeLinks.ts) opens exactly as it always did.
@@ -649,7 +750,7 @@ export function Markdown({ markdown, space, pagePath, pageId, shareLinksPageId, 
   }
 
   return (
-    <div className="folio-markdown" ref={containerRef} onClick={handleClick}>
+    <div className="folio-markdown" ref={containerRef} onClick={handleClick} onContextMenu={handleContextMenu} onAuxClick={handleAuxClick}>
       {rendered.map((segment, index) =>
         segment.type === 'mermaid' ? (
           <div className="folio-mermaid-segment" key={index}>

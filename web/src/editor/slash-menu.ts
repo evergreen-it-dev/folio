@@ -11,7 +11,16 @@
 import { type Completion, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete';
 import type { EditorState } from '@codemirror/state';
 import { languages } from '@codemirror/language-data';
-import { BLOCK_ITEMS, lineLead, matchText, type BlockItem } from './block-commands';
+import {
+  BLOCK_ITEMS,
+  insertBlockOutsideContainer,
+  isBlockItem,
+  lineLead,
+  listEndAround,
+  matchText,
+  replaceEmptyItem,
+  type BlockItem,
+} from './block-commands';
 import { createIcon, type IconName } from './icons';
 import { onLanguageChanged, t } from './i18n';
 import { emojiOf, findEmojiTrigger } from './emoji-complete';
@@ -47,7 +56,13 @@ function applyBlock(item: BlockItem): Completion['apply'] {
     // Swallow the marker and keep the CARRY — indent and blockquotes are the
     // container this line lives in, and a heading asked for inside a quote
     // stays inside that quote (see lineLead).
-    const { carry } = lineLead(view.state.sliceDoc(line.from, slash));
+    const { carry, marker } = lineLead(view.state.sliceDoc(line.from, slash));
+    // A block asked for on a list item's marker replaces that item and sits at
+    // column 0 behind a blank line — an indented one would stay inside the list.
+    if (isBlockItem(item) && !carry.includes('>') && /^(?:[-*+]|\d)/.test(marker)) {
+      replaceEmptyItem(view, item, line.from, to, completion);
+      return;
+    }
     item.insert(view, line.from + carry.length, to, completion);
   };
 }
@@ -70,6 +85,13 @@ function applyBlockNewLine(item: BlockItem): Completion['apply'] {
     const { carry } = lineLead(line.text);
     const hasSpaceBefore = slash > line.from && /[ \t]/.test(view.state.sliceDoc(slash - 1, slash));
     const removeFrom = hasSpaceBefore ? slash - 1 : slash;
+
+    // Inside a list item the block goes after the whole list: opened on the
+    // next line it would be read as the item's own continuation.
+    if (isBlockItem(item) && !carry.includes('>') && listEndAround(view.state, slash) !== null) {
+      view.dispatch({ changes: { from: removeFrom, to, insert: '' } });
+      if (insertBlockOutsideContainer(view, item, removeFrom, completion)) return;
+    }
 
     view.dispatch({ changes: { from: removeFrom, to, insert: `\n${carry}` } });
     const insertAt = removeFrom + 1 + carry.length;

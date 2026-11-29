@@ -10,6 +10,7 @@
  * parser accepts, and mends a broken pair instead of wrapping it again.
  */
 import { describe, expect, it } from 'vitest';
+import { statusEdit } from './format-toolbar';
 import {
   INLINE_MARKS,
   applyFormatEdit,
@@ -168,5 +169,43 @@ describe('a pair with a blank just inside a marker is not a run', () => {
     const text = 'a *word* b';
     expect(brokenRunsOf(text, 'italic')).toEqual([]);
     expect(applyFormatEdit(text, inlineFormatEdit(text, 3, 7, 'italic'))).toBe('a word b');
+  });
+});
+
+describe('status over formatted text', () => {
+  const tag = (text: string, from: number, to: number) => {
+    const edit = statusEdit(text, from, to, 'green');
+    return applyFormatEdit(text, edit);
+  };
+
+  it('takes the whole highlight when the selection covers its content', () => {
+    // The visible word only (markers hidden in a cell) and the whole span give the same result.
+    expect(tag('==Rating==', 2, 8)).toBe(':status[Rating]{color=green}');
+    expect(tag('==Rating==', 0, 10)).toBe(':status[Rating]{color=green}');
+    expect(tag('a ==b=={.green} c', 4, 5)).toBe('a :status[b]{color=green} c');
+  });
+
+  it('takes nested spans whole and strips their markers', () => {
+    expect(tag('**==x==**', 4, 5)).toBe(':status[x]{color=green}');
+    expect(tag('see **bold** here', 6, 10)).toBe('see :status[bold]{color=green} here');
+  });
+
+  it('a selection crossing a marker takes the whole span', () => {
+    expect(tag('a ==b c== d', 0, 6)).toBe(':status[a b c]{color=green} d');
+  });
+
+  it('a piece of a span is tagged inside it', () => {
+    expect(tag('==one two==', 6, 9)).toBe('==one :status[two]{color=green}==');
+  });
+
+  it('recolours a selected badge instead of nesting one', () => {
+    expect(tag(':status[Go]{color=red}', 0, 21)).toBe(':status[Go]{color=green}');
+    expect(tag(':status[Go]{color=red}', 9, 11)).toBe(':status[Go]{color=green}');
+  });
+
+  it('formatting a badge wraps the whole directive, never a piece of it', () => {
+    const text = 'x :status[Go]{color=red} y';
+    expect(applyFormatEdit(text, inlineFormatEdit(text, 12, 14, 'highlight'))).toBe('x ==:status[Go]{color=red}== y');
+    expect(applyFormatEdit(text, inlineFormatEdit(text, 2, 24, 'bold'))).toBe('x **:status[Go]{color=red}** y');
   });
 });

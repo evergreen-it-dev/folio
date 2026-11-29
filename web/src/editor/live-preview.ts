@@ -6,6 +6,7 @@
  * mermaid/image blocks live in a StateField while the cheap, viewport-bound
  * inline decorations live in a ViewPlugin.
  */
+import { tableCellHighlights } from './table-cell-highlights';
 import { syntaxTree } from '@codemirror/language';
 import { Facet, StateField, type EditorState, type Extension, type Range } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate, type WidgetType } from '@codemirror/view';
@@ -29,8 +30,10 @@ import { PagetreeWidget } from './pagetree-widget';
 import { BaseFenceWidget } from './base-widget';
 import { MermaidWidget } from './mermaid-widgets';
 import { resolveAssetSrc } from './paths';
-import { TableWidget, tableCellRescue } from './table-widget';
+import { TableWidget, tableCellRescue, tableRangeClipboard } from './table-widget';
 import { StatusWidget } from './status-widget';
+import { calloutTitleEditing } from './callout-title';
+import { ToggleLabelWidget, toggleField, toggleSignature, isToggleCollapsed } from './toggle-fold';
 import { BulletWidget, CalloutLabelWidget, ImageWidget, TaskCheckboxWidget } from './widgets';
 
 export interface PageContext {
@@ -66,7 +69,7 @@ export const pageContextFacet = Facet.define<PageContext, PageContext>({
 
 const hidden = Decoration.replace({});
 
-function inlineDecoration(spec: InlineSpec, lang: string): Range<Decoration> | null {
+function inlineDecoration(spec: InlineSpec, lang: string, state: EditorState): Range<Decoration> | null {
   switch (spec.kind) {
     case 'hide':
       return hidden.range(spec.from, spec.to);
@@ -83,25 +86,29 @@ function inlineDecoration(spec: InlineSpec, lang: string): Range<Decoration> | n
     case 'status':
       return Decoration.replace({ widget: new StatusWidget(spec.label, spec.color, lang) }).range(spec.from, spec.to);
     case 'callout':
+      if (spec.rawType === 'toggle') {
+        const collapsed = isToggleCollapsed(state, state.doc.lineAt(spec.from).from);
+        return Decoration.replace({ widget: new ToggleLabelWidget(collapsed, spec.hasTitle, lang) }).range(spec.from, spec.to);
+      }
       // Carries the language for the same reason the block widgets do: the
       // label is translated text baked into the widget's DOM (round 22).
       return Decoration.replace({
-        widget: new CalloutLabelWidget(spec.type, spec.rawType, spec.fold, spec.hasTitle, lang),
+        widget: new CalloutLabelWidget(spec.type, spec.rawType, spec.fold, spec.hasTitle, lang, spec.emoji),
       }).range(spec.from, spec.to);
   }
 }
 
 /** A block widget, placed in a slot that holds its margins so CodeMirror measures its real height (block-slot.ts). */
-function block(widget: WidgetType): Decoration {
-  return Decoration.replace({ widget: new BlockSlotWidget(widget), block: true });
+function block(widget: WidgetType, frame = ''): Decoration {
+  return Decoration.replace({ widget: new BlockSlotWidget(widget, frame), block: true });
 }
 
 function blockDecoration(spec: BlockSpec, ctx: PageContext, lang: string): Range<Decoration> {
   switch (spec.kind) {
     case 'mermaid':
-      return block(new MermaidWidget(spec.code)).range(spec.from, spec.to);
+      return block(new MermaidWidget(spec.code), spec.frame).range(spec.from, spec.to);
     case 'table':
-      return block(new TableWidget(spec.source, lang)).range(spec.from, spec.to);
+      return block(new TableWidget(spec.source, lang), spec.frame).range(spec.from, spec.to);
     case 'html': {
       const widget = new HtmlBlockWidget(spec.html, ctx.space, ctx.pagePath, lang);
       return block(widget).range(spec.from, spec.to);
@@ -112,11 +119,11 @@ function blockDecoration(spec: BlockSpec, ctx: PageContext, lang: string): Range
     }
     case 'pagetree': {
       const widget = new PagetreeWidget(ctx.pageId, spec.depth, lang);
-      return block(widget).range(spec.from, spec.to);
+      return block(widget, spec.frame).range(spec.from, spec.to);
     }
     case 'base': {
       const widget = new BaseFenceWidget(spec.code, ctx.space, ctx.pageId, lang);
-      return block(widget).range(spec.from, spec.to);
+      return block(widget, spec.frame).range(spec.from, spec.to);
     }
     case 'details': {
       const widget = new DetailsWidget(
@@ -136,7 +143,7 @@ function blockDecoration(spec: BlockSpec, ctx: PageContext, lang: string): Range
         resolveAssetSrc(spec.src, ctx.space, ctx.pagePath, ctx.shareToken, ctx.attachment),
         spec.width,
       );
-      return block(widget).range(spec.from, spec.to);
+      return block(widget, spec.frame).range(spec.from, spec.to);
     }
   }
 }
@@ -154,8 +161,14 @@ function buildBlockDecorations(state: EditorState): DecorationSet {
     live: true,
     mdx: isMdxState(state),
   });
+  // A collapsed toggle hides its body with a block replacement of its own (toggle-fold.ts); a block inside it
+  // would overlap that range, so it is not drawn while the toggle is closed.
+  const collapsed = (state.field(toggleField, false)?.blocks ?? []).filter((b) => b.collapsed);
+  const visible = specs.filter(
+    (spec) => !('prefix' in spec && spec.prefix && collapsed.some((b) => spec.from >= b.bodyFrom && spec.to <= b.to)),
+  );
   return Decoration.set(
-    specs.map((spec) => blockDecoration(spec, ctx, currentLanguage())),
+    visible.map((spec) => blockDecoration(spec, ctx, currentLanguage())),
     true,
   );
 }
@@ -168,6 +181,7 @@ const blockWidgets = StateField.define<DecorationSet>({
       tr.selection ||
       tr.reconfigured ||
       tr.effects.some((effect) => effect.is(languageChangedEffect)) ||
+      toggleSignature(tr.state) !== toggleSignature(tr.startState) ||
       syntaxTree(tr.state) !== syntaxTree(tr.startState)
     ) {
       return buildBlockDecorations(tr.state);
@@ -202,7 +216,7 @@ function buildInlineDecorations(view: EditorView): InlineDecorations {
   const ranges: Range<Decoration>[] = [];
   const atomicRanges: Range<Decoration>[] = [];
   for (const spec of specs) {
-    const deco = inlineDecoration(spec, lang);
+    const deco = inlineDecoration(spec, lang, state);
     if (!deco) continue;
     ranges.push(deco);
     // 'bullet' is the list marker's glyph: same story, the caret must not rest
@@ -234,6 +248,7 @@ const inlineDecorations = ViewPlugin.fromClass(
       if (
         update.docChanged ||
         update.viewportChanged ||
+        toggleSignature(update.state) !== toggleSignature(update.startState) ||
         update.transactions.some(
           (tr) => tr.reconfigured || tr.effects.some((effect) => effect.is(languageChangedEffect)),
         ) ||
@@ -250,7 +265,10 @@ const inlineDecorations = ViewPlugin.fromClass(
 export const livePreview: Extension = [
   blockAnchorField,
   emptyPageHint,
+  toggleField,
+  calloutTitleEditing,
   blockWidgets,
+  tableCellHighlights,
   inlineDecorations,
   // Folded markers (link brackets, emphasis/strikethrough marks, etc.) render
   // as nothing, so without this the caret can be moved or clicked strictly
@@ -269,6 +287,10 @@ export const livePreview: Extension = [
   // the document when the widget is torn down mid-edit (source mode, a
   // language switch, a remote edit) — see table-widget.ts, "draft rescue".
   tableCellRescue,
+  // Copy / cut of a shift-click range of cells, and a pasted Markdown table
+  // or image going in as a block. Ahead of the paste chooser and copyMarkdown in
+  // index.tsx, which would otherwise take those events first.
+  tableRangeClipboard,
 ];
 
 /** Per-mode configuration, meant to be swapped through a Compartment. */

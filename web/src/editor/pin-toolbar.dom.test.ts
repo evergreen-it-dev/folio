@@ -8,6 +8,7 @@ import { EditorSelection, EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  CALLOUT_IDS,
   TOOLBAR_PRIMARY,
   blockItemById,
   runBlockCommand,
@@ -51,8 +52,11 @@ function mount(doc = '', at = doc.length): EditorView {
 }
 
 const toolbar = (): HTMLElement | null => document.querySelector('.cm-folio-toolbar');
+// The four callouts share one button: «note» is its main part, the rest live in its menu.
 const commandButton = (id: string): HTMLButtonElement | null =>
-  document.querySelector<HTMLButtonElement>(`.cm-folio-toolbar__btn[data-command="${id}"]`);
+  document.querySelector<HTMLButtonElement>(
+    `.cm-folio-toolbar__btn[data-command="${id === 'note' ? 'callout' : id}"]`,
+  );
 
 const click = (node: Element): void => {
   node.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
@@ -76,9 +80,12 @@ describe('the strip', () => {
     mount('hello');
     // The floating selection bar, reused verbatim: six inline formats, the
     // link and the quote.
-    // …plus the highlight colour chevron (24.09.2026) and the status tag.
-    expect(toolbar()!.querySelectorAll('.cm-folio-format__btn')).toHaveLength(10);
-    for (const id of TOOLBAR_PRIMARY) expect(commandButton(id), id).toBeTruthy();
+    // …plus the highlight colour chevron (24.09.2026), the clear-formatting button and the status tag.
+    expect(toolbar()!.querySelectorAll('.cm-folio-format__btn')).toHaveLength(11);
+    for (const id of TOOLBAR_PRIMARY) {
+      if (CALLOUT_IDS.includes(id) && id !== 'note') continue; // in the Callout menu
+      expect(commandButton(id), id).toBeTruthy();
+    }
   });
 
   it('makes a link from the strip, over a selection made in the document', async () => {
@@ -106,7 +113,7 @@ describe('the strip', () => {
 
   it('offers the blocks the owner named, callouts and page tree included', () => {
     mount('hello');
-    for (const id of ['heading1', 'list', 'task', 'table', 'code', 'mermaid', 'image', 'note', 'warning', 'divider', 'pagetree']) {
+    for (const id of ['heading1', 'list', 'task', 'table', 'code', 'mermaid', 'image', 'note', 'divider', 'pagetree']) {
       expect(commandButton(id), id).toBeTruthy();
     }
   });
@@ -116,7 +123,7 @@ describe('the strip', () => {
     const buttons = toolbar()!.querySelectorAll('.cm-folio-toolbar__btn');
     // One per primary command, plus indent/dedent (next to the list buttons,
     // not «/» commands of their own) and the «…» that opens the rest.
-    expect(buttons).toHaveLength(TOOLBAR_PRIMARY.length + 2 + 1);
+    expect(buttons).toHaveLength(TOOLBAR_PRIMARY.length - CALLOUT_IDS.length + 2 + 2 + 1);
     expect(toolbarOverflowItems().length).toBeGreaterThan(0);
     // The block quote is not duplicated: the formatting group already has it.
     expect(toolbarOverflowItems().map((item) => item.id)).not.toContain('quote');
@@ -204,7 +211,7 @@ describe('what the buttons write', () => {
     for (const id of TOOLBAR_PRIMARY) {
       // The picker-driven ones open OS dialogs; their text edit is the empty
       // one, which is not what this comparison is about.
-      if (id === 'image') continue;
+      if (id === 'image' || (CALLOUT_IDS.includes(id) && id !== 'note')) continue;
       const item = blockItemById(id)!;
 
       const byButton = mount('');
@@ -219,6 +226,46 @@ describe('what the buttons write', () => {
       byCommand.destroy();
       document.body.replaceChildren();
     }
+  });
+});
+
+describe('the Callout menu and the tooltips', () => {
+  it('lists the four callouts with distinct icons and inserts each one', () => {
+    const icons = new Set(CALLOUT_IDS.map((id) => blockItemById(id)!.icon));
+    expect(icons.size).toBe(CALLOUT_IDS.length);
+    expect(blockItemById('pagetree')!.icon).not.toBe('listTree');
+
+    for (const [id, marker] of [
+      ['note', '> [!NOTE]'],
+      ['tip', '> [!TIP]'],
+      ['important', '> [!IMPORTANT]'],
+      ['warning', '> [!WARNING]'],
+    ] as const) {
+      const view = mount('');
+      click(document.querySelector('.cm-folio-toolbar__btn[data-command="calloutMenu"]')!);
+      const entries = [...document.querySelectorAll<HTMLElement>('.folio-tablemenu__item')];
+      expect(entries.map((entry) => entry.dataset.tone)).toEqual([...CALLOUT_IDS]);
+      click(entries[CALLOUT_IDS.indexOf(id)]);
+      expect(view.state.doc.toString(), id).toContain(marker);
+      view.destroy();
+      document.body.replaceChildren();
+    }
+  });
+
+  it('the main Callout button inserts a note', () => {
+    const view = mount('');
+    click(commandButton('note')!);
+    expect(view.state.doc.toString()).toContain('> [!NOTE]');
+  });
+
+  it('every toolbar button carries a tooltip with its name', () => {
+    mount('hello');
+    for (const button of toolbar()!.querySelectorAll<HTMLButtonElement>('button')) {
+      expect(button.title.trim(), button.outerHTML.slice(0, 80)).not.toBe('');
+    }
+    expect(commandButton('divider')!.title).toBe('Divider (---)');
+    expect(commandButton('note')!.title).toBe('Callout (> [!NOTE])');
+    expect(commandButton('pagetree')!.title).toContain('Page tree (subpages)');
   });
 });
 
@@ -393,5 +440,33 @@ describe('the way back, now in the chrome row', () => {
 
     expect(() => toggleToolbarPinned()).not.toThrow();
     expect(toolbarPinnedNow()).toBe(false);
+  });
+});
+
+describe('toolbar while a table cell has focus', () => {
+  it('leaves the document alone and greys out block buttons that mean nothing in a cell', async () => {
+    const view = mount('para\n', 5);
+    const cell = document.createElement('div');
+    cell.className = 'cm-md-cellinput';
+    cell.contentEditable = 'true';
+    cell.tabIndex = 0;
+    document.body.append(cell);
+    cell.focus();
+    document.dispatchEvent(new FocusEvent('focusin'));
+    await Promise.resolve();
+    commandButton('list')!.click();
+    commandButton('h1')?.click();
+    commandButton('code')?.click();
+    expect(view.state.doc.toString()).toBe('para\n');
+    // Inline formats go to the cell, not to the document selection.
+    const seen: unknown[] = [];
+    cell.addEventListener('folio-cell-command', (e) => seen.push((e as CustomEvent).detail));
+    document.querySelector<HTMLButtonElement>('.cm-folio-format__btn')!.click();
+    expect(seen).toHaveLength(1);
+    expect(view.state.doc.toString()).toBe('para\n');
+    expect(commandButton('table')!.getAttribute('aria-disabled')).toBe('true');
+    expect(commandButton('heading2')!.hasAttribute('aria-disabled')).toBe(false);
+    expect(commandButton('list')!.hasAttribute('aria-disabled')).toBe(false);
+    cell.remove();
   });
 });

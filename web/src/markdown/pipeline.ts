@@ -14,6 +14,7 @@ import { WIKILINKS_UNAVAILABLE, type WikilinkContext } from './wikilinks';
 import { remarkGlossaryTerms } from './glossaryTerms';
 import { remarkDirectiveFallback } from './directiveFallback';
 import { remarkStatus } from './status';
+import { remarkCellBlocks } from './cellBlocks';
 import { rehypeRelativeLinks } from './relativeLinks';
 import { rehypeFolioPageLinks } from './rehypeFolioLinks';
 import type { FolioPageLinksOptions } from './rehypeFolioLinks';
@@ -97,6 +98,8 @@ export interface RenderOptions {
  * own docs) -> remarkStatus (`:status[Text]{color=green}` -> a coloured
  * `<span class="folio-status …">`, see status.ts; before the fallback, which
  * would otherwise hand every undeclared text directive back as raw source)
+ * -> remarkCellBlocks (`:h1[Title]` / `:quote[Text]` on a table cell's own
+ * line -> a block-styled span, see cellBlocks.ts)
  * -> remarkDirectiveFallback (sets sanitized fallback text for any
  * directive still in the tree at this point; ::pagetree is normally already
  * gone by here, see that plugin's own comment) -> remark-rehype
@@ -181,6 +184,7 @@ export function renderMarkdownToHtml(
     .use(remarkGlossaryTerms)
     .use(remarkDirective)
     .use(remarkStatus)
+    .use(remarkCellBlocks)
     .use(remarkDirectiveFallback)
     .use(remarkRehype, { allowDangerousHtml: true })
     .use(rehypeRaw)

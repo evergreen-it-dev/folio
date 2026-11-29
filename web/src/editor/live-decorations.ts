@@ -6,10 +6,11 @@
  * The view layer (live-preview.ts) maps these specs onto real Decorations.
  */
 import type { SyntaxNode, SyntaxNodeRef, Tree } from '@lezer/common';
-import { CALLOUT_KINDS, calloutKind, matchCalloutLine, type CalloutFold, type CalloutKind } from '@shared/ofm/callout';
+import { CALLOUT_KINDS, calloutKind, matchCalloutLine, type CalloutColor, type CalloutFold, type CalloutKind } from '@shared/ofm/callout';
 import { scanMdxBlocks } from '@shared/mdx';
 import { parseStatusAt, type StatusColor } from '@shared/status';
-import { isBgToken, isTableAttrLine } from '../markdown/tableSyntax';
+import { resolvePaletteToken } from '@shared/palette';
+import { isTableAttrLine } from '../markdown/tableSyntax';
 import { computeOfmSpecs, ofmOwns } from './ofm-live';
 
 /** Minimal slice of `@codemirror/state`'s Text that the computation needs. */
@@ -74,21 +75,43 @@ export type InlineSpec =
       rawType: string;
       fold: CalloutFold | null;
       hasTitle: boolean;
+      /** The custom icon from the marker's metadata (`[!note|🚀]`), or null. */
+      emoji: string | null;
     }
   /** `:status[Text]{color=green}` replaced by its badge (status-widget.ts). `label` is unescaped. */
   | { kind: 'status'; from: number; to: number; label: string; color: StatusColor };
 
+/**
+ * Set on a block that sits in the body of a top-level callout or toggle: its
+ * source is already stripped of the `> ` prefix, which is written back on
+ * every line, and the slot wears the callout's line classes.
+ */
+export interface Quoted {
+  prefix?: string;
+  frame?: string;
+}
+
 /** Block-level specs — these affect vertical layout and must come from a StateField. */
 export type BlockSpec =
-  | { kind: 'mermaid'; from: number; to: number; code: string }
-  | { kind: 'image'; from: number; to: number; alt: string; src: string; width?: string }
-  | { kind: 'table'; from: number; to: number; source: string }
+  | ({ kind: 'mermaid'; from: number; to: number; code: string } & Quoted)
+  | ({ kind: 'image'; from: number; to: number; alt: string; src: string; width?: string } & Quoted)
+  | {
+      kind: 'table';
+      from: number;
+      to: number;
+      /** The table's markdown with any blockquote prefix already stripped. */
+      source: string;
+      /** The `> ` every line of a table inside a callout carries (absent at top level). */
+      prefix?: string;
+      /** Callout line classes the grid's slot wears so the frame continues around it (absent at top level). */
+      frame?: string;
+    }
   | { kind: 'html'; from: number; to: number; html: string }
   /** An `.mdx` page's `import`/`export` lines (`esm`) or one JSX component (`jsx`), folded into a compact block (mdx-widget.tsx). */
   | { kind: 'mdx'; from: number; to: number; mdxKind: 'esm' | 'jsx'; source: string }
-  | { kind: 'pagetree'; from: number; to: number; depth: number }
+  | ({ kind: 'pagetree'; from: number; to: number; depth: number } & Quoted)
   /** Obsidian Bases: a ```base fence shown as its view (base-widget.tsx). */
-  | { kind: 'base'; from: number; to: number; code: string }
+  | ({ kind: 'base'; from: number; to: number; code: string } & Quoted)
   /** `<details>` spread over several blocks, collapsed into one disclosure widget. */
   | ({ kind: 'details' } & DetailsBlock);
 
@@ -108,6 +131,21 @@ export interface ComputeOptions {
 /** True when any selection range overlaps or abuts [from, to]. */
 export function touches(selection: readonly Span[], from: number, to: number): boolean {
   for (const range of selection) if (range.from <= to && range.to >= from) return true;
+  return false;
+}
+
+/**
+ * Whether the selection opens a block widget's markdown: a caret on or inside
+ * it, or a selection that lies entirely within it. A selection that only
+ * crosses the block or covers it whole (a drag from the paragraph above, a
+ * shift-click, Cmd+A) keeps the widget — it is drawn as selected instead
+ * (selection-tint.ts). Flipping a table to its pipes, `| --- |` and
+ * `[//]: # (folio-table: …)` line mid-drag was the owner's 29.11 report.
+ */
+export function revealsBlock(selection: readonly Span[], from: number, to: number): boolean {
+  for (const range of selection) {
+    if (range.from === range.to ? range.from >= from && range.from <= to : range.from >= from && range.to <= to) return true;
+  }
   return false;
 }
 
@@ -341,7 +379,8 @@ export function computeInlineSpecs({ doc, tree, ranges, live }: ComputeOptions):
               const next = node.node.nextSibling;
               const attr = next?.name === 'HighlightAttr' && next.from === node.to ? next : null;
               const token = attr ? /^\{\.([a-z]+)\}$/.exec(doc.sliceString(attr.from, attr.to))?.[1] : undefined;
-              const cls = token && isBgToken(token) ? `cm-md-mark cm-md-mark--${token}` : 'cm-md-mark';
+              const canonical = resolvePaletteToken(token);
+              const cls = canonical ? `cm-md-mark cm-md-mark--${canonical}` : 'cm-md-mark';
               addMark(marks[0].to, marks[1].from, cls);
             }
             return true;
@@ -395,7 +434,8 @@ export function computeInlineSpecs({ doc, tree, ranges, live }: ComputeOptions):
             const to = doc.lineAt(Math.min(callout.to, range.to)).number;
             for (let n = from; n <= to; n++) {
               const pos = doc.line(n).from;
-              addLine(pos, `cm-md-callout cm-md-callout-${callout.type}`);
+              addLine(pos, `cm-md-callout cm-md-callout-${callout.rawType === 'toggle' ? 'toggle' : callout.type}`);
+              if (callout.color && callout.rawType !== 'toggle') addLine(pos, `cm-md-callout-c-${callout.color}`);
               if (n === firstLine) addLine(pos, 'cm-md-callout-first');
               if (n === lastLine) addLine(pos, 'cm-md-callout-last');
             }
@@ -411,6 +451,7 @@ export function computeInlineSpecs({ doc, tree, ranges, live }: ComputeOptions):
                 rawType: callout.rawType,
                 fold: callout.fold,
                 hasTitle: callout.titleFrom >= 0,
+                emoji: callout.emoji,
               });
             }
             return true;
@@ -588,7 +629,7 @@ export function computeBlockSpecs({ doc, tree, selection, ranges, live, mdx }: C
   if (mdx) {
     for (const block of scanMdxBlocks(doc.sliceString(0, doc.length))) {
       claimed.push({ from: block.from, to: block.to });
-      if (touches(selection, block.from, block.to)) continue;
+      if (revealsBlock(selection, block.from, block.to)) continue;
       specs.push({ kind: 'mdx', from: block.from, to: block.to, mdxKind: block.kind, source: block.source });
     }
   }
@@ -600,7 +641,7 @@ export function computeBlockSpecs({ doc, tree, selection, ranges, live, mdx }: C
   for (const details of collectDetailsBlocks(doc, tree)) {
     // Caret inside: the whole construct falls back to plain markdown source,
     // and the blocks in its body behave exactly as they did before it existed.
-    if (touches(selection, details.from, details.to)) continue;
+    if (revealsBlock(selection, details.from, details.to)) continue;
     specs.push({ kind: 'details', ...details });
     claimed.push({ from: details.from, to: details.to });
   }
@@ -650,6 +691,20 @@ export interface MermaidFence {
   open: string;
   close: string;
   code: string;
+  /** `> ` for a fence in a callout body (open, close and code are then prefix-free), else `''`. */
+  prefix: string;
+}
+
+/** The fence's code: inside a quote every line is its own CodeText node, so the first one's start to the last one's end. */
+function fenceCode(doc: DocText, node: SyntaxNode): string {
+  let from = -1;
+  let to = -1;
+  for (let child = node.firstChild; child; child = child.nextSibling) {
+    if (child.name !== 'CodeText') continue;
+    if (from < 0) from = child.from;
+    to = child.to;
+  }
+  return from < 0 ? '' : doc.sliceString(from, to);
 }
 
 function readMermaidFence(doc: DocText, node: SyntaxNode): MermaidFence | null {
@@ -663,16 +718,31 @@ function readMermaidFence(doc: DocText, node: SyntaxNode): MermaidFence | null {
 
   const first = doc.lineAt(node.from);
   const last = doc.lineAt(node.to);
-  if (first.from !== node.from) return null; // indented or quoted fence — keep the source
   if (last.from === first.from) return null;
 
-  const text = node.getChild('CodeText');
+  const code = fenceCode(doc, node);
+  const quote = inCallout(doc, node, first.number, last.number);
+  if (quote === null) return null;
+  if (quote) {
+    // In a callout body: the fence starts after the `> `, and so does every line of it.
+    if (first.from + quote.prefix.length !== node.from) return null;
+    return {
+      from: first.from,
+      to: last.to,
+      open: unquoteLine(first.text).text,
+      close: unquoteLine(last.text).text,
+      code: unquoteLines(code),
+      prefix: quote.prefix,
+    };
+  }
+  if (first.from !== node.from) return null; // indented or in a list — keep the source
   return {
     from: first.from,
     to: last.to,
     open: doc.sliceString(first.from, first.to),
     close: doc.sliceString(last.from, last.to),
-    code: text ? doc.sliceString(text.from, text.to) : '',
+    code,
+    prefix: '',
   };
 }
 
@@ -685,8 +755,8 @@ function collectMermaid(doc: DocText, node: SyntaxNode, selection: readonly Span
   // straight to the visual editor, so the "source plus preview" halfway state
   // was only ever reached by typing a fence out or arrowing into one, and in
   // both cases the author is looking at the code they are writing.
-  if (touches(selection, fence.from, fence.to)) return;
-  out.push({ kind: 'mermaid', from: fence.from, to: fence.to, code: fence.code });
+  if (revealsBlock(selection, fence.from, fence.to)) return;
+  out.push({ kind: 'mermaid', from: fence.from, to: fence.to, code: fence.code, ...quotedExtras(doc, node, fence.from, fence.to) });
 }
 
 /** A closed ```base fence at the start of a line, the caret outside it: its view replaces the YAML. */
@@ -697,10 +767,13 @@ function collectBaseFence(doc: DocText, node: SyntaxNode, selection: readonly Sp
   if (doc.sliceString(info.from, info.to).trim().split(/\s+/)[0].toLowerCase() !== 'base') return;
   const first = doc.lineAt(node.from);
   const last = doc.lineAt(node.to);
-  if (first.from !== node.from || last.from === first.from) return;
-  if (touches(selection, first.from, last.to)) return;
-  const text = node.getChild('CodeText');
-  out.push({ kind: 'base', from: first.from, to: last.to, code: text ? doc.sliceString(text.from, text.to) : '' });
+  if (last.from === first.from) return;
+  const quote = inCallout(doc, node, first.number, last.number);
+  if (quote === null) return;
+  if (first.from + (quote?.prefix.length ?? 0) !== node.from) return;
+  if (revealsBlock(selection, first.from, last.to)) return;
+  const code = fenceCode(doc, node);
+  out.push({ kind: 'base', from: first.from, to: last.to, code: quote ? unquoteLines(code) : code, ...(quote ?? {}) });
 }
 
 /**
@@ -710,14 +783,76 @@ function collectBaseFence(doc: DocText, node: SyntaxNode, selection: readonly Sp
  * hang above the grid as a stray paragraph and the next edit would rewrite the
  * table without it. Returns the table's own first line when there is none.
  */
-export function tableBlockStart(doc: DocText, tableFrom: number): number {
+export function tableBlockStart(doc: DocText, tableFrom: number, quoted = false): number {
   const first = doc.lineAt(tableFrom);
   for (let number = first.number - 1; number >= Math.max(1, first.number - 2); number--) {
     const line = doc.line(number);
-    if (line.text.trim() === '') continue; // the blank line we write between them
-    return isTableAttrLine(line.text) ? line.from : first.from;
+    const text = quoted ? unquoteLine(line.text).text : line.text;
+    if (text.trim() === '') continue; // the blank line we write between them
+    return isTableAttrLine(text) ? line.from : first.from;
   }
   return first.from;
+}
+
+/** A top-level blockquote line's `>` marker and the single space after it. */
+const QUOTE_LEAD = /^>[ \t]?/;
+
+/** Splits a quoted line into its `> ` lead and the content after it (no lead: `''`, text unchanged). */
+export function unquoteLine(text: string): { lead: string; text: string } {
+  const lead = QUOTE_LEAD.exec(text)?.[0] ?? '';
+  return { lead, text: text.slice(lead.length) };
+}
+
+/** Writes `prefix` in front of every line of `text`; a blank line gets the prefix without its trailing space. */
+export function quoteLines(text: string, prefix: string): string {
+  if (prefix === '') return text;
+  return text
+    .split('\n')
+    .map((line) => (line === '' ? prefix.trimEnd() : prefix + line))
+    .join('\n');
+}
+
+/** The reverse of `quoteLines`: strips each line's `>` marker (and one space). */
+export function unquoteLines(text: string): string {
+  return text
+    .split('\n')
+    .map((line) => unquoteLine(line).text)
+    .join('\n');
+}
+
+/** Callout line classes for a block of the callout `quote` that ends on line `lastLine`. */
+function calloutFrame(doc: DocText, callout: Callout, lastLine: number): string {
+  const kind = callout.rawType === 'toggle' ? 'toggle' : callout.type;
+  const closing = lastLine >= doc.lineAt(callout.to).number ? ' cm-md-callout-last' : '';
+  return `cm-md-callout cm-md-callout-${kind}${closing}`;
+}
+
+/**
+ * Where a block-level node sits. `undefined`: not in a quote (the caller's own
+ * rules apply). `null`: in a quote that is not a callout — nothing is drawn.
+ * Otherwise the callout body it is directly part of: `prefix` is its `> `, and
+ * every line of `first..last` must carry it.
+ */
+function inCallout(
+  doc: DocText,
+  block: SyntaxNode,
+  firstLine: number,
+  lastLine: number,
+): { prefix: string; frame: string } | null | undefined {
+  const parent = block.parent;
+  if (parent?.name !== 'Blockquote') return undefined;
+  const callout = readCallout(doc, parent);
+  if (!callout) return null;
+  const lead = unquoteLine(doc.line(firstLine).text).lead;
+  if (lead === '') return null;
+  for (let n = firstLine; n <= lastLine; n++) if (unquoteLine(doc.line(n).text).lead === '') return null;
+  return { prefix: lead, frame: calloutFrame(doc, callout, lastLine) };
+}
+
+/** `prefix` and `frame` of a block range in a callout, or nothing at top level. */
+function quotedExtras(doc: DocText, node: SyntaxNode, from: number, to: number): Quoted {
+  const quote = inCallout(doc, node, doc.lineAt(from).number, doc.lineAt(to).number);
+  return quote ?? {};
 }
 
 /**
@@ -750,36 +885,67 @@ function isLazyBlockquoteContinuation(doc: DocText, node: SyntaxNode): boolean {
 }
 
 function collectTable(doc: DocText, node: SyntaxNode, selection: readonly Span[], out: BlockSpec[]): void {
-  // Top level only: a table nested in a quote or list keeps its markdown source.
-  if (node.parent?.name !== 'Document') return;
+  const parent = node.parent;
+  // Top level, or the body of a top-level callout (`> [!NOTE]` / `> [!toggle]-`):
+  // the grid is drawn inside the callout's frame and every line keeps its `> `.
+  // A table in a plain quote or a list keeps its markdown source.
+  let callout: Callout | null = null;
+  if (parent?.name === 'Blockquote') {
+    callout = readCallout(doc, parent);
+    if (!callout) return;
+  } else if (parent?.name !== 'Document') return;
   // A pipe table that markdown does not consider a table at all (lazy
   // continuation of an open callout/blockquote paragraph, owner report) keeps
   // its markdown source too — drawing a grid here is disagreeing with reading
   // mode, which already marks this text `.folio-stray-table` instead.
-  if (isLazyBlockquoteContinuation(doc, node)) return;
+  if (!callout && isLazyBlockquoteContinuation(doc, node)) return;
   const first = doc.lineAt(node.from);
   const last = doc.lineAt(node.to);
-  if (first.from !== node.from) return;
 
-  const from = tableBlockStart(doc, node.from);
-  if (touches(selection, from, last.to)) return;
+  if (!callout) {
+    if (first.from !== node.from) return;
+    const from = tableBlockStart(doc, node.from);
+    if (revealsBlock(selection, from, last.to)) return;
+    out.push({ kind: 'table', from, to: last.to, source: doc.sliceString(from, last.to) });
+    return;
+  }
 
+  const lead = unquoteLine(first.text).lead;
+  if (lead === '' || first.from + lead.length !== node.from) return;
+  const from = tableBlockStart(doc, node.from, true);
+  // Every line must carry the marker, or stripping it would eat table content.
+  const rows: string[] = [];
+  for (let n = doc.lineAt(from).number; n <= last.number; n++) {
+    const parts = unquoteLine(doc.line(n).text);
+    if (parts.lead === '') return;
+    rows.push(parts.text);
+  }
+  if (revealsBlock(selection, from, last.to)) return;
+  const kind = callout.rawType === 'toggle' ? 'toggle' : callout.type;
+  const closing = last.number >= doc.lineAt(callout.to).number ? ' cm-md-callout-last' : '';
   out.push({
     kind: 'table',
     from,
     to: last.to,
-    source: doc.sliceString(from, last.to),
+    source: rows.join('\n'),
+    prefix: lead,
+    frame: `cm-md-callout cm-md-callout-${kind}${closing}`,
   });
 }
 
 function collectImage(doc: DocText, node: SyntaxNode, selection: readonly Span[], out: BlockSpec[]): void {
   const line = doc.lineAt(node.from);
   if (doc.lineAt(node.to).from !== line.from) return; // multi-line image syntax
+  // An image alone on a callout body line keeps its widget; the `> ` is its prefix.
+  const paragraph = node.parent;
+  const quote = paragraph?.parent?.name === 'Blockquote' ? inCallout(doc, paragraph, line.number, line.number) : undefined;
+  if (quote === null) return;
+  const lead = quote?.prefix ?? '';
   // Only images that make up a whole line become block widgets; inline images
   // inside a sentence stay as source.
-  if (doc.sliceString(line.from, node.from).trim() !== '') return;
+  if (doc.sliceString(line.from + lead.length, node.from).trim() !== '' || (lead && line.from + lead.length > node.from)) return;
   if (doc.sliceString(node.to, line.to).trim() !== '') return;
-  if (touches(selection, line.from, line.to)) return;
+  if (revealsBlock(selection, line.from, line.to)) return;
 
   const marks = childrenNamed(node, 'LinkMark');
   const url = node.getChild('URL');
@@ -791,6 +957,7 @@ function collectImage(doc: DocText, node: SyntaxNode, selection: readonly Span[]
     to: line.to,
     alt: doc.sliceString(marks[0].to, marks[1].from),
     src: doc.sliceString(url.from, url.to),
+    ...(quote ?? {}),
   });
 }
 
@@ -860,13 +1027,13 @@ function collectHtml(doc: DocText, node: SyntaxNode, selection: readonly Span[],
   const html = doc.sliceString(first.from, last.to);
   const image = parseHtmlImage(html);
   if (image) {
-    if (!touches(selection, first.from, last.to)) {
+    if (!revealsBlock(selection, first.from, last.to)) {
       out.push({ kind: 'image', from: first.from, to: last.to, ...image });
     }
     return;
   }
   if (!isSelfContainedHtmlBlock(html)) return;
-  if (touches(selection, first.from, last.to)) return;
+  if (revealsBlock(selection, first.from, last.to)) return;
 
   const details = parseSelfContainedDetails(html);
   if (details) {
@@ -1037,6 +1204,9 @@ export interface Callout {
   rawType: string;
   /** `+` / `-` after the marker: foldable, open / closed. */
   fold: CalloutFold | null;
+  /** The custom icon (`[!note|🚀]`) and colour (`[!note|purple]`) from the marker's metadata. */
+  emoji: string | null;
+  color: CalloutColor | null;
   /** The title typed after the marker, '' when none. */
   title: string;
   from: number;
@@ -1051,6 +1221,17 @@ export interface Callout {
 
 /** The quote prefix in front of the marker: `>` and the blanks after it. */
 const QUOTE_PREFIX = /^>[ \t]*/;
+
+/**
+ * Whether a line is a callout's marker line (`> [!NOTE] Title`, `> [!toggle]-`).
+ * A line style or a quote toggle applied to it (`> # [!NOTE]`, `[!NOTE]`)
+ * turns the callout into a quote showing its marker as text, so those edits
+ * leave it alone.
+ */
+export function isCalloutMarkerLine(text: string): boolean {
+  const prefix = QUOTE_PREFIX.exec(text);
+  return prefix !== null && matchCalloutLine(text.slice(prefix[0].length)) !== null;
+}
 
 /**
  * The marker grammar is `matchCalloutLine` (shared/ofm/callout.ts) — the very
@@ -1083,6 +1264,8 @@ export function readCallout(doc: DocText, node: SyntaxNode): Callout | null {
     type: calloutKind(marker.type),
     rawType: marker.type,
     fold: marker.fold,
+    emoji: marker.emoji,
+    color: marker.color,
     title: marker.title,
     from: node.from,
     to: node.to,
@@ -1130,19 +1313,22 @@ function collectPagetree(
   selection: readonly Span[],
   out: BlockSpec[],
 ): boolean {
-  // Top level only, and the directive must be the whole paragraph — a directive
-  // indented into a list or wrapped in prose keeps its source.
-  if (node.parent?.name !== 'Document') return false;
+  // Top level or a callout body, and the directive must be the whole paragraph —
+  // a directive indented into a list or wrapped in prose keeps its source.
   const line = doc.lineAt(node.from);
-  if (line.from !== node.from || line.to !== node.to) return false;
+  const quote = inCallout(doc, node, line.number, doc.lineAt(node.to).number);
+  if (quote === null) return false;
+  if (!quote && node.parent?.name !== 'Document') return false;
+  const lead = quote?.prefix ?? '';
+  if (line.from + lead.length !== node.from || line.to !== node.to) return false;
 
-  const parsed = parsePagetreeLine(line.text);
+  const parsed = parsePagetreeLine(line.text.slice(lead.length));
   if (!parsed) return false;
   // Still a directive even while the cursor sits on it — just shown as source;
   // returning true keeps the paragraph from being descended into either way.
-  if (touches(selection, line.from, line.to)) return true;
+  if (revealsBlock(selection, line.from, line.to)) return true;
 
-  out.push({ kind: 'pagetree', from: line.from, to: line.to, depth: parsed.depth });
+  out.push({ kind: 'pagetree', from: line.from, to: line.to, depth: parsed.depth, ...(quote ?? {}) });
   return true;
 }
 
@@ -1174,13 +1360,22 @@ function enclosing(tree: Tree, pos: number, name: string): SyntaxNode | null {
   return null;
 }
 
+/** `enclosing`, also from a position in a callout line's `> ` lead — where a widget in a callout starts. */
+function enclosingInLine(doc: DocText, tree: Tree, pos: number, name: string): SyntaxNode | null {
+  const found = enclosing(tree, pos, name);
+  if (found) return found;
+  const line = doc.lineAt(pos);
+  const lead = unquoteLine(line.text).lead.length;
+  return lead > 0 && pos < line.from + lead ? enclosing(tree, line.from + lead, name) : null;
+}
+
 /**
  * Re-resolve the mermaid fence containing `pos`. Widgets call this at save time
  * rather than trusting the offsets they were built with, because remote peers
  * may have shifted or deleted the block in the meantime.
  */
 export function mermaidFenceAt(doc: DocText, tree: Tree, pos: number): MermaidFence | null {
-  const node = enclosing(tree, pos, 'FencedCode');
+  const node = enclosingInLine(doc, tree, pos, 'FencedCode');
   return node ? readMermaidFence(doc, node) : null;
 }
 
@@ -1190,21 +1385,28 @@ export function mermaidFenceAt(doc: DocText, tree: Tree, pos: number): MermaidFe
  * may itself be on that line: it is where the widget starts, so that is exactly
  * what `posAtDOM` hands back when an edit is committed.
  */
-export function tableRangeAt(doc: DocText, tree: Tree, pos: number): Span | null {
-  let node = enclosing(tree, pos, 'Table');
+export function tableRangeAt(doc: DocText, tree: Tree, pos: number): TableRange | null {
+  let node = enclosingInLine(doc, tree, pos, 'Table');
   if (!node) {
     const line = doc.lineAt(pos);
-    if (!isTableAttrLine(line.text)) return null;
+    if (!isTableAttrLine(unquoteLine(line.text).text)) return null;
     // Look past the metadata line (and the blank line after it) for the table.
     for (let number = line.number + 1; number <= Math.min(doc.lines, line.number + 2); number++) {
       const next = doc.line(number);
-      if (next.text.trim() === '') continue;
-      node = enclosing(tree, next.from, 'Table');
+      if (unquoteLine(next.text).text.trim() === '') continue;
+      node = enclosing(tree, next.from + unquoteLine(next.text).lead.length, 'Table');
       break;
     }
     if (!node) return null;
   }
-  return { from: tableBlockStart(doc, node.from), to: doc.lineAt(node.to).to };
+  const quoted = node.parent?.name === 'Blockquote';
+  const from = tableBlockStart(doc, node.from, quoted);
+  return { from, to: doc.lineAt(node.to).to, prefix: quoted ? unquoteLine(doc.lineAt(from).text).lead : '' };
+}
+
+/** `tableRangeAt`'s answer: the `> ` prefix is non-empty for a table inside a callout. */
+export interface TableRange extends Span {
+  prefix: string;
 }
 
 /**
