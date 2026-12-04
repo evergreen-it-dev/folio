@@ -1,18 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import { UI_LANGUAGES, toUiLanguage } from './languages';
 import { pickInitialLanguage } from './index';
+import { bundlesFrom } from './bundles';
+
+const bundles = bundlesFrom(import.meta.glob('../app/i18n/*.json', { eager: true, import: 'default' }));
 
 describe('interface languages', () => {
-  it('are Ukrainian and English only, Ukrainian first', () => {
-    expect([...UI_LANGUAGES]).toEqual(['uk', 'en']);
+  it('come from the shipped bundles and retain the existing preferred order', () => {
+    expect([...UI_LANGUAGES].sort()).toEqual(Object.keys(bundles).sort());
+    expect(UI_LANGUAGES.slice(0, 2)).toEqual(['uk', 'en']);
   });
 });
 
 describe('toUiLanguage', () => {
-  it('accepts our two languages with or without a region, in any case', () => {
-    expect(toUiLanguage('uk')).toBe('uk');
-    expect(toUiLanguage('uk-UA')).toBe('uk');
-    expect(toUiLanguage('EN-gb')).toBe('en');
+  it.each(UI_LANGUAGES)('accepts %s with or without a region, in any case', (language) => {
+    expect(toUiLanguage(language)).toBe(language);
+    expect(toUiLanguage(`${language.toUpperCase()}-XX`)).toBe(language);
   });
 
   it('maps Russian to Ukrainian', () => {
@@ -29,6 +32,11 @@ describe('toUiLanguage', () => {
 });
 
 describe('pickInitialLanguage', () => {
+  it.each(UI_LANGUAGES)('retains an explicit %s choice and detects its browser tag', (language) => {
+    expect(pickInitialLanguage(language, [])).toBe(language);
+    expect(pickInitialLanguage(null, [`${language}-XX`])).toBe(language);
+  });
+
   it('prefers the saved choice, and a saved ru becomes uk', () => {
     expect(pickInitialLanguage('en', ['uk'])).toBe('en');
     expect(pickInitialLanguage('ru', ['en'])).toBe('uk');

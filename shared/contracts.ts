@@ -1459,7 +1459,7 @@ export interface ErrorResponse {
 // this module) before this move — the block used to sit at the bottom of
 // the file, after userSchema.
 
-export const uiLanguageSchema = z.enum(['uk', 'en']);
+export const uiLanguageSchema = z.enum(['uk', 'en', 'ko']);
 export type UiLanguage = z.infer<typeof uiLanguageSchema>;
 export const DEFAULT_UI_LANGUAGE: UiLanguage = 'uk';
 

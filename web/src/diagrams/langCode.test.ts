@@ -2,6 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { mapToExcalidrawLangCode } from './langCode';
 
 describe('mapToExcalidrawLangCode', () => {
+  it('maps Korean and its regional form to the shipped ko-KR locale', () => {
+    expect(mapToExcalidrawLangCode('ko')).toBe('ko-KR');
+    expect(mapToExcalidrawLangCode('KO-kr')).toBe('ko-KR');
+  });
+
   it('maps uk to Excalidraw\'s uk-UA locale', () => {
     expect(mapToExcalidrawLangCode('uk')).toBe('uk-UA');
   });

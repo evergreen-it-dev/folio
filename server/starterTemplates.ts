@@ -7,8 +7,9 @@
  * `starterTemplate.<stem>`).
  */
 import { serverText } from './serverText.js';
+import type { UiLanguage } from '../shared/contracts.js';
 
-export type StarterLanguage = 'en' | 'uk';
+export type StarterLanguage = UiLanguage;
 
 export interface StarterTemplate {
   /** File stem inside `_templates/`. */
