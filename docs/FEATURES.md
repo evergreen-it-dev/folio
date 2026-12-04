@@ -1102,7 +1102,7 @@ See [INSTALL](INSTALL.md).
   reports an @mention in a comment and a reply in a thread you took part in
   (only to people who can see the page; an agent's comment through MCP counts),
   and an overdue page review (see below). There is no email.
-- **Interface languages**: English and Ukrainian; a new language is a set
+- **Interface languages**: English, Ukrainian and Korean; a new language is a set
   of bundle files. Content is not translated — it is data.
 - **Theme**: light, dark, system.
 - **Mobile**: responsive layout, a separate mobile mode for tables. There is

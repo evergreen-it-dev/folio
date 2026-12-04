@@ -1,0 +1,93 @@
+{
+  "loading": "불러오는 중…",
+  "frameTitle": "{{title}} (아티팩트)",
+  "empty": "표시할 페이지가 없는 아티팩트입니다.",
+  "emptyHint": "새 파일로 교체하거나 Claude 또는 Cursor에서 다시 게시해 주세요.",
+  "source": {
+    "claude": "Claude에서 생성",
+    "cursor": "Cursor에서 생성",
+    "url": "링크에서 가져옴",
+    "upload": "업로드한 파일",
+    "other": "출처",
+    "openOriginal": "원본 열기"
+  },
+  "toolbar": {
+    "fullscreen": "전체 화면",
+    "exitFullscreen": "전체 화면 종료",
+    "openInTab": "새 탭에서 열기",
+    "download": "ZIP 다운로드",
+    "showSource": "소스 보기",
+    "replace": "교체…"
+  },
+  "partial": "일부 기능만 동작합니다: Folio에서 {{what}} 기능을 사용할 수 없습니다.",
+  "capability": {
+    "claude": "Claude 호출",
+    "network": "네트워크 요청",
+    "connectors": "커넥터",
+    "storage": "저장소"
+  },
+  "warningsTitle": "아티팩트 참고 사항 ({{count}})",
+  "sourceDialog": {
+    "title": "소스: {{name}}",
+    "loading": "소스 불러오는 중…",
+    "failed": "소스를 불러오지 못했습니다.",
+    "copy": "복사",
+    "copied": "복사했습니다"
+  },
+  "import": {
+    "title": "아티팩트",
+    "replaceTitle": "아티팩트 교체",
+    "name": "제목",
+    "namePlaceholder": "비우면 페이지 제목 사용",
+    "location": "위치",
+    "rootLabel": "스페이스 루트",
+    "tabs": {
+      "link": "링크",
+      "file": "파일",
+      "paste": "HTML 붙여넣기"
+    },
+    "link": {
+      "label": "링크 또는 임베드 코드",
+      "placeholder": "https://… 또는 <iframe src=\"…\"></iframe>",
+      "hint": ".html, .zip, .svg, .md 파일의 직접 링크를 사본으로 가져옵니다. Claude 아티팩트는 공유 → 임베드 코드 받기에서 코드를 복사해 붙여넣어 주세요."
+    },
+    "file": {
+      "label": "파일",
+      "hint": ".html, .htm, .zip, .svg, .md 파일을 사용할 수 있습니다. ZIP 루트에는 index.html 또는 artifact.yaml이 필요합니다.",
+      "choose": "파일 선택…",
+      "none": "선택한 파일 없음"
+    },
+    "paste": {
+      "label": "HTML",
+      "placeholder": "<!doctype html>…"
+    },
+    "mcpHint": "Folio MCP를 연결한 Claude나 Cursor에서 ‘이 아티팩트를 Folio에 게시해 주세요’라고 요청해 보세요.",
+    "create": "가져오기",
+    "creating": "가져오는 중…",
+    "replace": "교체",
+    "replacing": "교체하는 중…",
+    "cancel": "취소",
+    "created": "아티팩트를 가져왔습니다",
+    "replaced": "아티팩트를 교체했습니다",
+    "nothingToImport": "링크, 파일 또는 HTML을 먼저 추가해 주세요.",
+    "useMcp": {
+      "title": "claude.ai 또는 Cursor 페이지를 직접 다운로드할 수 없습니다",
+      "body": "Anthropic 약관은 공유 아티팩트의 복사를 허용하지 않습니다. 다음 방법으로 가져올 수 있습니다.",
+      "optionEmbed": "Claude에서 아티팩트를 열고 공유 → 임베드 코드 받기를 선택한 뒤 링크 탭에 붙여넣어 주세요.",
+      "optionMcp": "Folio MCP를 연결한 Claude나 Cursor에서 다음과 같이 요청해 주세요.",
+      "prompt": "이 아티팩트를 Folio에 게시해 주세요",
+      "copy": "요청 복사",
+      "copied": "복사했습니다"
+    },
+    "errors": {
+      "badUrl": "링크를 다운로드하지 못했습니다. 제한 시간 안에 응답하는 공개 http(s) 주소가 필요합니다.",
+      "tooLarge": "가져올 수 있는 크기를 초과했습니다.",
+      "tooManyFiles": "압축 파일에 파일이 너무 많습니다.",
+      "badZip": "압축 파일을 읽을 수 없거나 루트에 index.html 또는 artifact.yaml이 없습니다.",
+      "badPath": "묶음에 안전하지 않은 파일 경로가 있습니다.",
+      "noEntry": "표시할 페이지가 없습니다. HTML 페이지를 추가해 주세요.",
+      "unsupportedType": "지원하지 않는 파일 형식입니다.",
+      "generic": "아티팩트를 가져오지 못했습니다."
+    }
+  }
+}

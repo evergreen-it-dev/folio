@@ -1,0 +1,64 @@
+{
+  "loading": "캔버스 불러오는 중…",
+  "readOnlyNote": "Obsidian 캔버스를 원본 그대로 읽기 전용으로 표시합니다. Folio는 파일을 변경하지 않습니다.",
+  "errorTitle": "이 캔버스를 열 수 없습니다",
+  "errorHint": "파일은 그대로 유지됩니다. Obsidian에서 열거나 Git에서 파일을 수정하여 복구해 주세요.",
+  "warningsTitle": "이 캔버스의 일부 요소를 건너뛰었습니다({{count}}개)",
+  "empty": "이 캔버스는 비어 있습니다.",
+  "toolbar": {
+    "fit": "화면에 맞추기",
+    "zoomIn": "확대",
+    "zoomOut": "축소",
+    "zoomReset": "100%로 보기",
+    "convert": "Folio 화이트보드로 변환"
+  },
+  "card": {
+    "noAccess": "접근 권한 없음",
+    "missing": "파일을 찾을 수 없음",
+    "open": "열기",
+    "openFile": "파일 열기",
+    "subpathMissing": "섹션을 찾을 수 없어 메모의 시작 부분을 표시합니다",
+    "emptyNote": "빈 메모",
+    "openLink": "링크 열기",
+    "kind": {
+      "doc": "메모",
+      "board": "화이트보드",
+      "table": "표",
+      "form": "양식",
+      "pdf": "PDF",
+      "office": "Office 파일",
+      "canvas": "캔버스",
+      "folder": "폴더"
+    }
+  },
+  "convert": {
+    "title": "Folio 화이트보드로 변환",
+    "intro": "이 캔버스에서 새 화이트보드를 만듭니다. 캔버스 자체는 그대로 유지됩니다.",
+    "name": "화이트보드 이름",
+    "location": "폴더",
+    "locationRoot": "스페이스 최상위",
+    "keep": "캔버스 유지",
+    "keepHint": "캔버스 파일은 항상 유지하며 변경하거나 삭제하지 않습니다.",
+    "lossesTitle": "화이트보드에서 달라지는 내용",
+    "lossesLoading": "변경 내용 확인 중…",
+    "noLosses": "손실되는 내용이 없습니다.",
+    "submit": "화이트보드 만들기",
+    "creating": "만드는 중…",
+    "failed": "화이트보드를 만들 수 없습니다",
+    "created": "화이트보드를 만들었습니다",
+    "loss": {
+      "markdownFlattened": "텍스트 카드의 Markdown(제목, 강조, 링크)을 일반 텍스트로 변환: {{count}}개",
+      "textCut": "카드보다 긴 텍스트를 “…”으로 줄임: {{count}}개",
+      "noteContentNotEmbedded": "메모 카드는 본문 대신 메모 제목과 링크를 표시: {{count}}개",
+      "imageAsCard": "화이트보드에 포함하기에 너무 큰 이미지를 링크 카드로 변환: {{count}}개",
+      "mediaAsCard": "오디오, 동영상 및 기타 파일을 링크 카드로 변환: {{count}}개",
+      "linkPreview": "웹 페이지 카드를 링크로 변환: {{count}}개",
+      "groupBackground": "그룹 배경 이미지 제거: {{count}}개",
+      "nestedGroups": "그룹 안의 그룹을 별도 프레임으로 변환: {{count}}개",
+      "edgeRouting": "곡선 연결선을 직각 화살표로 변환: {{count}}개",
+      "noAccessCards": "접근 권한이 없는 카드를 “접근 권한 없음” 자리표시자로 대체: {{count}}개",
+      "missingCards": "파일이 없는 카드는 누락된 경로만 유지: {{count}}개",
+      "skippedInvalid": "읽을 수 없는 파일 요소 제외: {{count}}개"
+    }
+  }
+}

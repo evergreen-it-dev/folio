@@ -4,6 +4,10 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ## [Unreleased]
 
+### Added
+
+- Korean interface translations, including the offline reader, server-generated text, emoji search and editor aliases. Korean can be selected and saved without changing existing language preferences or defaults; PDF export includes the required CJK fonts.
+
 ## [0.4.7] - 2026-11-29
 
 ### Added

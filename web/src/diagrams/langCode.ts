@@ -1,5 +1,5 @@
 /**
- * Round 18 — maps Folio's UI language (i18next.language: 'uk' | 'en',
+ * Round 18 — maps Folio's UI language (i18next.language: 'uk' | 'en' | 'ko',
  * see shared/contracts.ts's UiLanguage) to the `langCode` prop Excalidraw
  * expects for its own interface (toolbar, menus, dialogs, tooltips).
  *
@@ -13,12 +13,14 @@
 export function mapToExcalidrawLangCode(i18nextLanguage: string | null | undefined): string {
   const base = (i18nextLanguage ?? '').slice(0, 2).toLowerCase();
   switch (base) {
+    case 'ko':
+      return 'ko-KR';
     case 'uk':
       return 'uk-UA';
     case 'en':
       return 'en';
     default:
-      // i18next.language should always be one of uk/en here (Folio's
+      // i18next.language should always be a supported UI language (Folio's
       // central i18n constrains it via supportedLngs — see
       // web/src/i18n/index.ts), but fall back to Excalidraw's own default
       // rather than passing through something it won't recognize.

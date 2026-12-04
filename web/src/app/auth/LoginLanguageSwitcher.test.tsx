@@ -6,6 +6,10 @@ import i18next from 'i18next';
 import { LoginScreen } from './LoginScreen';
 import { SetupScreen } from './SetupScreen';
 import { LANG_STORAGE_KEY } from '../../i18n';
+import { UI_LANGUAGES, languageName } from '../../i18n/languages';
+import english from '../i18n/en.json';
+
+const bundles = import.meta.glob<typeof english>('../i18n/*.json', { eager: true, import: 'default' });
 
 beforeEach(async () => {
   localStorage.clear();
@@ -27,21 +31,25 @@ describe('language switcher on signed-out screens', () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
     withClient(<LoginScreen onDone={() => {}} google={false} />);
-    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Log in to Folio');
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(english.auth.login.title);
 
-    fireEvent.click(screen.getByRole('button', { name: '\u0423\u043a\u0440\u0430\u0457\u043d\u0441\u044c\u043a\u0430' }));
-    await waitFor(() => expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('\u0412\u0445\u0456\u0434 \u0443 Folio'));
-    expect(localStorage.getItem(LANG_STORAGE_KEY)).toBe('uk');
-    expect(screen.getByRole('button', { name: '\u0423\u043a\u0440\u0430\u0457\u043d\u0441\u044c\u043a\u0430' }).getAttribute('aria-pressed')).toBe('true');
+    for (const language of UI_LANGUAGES) {
+      fireEvent.click(screen.getByRole('button', { name: languageName(language) }));
+      await waitFor(() => expect(screen.getByRole('heading', { level: 1 }).textContent)
+        .toBe(bundles[`../i18n/${language}.json`].auth.login.title));
+      expect(localStorage.getItem(LANG_STORAGE_KEY)).toBe(language);
+      expect(screen.getByRole('button', { name: languageName(language) }).getAttribute('aria-pressed')).toBe('true');
+    }
 
-    fireEvent.click(screen.getByRole('button', { name: 'English' }));
-    await waitFor(() => expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Log in to Folio'));
+    fireEvent.click(screen.getByRole('button', { name: languageName('en') }));
+    await waitFor(() => expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(english.auth.login.title));
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('is also on the first-run setup screen', () => {
     withClient(<SetupScreen onDone={() => {}} />);
-    expect(screen.getByRole('button', { name: '\u0423\u043a\u0440\u0430\u0457\u043d\u0441\u044c\u043a\u0430' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'English' })).toBeTruthy();
+    for (const language of UI_LANGUAGES) {
+      expect(screen.getByRole('button', { name: languageName(language) })).toBeTruthy();
+    }
   });
 });

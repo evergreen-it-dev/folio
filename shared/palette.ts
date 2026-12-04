@@ -28,23 +28,25 @@ export function resolvePaletteToken(raw: string | null | undefined): PaletteToke
   return PALETTE_ALIASES[value] ?? null;
 }
 
-export const PALETTE_NAMES: Readonly<Record<PaletteToken, { en: string; uk: string }>> = {
-  grey: { en: 'Grey', uk: 'Сірий' },
-  brown: { en: 'Brown', uk: 'Коричневий' },
-  orange: { en: 'Orange', uk: 'Помаранчевий' },
-  yellow: { en: 'Yellow', uk: 'Жовтий' },
-  green: { en: 'Green', uk: 'Зелений' },
-  teal: { en: 'Teal', uk: 'Бірюзовий' },
-  blue: { en: 'Blue', uk: 'Синій' },
-  indigo: { en: 'Indigo', uk: 'Індиго' },
-  purple: { en: 'Purple', uk: 'Фіолетовий' },
-  pink: { en: 'Pink', uk: 'Рожевий' },
-  red: { en: 'Red', uk: 'Червоний' },
+export const PALETTE_NAMES: Readonly<Record<PaletteToken, { en: string; uk: string; ko: string }>> = {
+  grey: { en: 'Grey', uk: 'Сірий', ko: '회색' },
+  brown: { en: 'Brown', uk: 'Коричневий', ko: '갈색' },
+  orange: { en: 'Orange', uk: 'Помаранчевий', ko: '주황색' },
+  yellow: { en: 'Yellow', uk: 'Жовтий', ko: '노란색' },
+  green: { en: 'Green', uk: 'Зелений', ko: '초록색' },
+  teal: { en: 'Teal', uk: 'Бірюзовий', ko: '청록색' },
+  blue: { en: 'Blue', uk: 'Синій', ko: '파란색' },
+  indigo: { en: 'Indigo', uk: 'Індиго', ko: '남색' },
+  purple: { en: 'Purple', uk: 'Фіолетовий', ko: '보라색' },
+  pink: { en: 'Pink', uk: 'Рожевий', ko: '분홍색' },
+  red: { en: 'Red', uk: 'Червоний', ko: '빨간색' },
 };
 
-/** The name of a token in the interface language (`uk` or anything else = English). */
+/** The name of a token in a shipped interface language, with English as the fallback. */
 export function paletteName(token: PaletteToken, language: string | undefined): string {
-  return PALETTE_NAMES[token][(language ?? '').toLowerCase().startsWith('uk') ? 'uk' : 'en'];
+  const tag = (language ?? '').toLowerCase();
+  const locale = tag.startsWith('uk') ? 'uk' : /^ko(?:$|[-_])/.test(tag) ? 'ko' : 'en';
+  return PALETTE_NAMES[token][locale];
 }
 
 export interface PaletteValues {
