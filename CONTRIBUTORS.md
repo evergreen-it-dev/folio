@@ -6,3 +6,4 @@ here with their author kept on the commit.
 
 - **sangwoo.kim** ([@adsd2004](https://github.com/adsd2004)) — Korean interface translations (#43); ordered lists in table cells keep their starting number (#21); the image editor closes when you leave the image (#22).
 - **Christopher Tso** ([@christso](https://github.com/christso)) — edits from the API and agents no longer overwrite newer browser edits, and browser undo keeps working after them (#13, #14), plus a run of precise bug reports on sync and large spaces.
+- **주진현** ([@HarryJhin](https://github.com/HarryJhin)) — installing Folio as an app and reopening saved Markdown documents offline (#27).
