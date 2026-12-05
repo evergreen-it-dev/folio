@@ -95,23 +95,24 @@ The relay adds a second listener that accepts requests on behalf of any user. To
 | # | Requirement | Why |
 | --- | --- | --- |
 | 1 | The RPC signature covers the method, the path, a hash of the body, a nonce, the sender pod id and the target pod id. The accepted time window is 30 s or less. | A signature over the path and a timestamp alone lets a captured request be replayed with another body or against another pod. |
-| 2 | Git runs with a clean environment, and every use of `FOLIO_SECRET` gets its own derived key with a label (HKDF). | The secret would now also sign calls between pods. No child process should be able to read it, and a key that leaks from one use must not unlock another. |
+| 2 | Git runs with a clean environment, and every use of `FOLIO_SECRET` gets its own derived key with a label (HKDF). | Git and its hooks inherit the whole server environment today, including `FOLIO_SECRET` and `DATABASE_URL`. A hook in an imported repository could read the secret and then sign internal calls. |
 | 3 | The public listener strips every `x-folio-client-*` and actor header. `/internal/*` exists only on the internal listener. | Otherwise a client can forge the identity that the relay is supposed to carry. |
 | 4 | The front pod authenticates and authorizes before it resolves or claims a space. Anonymous routes can claim only public spaces. Responses do not reveal whether a space exists or who owns it. | Unauthenticated requests could otherwise force acquisition scans and ownership moves, which is a cheap denial of service and an enumeration channel. |
 | 5 | A pod relays only to pods with a live lease. The address cache lives no longer than the lease. The addressee proves it holds the key before the session cookie is sent, or the hop uses TLS. | A stale address can belong to another workload after a reschedule, and the relay forwards user cookies. |
 | 6 | The signature is sufficient on its own. No route on the internal port is unsigned, and the design does not depend on a NetworkPolicy. | Many clusters run without enforced network policies. |
-| 7 | Server-side fetchers get a private-address guard with an allowlist that the administrator sets. | An internal port inside the cluster is a new target for any server-side request to an address that a user supplies. The allowlist matters because private addresses are a legitimate target: a self-hosted Git server today, and a self-hosted model endpoint once the OpenAI-compatible runtime lands. |
+| 7 | Server-side fetchers get a private-address guard with an allowlist that the administrator sets. | The Confluence import and the Git provider calls fetch URLs supplied by users. With an internal port inside the cluster, that becomes a way to reach it. The allowlist matters because private addresses are a legitimate target: a self-hosted Git server today, and a self-hosted model endpoint once the OpenAI-compatible runtime lands. |
 | 8 | `TRUST_PROXY` takes an explicit ingress CIDR in cluster mode, and `PUBLIC_URL` is mandatory. | `TRUST_PROXY=true` trusts every private range today. In a cluster that includes every other pod. |
 | 9 | Bus messages are hints. The receiver reads the truth from the tables again. The 60 s fallback for access revocation is documented. | `NOTIFY` is available to anything that can reach the database, and a message can be lost. |
 | 10 | Cluster mode requires a secret of at least 32 random bytes. Secret rotation is documented as a full stop, not a rolling update. | The secret now also signs calls between pods, and pods with different secrets cannot talk to each other. |
 
-Three smaller notes, none of them blocking:
+Four smaller notes, none of them blocking:
 
+- **`askpass.mjs` has no host binding.** It answers any host that asks. Moving it into the image, as you propose, is the right moment to bind the answer to the host of the remote.
 - **The container runs as root, and Chromium runs with `--no-sandbox`.** I would like the reference manifest to set `runAsNonRoot` and `fsGroup`. That needs a check on the shared volume in the spike.
 - **Rate limits are kept per process when Redis is absent.** With N pods, every limit is N times looser. Cluster mode should either require Redis for limits or move the counters to PostgreSQL.
 - **The audit log records neither the client address nor the pod id.** Both become necessary once a request can cross pods.
 
-Two hardening items in this area concern the current single-process code and not replicas. They are on my list regardless of this work, and I keep their details out of this public document, in line with [SECURITY.md](../../SECURITY.md).
+This section names weaknesses that exist in the current code. Requirement 2 and the host binding are on my list regardless of replicas.
 
 ## What the draft does not cover yet
 
@@ -182,7 +183,7 @@ Separate pull requests, each useful to a single process. You write them, I revie
 
 1. The persist order snapshot, file, marker for documents and tables. A marker and a retry for tables, a single-flight room writer, and tests that cut the database between the steps.
 2. An in-process mutex per space in place of the Redis lock. It fails on timeout and never runs unlocked.
-3. Git tokens of spaces in PostgreSQL, `askpass` in the image, and a clean environment for git.
+3. Git tokens of spaces in PostgreSQL, `askpass` in the image with a host binding, and a clean environment for git.
 4. One spawn helper for git in place of the direct calls.
 5. Atomic writes for assets and whiteboard files.
 6. The boot lock around the migrations and the space registration.
