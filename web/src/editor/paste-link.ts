@@ -21,6 +21,13 @@ import { EditorView } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
 import { linkOverSelectionEdit, pastedUrl, type FormatEdit } from './format';
 
+/**
+ * Leaf nodes that are link syntax of their own (`[[Note|alias]]`, `![[a.png]]`): a pasted URL is plain text when an
+ * edge of the selection sits strictly inside one, as it was when an ordinary Link stood there. An edge ON the node's
+ * boundary is outside it: `resolve(pos, 1)` at its start enters the node, so that case needs the explicit check.
+ */
+const PLAIN_INSIDE = new Set(['Wikilink', 'WikiEmbed']);
+
 /** Nodes in which a pasted URL is just text: code, raw HTML, link syntax already in place. */
 const PLAIN_NODES = new Set([
   'InlineCode',
@@ -51,6 +58,7 @@ export function surroundings(state: EditorState, pos: number, side: -1 | 1): Sur
   const found: Surroundings = { plain: false, inTable: false, cell: null };
   for (let node: SyntaxNode | null = tree.resolve(pos, side); node; node = node.parent) {
     if (PLAIN_NODES.has(node.name)) found.plain = true;
+    else if (PLAIN_INSIDE.has(node.name) && node.from < pos && pos < node.to) found.plain = true;
     if (node.name === 'Table') found.inTable = true;
     if (node.name === 'TableCell' && found.cell === null) found.cell = `${node.from}-${node.to}`;
   }

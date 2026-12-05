@@ -23,7 +23,7 @@ import { syntaxTree } from '@codemirror/language';
 import { EditorView, ViewPlugin } from '@codemirror/view';
 import { readCallout, type Callout } from './live-decorations';
 import { lineTextStart } from './visible-text';
-import { liveModeFacet } from './live-preview';
+import { isLive } from './live-preview';
 import { foldToggleAt } from './toggle-registry';
 import type { EditorState } from '@codemirror/state';
 
@@ -74,7 +74,7 @@ function select(view: EditorView, from: number, to: number): void {
 export const tripleClickSelectsCallout = EditorView.domEventHandlers({
   mousedown(event, view) {
     if (event.button !== 0 || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) return false;
-    if (!view.state.facet(liveModeFacet)) return false;
+    if (!isLive(view.state)) return false;
     const target = event.target as HTMLElement | null;
     if (target?.closest?.('.cm-md-table-widget, input, textarea, [contenteditable="true"]:not(.cm-content)')) return false;
     // The icon (type menu) and the chevron handle their own clicks.
@@ -124,7 +124,7 @@ export function lineTextSelection(state: EditorState, pos: number): { anchor: nu
 export const tripleClickSelectsLineText = EditorView.domEventHandlers({
   mousedown(event, view) {
     if (event.detail < 3 || event.button !== 0 || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) return false;
-    if (!view.state.facet(liveModeFacet)) return false;
+    if (!isLive(view.state)) return false;
     const target = event.target as HTMLElement | null;
     if (target?.closest?.('.cm-md-block, input, textarea, [contenteditable="true"]:not(.cm-content)')) return false;
     const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
@@ -151,7 +151,7 @@ export const tripleClickSelectsLineText = EditorView.domEventHandlers({
 export const marginMultiClick = ViewPlugin.define((view) => {
   const onDown = (event: MouseEvent) => {
     if (event.target !== view.scrollDOM || event.detail < 2 || event.button !== 0) return;
-    if (event.shiftKey || event.altKey || event.metaKey || event.ctrlKey || !view.state.facet(liveModeFacet)) return;
+    if (event.shiftKey || event.altKey || event.metaKey || event.ctrlKey || !isLive(view.state)) return;
     const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
     if (pos === null) return;
     const { state } = view;

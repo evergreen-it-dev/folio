@@ -6,6 +6,7 @@
  *   POST /api/integrations/slack/events        Slack Events API (v0 signature)          slack.ts
  *   POST /api/integrations/slack/interactions  Slack interactivity ack (v0 signature)   slack.ts
  *   POST /api/integrations/teams/messages      Bot Framework messaging (JWT)            teams.ts
+ *   POST /api/integrations/teams/sso           Teams tab single sign-on (Entra token)   teamsSsoRoutes.ts
  *   GET  /api/integrations/slack/connect, /slack/oidc/callback,
  *        /teams/connect, /chat/callback        "Connect Folio" (browser)                connect.ts
  * A platform that is not configured answers 404 on its routes.
@@ -25,8 +26,10 @@ import { issuerFor } from '../../oauth/routes.js';
 import { chatEnvPresence, slackConfig, teamsConfig } from './config.js';
 import { registerChatConnectRoutes, slackOidcCallbackUrl } from './connect.js';
 import { adminDeleteLink, adminListLinks, chatCallbackUrl, countLinks, deleteLinkForUser, listLinksForUser } from './links.js';
-import { previewDomains, slackManifestYaml, slackUnfurlDomains, teamsDomains, teamsPackageZip } from './manifests.js';
+import { previewDomains, slackManifestYaml, slackUnfurlDomains, isTeamsPackageVersion, teamsDomains, teamsPackageZip } from './manifests.js';
 import { connectUrl as slackConnectUrl, dispatchSlackEvent, verifySlackSignature, type SlackEnvelope } from './slack.js';
+import { registerTeamsCardImageRoute } from './teamsCardImage.js';
+import { registerTeamsSsoRoutes } from './teamsSsoRoutes.js';
 import { handleTeamsActivity, verifyBotFrameworkRequest, type TeamsActivity } from './teams.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -84,6 +87,8 @@ export async function registerChatIntegrationRoutes(app: FastifyInstance): Promi
   });
 
   registerChatConnectRoutes(app);
+  registerTeamsCardImageRoute(app);
+  registerTeamsSsoRoutes(app);
 }
 
 async function adminInfo(base: string): Promise<ChatIntegrationsAdminInfo> {
@@ -156,7 +161,9 @@ export function registerChatIntegrationProtectedRoutes(scope: FastifyInstance): 
     const appId = (process.env.FOLIO_TEAMS_APP_ID ?? '').trim();
     if (!appId) throw badRequest('set FOLIO_TEAMS_APP_ID first: the package names the bot by its app id');
     const base = issuerFor(request);
-    const zip = await teamsPackageZip(base, appId, await previewDomains(base));
+    const version = (request.query as { version?: string }).version;
+    if (version !== undefined && !isTeamsPackageVersion(version)) throw badRequest('version must look like 1.3.0');
+    const zip = await teamsPackageZip(base, appId, await previewDomains(base), teamsConfig()?.ssoAppId, version);
     return reply
       .type('application/zip')
       .header('content-disposition', 'attachment; filename="folio-teams-app.zip"')

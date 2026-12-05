@@ -66,6 +66,11 @@ import type {
   AssistantCodexLoginState,
   AssistantCredentialProviderId,
   AssistantProviderKeyInfo,
+  AssistantApprovalDecision,
+  AssistantApprovalDecisionResponse,
+  AssistantOpenAiModelsResponse,
+  ListOpenAiModelsBody,
+  SaveAssistantProviderKeyBody,
   AssistantProviderId,
   AssistantConversation,
   AssistantConversationsResponse,
@@ -1480,6 +1485,37 @@ export const api = {
     request<AssistantConnectionCheck>(`/api/assistant/settings/providers/${provider}/key`, {
       method: 'PUT',
       body: JSON.stringify(label ? { apiKey, label } : { apiKey }),
+    }),
+
+  /** OpenAI-compatible: personal connection (base URL + model ids, key optional). 400 refused address / key / model, 502 unreachable. */
+  saveOpenAiPersonal: (body: SaveAssistantProviderKeyBody) =>
+    request<AssistantConnectionCheck>('/api/assistant/settings/providers/openai/key', { method: 'PUT', body: JSON.stringify(body) }),
+
+  /** OpenAI-compatible: asks the server at `baseUrl` for its model ids. Without `apiKey` the key saved at this level is reused for the same base URL. */
+  listOpenAiModelsPersonal: (body: ListOpenAiModelsBody) =>
+    request<AssistantOpenAiModelsResponse>('/api/assistant/settings/providers/openai/models', { method: 'POST', body: JSON.stringify(body) }),
+
+  /** OpenAI-compatible: checks the saved connection, or the one in `body`. */
+  checkOpenAiPersonal: (body: Partial<SaveAssistantProviderKeyBody> = {}, space?: string | null) =>
+    request<AssistantConnectionCheck>(`/api/assistant/settings/providers/openai/check${spaceQuery(space)}`, { method: 'POST', body: JSON.stringify(body) }),
+
+  saveOpenAiInstance: (body: SaveAssistantProviderKeyBody) =>
+    request<AssistantProviderKeyInfo>('/api/admin/assistant/providers/openai/key', { method: 'PUT', body: JSON.stringify(body) }),
+
+  listOpenAiModelsInstance: (body: ListOpenAiModelsBody) =>
+    request<AssistantOpenAiModelsResponse>('/api/admin/assistant/providers/openai/models', { method: 'POST', body: JSON.stringify(body) }),
+
+  saveOpenAiSpace: (space: string, body: SaveAssistantProviderKeyBody) =>
+    request<AssistantProviderKeyInfo>(`/api/spaces/${encodeURIComponent(space)}/assistant-providers/openai/key`, { method: 'PUT', body: JSON.stringify(body) }),
+
+  listOpenAiModelsSpace: (space: string, body: ListOpenAiModelsBody) =>
+    request<AssistantOpenAiModelsResponse>(`/api/spaces/${encodeURIComponent(space)}/assistant-providers/openai/models`, { method: 'POST', body: JSON.stringify(body) }),
+
+  /** POST /api/assistant/runs/:runId/approvals/:approvalId — answers a delete approval. 404 unknown, 409 already decided or expired. */
+  decideAssistantApproval: (runId: string, approvalId: string, decision: AssistantApprovalDecision) =>
+    request<AssistantApprovalDecisionResponse>(`/api/assistant/runs/${encodeURIComponent(runId)}/approvals/${encodeURIComponent(approvalId)}`, {
+      method: 'POST',
+      body: JSON.stringify({ decision }),
     }),
 
   /** Forgets the personal key (for Codex: disconnects the ChatGPT sign-in). */

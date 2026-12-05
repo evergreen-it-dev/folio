@@ -15,6 +15,8 @@ import { ErrorBoundary } from './ui/ErrorBoundary';
 import { PageCrashed } from './routes/PageCrashed';
 import { PropertiesSlotContext } from './header/propertiesSlot';
 import { WhatsNewTour } from './onboarding/WhatsNewTour';
+import { isTeamsEmbedded } from './teams/teamsClient';
+import { TeamsEmbeddedHeader } from './teams/TeamsEmbeddedHeader';
 
 /** Stable empty array for Header's `presence` prop before any content has published — a fresh `[]` every render would defeat any memoization downstream. */
 const EMPTY_PRESENCE: PagePresencePerson[] = [];
@@ -157,18 +159,21 @@ export function Shell() {
     setMobileSidebarOpen(false);
   }, [location.pathname]);
 
+  // Microsoft Teams tab: no sidebar, no app header — a slim header with the title and "Open in browser".
+  const embedded = isTeamsEmbedded();
+
   return (
     <div className="flex h-full overflow-hidden bg-white dark:bg-neutral-950">
-      <Sidebar
+      {!embedded && <Sidebar
         space={space}
         desktopCollapsed={collapsed}
         mobileOpen={mobileSidebarOpen}
         onMobileClose={() => setMobileSidebarOpen(false)}
         onOpenSwitcher={openSwitcher}
-      />
+      />}
       <div className="flex min-w-0 flex-1 flex-col">
-        <DemoBanner />
-        <Header
+        {embedded ? <TeamsEmbeddedHeader title={headerInfo?.title} /> : <DemoBanner />}
+        {!embedded && <Header
           space={space}
           pageId={headerInfo?.pageId}
           pagePath={headerInfo?.pagePath}
@@ -185,7 +190,7 @@ export function Shell() {
           }}
           onOpenSwitcher={() => openSwitcher()}
           propertiesSlotRef={setPropertiesSlot}
-        />
+        />}
         <ConflictBanner space={space} />
         <ReviewHost space={space} />
         {/* min-h-0 alongside flex-1: without it, a flex item's automatic
@@ -208,7 +213,7 @@ export function Shell() {
       </div>
       {switcherOpen && <QuickSwitcher space={space} initialQuery={switcherQuery} onClose={() => setSwitcherOpen(false)} />}
       <OfflineRuntime />
-      <WhatsNewTour />
+      {!embedded && <WhatsNewTour />}
     </div>
   );
 }

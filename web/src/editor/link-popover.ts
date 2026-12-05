@@ -14,13 +14,15 @@
  * document itself: it hands the finished markdown to `onApply`, so the
  * CodeMirror document and a table cell's `<textarea>` share it.
  */
+import { holdCell, reportLostWrite } from './cell-hold';
+import { trackRange } from './refind';
 import { t } from './i18n';
 import { panel, place } from './emoji-popover';
 import { pastedUrl } from './format';
-import { pageRefOf, pageLinkMarkdown, resolvePageTarget, knownPageTarget, type PageTarget } from './paste-page-link';
+import { pageRefOf, pageLinkMarkdown, resolvePageTarget, knownPageTarget, type PageTarget } from './page-link';
 import { ensurePageIndex, pageIndex, type PageEntry } from './page-index';
 import { formatLinkTarget, relativePath } from './paths';
-import { rankPages } from './wikilink';
+import { rankPages } from './wikilink-rank';
 
 export type LinkPopoverClose = 'apply' | 'cancel' | 'blur';
 
@@ -269,7 +271,9 @@ export function openFieldLinkPopover(
   options: { label: string; initial?: string; onDone?: () => void },
 ): LinkPopoverHandle {
   const rect = field.getBoundingClientRect();
-  field.dataset.linkPopover = 'open';
+  const release = holdCell(field);
+  // A collaborator's edit to the cell may move or change the range while the popover is up.
+  const where = trackRange(field.value, range);
   return openLinkPopover({
     x: rect.left,
     y: rect.bottom + 4,
@@ -278,14 +282,16 @@ export function openFieldLinkPopover(
     label: options.label,
     initial: options.initial,
     onApply: (markdown) => {
-      const end = Math.min(range.to, field.value.length);
-      field.setRangeText(markdown, Math.min(range.from, end), end, 'end');
+      const at = where(field.value);
+      if (!at) {
+        reportLostWrite(field, markdown);
+        return;
+      }
+      field.setRangeText(markdown, at.from, at.to, 'end');
       options.onDone?.();
     },
     onClose: (reason) => {
-      delete field.dataset.linkPopover;
-      if (reason === 'blur') field.dispatchEvent(new FocusEvent('blur'));
-      else field.focus();
+      release(reason === 'blur' ? 'leave' : 'restore');
     },
   });
 }

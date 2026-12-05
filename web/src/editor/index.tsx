@@ -5,7 +5,6 @@ import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
 import { Compartment, EditorState } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
-import { yUndoManagerKeymap } from 'y-codemirror.next';
 import { trackEdit } from '../analytics';
 import { api } from '../app/api';
 import { PanelVisibilityToggle } from '../app/outline/panelVisibility';
@@ -23,6 +22,7 @@ import {
   type CollabSession,
   type ConnectionStatus,
 } from './collab';
+import { undoKeymap } from './collab/undo';
 import { folioCollab } from './collab-sync';
 import { commentHighlights } from './comment-highlights';
 import { useCommentsInView, type EditorComments } from './comment-host';
@@ -733,6 +733,23 @@ function CodeMirrorHost({ session, live, space, pagePath, pageId, title, canRepa
         // The Yjs binding takes over from here; seed with what the doc holds now.
         doc: session.ytext.toString(),
         extensions: [
+          // Order matters for transaction filters. CodeMirror's filterTransaction calls them
+          // from the LAST one in the flattened extension list to the first, each seeing the
+          // transaction the one before it returned (no filter here is wrapped in Prec; only
+          // keymaps are). Later in this list therefore means earlier in time. All of them,
+          // in the order they run:
+          //   protectPageTitle's repair (protected-title.ts, when guardTitle; after livePreview)
+          //   -- livePreview, last entry first --
+          //   tableTypingGuard, tablePointerGuard   (block-nav.ts, blockWidgetNav)
+          //   edgeSpaceGuard, emptyConstructCleanup (link-guard.ts, linkEditingGuard)
+          //   spaceForInsertAfterMarker, caretOffHiddenPrefix (callout-title.ts)
+          //   -- markdownEditorExtensions(), last entry first --
+          //   keepRunMarkersPaired (run-guard.ts), wholeTableEdits (table-pointer.ts)
+          //   insertOnGap, keepBlankAboveBlocks, pointerOffGap (list-gap.ts; keepBlankAboveBlocks sees the
+          //     transaction after insertOnGap, so a separator it re-opens is never counted twice)
+          //   indentOnInput's filter (@codemirror/language)
+          // So a caret sent off a table by tablePointerGuard is then stepped past a hidden
+          // prefix by caretOffHiddenPrefix, and last off a list gap by pointerOffGap.
           markdownEditorExtensions(),
           livePreview,
           // Must run before assetUploads(): domEventHandlers tries `paste`
@@ -753,7 +770,7 @@ function CodeMirrorHost({ session, live, space, pagePath, pageId, title, canRepa
           modeCompartment.of(livePreviewConfig(false, { space: '', pagePath: '', pageId: '' })),
           emojiCompartment.of(emojiFavouritesFacet.of(emojiFavourites)),
           commentHighlights,
-          keymap.of(yUndoManagerKeymap),
+          keymap.of(undoKeymap),
           // Not y-codemirror's own yCollab: its sync plugin is switched off for
           // good by the first exception, and the editor then keeps taking text
           // that never reaches the document (collab-sync.ts).

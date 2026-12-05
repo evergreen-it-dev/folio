@@ -205,7 +205,7 @@ export function registerPublicAssistantRoutes(app: FastifyInstance): void {
     if (!UUID_RE.test(runId)) throw notFound('assistant run');
     const guestToken = queryString(request.query, 'guestToken') || undefined;
     const since = Number(queryString(request.query, 'since')) || 0;
-    await streamRunEvents(request, reply, runId, since, (run) => guestOwnsRun(run, site.slug, guestToken));
+    await streamRunEvents(request, reply, runId, since, (run) => guestOwnsRun(run, site.slug, guestToken), { hideProviderDetail: true });
   });
 
   app.post('/api/public/spaces/:slug/assistant/runs/:runId/stop', async (request, reply) => {

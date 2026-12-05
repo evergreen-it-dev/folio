@@ -203,6 +203,14 @@ export interface McpActor {
    * site and is refused.
    */
   publicSpace?: string;
+  /**
+   * An assistant run routed through a SPACE-level OpenAI-compatible connection: the connection's URL was chosen by
+   * that space's admin, so the run is confined to that one space. Unlike `publicSpace` the actor keeps its own role
+   * and the full page set of the space, but every other space is `space not found` / `page not found` for every
+   * tool: reads, searches, lists and writes alike (checkSpaceRole, checkPageRole, list_spaces, the searches,
+   * folio_table_list, the team skills).
+   */
+  confineSpace?: string;
 }
 
 /** The space a public-site actor is confined to, or undefined for a normal (signed-in / PAT) actor. */
@@ -220,6 +228,16 @@ function viewerOf(actor: McpActor): PageViewer {
 async function listablePageIds(actor: McpActor, space: string): Promise<Set<string>> {
   if (publicSpaceOf(actor) !== undefined) return space === actor.publicSpace ? publicReadablePageIds(space) : new Set();
   return session.readablePageIds(actor.user, space);
+}
+
+/** True when a confined actor (see McpActor.confineSpace) may not touch `space`. */
+function outsideConfinement(actor: McpActor, space: string): boolean {
+  return actor.confineSpace !== undefined && space !== actor.confineSpace;
+}
+
+/** Team skills of the confined space only. */
+function confinedSkills<T extends { space: string }>(actor: McpActor, skills: T[]): T[] {
+  return actor.confineSpace === undefined ? skills : skills.filter((s) => !outsideConfinement(actor, s.space));
 }
 
 const NOT_ON_PUBLIC_SITE = 'not available on a public site';
@@ -432,6 +450,7 @@ async function checkSpaceRole(actor: McpActor, space: string, min: SpaceRole): P
     if (space !== publicSpace || !(await getPublicSpace(space))) return 'space not found';
     return min === 'viewer' ? null : `requires ${min}+ role in this space`;
   }
+  if (outsideConfinement(actor, space)) return 'space not found';
   const user = actor.user;
   if (!(await storage.spaceExists(space))) return 'space not found';
   const role = await session.effectiveRole(user, space);
@@ -459,6 +478,7 @@ async function checkPageRole(actor: McpActor, id: string, min: SpaceRole): Promi
     if (entry.space !== publicSpace || !(await isPublicPage(entry))) return { error: 'page not found' };
     return min === 'viewer' ? { entry } : { error: `requires ${min}+ role in this page's space` };
   }
+  if (outsideConfinement(actor, entry.space)) return { error: 'page not found' };
   const user = actor.user;
   if (isAgentPath(entry.relPath) && !(await session.canAdministerSpace(user, entry.space))) return { error: 'page not found' };
   const role = await session.effectivePageRole(user, entry);
@@ -609,7 +629,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
       }
       const memberships = await session.membershipsFor(actor.user);
       const spaces = (await storage.listSpaces())
-        .filter((s) => s.slug in memberships)
+        .filter((s) => s.slug in memberships && !outsideConfinement(actor, s.slug))
         // The scan-ignore list names folders of the repository: a settings detail for the space admin's UI, not for a token.
         .map((s) => ({ ...s, scanIgnore: undefined, myRole: memberships[s.slug] }));
       return structuredResult(spaces, { spaces });
@@ -864,7 +884,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
         const err = await checkSpaceRole(actor, space, 'viewer');
         if (err) return errorResult(err);
       }
-      const hits = await searchPages(query, { userId: actor.user.id, space, isInstanceAdmin: actor.user.isAdmin });
+      const hits = await searchPages(query, { userId: actor.user.id, space: actor.confineSpace ?? space, isInstanceAdmin: actor.user.isAdmin });
       return structuredResult(hits, { hits });
     },
   );
@@ -888,7 +908,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
         ? []
         : publicSpace !== undefined
           ? await searchPublicSpace(query, publicSpace)
-          : await searchPages(query, { userId: actor.user.id, isInstanceAdmin: actor.user.isAdmin });
+          : await searchPages(query, { userId: actor.user.id, space: actor.confineSpace, isInstanceAdmin: actor.user.isAdmin });
       return jsonResult({ results: hits.map((h) => ({ id: h.id, title: h.title, url: pageUrl(h.space, h.id) })) });
     },
   );
@@ -1563,7 +1583,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
     },
     async ({ space: requested }) => {
       // A public-site actor lists the tables of its one space, whatever `space` says.
-      const space = publicSpaceOf(actor) ?? requested;
+      const space = publicSpaceOf(actor) ?? actor.confineSpace ?? requested;
       if (space) {
         const err = await checkSpaceRole(actor, space, 'viewer');
         if (err) return errorResult(err);
@@ -2445,7 +2465,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
     },
     async () => {
       if (publicSpaceOf(actor) !== undefined) return errorResult(NOT_ON_PUBLIC_SITE);
-      const skills = await listTeamSkills(actor.user);
+      const skills = confinedSkills(actor, await listTeamSkills(actor.user));
       return structuredResult(skills, { skills });
     },
   );
@@ -2462,7 +2482,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
     },
     async ({ skill: ref }) => {
       if (publicSpaceOf(actor) !== undefined) return errorResult(NOT_ON_PUBLIC_SITE);
-      const found = findSkill(await listTeamSkills(actor.user), ref);
+      const found = findSkill(confinedSkills(actor, await listTeamSkills(actor.user)), ref);
       if ('error' in found) return errorResult(found.error);
       // Same gate as read_page, in case the index and the caller's rights moved apart since the list.
       const { entry, error } = await checkPageRole(actor, found.skill.id, 'viewer');
@@ -2477,12 +2497,12 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
   server.server.registerCapabilities({ prompts: { listChanged: false } });
   server.server.setRequestHandler(ListPromptsRequestSchema, async () => {
     if (publicSpaceOf(actor) !== undefined) return { prompts: [] };
-    const skills = await listTeamSkills(actor.user);
+    const skills = confinedSkills(actor, await listTeamSkills(actor.user));
     return { prompts: skills.map((s) => ({ name: skillPromptName(s, skills), title: s.name, description: s.description || `Team skill "${s.name}"` })) };
   });
   server.server.setRequestHandler(GetPromptRequestSchema, async (request) => {
     if (publicSpaceOf(actor) !== undefined) throw new Error(NOT_ON_PUBLIC_SITE);
-    const skills = await listTeamSkills(actor.user);
+    const skills = confinedSkills(actor, await listTeamSkills(actor.user));
     const found = findSkill(skills, request.params.name);
     if ('error' in found) throw new Error(found.error);
     const { error } = await checkPageRole(actor, found.skill.id, 'viewer');

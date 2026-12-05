@@ -10,7 +10,13 @@
  *           GET /api/integrations/chat/callback            → link stored, the waiting messages unfurled
  *
  *   Teams:  GET /api/integrations/teams/connect?ticket=…  (the sign-in URL of the auth response;
- *               the ticket names the Teams user the bot saw, signed — ticket.ts)
+ *               the ticket names the Teams user the bot saw, signed, single use — ticket.ts)
+ *             → Microsoft sign-in (OpenID Connect code flow + PKCE against the tenant, silent
+ *               `prompt=none` first, interactive when that fails): proves WHO is in this browser,
+ *               and its `oid` must equal the ticket's, or a link made for someone else's Entra id
+ *               could be planted on whoever opens it
+ *           GET /api/integrations/teams/connect/callback
+ *             → a page naming the Teams user, then GET …/connect/continue
  *             → Folio's own OAuth (client folio_chat_teams)
  *           GET /api/integrations/chat/callback            → tokens parked, the page hands Teams a
  *               one-time code (TeamsJS authentication.notifySuccess); the link is completed only
@@ -22,6 +28,7 @@
  * useless. Nothing here logs a code, a token, a nonce or a ticket.
  */
 import { createHash } from 'node:crypto';
+import { entraIssuerV2, verifyEntraIdToken } from './teamsSso.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { cookiesSecure } from '../../auth/session.js';
 import { escapeHtml } from '../../oauth/consentPage.js';
@@ -34,6 +41,7 @@ import {
   INTERNAL_CLIENTS,
   PENDING_TTL_SECONDS,
   chatCallbackUrl,
+  consumeTicket,
   createPending,
   deletePending,
   ensureInternalClient,
@@ -42,6 +50,7 @@ import {
   randomSecret,
   saveLink,
   setPendingIdentity,
+  setPendingOidc,
 } from './links.js';
 import { replayPendingUnfurls, runInBackground } from './slack.js';
 import { verifyTicket } from './ticket.js';
@@ -57,6 +66,17 @@ const TEAMS_JS_SRI = 'sha384-brW9AazbKR2dYw2DucGgWCCcmrm2oBFV4HQidyuyZRI/TnAkmOO
 export function slackOidcCallbackUrl(base: string): string {
   return `${base}/api/integrations/slack/oidc/callback`;
 }
+
+export function teamsConnectCallbackUrl(base: string): string {
+  return `${base}/api/integrations/teams/connect/callback`;
+}
+
+/** Microsoft sign-in endpoints of the tenant (v2.0). */
+const entraAuthorizeUrl = (tenantId: string): string => `https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/authorize`;
+const entraTokenUrl = (tenantId: string): string => `https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/token`;
+/** The nonce of a Microsoft sign-in carries its phase: `s:` silent (prompt=none), `i:` interactive. */
+const SILENT = 's:';
+const INTERACTIVE = 'i:';
 
 // ---------------------------------------------------------------------------
 // Pages
@@ -169,6 +189,26 @@ async function redirectToFolioConsent(request: FastifyRequest, reply: FastifyRep
   return reply.redirect(u.toString(), 302);
 }
 
+/** Sends the browser to the tenant's Microsoft sign-in for this attempt (fresh nonce + PKCE each time). */
+async function redirectToMicrosoft(request: FastifyRequest, reply: FastifyReply, nonce: string, appId: string, tenantId: string, phase: typeof SILENT | typeof INTERACTIVE): Promise<FastifyReply> {
+  const oidcNonce = `${phase}${randomSecret(16)}`;
+  const { verifier, challenge } = pkcePair();
+  await setPendingOidc(nonce, oidcNonce, verifier);
+  const u = new URL(entraAuthorizeUrl(tenantId));
+  u.searchParams.set('client_id', appId);
+  u.searchParams.set('response_type', 'code');
+  u.searchParams.set('response_mode', 'query');
+  u.searchParams.set('redirect_uri', teamsConnectCallbackUrl(issuerFor(request)));
+  u.searchParams.set('scope', 'openid profile');
+  u.searchParams.set('state', nonce);
+  u.searchParams.set('nonce', oidcNonce);
+  u.searchParams.set('code_challenge', challenge);
+  u.searchParams.set('code_challenge_method', 'S256');
+  if (phase === SILENT) u.searchParams.set('prompt', 'none');
+  reply.header('cache-control', 'no-store').header('referrer-policy', 'no-referrer');
+  return reply.redirect(u.toString(), 302);
+}
+
 /** Claims of a Slack OpenID Connect id_token received straight from Slack's token endpoint over TLS (OIDC Core §3.1.3.7). */
 export function decodeSlackIdToken(idToken: string): Record<string, unknown> | null {
   const parts = idToken.split('.');
@@ -268,15 +308,86 @@ export function registerChatConnectRoutes(app: FastifyInstance): void {
 
   app.get('/api/integrations/teams/connect', async (request, reply) => {
     if (limited(request.ip)) return failPage(request, reply, 429, 'chat.failed');
-    if (!teamsConfig()) return failPage(request, reply, 404, 'chat.notConfigured', 'teams');
+    const cfg = teamsConfig();
+    if (!cfg) return failPage(request, reply, 404, 'chat.notConfigured', 'teams');
+    // Fail closed: without the client secret the Microsoft sign-in cannot run, and a link made without it could be planted.
+    if (!cfg.appPassword) return failPage(request, reply, 503, 'chat.teamsNoSecret');
     const ticket = verifyTicket(asParams(request.query).ticket);
     if (!ticket) {
       const lang = langOf(request);
       return sendPage(reply, 400, page(lang, text(lang, 'chat.title'), `<p>${text(lang, 'chat.teamsPasteAgain')}</p>`));
     }
-    const { verifier, challenge } = pkcePair();
-    const nonce = await createPending('teams', { identity: ticket, codeVerifier: verifier });
+    if (!(await consumeTicket(ticket.jti))) return failPage(request, reply, 400, 'chat.expired');
+    if (ticket.tenantId !== cfg.tenantId) return failPage(request, reply, 403, 'chat.failed');
+    const nonce = await createPending('teams', { identity: ticket });
     setConnectCookie(reply, nonce);
+    return redirectToMicrosoft(request, reply, nonce, cfg.appId, cfg.tenantId, SILENT);
+  });
+
+  // Microsoft's sign-in comes back here: whoever is in this browser must be the Teams user of the ticket.
+  app.get('/api/integrations/teams/connect/callback', async (request, reply) => {
+    const cfg = teamsConfig();
+    if (!cfg) return failPage(request, reply, 404, 'chat.notConfigured', 'teams');
+    if (!cfg.appPassword) return failPage(request, reply, 503, 'chat.teamsNoSecret');
+    const q = asParams(request.query);
+    const attempt = await boundAttempt(request, q.state);
+    const identity = attempt?.pending.identity;
+    const oidcNonce = attempt?.pending.oidcNonce;
+    const verifier = attempt?.pending.codeVerifier;
+    if (!attempt || attempt.pending.platform !== 'teams' || !identity || !oidcNonce || !verifier) return failPage(request, reply, 400, 'chat.expired');
+    if (q.error || !q.code) {
+      // The silent attempt (prompt=none) needs no UI only when the browser already has one Microsoft session; otherwise ask.
+      if (oidcNonce.startsWith(SILENT) && (q.error === 'login_required' || q.error === 'interaction_required' || q.error === 'consent_required' || q.error === 'account_selection_required')) {
+        return redirectToMicrosoft(request, reply, attempt.nonce, cfg.appId, cfg.tenantId, INTERACTIVE);
+      }
+      await deletePending(attempt.nonce);
+      return failPage(request, reply, 400, 'chat.denied');
+    }
+    let idToken: unknown;
+    try {
+      const res = await chatFetch(entraTokenUrl(cfg.tenantId), {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: cfg.appId,
+          client_secret: cfg.appPassword,
+          grant_type: 'authorization_code',
+          code: q.code,
+          redirect_uri: teamsConnectCallbackUrl(issuerFor(request)),
+          code_verifier: verifier,
+          scope: 'openid profile',
+        }).toString(),
+      });
+      idToken = ((await res.json()) as { id_token?: unknown }).id_token;
+    } catch (err) {
+      request.log.warn({ err: String(err) }, 'teams sign-in token exchange failed');
+    }
+    const verified = await verifyEntraIdToken(idToken, { appId: cfg.appId, tenantId: cfg.tenantId }, oidcNonce);
+    if (!verified.ok) {
+      request.log.info({ reason: verified.reason }, 'teams sign-in refused');
+      await deletePending(attempt.nonce);
+      return failPage(request, reply, 400, 'chat.failed');
+    }
+    if (verified.oid !== identity.platformUserId) {
+      await deletePending(attempt.nonce);
+      return failPage(request, reply, 403, 'chat.teamsWrongUser');
+    }
+    // Identity proven. Keep the Teams name from the signed token when it has one; PKCE for Folio's own OAuth is made on Continue.
+    const name = verified.name ?? identity.platformUserName;
+    const { verifier: folioVerifier } = pkcePair();
+    await setPendingIdentity(attempt.nonce, { ...identity, platformUserName: name }, folioVerifier);
+    const lang = langOf(request);
+    const body = `<p>${text(lang, 'chat.teamsLinking', { name: name ?? identity.platformUserId })}</p><p><a href="${escapeHtml(`${issuerFor(request)}/api/integrations/teams/connect/continue`)}">${text(lang, 'chat.teamsContinue')}</a></p>`;
+    return sendPage(reply, 200, page(lang, escapeHtml(PLATFORM_LABEL.teams), body));
+  });
+
+  // The person confirmed on the naming page: on to Folio's login and consent screen.
+  app.get('/api/integrations/teams/connect/continue', async (request, reply) => {
+    const nonce = request.cookies?.[CONNECT_COOKIE];
+    const pending = nonce ? await getPending(nonce) : undefined;
+    // Only an attempt whose Microsoft sign-in is done (the nonce of that step is cleared by setPendingIdentity).
+    if (!nonce || !pending || pending.platform !== 'teams' || !pending.identity || pending.oidcNonce || !pending.codeVerifier) return failPage(request, reply, 400, 'chat.expired');
+    const challenge = createHash('sha256').update(pending.codeVerifier).digest('base64url');
     return redirectToFolioConsent(request, reply, 'teams', nonce, challenge);
   });
 
@@ -288,6 +399,8 @@ export function registerChatConnectRoutes(app: FastifyInstance): void {
     const codeVerifier = attempt?.pending.codeVerifier;
     if (!attempt || !identity || !codeVerifier) return failPage(request, reply, 400, 'chat.expired');
     const { nonce, pending } = attempt;
+    // A Teams attempt reaches Folio's OAuth only after its Microsoft sign-in matched the ticket (oidcNonce cleared).
+    if (pending.platform === 'teams' && pending.oidcNonce) return failPage(request, reply, 400, 'chat.expired');
     const base = issuerFor(request);
     if (q.iss !== undefined && q.iss !== base) {
       await deletePending(nonce);

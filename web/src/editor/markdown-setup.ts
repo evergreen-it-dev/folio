@@ -8,7 +8,7 @@
 import { listStartPopover } from './list-start';
 import { listGap } from './list-gap';
 import { selectionTint } from './selection-tint';
-import { pointerCaretOutsideTables, wholeTableEdits } from './table-pointer';
+import { wholeTableEdits } from './table/table-pointer';
 import { keepRunMarkersPaired } from './run-guard';
 import { createFindPanel } from './search-panel';
 import { doubleClickSelectsAddress } from './dblclick-select';
@@ -20,6 +20,9 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { FolioHighlight } from './highlight-syntax';
 import { FolioUnderline } from './underline-syntax';
 import { FolioStatus } from './status-syntax';
+import { FolioWikilink } from './wikilink-syntax';
+import { FolioMention } from './mention-syntax';
+import { FolioPagetree } from './pagetree-syntax';
 import { HighlightStyle, bracketMatching, indentOnInput, syntaxHighlighting } from '@codemirror/language';
 import { languages } from '@codemirror/language-data';
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search';
@@ -63,6 +66,9 @@ import { wikilinkCompletions } from './wikilink';
  * markdown. Without the block, `---` is a thematic break and `-` plain text.
  */
 export const noSetextHeadings: MarkdownConfig = { remove: ['SetextHeading'] };
+
+/** The Lezer extensions of the editor's markdown parser, in one list so tests parse with exactly what the editor does. */
+export const FOLIO_MARKDOWN_EXTENSIONS: MarkdownConfig[] = [FolioHighlight, FolioUnderline, FolioStatus, FolioWikilink, FolioMention, FolioPagetree, noSetextHeadings];
 
 const folioHighlight = HighlightStyle.define([
   { tag: t.heading1, fontSize: '1.65em', fontWeight: '650', lineHeight: '1.3' },
@@ -195,7 +201,7 @@ export function markdownEditorExtensions(): Extension {
     // merely STARTS with a URL, refuses a selection with formatting in it and
     // writes a `)` into the target unescaped. `pasteLinkOverSelection` below
     // does the same job by the rules in format.ts, shared with table cells.
-    markdown({ base: markdownLanguage, codeLanguages: languages, extensions: [FolioHighlight, FolioUnderline, FolioStatus, noSetextHeadings], pasteURLAsLink: false }),
+    markdown({ base: markdownLanguage, codeLanguages: languages, extensions: FOLIO_MARKDOWN_EXTENSIONS, pasteURLAsLink: false }),
     syntaxHighlighting(folioHighlight),
     folioTheme,
     EditorView.lineWrapping,
@@ -246,8 +252,6 @@ export function markdownEditorExtensions(): Extension {
     listGap,
     // Selection visible over highlighted text (selection-tint.ts).
     selectionTint,
-    // A click never drops the caret into a table's markdown (table-pointer.ts).
-    pointerCaretOutsideTables,
     wholeTableEdits,
     keepRunMarkersPaired,
     // Double-click on an e-mail, URL or link label selects all of it.

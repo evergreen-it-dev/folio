@@ -77,6 +77,9 @@ export async function warmAssistant(request: WarmRequest): Promise<void> {
       case 'minimax':
         if (providerEnabled('minimax')) await Promise.all([import('./runtime/harness.js'), import('./runtime/minimax.js')]);
         return;
+      case 'openai':
+        await Promise.all([import('./runtime/harness.js'), import('./runtime/openaiChat.js')]);
+        return;
       default:
         return; // codex: its own child process, nothing cheap to prepare
     }

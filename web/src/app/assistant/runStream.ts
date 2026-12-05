@@ -1,4 +1,4 @@
-import type { AssistantRunEvent, AssistantRunStep } from '@shared/contracts';
+import type { AssistantApprovalDecision, AssistantApprovalEvent, AssistantRunEvent, AssistantRunStep } from '@shared/contracts';
 
 /**
  * The pieces of "show a run as it streams" that do not depend on WHO is asking: shared by the signed-in
@@ -15,6 +15,33 @@ export interface RunEventHandlers {
   onStep: (step: AssistantRunStep) => void;
   /** A piece of the reply text. */
   onDelta: (text: string) => void;
+  /** A destructive tool waits for the person's answer (`approval_requested`), or that wait ended (`approval_resolved`). */
+  onApproval?: (event: AssistantApprovalEvent) => void;
+}
+
+/** One delete approval as the panel shows it: pending while `decision` is null. */
+export interface RunApproval {
+  approvalId: string;
+  tool: string;
+  argsPreview: string;
+  /** The server cut the preview: the user is not seeing all the arguments. */
+  argsTruncated: boolean;
+  expiresAt: string;
+  decision: AssistantApprovalDecision | null;
+  /** When the resolution was first seen (ms): tells a deny by the user from the timeout that denies by itself. */
+  resolvedAt?: number;
+}
+
+/**
+ * Folds an approval event into the list. Idempotent, so a reconnect that replays the same events changes nothing:
+ * a request seen again is kept as is, a `resolved` without its request (replay started later) is ignored.
+ */
+export function applyApprovalEvent(list: RunApproval[], event: AssistantApprovalEvent): RunApproval[] {
+  if (event.type === 'approval_requested') {
+    if (list.some((item) => item.approvalId === event.approvalId)) return list;
+    return [...list, { approvalId: event.approvalId, tool: event.tool, argsPreview: event.argsPreview, argsTruncated: event.argsTruncated === true, expiresAt: event.expiresAt, decision: null }];
+  }
+  return list.map((item) => (item.approvalId === event.approvalId ? { ...item, decision: event.decision, resolvedAt: item.resolvedAt ?? Date.now() } : item));
 }
 
 /**
@@ -22,7 +49,7 @@ export interface RunEventHandlers {
  * (`complete`, `stopped`, `error`) are deliberately ignored here — they end the subscription, and each
  * panel reacts to the terminal event it gets back from subscribeAssistantRun.
  */
-export function createRunEventHandler({ onStep, onDelta }: RunEventHandlers): (event: RunDataEvent) => void {
+export function createRunEventHandler({ onStep, onDelta, onApproval }: RunEventHandlers): (event: RunDataEvent) => void {
   return (event) => {
     if (event.type === 'status') {
       onStep({
@@ -33,6 +60,7 @@ export function createRunEventHandler({ onStep, onDelta }: RunEventHandlers): (e
       });
     }
     else if (event.type === 'delta') onDelta(event.text);
+    else if (event.type === 'approval_requested' || event.type === 'approval_resolved') onApproval?.(event);
   };
 }
 

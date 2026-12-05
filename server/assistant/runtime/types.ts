@@ -1,5 +1,8 @@
 import type { AssistantKeySource, AssistantProviderId } from '../../../shared/contracts.js';
+import type { EndpointScope } from '../endpointGuard.js';
 import type { RunAssistantInput as CursorRunInput } from '../cursorRuntime.js';
+import type { GuardDiagnostics } from './guard/hardened.js';
+import type { ApprovalDecision } from './guard/approvals.js';
 
 /** Which provider, model and credential one run uses (providerRouting.ts). */
 export interface AssistantRoute {
@@ -10,6 +13,11 @@ export interface AssistantRoute {
   secret: string;
   source: Exclude<AssistantKeySource, 'none'>;
   keyName: string | null;
+  /** `openai` only: the server this run talks to, and the level its credential came from (the URL policy). */
+  baseUrl?: string;
+  /** The host of `baseUrl`, safe to show to the user. */
+  endpointHost?: string;
+  scope?: EndpointScope;
 }
 
 /**
@@ -19,4 +27,8 @@ export interface AssistantRoute {
  */
 export interface RunAssistantInput extends Omit<CursorRunInput, 'apiKey'> {
   route: AssistantRoute;
+  /** Hardened runs, Agent mode: ask the user before a delete tool runs and wait (runs.ts). */
+  requestApproval?: (request: { tool: string; argsPreview: string; argsTruncated?: boolean }) => Promise<{ decision: ApprovalDecision }>;
+  /** Hardened runs: what the guard layers did, reported when the loop ends (goes to ai_runs.timing). */
+  onGuard?: (diagnostics: GuardDiagnostics) => void;
 }

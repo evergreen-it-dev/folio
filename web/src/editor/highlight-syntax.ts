@@ -13,10 +13,13 @@
  */
 import type { MarkdownConfig } from '@lezer/markdown';
 import { tags } from '@lezer/highlight';
+import { HIGHLIGHT_ATTR_RE } from '@shared/highlightAttr';
 
+// The attribute is looked up in a window of this many characters starting at the `{`; `{.` and `}` take 3 of
+// them, so a name is recognised up to 253 characters (reading has no limit, but nobody writes a longer colour).
+const ATTR_WINDOW = 256;
 const HighlightDelim = { resolve: 'Highlight', mark: 'HighlightMark' };
 const Punctuation = /[!-/:-@[-`{-~¡§«¶·»¿‐-‧‰-⁞⸀-⹿]/;
-const ATTR = /^\{\.[a-z]+\}/;
 
 export const FolioHighlight: MarkdownConfig = {
   defineNodes: [
@@ -48,7 +51,7 @@ export const FolioHighlight: MarkdownConfig = {
       name: 'HighlightAttr',
       parse(cx, next, pos) {
         if (next !== 123 /* '{' */ || cx.slice(pos - 2, pos) !== '==') return -1;
-        const match = ATTR.exec(cx.slice(pos, pos + 16));
+        const match = HIGHLIGHT_ATTR_RE.exec(cx.slice(pos, pos + ATTR_WINDOW));
         if (!match) return -1;
         return cx.addElement(cx.elt('HighlightAttr', pos, pos + match[0].length));
       },

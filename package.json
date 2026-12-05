@@ -1,6 +1,6 @@
 {
   "name": "folio",
-  "version": "0.4.7",
+  "version": "0.4.8",
   "description": "Collaborative wiki backed by Git: documents, tables, whiteboards, forms, and MCP access for AI agents.",
   "license": "MIT",
   "private": true,
@@ -15,6 +15,9 @@
     "mcp:stdio": "tsx server/mcpStdio.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.node.json --noEmit",
     "test": "vitest run",
+    "test:browser": "node web/scripts/browser-harness.mjs browser",
+    "test:fuzz": "node web/scripts/browser-harness.mjs fuzz",
+    "test:measure": "node web/scripts/browser-harness.mjs measure",
     "access:inherit-report": "tsx server/tools/access-inherit-report.ts"
   },
   "dependencies": {
@@ -28,10 +31,12 @@
     "@fastify/cors": "^11.4.3",
     "@fastify/multipart": "^10.1.9",
     "@fastify/static": "^10.1.12",
+    "@microsoft/teams-js": "2.34.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@node-saml/node-saml": "5.2.0",
     "@openai/codex": "0.172.0",
     "@openai/codex-sdk": "0.172.0",
+    "@resvg/resvg-js": "2.6.2",
     "@sentry/node": "^11.17.0",
     "bcryptjs": "^3.0.3",
     "docx": "^9.16.0",

@@ -14,7 +14,7 @@ import {
 } from '@codemirror/autocomplete';
 import type { EditorView } from '@codemirror/view';
 import type { IconName } from './icons';
-import { fuzzyScore } from './fuzzy';
+import { rankPages } from './wikilink-rank';
 import { pageContextFacet } from './live-preview';
 import { ensurePageIndex, pageIndex, type PageEntry } from './page-index';
 import { formatLinkTarget, relativePath } from './paths';
@@ -52,28 +52,8 @@ export function wikilinkRange(after: string, queryFrom: number, cursor: number):
   return { from: queryFrom - 2, to: cursor + trailing };
 }
 
-/* ----------------------------------------------------------------- match -- */
-
-/** Matching the path too makes "arch/data" work, but never outranks a title hit. */
-const PATH_PENALTY = 25;
-
-export interface RankedPage extends PageEntry {
-  score: number;
-}
-
-export function rankPages(query: string, entries: readonly PageEntry[], limit = 30): RankedPage[] {
-  const ranked: RankedPage[] = [];
-  for (const entry of entries) {
-    const byTitle = fuzzyScore(query, entry.title);
-    const byPath = byTitle === null ? fuzzyScore(query, entry.path) : null;
-    const score = byTitle ?? (byPath === null ? null : byPath - PATH_PENALTY);
-    if (score !== null) ranked.push({ ...entry, score });
-  }
-  ranked.sort(
-    (a, b) => b.score - a.score || a.title.length - b.title.length || a.title.localeCompare(b.title),
-  );
-  return ranked.slice(0, limit);
-}
+// Ranking moved to `wikilink-rank.ts`; still importable from here.
+export { rankPages, type RankedPage } from './wikilink-rank';
 
 /* ---------------------------------------------------------------- insert -- */
 

@@ -46,7 +46,7 @@ import { recordAudit } from '../audit.js';
 import { assertNotDemo } from '../demo.js';
 import { updateAssistantKeyPolicyBodySchema } from '../../shared/contracts.js';
 import * as sharedKeys from './sharedKeys.js';
-import { buildProviderKeyInfo, deleteProviderCredential, parseKeyProvider, saveProviderCredential, verifyProviderKeyBody } from './providerCredentials.js';
+import { auditHost, buildProviderKeyInfo, deleteProviderCredential, loadOpenAiModels, parseKeyProvider, saveProviderCredential, verifyProviderKeyBody } from './providerCredentials.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -421,10 +421,15 @@ export function registerAssistantAdminRoutes(app: FastifyInstance): void {
     assertNotDemo('Connecting an AI key');
     const user = requireInstanceKeyAdmin(request);
     const provider = parseKeyProvider((request.params as { provider: string }).provider);
-    const verified = await verifyProviderKeyBody(provider, request.body);
-    await saveProviderCredential(provider, { scope: 'instance' }, verified.apiKey, verified.label, user.id);
-    recordAudit(user.id, 'assistant.instance_provider_key_set', 'instance', { provider, keyName: verified.label });
+    const verified = await verifyProviderKeyBody(provider, request.body, { scope: 'instance' });
+    await saveProviderCredential(provider, { scope: 'instance' }, verified.apiKey, verified.label, user.id, verified.config);
+    recordAudit(user.id, 'assistant.instance_provider_key_set', 'instance', { provider, keyName: verified.label, ...(verified.config ? { host: auditHost(verified.config.baseUrl) } : {}) });
     return buildProviderKeyInfo(provider, 'instance', null);
+  });
+
+  app.post('/api/admin/assistant/providers/openai/models', async (request) => {
+    requireInstanceKeyAdmin(request);
+    return loadOpenAiModels(request.body, { scope: 'instance' });
   });
 
   app.delete('/api/admin/assistant/providers/:provider/key', async (request, reply) => {

@@ -19,6 +19,7 @@ import * as collab from './collab.js';
 import { decodeScenePayload, extractScenePayload, type ExcalidrawElement, type ExcalidrawScene } from './confluenceWhiteboard.js';
 import * as storage from './storage.js';
 import * as tableService from './tables/service.js';
+import { findMentionTokens } from '../shared/mentions.js';
 import { encodeCell } from '../shared/tables/values.js';
 import type { TableColumn, TableRow } from '../shared/contracts.js';
 
@@ -171,15 +172,9 @@ export async function getComment(commentId: string): Promise<{ comment: PageComm
 // cannot forget it — and cannot call it twice.
 // ---------------------------------------------------------------------------
 
-/** `@username` the way the composer and ThreadCard write it; a dot/dash at the end is punctuation. */
-const MENTION_RE = /(?<![A-Za-z0-9._@-])@([A-Za-z0-9][A-Za-z0-9._-]*)/g;
-
-/** The distinct, lower-cased usernames mentioned in a comment body. */
+/** The distinct, lower-cased usernames mentioned in a comment body — found by the same rules the interface draws them by. */
 export function parseMentions(body: string): string[] {
-  const found = new Set<string>();
-  for (const match of body.matchAll(MENTION_RE)) found.add(match[1].replace(/[._-]+$/, '').toLowerCase());
-  found.delete('');
-  return [...found];
+  return [...new Set(findMentionTokens(body).map((token) => token.handle))];
 }
 
 const EXCERPT_MAX = 160;

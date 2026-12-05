@@ -11,6 +11,7 @@ import { calloutCustomRow, calloutLookAt, setCalloutPlainType } from './callout-
 import { revealSource } from './editor-services';
 import { t } from './i18n';
 import { createIcon, type IconName } from './icons';
+import { closeImagePanelFor, imageSource, openImagePanel } from './image-panel';
 import { openMenu } from './popup-menu';
 import { taskToggleEdit, unquoteLine, type CalloutType } from './live-decorations';
 // Round 22: the callout heading is the SAME string reading mode prints, so it
@@ -251,8 +252,6 @@ function openCalloutTypeMenu(view: EditorView, anchor: HTMLElement, current: Cal
   });
 }
 
-let activeImageEditor: { anchor: HTMLElement; close: () => void } | null = null;
-
 export class ImageWidget extends WidgetType {
   constructor(
     readonly alt: string,
@@ -309,7 +308,7 @@ export class ImageWidget extends WidgetType {
   }
 
   destroy(dom: HTMLElement): void {
-    if (activeImageEditor?.anchor === dom) activeImageEditor.close();
+    closeImagePanelFor(dom);
   }
 
   ignoreEvent(): boolean {
@@ -317,22 +316,7 @@ export class ImageWidget extends WidgetType {
   }
 }
 
-function escapeMarkdownAlt(value: string): string {
-  return value.replace(/\\/g, '\\\\').replace(/]/g, '\\]');
-}
-
-function escapeHtmlAttribute(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/"/g, '&quot;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-}
-
-export function imageSource(alt: string, src: string, width?: string): string {
-  if (!width) return `![${escapeMarkdownAlt(alt)}](${src})`;
-  return `<img src="${escapeHtmlAttribute(src)}" alt="${escapeHtmlAttribute(alt)}" width="${width}">`;
-}
+export { imageSource };
 
 /**
  * Removing the image at `pos`: its whole line, and where a blank line on each
@@ -354,106 +338,25 @@ function openImageEditor(
   src: string,
   width?: string,
 ): void {
-  activeImageEditor?.close();
-  const panel = document.createElement('div');
-  panel.className = 'folio-image-editor';
-  panel.setAttribute('role', 'dialog');
-  panel.setAttribute('aria-label', t('image.edit'));
-
-  const descriptionLabel = document.createElement('label');
-  descriptionLabel.textContent = t('image.description');
-  const description = document.createElement('input');
-  description.type = 'text';
-  description.value = alt;
-  description.placeholder = t('image.descriptionPlaceholder');
-  descriptionLabel.appendChild(description);
-
-  const sizeLabel = document.createElement('label');
-  sizeLabel.textContent = t('image.size');
-  const size = document.createElement('select');
-  for (const [value, label] of [
-    ['', t('image.sizeAuto')],
-    ['25%', '25%'],
-    ['50%', '50%'],
-    ['75%', '75%'],
-    ['100%', '100%'],
-  ]) {
-    const option = document.createElement('option');
-    option.value = value;
-    option.textContent = label;
-    option.selected = value === (width ?? '');
-    size.appendChild(option);
-  }
-  sizeLabel.appendChild(size);
-
-  const actions = document.createElement('div');
-  actions.className = 'folio-image-editor__actions';
-  const cancel = document.createElement('button');
-  cancel.type = 'button';
-  cancel.textContent = t('image.cancel');
-  const save = document.createElement('button');
-  save.type = 'button';
-  save.className = 'folio-image-editor__save';
-  save.textContent = t('image.save');
-  const remove = document.createElement('button');
-  remove.type = 'button';
-  remove.className = 'folio-image-editor__delete';
-  remove.title = t('image.deleteTitle');
-  remove.append(createIcon('trash'), document.createTextNode(t('image.delete')));
-  actions.append(remove, cancel, save);
-  panel.append(descriptionLabel, sizeLabel, actions);
-
-  const dismiss = new AbortController();
-  const close = () => {
-    dismiss.abort();
-    panel.remove();
-    if (activeImageEditor?.close === close) activeImageEditor = null;
-  };
-  activeImageEditor = { anchor, close };
-  cancel.addEventListener('click', close);
-  panel.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') close();
-  });
-  remove.addEventListener('click', () => {
-    try {
+  openImagePanel({
+    anchor,
+    alt,
+    src,
+    width,
+    onRemove: () => {
       const edit = imageDeleteEdit(view.state.doc, view.posAtDOM(anchor));
       view.dispatch({ changes: edit, selection: { anchor: edit.from }, userEvent: 'delete' });
       view.focus();
-    } finally {
-      close();
-    }
-  });
-  save.addEventListener('click', () => {
-    try {
+    },
+    onSave: (next) => {
       const line = view.state.doc.lineAt(view.posAtDOM(anchor));
       // An image in a callout body keeps its `> `.
       const lead = unquoteLine(line.text).lead;
       view.dispatch({
-        changes: { from: line.from, to: line.to, insert: lead + imageSource(description.value, src, size.value || undefined) },
+        changes: { from: line.from, to: line.to, insert: lead + imageSource(next.alt, src, next.width) },
       });
-    } finally {
-      close();
-    }
+    },
   });
-
-  document.body.appendChild(panel);
-  const rect = anchor.getBoundingClientRect();
-  const panelRect = panel.getBoundingClientRect();
-  panel.style.left = `${Math.max(12, Math.min(rect.left, window.innerWidth - panelRect.width - 12))}px`;
-  panel.style.top = `${Math.max(12, Math.min(rect.bottom + 8, window.innerHeight - panelRect.height - 12))}px`;
-
-  // Close before an outside press reaches its target, without consuming the press.
-  const dismissOptions = { capture: true, signal: dismiss.signal };
-  document.addEventListener('pointerdown', (event) => {
-    if (event.target instanceof Node && !panel.contains(event.target)) close();
-  }, dismissOptions);
-  // The panel is fixed to the viewport, so an ancestor's scroll can move its anchor away.
-  document.addEventListener('scroll', (event) => {
-    if (event.target instanceof Node && event.target.contains(anchor)) close();
-  }, dismissOptions);
-
-  description.focus({ preventScroll: true });
-  description.select();
 }
 
 function brokenImage(src: string): HTMLElement {

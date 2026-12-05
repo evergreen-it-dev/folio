@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { scanOfm, maskText, isEscapedAt, type OfmToken } from './scan.js';
+import { scanOfm, maskText, isEscapedAt, replaceWikilinks, type OfmToken } from './scan.js';
 import { findTags, normalizeTag } from './tags.js';
 import { matchBlockIdAtEnd } from './blockId.js';
 import { embedTargetKind, fragmentInfo, parseImageEmbedAlias, splitWikilinkInner, wikilinkParts } from './wikilink.js';
@@ -160,5 +160,27 @@ describe('block id grammar', () => {
     expect(matchBlockIdAtEnd('![[x]]^id')).toMatchObject({ id: 'id' });
     expect(matchBlockIdAtEnd('a^b')).toBeNull();
     expect(matchBlockIdAtEnd('^abc more')).toBeNull();
+  });
+});
+
+describe('replaceWikilinks', () => {
+  it('rewrites the links and embeds the callback answers for, and passes the raw inner text', () => {
+    const seen: string[] = [];
+    const out = replaceWikilinks('a [[A|x]] b ![[c.png]] d [[Keep]]', (t, inner) => {
+      seen.push(inner);
+      return t.path === 'Keep' ? undefined : `<${t.embed ? 'E' : 'L'}>`;
+    });
+    expect(out).toBe('a <L> b <E> d [[Keep]]');
+    expect(seen).toEqual(['A|x', 'c.png', 'Keep']);
+  });
+
+  it('skips what the scanner skips: escaped, comment, formula, excluded ranges', () => {
+    const src = '\\[[a]] %%[[b]]%% $[[c]]$ `[[d]]` [[e]]';
+    const code = src.indexOf('`');
+    expect(replaceWikilinks(src, () => 'X', { exclude: [[code, code + 7]] })).toBe('\\[[a]] %%[[b]]%% $[[c]]$ `[[d]]` X');
+  });
+
+  it('returns the text itself when there is nothing to rewrite', () => {
+    expect(replaceWikilinks('no links', () => 'X')).toBe('no links');
   });
 });

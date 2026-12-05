@@ -14,7 +14,7 @@ import {
   parseGfmTable,
   serializeGfmTable,
   setCell,
-} from './gfm-table';
+} from './table/model/gfm-table';
 
 describe('findColonQuery', () => {
   it('needs two characters before it means anything', () => {

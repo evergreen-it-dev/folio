@@ -100,7 +100,8 @@ All settings live in the `.env` file next to `docker-compose.yml`. Copy
 | `FOLIO_SLACK_*`, `FOLIO_TEAMS_*` | — | Link previews in Slack and Microsoft Teams. See [CHAT-PREVIEWS.md](CHAT-PREVIEWS.md). |
 | `CURSOR_API_KEY` | — | Server-wide fallback key for the AI assistant, used when neither the person, the space nor the instance has a key of their own. Administrators can also set an instance key and per-space keys in the interface; those win over this variable. |
 | `ANTHROPIC_API_KEY` | — | Server-wide fallback key for Claude in the AI assistant, used after the person's, the space's and the instance's keys. Claude runs only on an API key billed by usage, never on a subscription. |
-| `FOLIO_CODEX_ENABLED`, `FOLIO_MINIMAX_ENABLED` | off | Optional AI providers, switched off and hidden unless set to `1`. `FOLIO_MINIMAX_ENABLED` adds MiniMax (an API key; `MINIMAX_API_KEY` and `MINIMAX_BASE_URL` set a server-wide key and endpoint). `FOLIO_CODEX_ENABLED` adds Codex through a person's own ChatGPT sign-in, only for a server you run for yourself: OpenAI has not confirmed this use on shared servers, and device-code sign-in must be enabled in the ChatGPT security settings. |
+| `OPENAI_COMPAT_BASE_URL`, `OPENAI_COMPAT_MODELS`, `OPENAI_COMPAT_API_KEY` | — | Server-wide fallback connection for an OpenAI-compatible provider (OpenRouter, Ollama, vLLM, LM Studio, the OpenAI API). The base URL (for example `http://localhost:11434/v1`) and a comma-separated list of model ids are required; the key is optional (Ollama needs none). The operator is trusted here, so a local or private address is allowed. Run content is sent to that address. |
+| `FOLIO_MINIMAX_ENABLED` | on | MiniMax is on by default (an API key; `MINIMAX_API_KEY` and `MINIMAX_BASE_URL` set a server-wide key and endpoint). Set `0` to switch it off and hide it. |
 | `PUBLIC_SITES_DOMAIN` | — | Parent domain for the subdomains of public sites, for example `sites.example.com`. See [Public sites](#public-sites). |
 | `PUBLIC_EXPORT_PER_MINUTE` | `6` | PDF and DOCX downloads one address may start per minute on public sites. |
 | `PUBLIC_ASSISTANT_RUNS_PER_HOUR` | `20` | Questions one address may ask Folio AI per hour across all public sites. |
@@ -675,7 +676,7 @@ the proxy's address and therefore one budget.
   to ten seconds.
 - **Ask Folio AI** on a public site is opt-in per space and runs on the key of
   the space, else of the instance, else the key from the server environment
-  (`CURSOR_API_KEY` or `ANTHROPIC_API_KEY`); the owner of that key
+  (`CURSOR_API_KEY`, `ANTHROPIC_API_KEY`, `MINIMAX_API_KEY` or `OPENAI_COMPAT_*`); the owner of that key
   pays for visitors' questions. Without any of them the site says that Folio AI
   is not set up.
 - In the public demo the Folio Handbook is published at
@@ -747,7 +748,7 @@ Prefer to look first? [Try the public demo](https://demo.foliowiki.online) — p
 | Railway | [one-click template](https://railway.com/deploy/folio) | [deploy/railway](../deploy/railway/) |
 | Render | Blueprint, paid plan (disk) | [deploy/render](../deploy/render/) |
 | DigitalOcean | Droplet with cloud-init | [deploy/digitalocean](../deploy/digitalocean/) |
-| Dokploy | compose + template files | [deploy/dokploy](../deploy/dokploy/) |
+| Dokploy | official catalog template (Create Service > Template > Folio), or compose + template files | [deploy/dokploy](../deploy/dokploy/) |
 | CapRover | One-Click App | [deploy/caprover](../deploy/caprover/) |
 | Easypanel | template files | [deploy/easypanel](../deploy/easypanel/) |
 | Portainer | stack | [deploy/portainer](../deploy/portainer/) |

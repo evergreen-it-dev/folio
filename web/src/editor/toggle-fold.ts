@@ -21,7 +21,7 @@ import { t } from './i18n';
 import { languageChangedEffect } from './i18n-reload';
 import { readCallout } from './live-decorations';
 import { registerToggleFolder } from './toggle-registry';
-import { isMdxState, liveModeFacet } from './live-preview';
+import { isLive, isMdxState } from './live-preview';
 
 export const TOGGLE_TYPE = 'toggle';
 
@@ -121,7 +121,7 @@ export class ToggleLabelWidget extends WidgetType {
 }
 
 function collect(state: EditorState, choice: Map<number, boolean>): ToggleBlock[] {
-  if (!state.facet(liveModeFacet) || isMdxState(state)) return [];
+  if (!isLive(state) || isMdxState(state)) return [];
   const doc = state.doc;
   const out: ToggleBlock[] = [];
   for (let node = syntaxTree(state).topNode.firstChild; node; node = node.nextSibling) {

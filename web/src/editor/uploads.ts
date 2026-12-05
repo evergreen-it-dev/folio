@@ -8,11 +8,12 @@
  * author deleted it meanwhile, nothing is inserted.
  */
 import { EditorView } from '@codemirror/view';
-import type { Extension } from '@codemirror/state';
+import type { EditorState, Extension, TransactionSpec } from '@codemirror/state';
 import { t } from './i18n';
-import { liveModeFacet, pageContextFacet } from './live-preview';
+import { isLive, pageContextFacet } from './live-preview';
 import { showToast } from './toast';
-import { formatLinkTarget, relativePath } from './paths';
+import type { AssetUploader, TextEdit } from './upload-text';
+import { assetLinkTarget, markdownFor, placeholderFor, replacePlaceholderEdit, replaceClipboardImageEdit, lineInsertEdit, isImageFile } from './upload-text';
 import {
   convertClipboardHtml,
   htmlHasRichFormatting,
@@ -20,119 +21,8 @@ import {
   looksLikeMarkdown,
   type ConvertedClipboardHtml,
 } from './html-paste';
-
-export interface TextEdit {
-  from: number;
-  to: number;
-  insert: string;
-}
-
-/**
- * What an upload resolved to. `url` is always usable on this origin; `path` is set
- * only for a repo-mode upload (a space that keeps its images in the repository):
- * the file's path relative to the space's content root, e.g. `assets/x.png`.
- */
-export interface UploadedAsset {
-  url: string;
-  path?: string;
-}
-
-/** Uploads a file and resolves to the URL the server assigned it (a bare string, or the richer {url, path?}). */
-export type AssetUploader = (space: string, file: File) => Promise<string | UploadedAsset>;
-
-/* ----------------------------------------------------------------- pure -- */
-
-export function placeholderFor(filename: string): string {
-  return `![${t('upload.placeholder', { name: filename })}]()`;
-}
-
-/** Filename without its extension, made safe to sit inside `![...]`. */
-export function altTextFor(filename: string): string {
-  const base = filename.replace(/\.[^./\\]+$/, '');
-  return sanitizeLabel(base) || sanitizeLabel(filename) || 'image';
-}
-
-export function linkTextFor(filename: string): string {
-  return sanitizeLabel(filename) || 'file';
-}
-
-function sanitizeLabel(text: string): string {
-  return text.replace(/[[\]\r\n]/g, ' ').replace(/\s+/g, ' ').trim();
-}
-
-/**
- * The link target to write into the page for an uploaded file. A store-mode
- * upload (no `path`) keeps the server's URL exactly as it came back. A repo-mode
- * upload is written as a link RELATIVE to the page (`../assets/x.png` for a page
- * at `guides/setup.md`), so the image also renders on GitHub and travels with
- * the docs; Folio resolves such links back to /files/<space>/... itself.
- */
-export function assetLinkTarget(uploaded: string | UploadedAsset, pagePath: string): string {
-  if (typeof uploaded === 'string') return uploaded;
-  if (!uploaded.path) return uploaded.url;
-  return formatLinkTarget(relativePath(pagePath, uploaded.path));
-}
-
-/** The link target comes back ready to use (see assetLinkTarget); never rewrite it. */
-export function markdownFor(filename: string, url: string, isImage: boolean): string {
-  return isImage ? `![${altTextFor(filename)}](${url})` : `[${linkTextFor(filename)}](${url})`;
-}
-
-/**
- * Put `text` on a line of its own, adding only the newlines that are missing,
- * so an inserted image can be picked up as a block by live mode.
- */
-export function lineInsertEdit(line: { from: number; text: string }, pos: number, text: string): TextEdit {
-  const offset = pos - line.from;
-  const before = line.text.slice(0, offset);
-  const after = line.text.slice(offset);
-  return {
-    from: pos,
-    to: pos,
-    insert: `${before.trim() === '' ? '' : '\n'}${text}${after.trim() === '' ? '' : '\n'}`,
-  };
-}
-
-/**
- * Find the placeholder again and swap it for the final markdown (or for nothing,
- * when the upload failed). `hint` is where it was inserted; the search falls back
- * to the whole document because edits above it may have moved it earlier.
- * Returns null when the placeholder is gone — the author deleted it, so the
- * upload result is simply dropped.
- */
-export function replacePlaceholderEdit(
-  text: string,
-  placeholder: string,
-  replacement: string,
-  hint = 0,
-): TextEdit | null {
-  if (!placeholder) return null;
-  let index = text.indexOf(placeholder, Math.max(0, hint));
-  if (index < 0) index = text.indexOf(placeholder);
-  if (index < 0) return null;
-  return { from: index, to: index + placeholder.length, insert: replacement };
-}
-
-/** Replace a rich-paste image marker after its data URL has been uploaded. */
-export function replaceClipboardImageEdit(text: string, marker: string, url: string): TextEdit | null {
-  if (!marker) return null;
-  const at = text.indexOf(marker);
-  if (at < 0) return null;
-  if (url) return { from: at, to: at + marker.length, insert: url };
-
-  // Failed upload: remove the whole markdown image rather than leaving a
-  // broken custom-scheme URL in the page. The marker is unique and generated
-  // by us, so the nearest `![` / following `)` is the exact image token.
-  const from = text.lastIndexOf('![', at);
-  const to = text.indexOf(')', at + marker.length);
-  if (from < 0 || to < 0) return { from: at, to: at + marker.length, insert: '' };
-  return { from, to: to + 1, insert: '' };
-}
-
-export function isImageFile(file: File): boolean {
-  return file.type.startsWith('image/');
-}
-
+// The pure half moved to `upload-text.ts`; everything is still importable from here.
+export * from './upload-text';
 /* ---------------------------------------------------------------- upload -- */
 
 export const uploadAsset: AssetUploader = async (space, file) => {
@@ -184,9 +74,36 @@ export async function insertFiles(
     if (!view.dom.isConnected) return;
     const replace = replacePlaceholderEdit(view.state.doc.toString(), placeholder, markdown, hint);
     if (!replace) continue;
-    view.dispatch({ changes: replace });
+    const settled = settleUploadedImage(view.state, replace, markdown !== '' && isImageFile(file));
+    view.dispatch(settled);
     pos = replace.from + replace.insert.length;
   }
+}
+
+/**
+ * The transaction that swaps a placeholder for the finished image. Live mode shows
+ * the source of an image the caret touches, and a caret left on the placeholder's
+ * line (CodeMirror keeps it before text inserted at it) would hide the picture
+ * until the user moves away. So when the only selection is a caret still on the
+ * placeholder, it moves to the start of the next line — a new empty last line is
+ * added in the same transaction when the image ends the document. A caret the
+ * user moved elsewhere, and any range selection, stay exactly as they are.
+ */
+export function settleUploadedImage(state: EditorState, replace: TextEdit, isImage: boolean): TransactionSpec {
+  const { doc, selection } = state;
+  const line = doc.lineAt(replace.from);
+  const caret = selection.main;
+  const caretOnPlaceholder =
+    selection.ranges.length === 1 && caret.empty && caret.from >= replace.from && caret.from <= replace.to;
+  // Only an image that is the whole line becomes a widget; anything else is left alone.
+  if (!isImage || !caretOnPlaceholder || line.from !== replace.from || line.to !== replace.to) {
+    return { changes: replace };
+  }
+  const atEnd = line.to === doc.length;
+  return {
+    changes: atEnd ? { ...replace, insert: `${replace.insert}\n` } : replace,
+    selection: { anchor: replace.from + replace.insert.length + 1 },
+  };
 }
 
 function pasteInsertEdit(
@@ -234,10 +151,12 @@ export async function insertConvertedHtml(
 }
 
 /**
- * Slash-menu entry point: ask for files, then run the same upload pipeline that
- * paste and drop use. Cancelling the dialog inserts nothing.
+ * Open the OS image picker. `onPicked` gets the image files (at least one);
+ * `onCancel` runs when nothing usable came back: the dialog was dismissed or
+ * only non-images were chosen. Shared by the page slash menu and the table
+ * cell's one.
  */
-export function pickImageFiles(view: EditorView, upload: AssetUploader = uploadAsset): void {
+export function chooseImageFiles(view: EditorView, onPicked: (images: File[]) => void, onCancel?: () => void): void {
   const input = document.createElement('input');
   input.type = 'file';
   input.accept = 'image/*';
@@ -248,24 +167,42 @@ export function pickImageFiles(view: EditorView, upload: AssetUploader = uploadA
   document.body.appendChild(input);
 
   const cleanup = () => input.remove();
-  input.addEventListener('cancel', cleanup);
+  input.addEventListener('cancel', () => {
+    cleanup();
+    onCancel?.();
+  });
   input.addEventListener('change', () => {
     const chosen = filesFrom(input.files);
     cleanup();
-    if (chosen.length === 0) return;
+    if (chosen.length === 0) {
+      onCancel?.();
+      return;
+    }
 
     // `accept` is a hint, not a guarantee: most pickers let you override it.
     const images = chosen.filter(isImageFile);
     if (images.length < chosen.length) {
       showToast(view, t('upload.onlyImages'));
     }
-    if (images.length === 0) return;
-
-    view.focus();
-    void insertFiles(view, images, view.state.selection.main.head, upload);
+    if (images.length === 0) {
+      onCancel?.();
+      return;
+    }
+    onPicked(images);
   });
 
   input.click();
+}
+
+/**
+ * Slash-menu entry point: ask for files, then run the same upload pipeline that
+ * paste and drop use. Cancelling the dialog inserts nothing.
+ */
+export function pickImageFiles(view: EditorView, upload: AssetUploader = uploadAsset): void {
+  chooseImageFiles(view, (images) => {
+    view.focus();
+    void insertFiles(view, images, view.state.selection.main.head, upload);
+  });
 }
 
 function filesFrom(list: FileList | null | undefined): File[] {
@@ -299,7 +236,7 @@ export function assetUploads(upload: AssetUploader = uploadAsset): Extension {
       // "Source" is a plain-text editor: whatever the clipboard's HTML twin
       // says, the user wants the raw text. And in live mode, text that already
       // reads as markdown must be pasted verbatim — turndown would escape it.
-      if (!view.state.facet(liveModeFacet)) return false;
+      if (!isLive(view.state)) return false;
       // Copied out of Folio's own Live edit: `text/plain` IS the markdown.
       if (isFolioClipboardHtml(html) && (event.clipboardData?.getData('text/plain') ?? '') !== '') return false;
       // Google Docs' plain-text list/link markup also "looks like markdown",

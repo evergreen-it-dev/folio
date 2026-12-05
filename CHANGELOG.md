@@ -4,9 +4,33 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ## [Unreleased]
 
+## [0.4.8] - 2026-12-05
+
 ### Added
 
-- Korean interface translations, including the offline reader, server-generated text, emoji search and editor aliases. Korean can be selected and saved without changing existing language preferences or defaults; PDF export includes the required CJK fonts.
+- An **OpenAI-compatible provider** for Folio AI: connect any server that answers `POST /chat/completions` (OpenRouter, Ollama, vLLM, LM Studio, the OpenAI API) with a base URL, an optional key and a list of models. A connection can be personal, for one space or for the whole instance, or come from `OPENAI_COMPAT_BASE_URL`, `OPENAI_COMPAT_MODELS` and `OPENAI_COMPAT_API_KEY`; the settings can load the model list from the server. Instance administrators may use any http or https address, local ones included; space administrators and personal connections only public https addresses; cloud metadata addresses are refused for everyone, when the connection is saved and before every request. A run that goes through a space connection can only see that space, because the space administrator chose the address. The panel shows "model · via host" next to a reply. Run content (messages, page text, tool results) is sent to that address. Migration `067_assistant_openai_provider.sql` runs at startup.
+- A **hardened agent mode** for models that do not bring their own safety harness (MiniMax and OpenAI-compatible models; Claude and Cursor are unchanged). Tool results reach the model as marked data, text that looks like an injected instruction is flagged, a run that repeats the same call or alternates between two calls gets a hint and then loses its tools, keys and tokens in tool results are masked, and Agent mode gets 25 turns instead of 40.
+- **Approval before deleting.** In hardened mode, Agent mode asks before it runs a delete tool (deleting table rows, columns or views, for example): the panel shows what is about to happen and waits for Allow or Deny. No answer for 10 minutes, a stopped run or a finished run counts as a refusal.
+- Table cells **write as you type**: the Markdown table is updated on every keystroke instead of when you leave the cell, and only the characters that changed are written. Two people in different cells of one table no longer disturb each other.
+- Pictures, an emoji grid (from the cell's slash menu), a status badge popover, an image panel, and editing or removing a link now work inside table cells. An open cell shows its images, and the link card appears when you hover a link in a cell.
+- Korean interface translations, including the offline reader, server-generated text, emoji search and editor aliases, contributed by @adsd2004 (#43). Korean can be selected and saved without changing existing language preferences or defaults; PDF export includes the required CJK fonts.
+- Folio is in the official Dokploy template catalog: in Dokploy choose Create Service > Template > Folio ([`deploy/dokploy`](deploy/dokploy/)).
+- A clear button on the side-by-side compare pill.
+- Microsoft Teams: link previews show a page thumbnail and render document tables; a Folio tab can be added to a Teams team or chat, with single sign-on through Microsoft Entra; a person can insert a Folio card from the message box. Connecting a person's Folio account needs `FOLIO_TEAMS_APP_PASSWORD` (see [docs/CHAT-PREVIEWS.md](docs/CHAT-PREVIEWS.md)).
+
+### Changed
+
+- **MiniMax is on by default.** Set `FOLIO_MINIMAX_ENABLED=0` to switch it off. If a `MINIMAX_API_KEY` was left in the environment from the time MiniMax was off, it is now an active key: remove it or switch the provider off.
+- A table in Markdown is rewritten only on the lines that differ, so a table edit leaves the rest of the table byte for byte as it was.
+
+### Fixed
+
+- The editor, after a random click-and-keystroke run: no empty bold, italic or highlight marker pairs are left behind after Backspace, a highlight over code or blank quote lines, or a Bold-then-Italic caret; a blank line that a callout, list or table needs survives a selection edit; Backspace can erase a callout title; block commands inside a code fence insert after it instead of nesting a fence; typing a construct key by key keeps the caret inside it; Tab in a table cell brings the next cell into view.
+- Table cells: a collaborator's edit no longer closes an open cell or moves its draft to another cell; escaped pipes and backslashes survive typing; a cell that moved is followed only when the match is unambiguous; popovers in a cell find their text again after a remote edit.
+- Moving a page that waits for the space lock no longer renames a stale path, and a write-back no longer re-creates a page file that was moved or deleted.
+- The offline sync engine stops retrying a page that the server no longer has.
+- The assistant: MiniMax M3.1 Flash works (a reply that only thinks is retried), provider errors are shown in the conversation with the reason, the panel shows the model and host of the open chat, and the approval card scrolls into view.
+- Teams tab sign-in is stricter: the Microsoft client id and the instance origin are checked, framing of the app is limited to Teams and Microsoft 365 hosts, and linking a Teams user requires a Microsoft sign-in.
 
 ## [0.4.7] - 2026-11-29
 

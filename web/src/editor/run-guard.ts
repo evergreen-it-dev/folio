@@ -8,25 +8,17 @@
 import { EditorSelection, EditorState, Transaction, type Extension } from '@codemirror/state';
 import { parseStatusAt } from '@shared/status';
 import { runsOf, type InlineFormat } from './format';
-import { liveModeFacet } from './live-preview';
+import { isLive } from './live-preview';
+import { singleSelectionEdit } from './tr-helpers';
 
 const FORMATS: readonly InlineFormat[] = ['bold', 'italic', 'strike', 'highlight', 'code', 'underline'];
 
 export const keepRunMarkersPaired: Extension = EditorState.transactionFilter.of((tr) => {
-  if (!tr.docChanged || !tr.startState.facet(liveModeFacet)) return tr;
-  if (!(tr.isUserEvent('input') || tr.isUserEvent('delete')) || tr.isUserEvent('input.type.compose')) return tr;
-  if (tr.isUserEvent('delete.cut') || tr.isUserEvent('input.drop') || tr.isUserEvent('delete.dragged')) return tr;
+  if (!tr.docChanged || !isLive(tr.startState)) return tr;
+  const only = singleSelectionEdit(tr);
+  if (!only) return tr;
+  const { sel } = only;
   const start = tr.startState;
-  const sel = start.selection.main;
-  if (sel.empty || start.selection.ranges.length > 1) return tr;
-  let count = 0;
-  let change: { fromA: number; toA: number; text: string } | null = null;
-  tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
-    count++;
-    change = { fromA, toA, text: inserted.toString() };
-  });
-  const only = change as { fromA: number; toA: number; text: string } | null;
-  if (count !== 1 || !only || only.fromA !== sel.from || only.toA !== sel.to) return tr;
 
   let from = sel.from;
   let to = sel.to;

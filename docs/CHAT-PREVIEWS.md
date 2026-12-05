@@ -149,9 +149,13 @@ Single tenant: one Microsoft Entra tenant per Folio instance.
    and the **App Tenant ID**.
 3. In **Channels**, add **Microsoft Teams**.
 4. Set `FOLIO_TEAMS_APP_ID` and `FOLIO_TEAMS_TENANT_ID` and restart Folio.
-   Previews do not need the app password: Folio answers Teams in the same
-   request. You can still create one (**Manage Password**) and keep it as
-   `FOLIO_TEAMS_APP_PASSWORD`.
+   Previews alone do not need the app password: Folio answers Teams in the same
+   request. Connecting a person's Folio account does: create a client secret
+   (**Manage Password**) and set it as `FOLIO_TEAMS_APP_PASSWORD`. Without it,
+   "Connect Folio" refuses. In Microsoft Entra, open the bot's **App
+   registration → Authentication → Add a platform → Web** and add the redirect
+   URI `<PUBLIC_URL>/api/integrations/teams/connect/callback`. The delegated
+   permissions `openid` and `profile` are enough.
 5. In Folio, **Administration → Chat integrations → Download Teams app
    package**. The zip holds `manifest.json` (your bot id, your domains, link
    unfurling with zero install) and the two icons.
@@ -165,7 +169,7 @@ Single tenant: one Microsoft Entra tenant per Folio instance.
 |---|---|
 | `FOLIO_TEAMS_APP_ID` | Azure Bot → Configuration → Microsoft App ID. Requests from Teams must be addressed to it. |
 | `FOLIO_TEAMS_TENANT_ID` | Azure Bot → Configuration → App Tenant ID. Requests from any other tenant are refused. |
-| `FOLIO_TEAMS_APP_PASSWORD` | Optional; not used by previews. |
+| `FOLIO_TEAMS_APP_PASSWORD` | Client secret of the app registration. Required to connect accounts (Folio signs the person in with Microsoft and checks it is the same Teams user); not used by previews. |
 
 Every request from Teams carries a token signed by the Bot Framework; Folio
 checks its signature against Microsoft's published keys, its issuer, that it is

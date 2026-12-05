@@ -12,6 +12,9 @@ import { CompareProvider } from './compare/CompareProvider';
 import { ComparePage } from './compare/ComparePage';
 import { NotificationsHost } from './notifications/NotificationsHost';
 import { Shell } from './Shell';
+import { TeamsTab } from './teams/TeamsTab';
+import { TeamsComposer } from './teams/TeamsComposer';
+import { TeamsConfig } from './teams/TeamsConfig';
 import { RootRedirect } from './routes/RootRedirect';
 import { Onboarding } from './onboarding/Onboarding';
 import { SpaceHome } from './routes/SpaceHome';
@@ -132,6 +135,18 @@ function AppRoutes() {
             component, same public tree; the extra segment only selects which
             page of the token's subtree to fetch. */}
         <Route path="/share/:token/p/:pageId" element={<SharedPageView />} />
+      </Routes>
+    );
+  }
+
+  // Microsoft Teams tab (docs/INTEGRATIONS-CHAT.md): these pages sign in through Teams single sign-on themselves,
+  // so they sit outside AuthProvider until the framed sign-in is complete.
+  if (location.pathname === '/teams/compose' || location.pathname === '/teams/config' || location.pathname === '/teams/tab') {
+    return (
+      <Routes>
+        <Route path="/teams/compose" element={<TeamsComposer />} />
+        <Route path="/teams/config" element={<TeamsConfig />} />
+        <Route path="/teams/tab" element={<TeamsTab />} />
       </Routes>
     );
   }

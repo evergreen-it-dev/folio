@@ -220,3 +220,26 @@ export function scanOfm(text: string, options: ScanOptions = {}): OfmToken[] {
   }
   return out;
 }
+
+/**
+ * Rewrites the wikilinks and embeds of `text` that `replace` answers for (it returns undefined to leave one as
+ * written). `replace` gets the token and the raw text between `[[` and `]]`. Links the scanner does not see — an
+ * escaped `\[[x]]`, one in a comment, a formula or an `exclude` range — are left alone.
+ */
+export function replaceWikilinks(
+  text: string,
+  replace: (token: WikilinkToken, inner: string) => string | undefined,
+  options: ScanOptions = {},
+): string {
+  if (!text.includes('[[')) return text;
+  let out = '';
+  let cursor = 0;
+  for (const token of scanOfm(text, options)) {
+    if (token.kind !== 'wikilink') continue;
+    const next = replace(token, text.slice(token.from + (token.embed ? 3 : 2), token.to - 2));
+    if (next === undefined) continue;
+    out += text.slice(cursor, token.from) + next;
+    cursor = token.to;
+  }
+  return out + text.slice(cursor);
+}

@@ -24,6 +24,7 @@ export interface BoardEditorProps {
   shareToken?: string;
   /** Ignored when shareToken is absent. Omitting it (or 'view') is the safe default — see BoardCanvasProps. */
   shareMode?: ShareLinkMode;
+  startInEditMode?: boolean;
   /** True while the board is in Edit mode (and the user may edit), false in View — see BoardCanvasProps. */
   onEditingChange?: (editing: boolean) => void;
 }
@@ -39,7 +40,7 @@ export interface BoardEditorProps {
  * baseline) instead of trying to reconcile Excalidraw's internal state
  * across two different documents.
  */
-export function BoardEditor({ pageId, shareToken, shareMode, onEditingChange }: BoardEditorProps) {
+export function BoardEditor({ pageId, shareToken, shareMode, startInEditMode, onEditingChange }: BoardEditorProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const height = useKeyboardSafeHeight(wrapRef);
   // `lazy()` remembers a failed import forever, so trying again means a new
@@ -53,7 +54,7 @@ export function BoardEditor({ pageId, shareToken, shareMode, onEditingChange }: 
         fallback={(error, _reset, eventId) => <BoardEditorUnavailable error={error} eventId={eventId} onRetry={() => setAttempt((n) => n + 1)} />}
       >
         <Suspense fallback={<BoardEditorFallback />}>
-          <Canvas key={shareToken || pageId} pageId={pageId} shareToken={shareToken} shareMode={shareMode} onEditingChange={onEditingChange} />
+          <Canvas key={shareToken || pageId} pageId={pageId} shareToken={shareToken} shareMode={shareMode} startInEditMode={startInEditMode} onEditingChange={onEditingChange} />
         </Suspense>
       </ErrorBoundary>
     </div>

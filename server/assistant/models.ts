@@ -48,6 +48,8 @@ export const PROVIDER_MODELS: Record<AssistantCredentialProviderId, AssistantMod
     { id: 'MiniMax-M3-thinking', label: 'MiniMax M3 (thinking)', description: null },
     { id: 'MiniMax-M3.1-Flash', label: 'MiniMax M3.1 Flash', description: null },
   ],
+  // The models of `openai` (OpenAI-compatible) come from the credential's own list (config.models), never from here.
+  openai: [],
   // `default` passes no model to the CLI, which then picks what the ChatGPT subscription allows; no other id is known to work for every plan.
   codex: [{ id: 'default', label: 'Codex (your ChatGPT plan)', description: 'The model your ChatGPT subscription allows' }],
 };
@@ -57,14 +59,20 @@ export const PROVIDER_LABELS: Record<AssistantProviderId, string> = {
   anthropic: 'Claude (Anthropic API)',
   minimax: 'MiniMax',
   codex: 'Codex (ChatGPT subscription)',
+  openai: 'OpenAI-compatible',
 };
 
 /** The first model of a provider is its default. */
 export function providerDefaultModel(provider: AssistantCredentialProviderId): string {
-  return PROVIDER_MODELS[provider][0]!.id;
+  return PROVIDER_MODELS[provider][0]?.id ?? '';
 }
 
+/**
+ * For `openai` only the credential knows its models, so any id passes here and the route plan
+ * (providerRouting.ts) checks it against the credential's list.
+ */
 export function isKnownProviderModel(provider: AssistantCredentialProviderId, modelId: string): boolean {
+  if (provider === 'openai') return modelId.length > 0;
   return PROVIDER_MODELS[provider].some((model) => model.id === modelId);
 }
 
@@ -80,7 +88,7 @@ export type ParsedAssistantModel =
 export function parseAssistantModel(model: string): ParsedAssistantModel {
   const separator = model.indexOf(':');
   const prefix = separator > 0 ? model.slice(0, separator) : '';
-  if (prefix === 'minimax' || prefix === 'anthropic' || prefix === 'codex') return { provider: prefix, modelId: model.slice(separator + 1) };
+  if (prefix === 'minimax' || prefix === 'anthropic' || prefix === 'codex' || prefix === 'openai') return { provider: prefix, modelId: model.slice(separator + 1) };
   return { provider: 'cursor', modelId: model };
 }
 

@@ -9,20 +9,21 @@
  * format.ts, which also explains why underline is `++text++` (it used to be an
  * `<ins>` tag pair that could cross a `**` pair) and highlight is `==text==`.
  */
-import { looksLikeAddress, openFieldLinkPopover, openLinkPopover } from './link-popover';
+import { looksLikeAddress, openLinkPopover } from './link-popover';
 import { linkAround } from './link-span';
 import { isCalloutMarkerLine } from './live-decorations';
-import { isVerbatimLine, visiblePieces } from './visible-text';
+import { caretInProse, isVerbatimLine, visiblePieces } from './visible-text';
 import { pageContextFacet } from './live-preview';
-import { EditorSelection, Prec, StateField, type EditorState, type Extension } from '@codemirror/state';
+import { undoFacet } from './collab/undo';
+import { ySyncAnnotation } from 'y-codemirror.next';
+import type * as Y from 'yjs';
+import { EditorSelection, EditorState, Prec, StateEffect, StateField, Transaction, type Extension } from '@codemirror/state';
 import { EditorView, keymap, showTooltip, type Command, type KeyBinding, type Tooltip } from '@codemirror/view';
-import { BG_TOKENS } from '../markdown/tableSyntax';
-import { resolvePaletteToken, type PaletteSpelling, type PaletteToken } from '@shared/palette';
-import { buildPaletteSwatches } from './palette-swatches';
+import { type PaletteSpelling } from '@shared/palette';
 import {
-  HIGHLIGHT_COLORS,
-  INLINE_MARKS,
   applyFormatEdit,
+  nextEmptyPair,
+  type EmptyPair,
   formatActiveIn,
   highlightColorAt,
   highlightColorEdit,
@@ -30,203 +31,17 @@ import {
   inlineFormatEdit,
   linkEdit,
   quoteEdit,
-  statusTarget,
   type FormatEdit,
   type InlineFormat,
 } from './format';
-import { commentOnSelection, commentsBridge, isCommentShortcut } from './comment-highlights';
-import { createIcon, type IconName } from './icons';
-import { t } from './i18n';
+import { commentOnSelection, commentsBridge } from './comment-highlights';
 import { languageChangedEffect } from './i18n-reload';
-import { openMenu, type MenuEntry } from './popup-menu';
 import { insertStatus } from './status-widget';
-import { STATUS_COLORS, cleanStatusLabel, parseStatusAt, serializeStatus, unescapeStatusLabel, type StatusColor } from '@shared/status';
+import { unescapeStatusLabel } from '@shared/status';
+import { buildFormatBar, type HighlightPick } from './format-bar';
 
-/** Everything the bar can offer: the toggles, plus the two block-ish commands. */
-type BarCommand = InlineFormat | 'quote' | 'link' | 'status' | 'comment' | 'clear';
-
-const ICONS: Record<BarCommand, IconName> = {
-  bold: 'bold',
-  italic: 'italic',
-  underline: 'underline',
-  strike: 'strike',
-  code: 'code',
-  highlight: 'highlight',
-  quote: 'quote',
-  link: 'link',
-  status: 'tag',
-  comment: 'comment',
-  clear: 'clearFormat',
-};
-
-const HOTKEYS: Record<BarCommand, string> = {
-  bold: 'B',
-  italic: 'I',
-  underline: 'U',
-  strike: '⇧X',
-  code: 'E',
-  highlight: '',
-  quote: '',
-  // NOT ⌘K: that one opens the quick switcher app-wide. See LINK_KEY below.
-  link: '⇧K',
-  status: '',
-  // Mod-Alt-m, spelled out in title(): modLabel() + a key cannot say it.
-  comment: '',
-  // Mod-\, the Google Docs spelling.
-  clear: '\\',
-};
-
-function modLabel(): string {
-  if (typeof navigator === 'undefined') return 'Ctrl+';
-  const platform = navigator.platform || navigator.userAgent || '';
-  return /Mac|iP(hone|ad|od)/.test(platform) ? '⌘' : 'Ctrl+';
-}
-
-function title(kind: BarCommand): string {
-  const label = t(`format.${kind}`);
-  if (kind === 'comment') return `${label} (${modLabel() === '⌘' ? '⌘⌥M' : 'Ctrl+Alt+M'})`;
-  const key = HOTKEYS[kind];
-  return key ? `${label} (${modLabel()}${key})` : label;
-}
-
-/* ------------------------------------------------------------- shared bar -- */
-
-/** What the highlight colour menu can pick: a palette token, or `none` to take the highlight off. */
-export type HighlightPick = PaletteToken | 'none';
-
-export interface FormatBarOptions {
-  /** Block quote is a block construct — offered outside table cells only. */
-  quote: boolean;
-  /** Whether a format currently wraps the selection, for the pressed state. */
-  isActive(kind: InlineFormat): boolean;
-  onFormat(kind: InlineFormat): void;
-  /** Strip every inline format from the selection (links, tags and mentions stay). */
-  onClear?(): void;
-  onQuote?(): void;
-  /** Round 28: wrap the selection in a markdown link. Both hosts get it. */
-  onLink?(): void;
-  /**
-   * Wrap the selection in a status tag (or insert one). The CodeMirror hosts
-   * insert a grey tag and open the editing popover; a table cell (which renders
-   * tags too) opens a colour menu and writes the picked tag.
-   */
-  onStatus?(): void;
-  /** Start an inline comment on the selection (comment-highlights.ts); CodeMirror hosts and table cells, and only where the user may comment. */
-  onComment?(): void;
-  /**
-   * The colour chevron beside the highlight button (the owner, 24.09.2026:
-   * "give highlight a choice of color"). `highlightColor` answers which swatch
-   * is current: a token, `null` for the default yellow, `undefined` when the
-   * selection is not highlighted.
-   */
-  onHighlightColor?(pick: HighlightPick): void;
-  highlightColor?(): PaletteSpelling | null | undefined;
-}
-
-/** The swatch row the chevron opens — the shared palette (palette-swatches.ts) plus «none». */
-function highlightSwatches(current: PaletteSpelling | null | undefined, pick: (choice: HighlightPick) => void): MenuEntry {
-  const resolved = current === undefined ? 'none' : (resolvePaletteToken(current) ?? 'yellow');
-  return {
-    kind: 'custom',
-    render(host, api) {
-      host.className = 'folio-swatch-row';
-      const caption = document.createElement('span');
-      caption.className = 'folio-tablemenu__caption';
-      caption.textContent = t('format.highlightColor');
-      host.append(
-        caption,
-        buildPaletteSwatches({
-          use: 'highlight',
-          label: t('format.highlightColor'),
-          extra: { kind: 'none', label: t('format.highlightNone'), position: 'end' },
-          current: resolved,
-          register: api.register,
-          onPick: (choice) => pick(choice),
-        }).el,
-      );
-    },
-  };
-}
-
-export function buildFormatBar({
-  quote,
-  isActive,
-  onFormat,
-  onClear,
-  onQuote,
-  onLink,
-  onStatus,
-  onComment,
-  onHighlightColor,
-  highlightColor,
-}: FormatBarOptions): HTMLElement {
-  const bar = document.createElement('div');
-  bar.className = 'cm-folio-format';
-  bar.setAttribute('role', 'toolbar');
-  bar.setAttribute('aria-label', t('format.aria'));
-
-  const add = (kind: BarCommand, run: () => void, active: boolean) => {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'cm-folio-format__btn';
-    button.dataset.format = kind;
-    button.title = title(kind);
-    button.setAttribute('aria-label', t(`format.${kind}`));
-    button.setAttribute('aria-pressed', String(active));
-    button.appendChild(createIcon(ICONS[kind]));
-    // Keeps the selection (and the editor's focus) exactly where it is: a
-    // toolbar that clears what you selected is a toolbar that cannot work.
-    button.addEventListener('mousedown', (event) => event.preventDefault());
-    button.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      run();
-    });
-    bar.appendChild(button);
-  };
-
-  for (const kind of ['bold', 'italic', 'underline', 'strike', 'code', 'highlight'] as const) {
-    add(kind, () => onFormat(kind), isActive(kind));
-  }
-  if (onHighlightColor) {
-    const chevron = document.createElement('button');
-    chevron.type = 'button';
-    chevron.className = 'cm-folio-format__btn cm-folio-format__btn--color';
-    chevron.title = t('format.highlightColor');
-    chevron.setAttribute('aria-label', t('format.highlightColor'));
-    chevron.setAttribute('aria-haspopup', 'menu');
-    chevron.appendChild(createIcon('chevronDown'));
-    chevron.addEventListener('mousedown', (event) => event.preventDefault());
-    chevron.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      const rect = chevron.getBoundingClientRect();
-      // No focus for the menu: taking it would blur a table cell's field and
-      // commit the cell out from under the palette (see popup-menu.ts).
-      openMenu({
-        x: rect.left,
-        y: rect.bottom + 4,
-        ariaLabel: t('format.highlightColor'),
-        takeFocus: false,
-        items: [highlightSwatches(highlightColor?.(), onHighlightColor)],
-      });
-    });
-    bar.appendChild(chevron);
-  }
-  if (onClear) add('clear', onClear, false);
-  // Separated from the toggles above: these two write a construct rather than
-  // switching one on and off, and the divider is what says so.
-  if (onLink || onStatus || onComment || (quote && onQuote)) {
-    const sep = document.createElement('span');
-    sep.className = 'cm-folio-format__sep';
-    bar.appendChild(sep);
-  }
-  if (onLink) add('link', onLink, false);
-  if (onStatus) add('status', onStatus, false);
-  if (quote && onQuote) add('quote', onQuote, false);
-  if (onComment) add('comment', onComment, false);
-  return bar;
-}
+// The bar and the text-field host moved to `format-bar.ts`; everything is still importable from here.
+export * from './format-bar';
 
 /* ------------------------------------------------- CodeMirror integration -- */
 
@@ -251,6 +66,14 @@ function dispatchEdit(view: EditorView, offset: number, edit: FormatEdit): boole
     view.focus();
     return true;
   }
+  // Nested too: Bold then Italic at a caret leaves `***|***`, taken out as one.
+  const pending = view.state.field(emptyPairField, false) ?? null;
+  const local = pending && { ...pending, from: pending.from - offset, to: pending.to - offset };
+  const next = view.state.selection.main.empty ? nextEmptyPair(local, edit, view.state.sliceDoc(offset, view.state.doc.lineAt(offset).to)) : null;
+  const empty = next && { ...next, from: next.from + offset, to: next.to + offset };
+  // The first pair of a run starts an undo step of its own, so that taking the
+  // pair out again can take that step with it (`reapUndo`).
+  if (empty && !pending) armUndo(view.state);
   view.dispatch({
     changes: edit.changes.map((change) => ({
       from: change.from + offset,
@@ -258,12 +81,124 @@ function dispatchEdit(view: EditorView, offset: number, edit: FormatEdit): boole
       insert: change.insert,
     })),
     selection: EditorSelection.single(edit.selection.from + offset, edit.selection.to + offset),
+    effects: empty || pending ? pairInserted.of(empty) : [],
     scrollIntoView: true,
     userEvent: 'input.format',
   });
   view.focus();
   return true;
 }
+
+/* ------------------------------------------------ an empty pair left behind -- */
+
+/**
+ * A format button pressed with a caret and nothing selected writes an empty
+ * pair (`****`) and puts the caret between, so the next keystrokes are
+ * bold. If nothing is typed, the pair stays in the page and Reading prints it
+ * as it is. The pair is remembered here, and taken out again the moment the
+ * caret leaves it, the editor loses focus or Escape is pressed — as long as
+ * it is still empty and its markers are still there. Typing into it keeps it.
+ */
+/** The pair now pending at the caret (`null`: none). */
+/**
+ * Undo is the Yjs UndoManager's, not CodeMirror's history: an abandoned pair
+ * that was written and taken out again must leave no step behind, or Undo
+ * would bring back a `****` nothing tracks. The stack as it was before the
+ * pair, and the item below the first new one, are remembered; once the pair is
+ * out again everything above that is dropped — the insertion and the removal,
+ * which were each given an item of their own with `stopCapturing`.
+ */
+const undoTrails = new WeakMap<Y.UndoManager, { base: number; below: unknown }>();
+
+function armUndo(state: EditorState): void {
+  const manager = state.facet(undoFacet)?.undoManager;
+  if (!manager) return;
+  manager.stopCapturing();
+  const stack = manager.undoStack;
+  undoTrails.set(manager, { base: stack.length, below: stack[stack.length - 1] });
+}
+
+/** Before the removal is written: it must not merge into an earlier item. */
+function splitUndo(state: EditorState): Y.UndoManager | null {
+  const manager = state.facet(undoFacet)?.undoManager ?? null;
+  manager?.stopCapturing();
+  return manager;
+}
+
+/** After the removal is written: drop the steps the pair made, if the stack is exactly as it was above them. */
+function reapUndo(manager: Y.UndoManager | null): void {
+  if (!manager) return;
+  const trail = undoTrails.get(manager);
+  undoTrails.delete(manager);
+  if (!trail) return;
+  const stack = manager.undoStack;
+  if (stack.length > trail.base && (trail.base === 0 || stack[trail.base - 1] === trail.below)) stack.splice(trail.base);
+}
+
+const pairInserted = StateEffect.define<EmptyPair | null>();
+
+function pairIntact(state: EditorState, pair: EmptyPair): boolean {
+  return (
+    pair.to - pair.from >= pair.open.length + pair.close.length &&
+    state.sliceDoc(pair.from, pair.from + pair.open.length) === pair.open &&
+    state.sliceDoc(pair.to - pair.close.length, pair.to) === pair.close
+  );
+}
+
+const emptyPairField = StateField.define<EmptyPair | null>({
+  create: () => null,
+  update(value, tr) {
+    for (const effect of tr.effects) if (effect.is(pairInserted)) return effect.value;
+    if (!value || !tr.docChanged) return value;
+    const next = { ...value, from: tr.changes.mapPos(value.from, 1), to: tr.changes.mapPos(value.to, -1) };
+    return pairIntact(tr.state, next) ? next : null;
+  },
+});
+
+/** The change that takes the pair out, when it is still empty and `caret` is not between its markers. */
+function pairCleanup(state: EditorState, pair: EmptyPair | null, caret: number | null): { from: number; to: number; insert: string } | null {
+  if (!pair || !pairIntact(state, pair)) return null;
+  if (pair.to - pair.from !== pair.open.length + pair.close.length) return null; // something was typed in it
+  if (caret === pair.from + pair.open.length) return null;
+  return { from: pair.from, to: pair.to, insert: '' };
+}
+
+function dropEmptyPair(view: EditorView): boolean {
+  const change = pairCleanup(view.state, view.state.field(emptyPairField), null);
+  if (!change) return false;
+  const manager = splitUndo(view.state);
+  view.dispatch({ changes: change, annotations: Transaction.addToHistory.of(false), userEvent: 'delete.format' });
+  reapUndo(manager);
+  return true;
+}
+
+const emptyPairCleanup: Extension = [
+  emptyPairField,
+  EditorState.transactionFilter.of((tr) => {
+    if (!tr.selection && !tr.docChanged) return tr;
+    if (tr.effects.some((effect) => effect.is(pairInserted))) return tr;
+    // Only the author's own moves: a collaborator's change or an undo is never ours to act on.
+    if (tr.annotation(ySyncAnnotation) || tr.isUserEvent('undo') || tr.isUserEvent('redo')) return tr;
+    const pair = tr.startState.field(emptyPairField, false);
+    if (!pair) return tr;
+    const moved = { ...pair, from: tr.changes.mapPos(pair.from, 1), to: tr.changes.mapPos(pair.to, -1) };
+    const sel = tr.newSelection.main;
+    const change = pairCleanup(tr.state, moved, sel.empty ? sel.from : null);
+    if (!change) return tr;
+    // A pure selection move: the pair's undo steps go with it. (Not when the same transaction edits the text.)
+    const manager = splitUndo(tr.startState);
+    if (!tr.docChanged) queueMicrotask(() => reapUndo(manager));
+    else if (manager) undoTrails.delete(manager);
+    return [tr, { changes: change, sequential: true, annotations: Transaction.addToHistory.of(false) }];
+  }),
+  EditorView.domEventHandlers({
+    blur: (_event, view) => {
+      dropEmptyPair(view);
+      return false;
+    },
+  }),
+  Prec.high(keymap.of([{ key: 'Escape', run: dropEmptyPair }])),
+];
 
 /** Run a per-line format edit over every visible piece of the selection, as one change. */
 function formatPieces(
@@ -326,6 +261,8 @@ export function formatCommand(kind: InlineFormat): Command {
     const pieced = formatPieces(view, edit, (text, from, to) => formatActiveIn(text, from, to, kind));
     if (pieced !== null) return pieced;
     const range = view.state.selection.main;
+    // A caret in raw HTML or in the hidden lead of a heading, item or quote has no text to format: no empty pair there.
+    if (range.empty && !caretInProse(view.state, range.from)) return true;
     const { start, text } = sliceAround(view.state, range.from, range.to);
     return dispatchEdit(view, start, edit(text, range.from - start, range.to - start));
   };
@@ -499,6 +436,7 @@ export function highlightColorCommand(pick: HighlightPick): Command {
         : formatPieces(view, (text, from, to) => highlightColorEdit(text, from, to, color), (text, from, to) => highlightColorAt(text, from, to) === color);
     if (pieced !== null) return pieced;
     const range = view.state.selection.main;
+    if (range.empty && !caretInProse(view.state, range.from)) return true;
     const { start, text } = sliceAround(view.state, range.from, range.to);
     const from = range.from - start;
     const to = range.to - start;
@@ -595,260 +533,4 @@ const formatTooltip = StateField.define<readonly Tooltip[]>({
 });
 
 /** The selection bar plus the hotkeys behind it; the pinned toolbar shows the same buttons permanently. */
-export const formatting: Extension = [formatTooltip, Prec.high(keymap.of([...FORMAT_KEYMAP]))];
-
-/* ------------------------------------------------- plain text-field host -- */
-
-/** Which format a keyboard event asks for, or null. */
-export function formatForEvent(event: KeyboardEvent): InlineFormat | null {
-  if (!(event.metaKey || event.ctrlKey)) return null;
-  const key = event.key.toLowerCase();
-  if (event.shiftKey) return key === 'x' ? 'strike' : null;
-  if (key === 'b') return 'bold';
-  if (key === 'i') return 'italic';
-  if (key === 'u') return 'underline';
-  if (key === 'e') return 'code';
-  return null;
-}
-
-/**
- * The edit behind a cell's status button: the selection (padding stays
- * outside) becomes a tag of `color`; a selection that is already exactly one
- * tag is recoloured, an empty or blank one gets nothing.
- */
-export function statusEdit(text: string, from: number, to: number, color: StatusColor): FormatEdit {
-  const start = Math.max(0, Math.min(from, text.length));
-  const end = Math.max(start, Math.min(to, text.length));
-  if (text.slice(start, end).trim() === '') return { changes: [], selection: { from: start, to: end } };
-  // The whole span the selection covers or crosses (`==word==`, `**x**`, an
-  // existing badge), so the badge never lands inside a span's markers.
-  const target = statusTarget(text, start, end);
-  const existing = parseStatusAt(text.slice(target.from, target.to));
-  const label =
-    existing && existing.length === target.to - target.from ? existing.label : cleanStatusLabel(target.label);
-  if (!label) return { changes: [], selection: { from: start, to: end } };
-  const insert = serializeStatus(label, color);
-  return {
-    changes: [{ from: target.from, to: target.to, insert }],
-    selection: { from: target.from, to: target.from + insert.length },
-  };
-}
-
-export type FieldFormatCommand =
-  | { kind: 'format'; format: InlineFormat }
-  | { kind: 'clear' }
-  | { kind: 'link' }
-  | { kind: 'status' }
-  | { kind: 'highlight'; pick: HighlightPick };
-
-export interface FieldFormatHandle {
-  /** Re-check the selection and show or hide the bar. */
-  refresh(): void;
-  /** Runs one of the bar's commands on the field — what the pinned top toolbar uses while a cell has focus. */
-  exec(command: FieldFormatCommand): void;
-  destroy(): void;
-}
-
-/**
- * The same bar over a `<textarea>` — the table cell editor. Quote is left out:
- * a cell is one pipe-table row and cannot hold a block construct.
- */
-export function attachFieldFormatting(
-  field: HTMLTextAreaElement,
-  onChange?: () => void,
-  pageContext?: () => { space: string; pagePath: string },
-  /** Inline comments: offered (button and ⌘⌥M) only while `can()` holds; `start` gets the selection in the field's text. */
-  comment?: { can(): boolean; start(range: { from: number; to: number }): void },
-): FieldFormatHandle {
-  let bar: HTMLElement | null = null;
-
-  const selection = () => ({
-    from: field.selectionStart ?? 0,
-    to: field.selectionEnd ?? 0,
-  });
-
-  /** Every command here is the same three lines: a pure edit, applied. */
-  const run = (edit: FormatEdit) => {
-    field.value = applyFormatEdit(field.value, edit);
-    field.setSelectionRange(edit.selection.from, edit.selection.to);
-    field.focus();
-    onChange?.();
-    show();
-  };
-
-  const apply = (kind: InlineFormat) => {
-    const { from, to } = selection();
-    run(inlineFormatEdit(field.value, from, to, kind));
-  };
-
-  const clearField = () => {
-    const { from, to } = selection();
-    run(clearFormatEdit(field.value, from, to));
-  };
-
-  // A cell renders links like any other inline markup (gfm-table's parseInline
-  // has a `link` token), so the button belongs here too. No hotkey: the cell's
-  // own keydown handler routes only what `formatForEvent` knows.
-  const applyLink = () => {
-    const { from, to } = selection();
-    const raw = field.value.slice(from, to);
-    const around = !raw.includes('\n') ? linkAround(field.value, from, to) : null;
-    if (around?.kind === 'partial') return;
-    const existing = around?.kind === 'inside' ? around.span : null;
-    // Several lines cannot be one link: keep the placeholder form for those.
-    if (!pageContext || raw.includes('\n') || (!existing && !/\S/.test(raw))) return run(linkEdit(field.value, from, to));
-    const lead = /^\s*/.exec(raw)![0].length;
-    const trail = /\s*$/.exec(raw)![0].length;
-    const selected = raw.trim();
-    const asAddress = !existing && looksLikeAddress(selected);
-    hide();
-    openFieldLinkPopover(
-      field,
-      existing ? { from: existing.from, to: existing.to } : { from: from + lead, to: to - trail },
-      pageContext(),
-      {
-        label: existing ? existing.label : asAddress ? '' : selected,
-        initial: existing ? existing.target : asAddress ? selected : undefined,
-        onDone: () => onChange?.(),
-      },
-    );
-  };
-
-  // A cell has no popover to edit a tag in, so the button opens the colour
-  // swatches instead and the pick writes `:status[label]{color=…}`. A selection
-  // that already is one tag only changes its colour.
-  const openStatusColors = () => {
-    const anchor = bar?.querySelector<HTMLElement>('[aria-label="' + t('format.status') + '"]') ?? field;
-    const rect = anchor.getBoundingClientRect();
-    const at = selection();
-    openMenu({
-      x: rect.left,
-      y: rect.bottom + 4,
-      ariaLabel: t('statusTag.color'),
-      takeFocus: false,
-      items: [
-        {
-          kind: 'custom',
-          render(host, api) {
-            host.className = 'folio-swatch-row';
-            host.append(
-              buildPaletteSwatches({
-                use: 'status',
-                label: t('statusTag.color'),
-                current: null,
-                register: api.register,
-                onPick: (choice) => {
-                  if (choice === 'none') return;
-                  field.setSelectionRange(at.from, at.to);
-                  run(statusEdit(field.value, at.from, at.to, choice));
-                },
-              }).el,
-            );
-          },
-        },
-      ],
-    });
-  };
-
-  const applyHighlight = (pick: HighlightPick) => {
-    const at = selection();
-    if (pick === 'none') {
-      if (formatActiveIn(field.value, at.from, at.to, 'highlight')) apply('highlight');
-      return;
-    }
-    run(highlightColorEdit(field.value, at.from, at.to, pick === 'yellow' ? null : pick));
-  };
-
-  const hide = () => {
-    bar?.remove();
-    bar = null;
-  };
-
-  const show = () => {
-    const { from, to } = selection();
-    if (from === to || !field.isConnected) return hide();
-
-    hide();
-    bar = buildFormatBar({
-      quote: false,
-      isActive: (kind) => formatActiveIn(field.value, from, to, kind),
-      onFormat: apply,
-      onClear: clearField,
-      onLink: applyLink,
-      onStatus: openStatusColors,
-      onComment: comment?.can() ? startComment : undefined,
-      onHighlightColor: applyHighlight,
-      highlightColor: () => {
-        const at = selection();
-        return highlightColorAt(field.value, at.from, at.to);
-      },
-    });
-    bar.classList.add('cm-folio-format--field');
-    bar.style.position = 'fixed';
-    bar.style.zIndex = '1200';
-    document.body.appendChild(bar);
-
-    const anchor = field.getBoundingClientRect();
-    const size = bar.getBoundingClientRect();
-    const left = Math.max(8, Math.min(anchor.left, window.innerWidth - size.width - 8));
-    const above = anchor.top - size.height - 6;
-    bar.style.left = `${Math.round(left)}px`;
-    bar.style.top = `${Math.round(above >= 8 ? above : anchor.bottom + 6)}px`;
-  };
-
-  const startComment = () => {
-    const { from, to } = selection();
-    if (from !== to) comment?.start({ from, to });
-  };
-
-  const onKeyDown = (event: KeyboardEvent) => {
-    if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key === '\\') {
-      event.preventDefault();
-      event.stopPropagation();
-      clearField();
-      return;
-    }
-    if (comment?.can() && isCommentShortcut(event)) {
-      event.preventDefault();
-      event.stopPropagation();
-      startComment();
-      return;
-    }
-    const kind = formatForEvent(event);
-    if (!kind) return;
-    event.preventDefault();
-    event.stopPropagation();
-    apply(kind);
-  };
-
-  // `selectionchange` on the document is the only event that fires for every
-  // way a text field's selection can move; the rest are best-effort nudges.
-  const onSelectionChange = () => {
-    if (document.activeElement === field) show();
-  };
-
-  field.addEventListener('keydown', onKeyDown);
-  field.addEventListener('mouseup', show);
-  field.addEventListener('input', show);
-  document.addEventListener('selectionchange', onSelectionChange);
-
-  return {
-    refresh: show,
-    exec(command) {
-      if (command.kind === 'format') apply(command.format);
-      else if (command.kind === 'clear') clearField();
-      else if (command.kind === 'link') applyLink();
-      else if (command.kind === 'status') openStatusColors();
-      else applyHighlight(command.pick);
-    },
-    destroy() {
-      field.removeEventListener('keydown', onKeyDown);
-      field.removeEventListener('mouseup', show);
-      field.removeEventListener('input', show);
-      document.removeEventListener('selectionchange', onSelectionChange);
-      hide();
-    },
-  };
-}
-
-export { INLINE_MARKS, BG_TOKENS };
+export const formatting: Extension = [formatTooltip, emptyPairCleanup, Prec.high(keymap.of([...FORMAT_KEYMAP]))];

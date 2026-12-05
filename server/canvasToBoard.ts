@@ -39,6 +39,7 @@ import type { CanvasConversionLoss, CanvasConversionReport, CanvasDocument, Canv
 import { groupMembership, normalizeHex, resolveCanvasColor, tintHex } from '../shared/canvas/index.js';
 import { phrasingToPlainText } from '../shared/inlineText.js';
 import { stripOfmComments } from '../shared/ofm/plainText.js';
+import { replaceWikilinks } from '../shared/ofm/scan.js';
 import { parseMarkdownAst } from './markdownAst.js';
 import {
   buildSceneFromSketch,
@@ -81,15 +82,16 @@ const MUTED_STROKE = '#868e96';
 // Markdown -> plain text
 // ---------------------------------------------------------------------------
 
-const WIKILINK_RE = /(!?)\[\[([^\]|]*?)(?:\|([^\]]*))?\]\]/g;
-
 /** `[[Note#Part|alias]]` -> `alias`, `[[folder/Note.md]]` -> `Note`, `![[img.png]]` -> `[img.png]`. */
 function flattenWikilinks(text: string): string {
-  return text.replace(WIKILINK_RE, (_whole, bang: string, target: string, alias: string | undefined) => {
-    if (alias && alias.trim() && !bang) return alias.trim();
+  return replaceWikilinks(text, (token, inner) => {
+    const bar = inner.indexOf('|');
+    const target = bar === -1 ? inner : inner.slice(0, bar);
+    const alias = bar === -1 ? undefined : inner.slice(bar + 1);
+    if (alias && alias.trim() && !token.embed) return alias.trim();
     const name = target.split('#')[0].split('/').pop()?.trim() ?? '';
     const shown = name.replace(/\.md$/i, '') || target.trim();
-    return bang ? `[${shown}]` : shown;
+    return token.embed ? `[${shown}]` : shown;
   });
 }
 

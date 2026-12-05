@@ -5,6 +5,7 @@
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { Resvg } from '@resvg/resvg-js';
 import type { FastifyInstance } from 'fastify';
 import { SignJWT, exportJWK, generateKeyPair, type CryptoKey, type JWK } from 'jose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -16,21 +17,23 @@ import * as shares from '../../shares.js';
 import * as storage from '../../storage.js';
 import type { ChatCard } from './card.js';
 import { CONNECT_COOKIE } from './connect.js';
-import { BOT_ISSUER, BOT_OPENID_METADATA_URL, __resetTeamsKeysForTests, teamsCard } from './teams.js';
-import { BASE, approveFolioConsent, buildChatTestApp, cookieFrom, pathOf, resetChatFetch, sessionCookie, stubChatFetch } from './testHarness.js';
+import { BOT_ISSUER, BOT_OPENID_METADATA_URL, __resetTeamsKeysForTests, handleTeamsActivity, teamsCard } from './teams.js';
+import { BASE, approveFolioConsent, buildChatTestApp, cookieFrom, makeEntraSignInKit, pathOf, resetChatFetch, sessionCookie, stubChatFetch } from './testHarness.js';
 import { verifyTicket } from './ticket.js';
+import { __resetTeamsSsoKeysForTests, entraKeysUrl } from './teamsSso.js';
 
 const APP_ID = '00000000-1111-2222-3333-444444444444';
 const TENANT = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 const SERVICE_URL = 'https://smba.trafficmanager.net/emea/';
 const JWKS_URL = 'https://login.botframework.com/v1/.well-known/keys';
-const ENV: Record<string, string> = { PUBLIC_URL: BASE, FOLIO_TEAMS_APP_ID: APP_ID, FOLIO_TEAMS_TENANT_ID: TENANT };
+const ENV: Record<string, string> = { PUBLIC_URL: BASE, FOLIO_TEAMS_APP_ID: APP_ID, FOLIO_TEAMS_TENANT_ID: TENANT, FOLIO_TEAMS_APP_PASSWORD: 'test-client-secret' };
 
 let teardown: () => Promise<void>;
 let app: FastifyInstance;
 const saved: Record<string, string | undefined> = {};
 let privateKey: CryptoKey;
 let otherKey: CryptoKey;
+let entra: Awaited<ReturnType<typeof makeEntraSignInKit>>;
 let jwks: Array<JWK & { endorsements?: string[] }>;
 let space: string;
 let bob: User;
@@ -39,7 +42,7 @@ let guideId: string;
 let secretId: string;
 
 async function botToken(claims: Record<string, unknown> = {}, opts: { kid?: string; key?: CryptoKey; issuer?: string; audience?: string; exp?: string | number } = {}): Promise<string> {
-  return new SignJWT({ serviceUrl: SERVICE_URL, ...claims })
+  return new SignJWT({ serviceurl: SERVICE_URL, ...claims })
     .setProtectedHeader({ alg: 'RS256', kid: opts.kid ?? 'test-key' })
     .setIssuer(opts.issuer ?? BOT_ISSUER)
     .setAudience(opts.audience ?? APP_ID)
@@ -79,6 +82,7 @@ beforeAll(async () => {
   }
   teardown = await setUpTestSchema();
   app = await buildChatTestApp();
+  entra = await makeEntraSignInKit(TENANT, APP_ID);
   const pair = await generateKeyPair('RS256', { extractable: true });
   privateKey = pair.privateKey;
   otherKey = (await generateKeyPair('RS256')).privateKey;
@@ -118,9 +122,12 @@ afterAll(async () => {
 
 beforeEach(() => {
   __resetTeamsKeysForTests();
+  __resetTeamsSsoKeysForTests();
   stubChatFetch({
     [BOT_OPENID_METADATA_URL]: () => ({ issuer: BOT_ISSUER, jwks_uri: JWKS_URL, id_token_signing_alg_values_supported: ['RS256'] }),
     [JWKS_URL]: () => ({ keys: jwks }),
+    [entraKeysUrl(TENANT)]: () => ({ keys: [entra.jwk] }),
+    ...entra.tokenRoute,
   });
 });
 
@@ -139,14 +146,15 @@ describe('Bot Framework JWT', () => {
     ['signed by an unknown key', async () => botToken({}, { key: otherKey }), 401],
     ['unknown key id', async () => botToken({}, { kid: 'nope' }), 401],
     ['key not endorsed for msteams', async () => botToken({}, { kid: 'webchat-only' }), 403],
-    ['serviceUrl claim of another service', async () => botToken({ serviceUrl: 'https://evil.example.net/' }), 403],
+    ['serviceurl claim of another service', async () => botToken({ serviceurl: 'https://evil.example.net/' }), 403],
+    ['camel-case serviceUrl instead of the signed serviceurl claim', async () => botToken({ serviceurl: undefined, serviceUrl: SERVICE_URL }), 403],
   ])('refuses: %s', async (_label, token, status) => {
     expect((await post(activity(), await token())).statusCode).toBe(status);
   });
 
   it('refuses an unsigned token', async () => {
     const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
-    const forged = `${b64({ alg: 'none', kid: 'test-key' })}.${b64({ iss: BOT_ISSUER, aud: APP_ID, serviceUrl: SERVICE_URL, exp: 9999999999 })}.`;
+    const forged = `${b64({ alg: 'none', kid: 'test-key' })}.${b64({ iss: BOT_ISSUER, aud: APP_ID, serviceurl: SERVICE_URL, exp: 9999999999 })}.`;
     expect((await post(activity(), forged)).statusCode).toBe(401);
   });
 
@@ -167,13 +175,17 @@ describe('composeExtension/queryLink', () => {
     expect(JSON.stringify(first.json())).not.toContain('Guide');
     const signIn = new URL(action.value);
     expect(signIn.origin + signIn.pathname).toBe(`${BASE}/api/integrations/teams/connect`);
-    expect(verifyTicket(signIn.searchParams.get('ticket')!)).toEqual({ tenantId: TENANT, platformUserId: 'aad-bob', platformUserName: 'Bob Teams' });
+    expect(verifyTicket(signIn.searchParams.get('ticket')!)).toMatchObject({ tenantId: TENANT, platformUserId: 'aad-bob', platformUserName: 'Bob Teams' });
 
     const start = await app.inject({ method: 'GET', url: pathOf(action.value) });
     expect(start.statusCode).toBe(302);
-    const connectCookie = cookieFrom(start, CONNECT_COOKIE);
-    expect(new URL(String(start.headers.location)).searchParams.get('client_id')).toBe('folio_chat_teams');
-    const back = await approveFolioConsent(app, String(start.headers.location), bobCookie);
+    // Identity step: the Microsoft sign-in must be the Teams user of the ticket (checked in teamsSso.test.ts for the other cases).
+    const signed = await entra.signIn(app, start, { oid: 'aad-bob', name: 'Bob Teams' });
+    if ('stopped' in signed) throw new Error(`sign-in stopped: ${signed.stopped.statusCode}`);
+    expect(signed.page).toContain('Bob Teams');
+    expect(new URL(signed.authorizeUrl).searchParams.get('client_id')).toBe('folio_chat_teams');
+    const connectCookie = signed.cookie;
+    const back = await approveFolioConsent(app, signed.authorizeUrl, bobCookie);
     const finish = await app.inject({ method: 'GET', url: pathOf(back), headers: { cookie: connectCookie } });
     expect(finish.statusCode).toBe(200);
     expect(finish.headers['content-security-policy']).toContain("script-src https://res.cdn.office.net 'nonce-");
@@ -195,6 +207,51 @@ describe('composeExtension/queryLink', () => {
     expect(JSON.stringify(attachment.content)).toContain('📄 Guide');
     expect(attachment.content.actions).toEqual([{ type: 'Action.OpenUrl', title: 'Open in Folio', url: pageUrl(guideId) }]);
 
+    const composerConfig = { appId: APP_ID, tenantId: TENANT, ssoAppId: 'teams-sso', catalogAppId: 'published-app' };
+    const submit = { ...invoke('composeExtension/submitAction', ''), value: { commandId: 'createDocument', data: { pageId: guideId } } };
+    const composed = await handleTeamsActivity(submit, BASE, composerConfig);
+    expect(composed.status).toBe(200);
+    expect(composed.body).toMatchObject({ composeExtension: { type: 'result' } });
+    expect(JSON.stringify(composed.body)).toContain('https://teams.microsoft.com/l/task/published-app?');
+    const imageFrom = (response: typeof composed) => /"type":"Image","url":"([^\"]+)"/.exec(JSON.stringify(response.body))?.[1];
+    const signedImage = imageFrom(composed)!;
+    expect(signedImage).toMatch(/\/a\/teams-card\/[^?]+\.png$/);
+    const png = await app.inject(pathOf(signedImage));
+    expect(png.statusCode).toBe(200);
+    expect(png.headers['content-type']).toBe('image/png');
+    expect((await app.inject(pathOf(signedImage).replace(/\.png$/, 'invalid.png'))).statusCode).toBe(404);
+    expect((await app.inject('/a/teams-card/image.png')).statusCode).toBe(404);
+
+    const guide = await storage.requireEntry(guideId);
+    const coverUrl = 'https://cdn.example.org/guide-cover.png';
+    try {
+      await storage.setDocIconCover(guide, undefined, coverUrl, guide.body ?? '');
+      expect(imageFrom(await handleTeamsActivity(submit, BASE, composerConfig))).toBe(coverUrl);
+      expect((await app.inject(pathOf(signedImage))).statusCode).toBe(404);
+
+      const cover = new Resvg('<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40" fill="red"/></svg>').render().asPng();
+      await fs.writeFile(path.join(storage.getRepoDir(space), 'guide-cover.png'), cover);
+      const updated = await storage.requireEntry(guideId);
+      await storage.setDocIconCover(updated, undefined, 'guide-cover.png', guide.body ?? '');
+      const repositoryImage = imageFrom(await handleTeamsActivity(submit, BASE, composerConfig))!;
+      const coverResponse = await app.inject(pathOf(repositoryImage));
+      expect(coverResponse.statusCode).toBe(200);
+      expect(coverResponse.rawPayload.equals(png.rawPayload)).toBe(false);
+    } finally {
+      await storage.setDocIconCover(await storage.requireEntry(guideId), undefined, undefined, guide.body ?? '');
+    }
+
+    const board = await storage.createPage({ space, parentPath: '', title: 'Teams demo board', kind: 'board' });
+    await storage.writeBoardSvg(board.id, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200"><rect width="400" height="200" fill="#8b5cf6"/></svg>');
+    const withBoard = await handleTeamsActivity({ ...submit, value: { commandId: 'createBoard', data: { pageId: board.id } } }, BASE, composerConfig);
+    const boardImage = await app.inject(pathOf(imageFrom(withBoard)!));
+    expect(boardImage.statusCode).toBe(200);
+    expect(boardImage.rawPayload.equals(png.rawPayload)).toBe(false);
+    expect(JSON.stringify(withBoard.body)).not.toContain('Whiteboard:');
+
+    const denied = { ...submit, value: { ...submit.value, data: JSON.stringify({ pageId: secretId }) } };
+    expect((await handleTeamsActivity(denied, BASE, composerConfig)).status).toBe(404);
+
     // the code is single use
     const replay = await post(invoke('composeExtension/queryLink', pageUrl(guideId), { aad: 'aad-other', state: magic }), await botToken());
     expect(replay.json().composeExtension.type).toBe('auth');
@@ -214,18 +271,52 @@ describe('composeExtension/queryLink', () => {
   });
 });
 
+describe('composer actions', () => {
+  it('opens the appropriate editor dialog for a signed request from the configured tenant', async () => {
+    const prior = process.env.FOLIO_TEAMS_SSO_APP_ID;
+    process.env.FOLIO_TEAMS_SSO_APP_ID = '88888888-8888-4888-8888-888888888888';
+    try {
+      const action = { ...invoke('composeExtension/fetchTask', ''), value: { commandId: 'createBoard' } };
+      const response = await post(action, await botToken());
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({ task: { type: 'continue', value: { title: 'Create Folio board', url: `${BASE}/teams/compose?kind=board&app=${APP_ID}` } } });
+      expect((await post(action)).statusCode).toBe(401);
+      const foreign = { ...action, channelData: { tenant: { id: 'redacted' } } };
+      expect((await post(foreign, await botToken())).statusCode).toBe(403);
+    } finally {
+      if (prior === undefined) delete process.env.FOLIO_TEAMS_SSO_APP_ID;
+      else process.env.FOLIO_TEAMS_SSO_APP_ID = prior;
+    }
+  });
+});
+
 describe('composeExtension/anonymousQueryLink (zero install)', () => {
   it('a share link unfurls without any identity; a member page asks to sign in with a content-free card', async () => {
     const link = await shares.createShareLink(guideId, bob.id, 'view', BASE);
-    const shared = await post(invoke('composeExtension/anonymousQueryLink', link.url, { aad: null }), await botToken());
+    const anonymous = (url: string) => ({
+      ...invoke('composeExtension/anonymousQueryLink', url, { aad: null, tenant: 'redacted' }),
+      channelData: { tenant: { id: ' redacted' } },
+    });
+    const shared = await post(anonymous(link.url), await botToken());
+    expect(shared.statusCode).toBe(200);
     expect(shared.json().composeExtension.type).toBe('result');
     expect(JSON.stringify(shared.json())).toContain('Guide');
 
-    const member = await post(invoke('composeExtension/anonymousQueryLink', pageUrl(guideId), { aad: null }), await botToken());
+    const member = await post(anonymous(pageUrl(guideId)), await botToken());
+    expect(member.statusCode).toBe(200);
     const ext = member.json().composeExtension;
     expect(ext.type).toBe('auth');
     expect(ext.attachments[0].contentType).toBe('application/vnd.microsoft.card.adaptive');
     expect(JSON.stringify(ext)).not.toContain('Guide');
+  });
+
+  it('rejects redaction on an identified invoke and an explicit foreign tenant on an anonymous invoke', async () => {
+    const identified = invoke('composeExtension/queryLink', pageUrl(guideId), { tenant: 'redacted' });
+    expect((await post(identified, await botToken())).statusCode).toBe(403);
+
+    const foreign = invoke('composeExtension/anonymousQueryLink', pageUrl(guideId), { aad: null, tenant: 'redacted' });
+    foreign.conversation.tenantId = 'ffffffff-0000-0000-0000-000000000000';
+    expect((await post(foreign, await botToken())).statusCode).toBe(403);
   });
 });
 

@@ -11,9 +11,10 @@ import { useToast } from '../ui/Toast';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { LabeledInput } from '../ui/LabeledInput';
 import { MODELS_PREFIX_KEY, SETTINGS_PREFIX_KEY } from './ProviderConnections';
+import { OpenAiCompatibleCard } from './OpenAiCompatibleCard';
 import '../i18n/register';
 
-type SharedProvider = Exclude<AssistantCredentialProviderId, 'codex'>;
+type SharedProvider = Exclude<AssistantCredentialProviderId, 'codex' | 'openai'>;
 
 const ALERT_CLASS =
   'rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300';
@@ -155,19 +156,62 @@ function ProviderSharedKey({ provider, space }: { provider: SharedProvider; spac
   );
 }
 
+/** OpenAI-compatible, space or instance level. */
+function OpenAiSharedKey({ space }: { space: string | null }) {
+  const { t, i18n } = useTranslation('app');
+  const queryClient = useQueryClient();
+  const infoKey = ['assistant', 'shared-key', space ? 'space' : 'instance', ...(space ? [space] : []), 'openai'] as const;
+  const info = useQuery({
+    queryKey: infoKey,
+    queryFn: () => (space ? api.getSpaceAssistantProviderKey(space, 'openai') : api.getInstanceAssistantProviderKey('openai')),
+  });
+  const current = info.data;
+  if (info.isLoading) return <p className="text-sm text-neutral-400">{t('ui.loading')}</p>;
+  if (info.isError || !current) return null;
+  const updated = current.updatedAt
+    ? current.updatedBy
+      ? t('assistant.sharedKey.updatedBy', { name: current.updatedBy.name, date: formatDateTime(current.updatedAt, i18n.language) })
+      : t('assistant.sharedKey.updatedAt', { date: formatDateTime(current.updatedAt, i18n.language) })
+    : null;
+  return (
+    <>
+      {!current.encryptionAvailable && (
+        <div role="alert" className={ALERT_CLASS}>
+          {t('assistant.sharedKey.encryptionUnavailable')}
+        </div>
+      )}
+      <OpenAiCompatibleCard
+        key={`${current.baseUrl ?? ''}|${current.models?.join(',') ?? ''}|${current.configured}`}
+        level={space ? 'space' : 'instance'}
+        saved={{ configured: current.configured, baseUrl: current.baseUrl, models: current.models, detail: updated }}
+        encryptionAvailable={current.encryptionAvailable}
+        onLoadModels={(body) => (space ? api.listOpenAiModelsSpace(space, body) : api.listOpenAiModelsInstance(body))}
+        onSave={(body) => (space ? api.saveOpenAiSpace(space, body) : api.saveOpenAiInstance(body))}
+        onRemove={() => (space ? api.deleteSpaceAssistantProviderKey(space, 'openai') : api.deleteInstanceAssistantProviderKey('openai'))}
+        onChanged={() => {
+          void queryClient.invalidateQueries({ queryKey: infoKey });
+          void queryClient.invalidateQueries({ queryKey: SETTINGS_PREFIX_KEY });
+          void queryClient.invalidateQueries({ queryKey: MODELS_PREFIX_KEY });
+        }}
+      />
+    </>
+  );
+}
+
 /** Shared keys of the instance or one space for the providers that take a key. Optional providers show only when the server lists them. */
 export function SharedProviderKeys({ space }: { space: string | null }) {
   const { t } = useTranslation('app');
   const settings = useQuery({ queryKey: ['assistant', 'settings', space], queryFn: () => api.getAssistantSettings(space) });
-  const minimaxListed = settings.data?.providers?.some((provider) => provider.id === 'minimax') ?? false;
+  const listed = (id: string) => settings.data?.providers?.some((provider) => provider.id === id) ?? false;
   return (
     <div className="flex flex-col gap-3 border-t border-neutral-200 pt-3 dark:border-neutral-800">
       <div>
         <h3 className="text-sm font-semibold text-neutral-900 dark:text-neutral-100">{t('assistant.providers.sharedHeading')}</h3>
         <p className="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">{t(space ? 'assistant.providers.sharedIntroSpace' : 'assistant.providers.sharedIntroInstance')}</p>
       </div>
-      {minimaxListed && <ProviderSharedKey provider="minimax" space={space} />}
+      {listed('minimax') && <ProviderSharedKey provider="minimax" space={space} />}
       <ProviderSharedKey provider="anthropic" space={space} />
+      {listed('openai') && <OpenAiSharedKey space={space} />}
     </div>
   );
 }

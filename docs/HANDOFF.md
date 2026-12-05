@@ -4,7 +4,7 @@ The current state of Folio, for whoever picks the work up next — a person or
 an agent. It describes what exists now. It is rewritten with every public
 update rather than appended to, so there is no history to dig through.
 
-Version: **0.4.5**.
+Version: **0.4.8**.
 
 ## What Folio is
 
@@ -623,7 +623,7 @@ PostgreSQL, not in Git.
 - **Whose key pays** (`server/assistant/sharedKeys.ts`, migration 037). A run
   uses the first key that exists: the person's own (while personal keys are
   allowed), then the key of the space the question is asked in, then the key of
-  the instance, then `CURSOR_API_KEY`. `resolveApiKey(userId, space)` in
+  the instance, then the server environment (`CURSOR_API_KEY`, `ANTHROPIC_API_KEY`, `MINIMAX_API_KEY`, `OPENAI_COMPAT_*`). `resolveApiKey(userId, space)` in
   `server/assistant/routes.ts` is the only place that decides;
   `GET /api/assistant/settings?space=` reports `apiKeySource`
   (`personal`, `space`, `instance`, `environment` or `none`) and

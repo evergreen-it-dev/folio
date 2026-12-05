@@ -91,6 +91,11 @@ export interface AssistantToolContext {
    * doc comment in mcp.ts. Such a run is Ask-only.
    */
   publicSpace?: string | null;
+  /**
+   * A run routed through a space-level OpenAI-compatible connection (the space admin chose its URL): every tool is
+   * confined to this one space, read and write (McpActor.confineSpace in mcp.ts).
+   */
+  confineSpace?: string | null;
   /** Called after every tool execute() with the tool's name and how long it took (no arguments, no result). */
   onToolFinished?: (timing: ToolTiming) => void;
 }
@@ -186,11 +191,14 @@ export async function buildAssistantTools(user: User, runMode: AssistantRunMode,
   // A public-site run (an anonymous visitor) is read-only, always; and the system user it acts as never runs unconfined.
   if (publicSpace !== undefined && runMode !== 'ask') throw new Error('a public-site assistant run is Ask-only');
   if (publicSpace === undefined && isSystemUser(user)) throw new Error('a system user can only run confined to a public site');
+  const confineSpace = context.confineSpace?.trim() || undefined;
+  if (confineSpace !== undefined && publicSpace !== undefined) throw new Error('a run is confined by a public site or by a connection, not both');
   const server = buildFolioMcpServer({
     user,
     scopes: runMode === 'agent' ? ['read', 'write'] : ['read'],
     tokenId: publicSpace !== undefined ? 'assistant-public' : 'assistant',
     ...(publicSpace !== undefined ? { publicSpace } : {}),
+    ...(confineSpace !== undefined ? { confineSpace } : {}),
   });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 'folio-assistant', version: '1.0.0' });

@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import JSZip from 'jszip';
 import { query } from '../../db/pool.js';
 import { sitesDomain } from '../../publicSites.js';
+import { teamsComposerCommands } from './teamsCommands.js';
 
 const ASSETS = path.join(path.dirname(fileURLToPath(import.meta.url)), 'assets');
 /** Slack accepts at most five unfurl domains per app. */
@@ -78,35 +79,47 @@ settings:
 `;
 }
 
-export function teamsManifest(base: string, appId: string, d: PreviewDomains, version = '1.0.0'): Record<string, unknown> {
+/** Teams package version: the sign-in build (composer + tab) is 1.3.0, a previews-only package 1.0.0; pass one to override. */
+export const TEAMS_PACKAGE_VERSION = '1.3.0';
+const VERSION_RE = /^\d+\.\d+\.\d+$/;
+
+export function teamsManifest(base: string, appId: string, d: PreviewDomains, ssoAppId?: string, version?: string): Record<string, unknown> {
   return {
-    $schema: 'https://developer.microsoft.com/en-us/json-schemas/teams/v1.17/MicrosoftTeams.schema.json',
-    manifestVersion: '1.17',
-    version,
+    $schema: 'https://developer.microsoft.com/en-us/json-schemas/teams/v1.25/MicrosoftTeams.schema.json',
+    manifestVersion: '1.25',
+    version: version ?? (ssoAppId ? TEAMS_PACKAGE_VERSION : '1.0.0'),
     id: appId,
     developer: { name: 'Folio', websiteUrl: base, privacyUrl: base, termsOfUseUrl: base },
-    name: { short: 'Folio', full: 'Folio link previews' },
+    name: { short: 'Folio', full: ssoAppId ? 'Folio documents and boards' : 'Folio link previews' },
     description: {
-      short: 'Previews of Folio links in Teams messages.',
-      full: 'Shows a card with the title, location, opening text and headings of a Folio page when its link is pasted into a message. Each person connects their own Folio account once; a card shows only what that person can open in Folio.',
+      short: ssoAppId ? 'Create, edit and pin Folio documents and boards in Teams.' : 'Previews of Folio links in Teams messages.',
+      full: 'Shows a card when a Folio link is pasted into a Teams message. Cards follow each person’s Folio access.' + (ssoAppId ? ' Use the apps menu beside the message box to create and edit documents and boards, or pin a document or board as a tab in a channel or chat.' : ''),
     },
     icons: { color: 'color.png', outline: 'outline.png' },
     accentColor: '#FFFFFF',
     composeExtensions: [
       {
         botId: appId,
-        commands: [],
+        commands: ssoAppId ? teamsComposerCommands.map(({ id, title, description }) => ({ id, title, description, type: 'action', context: ['compose'], fetchTask: true })) : [],
         messageHandlers: [{ type: 'link', value: { domains: teamsDomains(d), supportsAnonymizedPayloads: true } }],
       },
     ],
+    ...(ssoAppId ? { configurableTabs: [{ configurationUrl: `${base}/teams/config`, canUpdateConfiguration: true, scopes: ['team', 'groupChat'], context: ['channelTab', 'privateChatTab', 'meetingChatTab'] }] } : {}),
+    // Teams Admin Center refuses a package with configurableTabs unless it declares channel-feature support (v1.25+).
+    ...(ssoAppId ? { supportsChannelFeatures: 'tier1' } : {}),
     permissions: ['identity'],
     validDomains: [d.host],
+    ...(ssoAppId ? { webApplicationInfo: { id: ssoAppId, resource: `api://${new URL(base).host}/${ssoAppId}` } } : {}),
   };
 }
 
-export async function teamsPackageZip(base: string, appId: string, d: PreviewDomains): Promise<Buffer> {
+export function isTeamsPackageVersion(v: string): boolean {
+  return VERSION_RE.test(v);
+}
+
+export async function teamsPackageZip(base: string, appId: string, d: PreviewDomains, ssoAppId?: string, version?: string): Promise<Buffer> {
   const zip = new JSZip();
-  zip.file('manifest.json', `${JSON.stringify(teamsManifest(base, appId, d), null, 2)}\n`);
+  zip.file('manifest.json', `${JSON.stringify(teamsManifest(base, appId, d, ssoAppId, version), null, 2)}\n`);
   zip.file('color.png', await fs.readFile(path.join(ASSETS, 'teams-color.png')));
   zip.file('outline.png', await fs.readFile(path.join(ASSETS, 'teams-outline.png')));
   return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });

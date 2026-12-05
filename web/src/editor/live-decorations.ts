@@ -9,7 +9,9 @@ import type { SyntaxNode, SyntaxNodeRef, Tree } from '@lezer/common';
 import { CALLOUT_KINDS, calloutKind, matchCalloutLine, type CalloutColor, type CalloutFold, type CalloutKind } from '@shared/ofm/callout';
 import { scanMdxBlocks } from '@shared/mdx';
 import { parseStatusAt, type StatusColor } from '@shared/status';
+import { parseHighlightAttr } from '@shared/highlightAttr';
 import { resolvePaletteToken } from '@shared/palette';
+import { PAGETREE_DEFAULT_DEPTH, PAGETREE_MIN_DEPTH, PAGETREE_MAX_DEPTH, parsePagetreeLine } from '@shared/pagetreeLine';
 import { isTableAttrLine } from '../markdown/tableSyntax';
 import { computeOfmSpecs, ofmOwns } from './ofm-live';
 
@@ -215,7 +217,7 @@ export function readHtmlTag(text: string, from: number, to: number): HtmlTagRef 
   return { from, to, name, closing: match[1] === '/' };
 }
 
-export function computeInlineSpecs({ doc, tree, ranges, live }: ComputeOptions): InlineSpec[] {
+export function computeInlineSpecs({ doc, tree, selection, ranges, live }: ComputeOptions): InlineSpec[] {
   const specs: InlineSpec[] = [];
   // Obsidian constructs (comments, wikilinks, tags, formulas, block ids) come
   // from the shared scanner, once per call and not once per visible range:
@@ -378,7 +380,7 @@ export function computeInlineSpecs({ doc, tree, ranges, live }: ComputeOptions):
             if (marks.length >= 2 && marks[1].from > marks[0].to) {
               const next = node.node.nextSibling;
               const attr = next?.name === 'HighlightAttr' && next.from === node.to ? next : null;
-              const token = attr ? /^\{\.([a-z]+)\}$/.exec(doc.sliceString(attr.from, attr.to))?.[1] : undefined;
+              const token = attr ? parseHighlightAttr(doc.sliceString(attr.from, attr.to))?.name : undefined;
               const canonical = resolvePaletteToken(token);
               const cls = canonical ? `cm-md-mark cm-md-mark--${canonical}` : 'cm-md-mark';
               addMark(marks[0].to, marks[1].from, cls);
@@ -442,7 +444,10 @@ export function computeInlineSpecs({ doc, tree, ranges, live }: ComputeOptions):
             // The title is ordinary text after the label; it is only dressed
             // (source mode too, where there is no label to dress).
             if (callout.titleFrom >= 0) addMark(callout.titleFrom, callout.titleTo, 'cm-md-callout-title');
-            if (live) {
+            if (live && hidesLabel(doc, selection, callout)) {
+              // An empty title with the caret in it: no default label while the title is being typed (callout-title.ts).
+              hide(callout.markerFrom, callout.markerTo);
+            } else if (live) {
               add(`c${callout.markerFrom}`, {
                 kind: 'callout',
                 from: callout.markerFrom,
@@ -1219,6 +1224,18 @@ export interface Callout {
   titleTo: number;
 }
 
+/**
+ * The default label is not drawn while the caret sits in an empty title: the marker line is `> [!WARNING] `
+ * (a blank after the marker, no title text) and the caret is after that blank. Erasing the label leaves exactly
+ * that state; leaving the line brings the label back.
+ */
+export function hidesLabel(doc: DocText, selection: readonly Span[], callout: Callout): boolean {
+  if (callout.titleFrom >= 0) return false;
+  const end = doc.lineAt(callout.from).to;
+  if (callout.markerTo >= end) return false;
+  return selection.some((r) => r.from === r.to && r.from > callout.markerTo && r.from <= end);
+}
+
 /** The quote prefix in front of the marker: `>` and the blanks after it. */
 const QUOTE_PREFIX = /^>[ \t]*/;
 
@@ -1283,29 +1300,8 @@ function isNestedCalloutMarker(doc: DocText, link: SyntaxNode): boolean {
   return matchCalloutLine(doc.sliceString(link.from, doc.lineAt(link.from).to)) !== null;
 }
 
-/** Default / clamp range for the `::pagetree{depth=N}` directive. */
-export const PAGETREE_DEFAULT_DEPTH = 2;
-export const PAGETREE_MIN_DEPTH = 1;
-export const PAGETREE_MAX_DEPTH = 5;
-
-const PAGETREE_LINE = /^::pagetree(?:\{([^}]*)\})?$/;
-const DEPTH_ATTR = /(?:^|\s)depth\s*=\s*"?(\d+)"?/;
-
-/**
- * Parse a `::pagetree{depth=N}` leaf directive line. Returns the clamped depth,
- * or null when the line is not exactly that directive. Trailing/leading spaces
- * are tolerated; anything else on the line (prose around it) makes it not a
- * standalone directive, so it stays as source.
- */
-export function parsePagetreeLine(lineText: string): { depth: number } | null {
-  const match = PAGETREE_LINE.exec(lineText.trim());
-  if (!match) return null;
-  const attrs = match[1] ?? '';
-  const depthMatch = DEPTH_ATTR.exec(attrs);
-  const raw = depthMatch ? Number.parseInt(depthMatch[1], 10) : PAGETREE_DEFAULT_DEPTH;
-  const depth = Math.max(PAGETREE_MIN_DEPTH, Math.min(PAGETREE_MAX_DEPTH, raw));
-  return { depth };
-}
+// The line grammar lives in shared/pagetreeLine.ts (the Lezer extension reads it too).
+export { PAGETREE_DEFAULT_DEPTH, PAGETREE_MIN_DEPTH, PAGETREE_MAX_DEPTH, parsePagetreeLine };
 
 function collectPagetree(
   doc: DocText,

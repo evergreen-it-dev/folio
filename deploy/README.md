@@ -13,7 +13,7 @@ exactly that, from the published image `ghcr.io/evergreen-it-dev/folio`
 | **Railway** | Click a button ([template](https://railway.com/deploy/folio)) | [railway/](railway/) | yes (volume) |
 | **Render** | Click a button (Blueprint) | [render/](render/) and [`render.yaml`](../render.yaml) | paid plans only |
 | **DigitalOcean** | Droplet + cloud-init (App Platform is not possible) | [digitalocean/](digitalocean/) | yes (Droplet disk) |
-| **Dokploy** | Compose + template files | [dokploy/](dokploy/) | yes |
+| **Dokploy** | Compose + template files | [dokploy/](dokploy/) (also in the official Dokploy template catalog) | yes |
 | **CapRover** | One-Click App YAML | [caprover/](caprover/) | yes |
 | **Easypanel** | Template files | [easypanel/](easypanel/) | yes |
 | **Portainer** | Paste a stack | [portainer/](portainer/) | yes |

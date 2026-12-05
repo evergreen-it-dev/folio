@@ -2536,7 +2536,7 @@ export interface TableDoc {
 export type AssistantKeySource = 'personal' | 'space' | 'instance' | 'environment' | 'none';
 export type AssistantRunMode = 'ask' | 'agent';
 
-export const ASSISTANT_PROVIDER_IDS = ['cursor', 'anthropic', 'minimax', 'codex'] as const;
+export const ASSISTANT_PROVIDER_IDS = ['cursor', 'anthropic', 'minimax', 'codex', 'openai'] as const;
 export type AssistantProviderId = (typeof ASSISTANT_PROVIDER_IDS)[number];
 /** The providers kept in `assistant_provider_credentials`; Cursor has its own columns and routes. */
 export type AssistantCredentialProviderId = Exclude<AssistantProviderId, 'cursor'>;
@@ -2553,6 +2553,14 @@ export interface AssistantProviderStatus {
   source: AssistantKeySource;
   keyName: string | null;
   shareable: boolean;
+  /**
+   * `openai` only (OpenAI-compatible): the model ids of the credential a run would use, and its server's host. Never a secret.
+   * `baseUrl` (the full address) only for whoever manages that level: the owner of a personal connection, a space admin
+   * for a space connection, an instance admin for an instance or environment one.
+   */
+  baseUrl?: string;
+  endpointHost?: string;
+  models?: string[];
 }
 
 /**
@@ -2582,6 +2590,10 @@ export interface AssistantSettings {
   cursorRuntimeAvailable: boolean;
   /** The provider of the resolved route; null when no credential resolves. */
   routeProvider: AssistantProviderId | null;
+  /** The model id of the resolved route (without the provider prefix); null when no credential resolves. */
+  routeModel?: string | null;
+  /** `openai` routes only: the host of the server the run talks to, shown next to the model ("via openrouter.ai"). */
+  endpointHost?: string | null;
   /** One entry per provider, connected or not. */
   providers: AssistantProviderStatus[];
 }
@@ -2637,7 +2649,17 @@ export type UpdateAssistantKeyPolicyBody = z.infer<typeof updateAssistantKeyPoli
 // and it can never be shared.
 
 /** PUT .../providers/:provider/key. `label` is an optional name to recognise the key by. */
-export const saveAssistantProviderKeyBodySchema = saveAssistantKeyBodySchema.extend({ label: z.string().trim().min(1).max(200).optional() });
+export const assistantProviderModelIdSchema = z.string().trim().min(1).max(200).regex(/^\S+$/, 'A model id has no whitespace');
+/**
+ * `openai` (OpenAI-compatible) also needs `baseUrl` and `models` (enforced by the server) and its `apiKey` may be
+ * empty or absent (Ollama needs none); every other provider requires `apiKey` (enforced by the server).
+ */
+export const saveAssistantProviderKeyBodySchema = z.object({
+  apiKey: z.string().trim().max(5000).optional(),
+  label: z.string().trim().min(1).max(200).optional(),
+  baseUrl: z.string().trim().url().max(500).optional(),
+  models: z.array(assistantProviderModelIdSchema).min(1).max(20).optional(),
+});
 export type SaveAssistantProviderKeyBody = z.infer<typeof saveAssistantProviderKeyBodySchema>;
 
 /**
@@ -2663,12 +2685,29 @@ export interface AssistantProviderKeyInfo {
   updatedAt: string | null;
   updatedBy: { id: string; name: string } | null;
   encryptionAvailable: boolean;
+  /** `openai` only: the saved base URL (no query) and model ids; absent for other providers. */
+  baseUrl?: string | null;
+  models?: string[];
+}
+
+/**
+ * POST .../providers/openai/models (personal: /api/assistant/settings/providers/openai/models, space:
+ * /api/spaces/:space/assistant-providers/openai/models, instance: /api/admin/assistant/providers/openai/models).
+ * Asks `GET {baseUrl}/models` of the server. Without `apiKey` the key saved at the same level is used, but only
+ * when its base URL is the one in the request. Answers `{ models }`.
+ */
+export const listOpenAiModelsBodySchema = z.object({ baseUrl: z.string().trim().url().max(500), apiKey: z.string().trim().max(5000).optional() });
+export type ListOpenAiModelsBody = z.infer<typeof listOpenAiModelsBodySchema>;
+export interface AssistantOpenAiModelsResponse {
+  models: string[];
 }
 
 /** POST /api/assistant/settings/check (body `{apiKey?}`; without it the saved key is checked). */
 export interface AssistantConnectionCheck {
   ok: boolean;
   apiKeyName: string | null;
+  /** Why a check failed, when the server knows (OpenAI-compatible: unknown model, refused address). */
+  message?: string | null;
 }
 
 export interface AssistantModelOption {
@@ -2686,7 +2725,7 @@ export interface AssistantModelsResponse {
   error?: string | null;
 }
 /** PUT /api/assistant/settings/model */
-export const updateAssistantModelBodySchema = z.object({ model: z.string().trim().min(1).max(100) });
+export const updateAssistantModelBodySchema = z.object({ model: z.string().trim().min(1).max(250) });
 
 export interface AssistantMessage {
   id: string;
@@ -2702,6 +2741,10 @@ export interface AssistantConversation {
   conversationId: string | null;
   title: string | null;
   model: string | null;
+  /** The route a run of THIS conversation's model would take (not the model selected in settings); null when nothing resolves. */
+  routeModel?: string | null;
+  /** `openai` routes only: the host that conversation's runs talk to. */
+  endpointHost?: string | null;
   messages: AssistantMessage[];
   /** Set when the "did it solve your question?" survey should be shown after `afterMessageId`. */
   surveyDue?: AssistantSurveyDue | null;
@@ -2761,7 +2804,10 @@ export type AssistantStreamEvent =
   | { type: 'delta'; text: string }
   | { type: 'complete'; conversationId: string; message: AssistantMessage }
   | { type: 'stopped'; conversationId: string }
-  | { type: 'error'; code: 'ASSISTANT_KEY_REQUIRED' | 'ASSISTANT_RUNTIME_UNAVAILABLE' | 'ASSISTANT_BUSY' | 'ASSISTANT_PROVIDER_FAILED' | 'VALIDATION' };
+  | { type: 'error'; code: 'ASSISTANT_KEY_REQUIRED' | 'ASSISTANT_RUNTIME_UNAVAILABLE' | 'ASSISTANT_BUSY' | 'ASSISTANT_PROVIDER_FAILED' | 'VALIDATION';
+      /** ASSISTANT_PROVIDER_FAILED only: a short, redacted reason from the provider (at most 200 characters) and its HTTP status when known. */
+      detail?: string;
+      httpStatus?: number };
 
 /** POST /api/assistant/chat/:conversationId/stop → 202 `{stopped: true}`. */
 
@@ -2816,7 +2862,42 @@ export interface StartAssistantRunResponse {
  */
 export type AssistantRunEvent =
   | ({ seq: number } & Exclude<AssistantStreamEvent, { type: 'conversation' }>)
+  | ({ seq: number } & AssistantApprovalEvent)
   | { type: 'ping' };
+
+// Approval of destructive tools (hardened runs in Agent mode: models without a safety harness of their own).
+// Before a delete tool (folio_table_delete, folio_table_delete_column, folio_table_delete_view, ...) runs, the run emits
+// `approval_requested` and waits. The client shows the request and answers with
+// POST /api/assistant/runs/:runId/approvals/:approvalId  { decision: 'allow' | 'deny' }  (the run's owner only).
+// Undecided requests count as denied at `expiresAt` (10 min) and when the run is stopped; each request ends with
+// `approval_resolved` (also on replay: a request without a later `approval_resolved` is still pending).
+
+export type AssistantApprovalDecision = 'allow' | 'deny';
+
+export type AssistantApprovalEvent =
+  | {
+      type: 'approval_requested';
+      approvalId: string;
+      /** The tool the model wants to run, e.g. `folio_table_delete`. */
+      tool: string;
+      /** The tool arguments as JSON text, secrets masked, at most 2000 characters; when an argument is a list, a first line like `rowIds: 3412 items` says how long it is. */
+      argsPreview: string;
+      /** True when `argsPreview` is cut: the user is not seeing all the arguments. */
+      argsTruncated?: boolean;
+      /** ISO time after which the request counts as denied. */
+      expiresAt: string;
+    }
+  | { type: 'approval_resolved'; approvalId: string; decision: AssistantApprovalDecision };
+
+/** POST /api/assistant/runs/:runId/approvals/:approvalId → 200 `{ approvalId, decision }`; 404 not the run's owner / unknown run or approval; 409 already decided or expired. */
+export const assistantApprovalDecisionBodySchema = z.object({
+  decision: z.enum(['allow', 'deny']),
+});
+export type AssistantApprovalDecisionBody = z.infer<typeof assistantApprovalDecisionBodySchema>;
+export interface AssistantApprovalDecisionResponse {
+  approvalId: string;
+  decision: AssistantApprovalDecision;
+}
 
 /** GET /api/assistant/runs/active → `{ run: AssistantRunInfo | null }` — the user's active run (for the indicator and for reconnecting after F5). */
 export interface ActiveAssistantRunResponse {

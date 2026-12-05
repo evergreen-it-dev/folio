@@ -24,6 +24,7 @@ import { registerGroupRoutes } from './groups/routes.js';
 import { registerPublicSiteRoutes, registerPublicSiteAdminRoutes } from './publicSiteRoutes.js';
 import { publicSiteForShell } from './publicSites.js';
 import { resolvePublicSiteHead } from './publicSiteMeta.js';
+import { registerLinkPreviewImageRoute } from './linkPreviewImage.js';
 import { registerPublicLlmsRoutes } from './publicLlms.js';
 import { registerPublicSeoRoutes } from './publicSeo.js';
 import { registerSpaceAppearanceRoutes } from './spaceAppearanceRoutes.js';
@@ -78,6 +79,7 @@ import { shouldServeSpaFallback, spaStaticOptions } from './spaFallback.js';
 import { registerPwaKillSwitch } from './pwa.js';
 import { matchShareRoute, renderShareIndexHtml } from './shareMeta.js';
 import { renderIndexHtml } from './pageMeta.js';
+import { appShellFramingCsp } from './appFraming.js';
 import { publicUrlOrOrigin, requestOrigin as originOf } from './publicUrl.js';
 import { runBootScan } from './bootScan.js';
 import { demoMaxUploadBytes, isDemoMode } from './demo.js';
@@ -156,6 +158,10 @@ app.setNotFoundHandler(async (request, reply) => {
   const site = head ? head.site : await publicSiteForShell(request.hostname, pathname);
   const indexHtml = renderIndexHtml(fs.readFileSync(indexPath, 'utf8'), requestOrigin, pathname, site);
   const shareMatch = matchShareRoute(pathname);
+  // The app (Teams tab included) may be framed only by itself and Teams/Microsoft 365; public sites and share links are left alone.
+  const framingCsp = appShellFramingCsp(pathname, site);
+  if (framingCsp) reply.header('Content-Security-Policy', framingCsp);
+  if (pathname === '/teams' || pathname.startsWith('/teams/')) reply.header('Cache-Control', 'no-store');
   if (!shareMatch) {
     reply.status(head?.status ?? 200).type('text/html').send(indexHtml);
     return;
@@ -223,6 +229,7 @@ async function main(): Promise<void> {
   // Public sites (13.10.2026): GET /api/public/** — anonymous, read-only views of
   // a space whose visibility is 'public'. Never touches request.authUser.
   registerPublicSiteRoutes(app);
+  registerLinkPreviewImageRoute(app);
   // "Ask Folio AI" on a public site: POST/GET /api/public/spaces/:slug/assistant/** —
   // anonymous, Ask-only, confined to that one space, limited per IP and per space.
   registerPublicAssistantRoutes(app);
@@ -373,12 +380,10 @@ async function main(): Promise<void> {
       const origin = originOf(request);
       // On a site's own host '/' is the site's home page: its SEO head (publicSiteMeta.ts).
       const head = await resolvePublicSiteHead(request.hostname, '/', origin);
-      const html = renderIndexHtml(
-        fs.readFileSync(path.join(distRoot, 'index.html'), 'utf8'),
-        origin,
-        '/',
-        head ? head.site : await publicSiteForShell(request.hostname, '/'),
-      );
+      const siteShell = head ? head.site : await publicSiteForShell(request.hostname, '/');
+      const html = renderIndexHtml(fs.readFileSync(path.join(distRoot, 'index.html'), 'utf8'), origin, '/', siteShell);
+      const framingCsp = appShellFramingCsp('/', siteShell);
+      if (framingCsp) reply.header('Content-Security-Policy', framingCsp);
       return reply.status(head?.status ?? 200).header('Cache-Control', 'no-cache').type('text/html; charset=utf-8').send(html);
     });
     await app.register(fastifyStatic, spaStaticOptions(distRoot));

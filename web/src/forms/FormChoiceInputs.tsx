@@ -31,13 +31,13 @@ export interface ChoiceItem {
 }
 
 const rowClassName =
-  'flex min-h-10 cursor-pointer items-center gap-2.5 rounded-md border border-neutral-200 px-3 py-2 text-sm hover:bg-neutral-50 has-[:checked]:border-neutral-500 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-blue-500 dark:border-neutral-800 dark:hover:bg-neutral-900 dark:has-[:checked]:border-neutral-400';
+  'flex min-h-10 cursor-pointer items-start gap-2.5 rounded-md border border-neutral-200 px-3 py-2 text-sm hover:bg-neutral-50 has-[:checked]:border-neutral-500 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-blue-500 dark:border-neutral-800 dark:hover:bg-neutral-900 dark:has-[:checked]:border-neutral-400';
 
 function ItemLabel({ item }: { item: ChoiceItem }) {
   return (
     <span className="flex min-w-0 flex-col">
-      {item.chip ? <Chip value={item.label} color={item.color} className="self-start" /> : <span className="truncate text-neutral-800 dark:text-neutral-200">{item.label}</span>}
-      {item.hint && <span className="truncate text-xs text-neutral-400 dark:text-neutral-500">{item.hint}</span>}
+      {item.chip ? <Chip value={item.label} color={item.color} className="self-start" /> : <span className="min-w-0 whitespace-normal [overflow-wrap:anywhere] text-neutral-800 dark:text-neutral-200">{item.label}</span>}
+      {item.hint && <span className="min-w-0 whitespace-normal [overflow-wrap:anywhere] text-xs text-neutral-400 dark:text-neutral-500">{item.hint}</span>}
     </span>
   );
 }
@@ -71,6 +71,7 @@ export function InlineChoices({ items, value, multiple, onChange, invalid, descr
         return (
           <label key={item.value} className={rowClassName}>
             <input
+              className="mt-[3px] shrink-0"
               type={multiple ? 'checkbox' : 'radio'}
               name={name}
               value={item.value}
@@ -169,6 +170,7 @@ export function SearchableChoices({ items, value, multiple, onChange, invalid, d
           return (
             <label key={item.value} className={rowClassName}>
               <input
+                className="mt-[3px] shrink-0"
                 type={multiple ? 'checkbox' : 'radio'}
                 name={name}
                 value={item.value}

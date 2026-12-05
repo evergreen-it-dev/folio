@@ -632,21 +632,36 @@ or for the whole instance. Whoever owns the key pays.
 |---|---|
 | Cursor | a Cursor key: personal, of a space or of the instance |
 | Claude | an Anthropic API key billed by usage (`claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`): personal, of a space or of the instance; a Claude subscription cannot be used |
+| MiniMax | an API key; on by default, `FOLIO_MINIMAX_ENABLED=0` switches it off |
+| OpenAI-compatible | a base URL, an optional key and a list of models, for OpenRouter, Ollama, vLLM, LM Studio, the OpenAI API or any server with a `/chat/completions` endpoint: personal, of a space or of the instance |
 
 The model picker groups models by provider. Claude remembers only the text of
 earlier messages in a conversation, not earlier tool results. A reply is
-produced by the selected provider, so the pages the assistant reads go to it.
+produced by the selected provider, so the pages the assistant reads go to it;
+for an OpenAI-compatible connection that is the address you set. Instance
+administrators may use any http or https address, local ones included (a model
+on your own machine); space administrators and members only public https
+addresses, and cloud metadata addresses are refused for everyone. A run that
+uses a space's connection can see only that space, and the panel shows
+"model · via host" next to the reply.
+
+**Models without their own safety harness** (MiniMax and OpenAI-compatible
+models) run in a hardened mode: tool results reach the model as marked data,
+text that looks like an injected instruction is flagged, a run that repeats
+the same call is stopped, and keys in tool results are masked. In Agent mode
+they also ask for your approval before a delete tool runs.
 
 **Who pays.** A run uses the first key that exists: the person's own key, then
 the key of the space, then the key of the instance, then `CURSOR_API_KEY` from
-the server environment (`CURSOR_API_KEY` or `ANTHROPIC_API_KEY`, per provider). A space administrator sets a space's key (space menu,
+the server environment (`CURSOR_API_KEY`, `ANTHROPIC_API_KEY`, `MINIMAX_API_KEY` or
+`OPENAI_COMPAT_BASE_URL` with `OPENAI_COMPAT_MODELS`, per provider). A space administrator sets a space's key (space menu,
 "Folio AI key"); an instance administrator sets the instance key and can turn
 personal keys off, so everyone uses the shared one. Shared keys are stored
 encrypted and are never shown again after saving; every change is in the audit
 log. Visitors of a [public site](#publish-a-space-as-a-website) have no key of
 their own, so their questions run on the key of the space, of the instance or
 of the server environment, in that order: Cursor when it resolves, else a
-shared Claude key. A personal key is never used there.
+shared Claude, MiniMax or OpenAI-compatible connection. A personal key is never used there.
 
 Without a key everything else in Folio works as usual.
 
@@ -923,7 +938,7 @@ is one link away on the same screen.
 |---|---|
 | Your computer | `docker compose up -d` |
 | A server or VPS | one command from the published image: [`deploy/vps`](deploy/vps/), or the compose file above plus `--profile https` for automatic HTTPS |
-| Coolify, Railway, Render, DigitalOcean, Dokploy, CapRover, Easypanel, Portainer, Fly.io, Unraid, Umbrel, CasaOS | ready-made kits in [`deploy/`](deploy/), see [One-click and PaaS](docs/INSTALL.md#one-click-and-paas) |
+| Coolify, Railway, Render, DigitalOcean, Dokploy, CapRover, Easypanel, Portainer, Fly.io, Unraid, Umbrel, CasaOS | ready-made kits in [`deploy/`](deploy/), see [One-click and PaaS](docs/INSTALL.md#one-click-and-paas); Folio is also in the official [Dokploy template catalog](https://github.com/Dokploy/templates/tree/main/blueprints/foliowiki) (Dokploy > Create Service > Template > Folio) |
 | Any other container platform | from the `Dockerfile`, with PostgreSQL, Redis and a persistent volume — see [requirements](docs/INSTALL.md#other-platforms) |
 | Vercel, Netlify and other serverless hosting | not supported — Folio is a long-running server that keeps Git repositories on disk and holds live connections |
 

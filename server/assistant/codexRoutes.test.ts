@@ -164,10 +164,10 @@ describe('Codex login routes (real PG, fastify inject)', () => {
       await codexSaveForTest();
       const flags = { codex: process.env.FOLIO_CODEX_ENABLED, minimax: process.env.FOLIO_MINIMAX_ENABLED };
       delete process.env.FOLIO_CODEX_ENABLED;
-      delete process.env.FOLIO_MINIMAX_ENABLED;
+      process.env.FOLIO_MINIMAX_ENABLED = '0';
       try {
         const settings = (await req('GET', '/api/assistant/settings')).json() as AssistantSettings;
-        expect(settings.providers.map((provider) => provider.id)).toEqual(['cursor', 'anthropic']);
+        expect(settings.providers.map((provider) => provider.id)).toEqual(['cursor', 'anthropic', 'openai']);
 
         const models = (await req('GET', '/api/assistant/models')).json() as { items: Array<{ id: string }> };
         expect(models.items.some((item) => /^(codex|minimax):/.test(item.id))).toBe(false);
@@ -196,7 +196,7 @@ describe('Codex login routes (real PG, fastify inject)', () => {
 
     it('lists both again when the flags are set', async () => {
       const settings = (await req('GET', '/api/assistant/settings')).json() as AssistantSettings;
-      expect(settings.providers.map((provider) => provider.id)).toEqual(['cursor', 'anthropic', 'minimax', 'codex']);
+      expect(settings.providers.map((provider) => provider.id)).toEqual(['cursor', 'anthropic', 'minimax', 'openai', 'codex']);
     });
   });
 

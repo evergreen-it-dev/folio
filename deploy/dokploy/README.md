@@ -6,6 +6,13 @@ and which values to generate, and a `meta.json` for the catalog.
 
 **You need:** a Dokploy instance with a server of 2 GB RAM or more.
 
+## Install from the Dokploy catalog
+
+Folio is in the official [Dokploy template catalog](https://github.com/Dokploy/templates/tree/main/blueprints/foliowiki). In your project choose
+**Create Service** > **Template**, search for **Folio**, and deploy. Dokploy
+generates the domain, the database password and the secret for you. After the
+first deploy, enable HTTPS on the domain (see [Using the template](#using-the-template)).
+
 ## Install now (without the catalog)
 
 1. Create a project, then **Create Service** > **Compose**. Choose the
@@ -31,8 +38,8 @@ and which values to generate, and a `meta.json` for the catalog.
 
 [`template.toml`](template.toml) is what Dokploy's template format
 ([Dokploy/templates](https://github.com/Dokploy/templates)) uses to generate the
-domain, the password and the secret for you. To try it before it is in the
-catalog, use Dokploy's **Import** with the base64 of the compose and toml (the
+domain, the password and the secret for you. To try a changed copy before
+it reaches the catalog, use Dokploy's **Import** with the base64 of the compose and toml (the
 templates repository's [CONTRIBUTING.md](https://github.com/Dokploy/templates/blob/main/CONTRIBUTING.md)
 explains the preview that every pull request gets).
 
@@ -43,9 +50,10 @@ domain (**Domains** > edit > HTTPS on, Let's Encrypt). If you serve the domain
 over plain http instead, change `PUBLIC_URL` in the **Environment** tab to the
 `http://...` address you open and redeploy.
 
-### Submitting to the catalog
+### Updating the catalog entry
 
-Open a pull request to the `canary` branch of
+The template was merged into the catalog on 2026-11-30
+([Dokploy/templates#1412](https://github.com/Dokploy/templates/pull/1412)). To change it, open a pull request to the `canary` branch of
 [Dokploy/templates](https://github.com/Dokploy/templates) with a folder
 `blueprints/foliowiki/` containing `docker-compose.yml`, `template.toml`,
 `meta.json` and `foliowiki.svg` from this directory. The folder name, the
@@ -75,5 +83,5 @@ docker exec <folio-container> tar czf - -C /app/data . > folio-data.tgz
 ## Limits
 
 - One instance of the app (the disk is local).
-- The Compose file was run locally with the same variables Dokploy would
-  provide; it has not been deployed on a live Dokploy instance.
+- The template was tested on a local Dokploy v0.31.4 over plain http; the
+  HTTPS and Let's Encrypt path has not been exercised.

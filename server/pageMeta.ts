@@ -36,8 +36,8 @@ export interface PageMeta {
   title: string;
   description: string;
   /** Absolute URL of the preview image. */
-  image: string;
-  imageAlt: string;
+  image?: string;
+  imageAlt?: string;
   /** Only known for the bundled 1200x630 images, not for a custom FOLIO_OG_IMAGE. */
   imageSize?: { width: number; height: number };
   /** og:site_name; "Folio" when absent. */
@@ -82,8 +82,8 @@ export function applyPageMeta(html: string, meta: PageMeta, absoluteUrl: string)
 
   const t = escapeHtmlAttr(meta.title);
   const d = escapeHtmlAttr(meta.description);
-  const img = escapeHtmlAttr(meta.image);
-  const alt = escapeHtmlAttr(meta.imageAlt);
+  const img = meta.image ? escapeHtmlAttr(meta.image) : undefined;
+  const alt = escapeHtmlAttr(meta.imageAlt ?? meta.title);
   const lines = [
     `<meta name="description" content="${d}" />`,
     `<meta property="og:type" content="website" />`,
@@ -91,19 +91,18 @@ export function applyPageMeta(html: string, meta: PageMeta, absoluteUrl: string)
     `<meta property="og:title" content="${t}" />`,
     `<meta property="og:description" content="${d}" />`,
     `<meta property="og:url" content="${escapeHtmlAttr(absoluteUrl)}" />`,
-    `<meta property="og:image" content="${img}" />`,
-    ...(meta.imageSize
+    ...(img ? [`<meta property="og:image" content="${img}" />`] : []),
+    ...(img && meta.imageSize
       ? [
           `<meta property="og:image:width" content="${meta.imageSize.width}" />`,
           `<meta property="og:image:height" content="${meta.imageSize.height}" />`,
         ]
       : []),
-    `<meta property="og:image:alt" content="${alt}" />`,
-    `<meta name="twitter:card" content="summary_large_image" />`,
+    ...(img ? [`<meta property="og:image:alt" content="${alt}" />`] : []),
+    `<meta name="twitter:card" content="${img ? 'summary_large_image' : 'summary'}" />`,
     `<meta name="twitter:title" content="${t}" />`,
     `<meta name="twitter:description" content="${d}" />`,
-    `<meta name="twitter:image" content="${img}" />`,
-    `<meta name="twitter:image:alt" content="${alt}" />`,
+    ...(img ? [`<meta name="twitter:image" content="${img}" />`, `<meta name="twitter:image:alt" content="${alt}" />`] : []),
   ];
   return `${head.replace(/\s*$/, '\n')}    ${lines.join('\n    ')}\n  ${html.slice(headClose)}`;
 }
@@ -117,7 +116,7 @@ export interface PublicPageSeo {
   siteName: string;
   /** Absolute canonical URL (<link rel=canonical>, og:url); undefined for a 404 or a redirecting path. */
   canonical?: string;
-  /** Absolute og:image; the instance image when undefined. */
+  /** Absolute og:image; omitted if neither the page nor the site has set one. */
   image?: string;
   /** <html lang>; the built index.html's own when undefined. */
   lang?: string;
@@ -204,7 +203,9 @@ export function renderIndexHtml(html: string, requestOrigin: string, pathname: s
         title: seo.title,
         description: seo.description,
         siteName: seo.siteName,
-        ...(seo.image ? { image: seo.image, imageAlt: seo.title, imageSize: undefined } : {}),
+        image: seo.image,
+        imageAlt: seo.title,
+        imageSize: undefined,
       };
       rendered = applySeoExtras(applyPageMeta(html, meta, seo.canonical ?? requestUrl), seo);
     } catch {

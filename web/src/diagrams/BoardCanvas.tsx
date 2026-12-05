@@ -241,6 +241,7 @@ export interface BoardCanvasProps {
    * the board is in View. Called with `false` when the canvas unmounts.
    */
   onEditingChange?: (editing: boolean) => void;
+  startInEditMode?: boolean;
 }
 
 type LoadState =
@@ -365,7 +366,7 @@ type SaveState =
  * (rendered only when `load.editable`) can never grant an edit a load didn't
  * already allow.
  */
-export default function BoardCanvas({ pageId, shareToken, shareMode, onEditingChange }: BoardCanvasProps) {
+export default function BoardCanvas({ pageId, shareToken, shareMode, startInEditMode, onEditingChange }: BoardCanvasProps) {
   const { t } = useTranslation('diagrams');
   const scheme = useColorScheme();
   const [load, setLoad] = useState<LoadState>({ status: 'loading' });
@@ -395,7 +396,7 @@ export default function BoardCanvas({ pageId, shareToken, shareMode, onEditingCh
   // phone-sized viewport a board always opens in "View" regardless of
   // what the same person last chose at their desk (BOARD_MODE_KEY is one
   // global key shared by every screen). See boardMode.ts.
-  const [boardMode, setBoardMode] = useState<BoardMode>(() => initialBoardMode());
+  const [boardMode, setBoardMode] = useState<BoardMode>(() => startInEditMode ? 'edit' : initialBoardMode());
   // Round 25b-1 §1: below Tailwind's `md` the whole chrome row collapses into
   // a single icon menu. Kept as reactive state (not a bare CSS breakpoint)
   // because the row's *composition* changes, not just its spacing — and

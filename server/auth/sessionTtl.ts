@@ -13,3 +13,8 @@ export function sessionTtlMs(): number {
   const valid = Number.isFinite(days) && days > 0 ? Math.min(days, 3650) : DEFAULT_SESSION_TTL_DAYS;
   return Math.round(valid * 24 * 60 * 60 * 1000);
 }
+
+/** A session opened by the Teams tab (single sign-on): short, the tab signs in again on every load. */
+export const TEAMS_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+/** Marks a Teams-tab session: the cookie value carries it, so the CSRF rule (session.ts) needs no column. */
+export const TEAMS_TOKEN_PREFIX = 'teams_';

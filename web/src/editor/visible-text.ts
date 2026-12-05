@@ -70,6 +70,25 @@ export function visiblePieces(state: EditorState, from: number, to: number): { f
 }
 
 /**
+ * Whether a caret at `pos` is where typing makes prose: not in raw HTML, a
+ * fence, a table row or a directive, and not in the hidden lead of a heading,
+ * list item or quote (`# |h`, `>| `). An empty line, a blank `>` line included,
+ * is fine: the author may press a format button and then type.
+ */
+export function caretInProse(state: EditorState, pos: number): boolean {
+  const line = state.doc.lineAt(pos);
+  const bare = line.text.replace(/^[ \t]*(?:>[ \t]?)*/, '');
+  if (bare.trim() !== '') {
+    if (NOT_INLINE.test(line.text)) return false;
+    if (insideVerbatim(state, Math.min(line.from + lineTextStart(line.text), line.to))) return false;
+  } else if (insideVerbatim(state, line.to)) {
+    // A blank line inside a fence or an HTML block is code or markup too.
+    return false;
+  }
+  return pos >= line.from + lineTextStart(line.text);
+}
+
+/**
  * The pieces joined back per prose block: one span from the first visible
  * character to the last, never across two blocks (a status badge is one
  * inline span — across a paragraph and a table it swallowed the table).

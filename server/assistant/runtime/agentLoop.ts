@@ -16,15 +16,21 @@ import type { AssistantRunMode } from '../../../shared/contracts.js';
 import type { SdkUpdateLike } from '../genProgress.js';
 import type { RunMilestone } from '../runTiming.js';
 import { AssistantRunCancelledError, defaultIdleTimeoutMs, defaultTotalTimeoutMs } from './common.js';
+import { createHardening, DECLINED_TEXT, type GuardDiagnostics } from './guard/hardened.js';
+import type { ApprovalDecision } from './guard/approvals.js';
+import type { HarnessTier } from './tier.js';
 
 /** Model turns with tools available before the one final request without tools. */
 export const MAX_MODEL_TURNS: Record<AssistantRunMode, number> = { ask: 12, agent: 40 };
+/** Hardened runs (models without a safety harness of their own) get a shorter leash in Agent mode. */
+export const HARDENED_MAX_MODEL_TURNS: Record<AssistantRunMode, number> = { ask: 12, agent: 25 };
 export const TOOL_RESULT_MAX_CHARS = 40_000;
 export const TOOL_RESULT_BUDGET_CHARS = 600_000;
 
 const TRUNCATED_RESPONSE_NOTE = 'The response was cut off because it reached the length limit of the model.';
 const REFUSAL_MESSAGE = 'The model declined to answer this request. Try rephrasing it, or choose another model in the assistant settings.';
 const LIMIT_NOTICE = 'The tool limit of this run has been reached, so no more tools can be called. Answer now from the results you already have and say plainly what is still missing.';
+const LOOP_STOP_NOTICE = 'You keep repeating the same tool calls, so tools are switched off now. Answer from the results you already have and say plainly what you could not find out.';
 const BUDGET_OMITTED_NOTE = '[Omitted: this run has used up its budget for tool results. Answer from what you already have.]';
 
 export interface ChatToolDefinition {
@@ -109,6 +115,14 @@ export interface AgentLoopOptions {
   onMilestone?: (milestone: RunMilestone) => void;
   /** A model request is about to start and nothing is visible yet. */
   onWaitingForModel?: () => void;
+  /** `hardened` adds the guard layers (data blocks, injection warning, loop guard, secret masking, delete approvals, fewer turns). Default `native`: nothing changes. */
+  tier?: HarnessTier;
+  /** The credential of this run, masked out of tool results (hardened only). */
+  providerSecret?: string;
+  /** Asks the user about a tool call and waits (hardened, Agent mode). Missing: a guarded call is declined. Must settle as `deny` when the run is cancelled. */
+  requestApproval?: (request: { tool: string; argsPreview: string; argsTruncated?: boolean }) => Promise<{ decision: ApprovalDecision }>;
+  /** What the hardened layers did, reported once when the loop ends. */
+  onGuard?: (diagnostics: GuardDiagnostics) => void;
 }
 
 /** The tools as the model is told about them, in a stable order. */
@@ -223,9 +237,12 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<string> {
   // an idle deadline that resets on every sign of life.
   const totalTimer = setTimeout(() => stop(new Error(`Assistant run timed out after ${totalTimeoutMs} ms`)), totalTimeoutMs);
   let idleTimer: NodeJS.Timeout | undefined;
+  // The idle deadline is suspended while the user is asked to approve something.
+  let approvalsWaiting = 0;
   const bumpIdle = (): void => {
     if (stopped) return;
     if (idleTimer) clearTimeout(idleTimer);
+    if (approvalsWaiting > 0) return;
     idleTimer = setTimeout(() => stop(new Error(`Assistant run idle for ${idleTimeoutMs} ms`)), idleTimeoutMs);
   };
 
@@ -247,7 +264,32 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<string> {
     options.onTextDelta?.(text);
   };
 
-  const runTool = async (call: ChatToolCall): Promise<ChatToolResult> => {
+  const hardening = options.tier === 'hardened' ? createHardening({ runMode, providerSecret: options.providerSecret }) : null;
+  // Delete calls of one turn are asked one after the other.
+  let approvalQueue: Promise<unknown> = Promise.resolve();
+  const askUser = (call: ChatToolCall): Promise<ApprovalDecision> => {
+    const ask = async (): Promise<ApprovalDecision> => {
+      if (stopped || !options.requestApproval || !hardening) return 'deny';
+      approvalsWaiting += 1;
+      if (idleTimer) clearTimeout(idleTimer);
+      try {
+        const { preview, truncated } = hardening.argsPreview(call.input);
+        const outcome = await options.requestApproval({ tool: call.name, argsPreview: preview, argsTruncated: truncated });
+        // The run may have ended (timeout, error, stop) while the user was being asked: an answer after that is a denial.
+        return stopped ? 'deny' : outcome.decision;
+      } catch {
+        return 'deny';
+      } finally {
+        approvalsWaiting -= 1;
+        bumpIdle();
+      }
+    };
+    const result = approvalQueue.then(ask);
+    approvalQueue = result;
+    return result;
+  };
+
+  const runTool = async (call: ChatToolCall): Promise<ChatToolResult & { declined?: boolean }> => {
     const toolCall = { type: 'mcp', args: { toolName: call.name } };
     emit({ type: 'tool-call-started', callId: call.id, toolCall });
     if (!stopped) options.onTool?.(call.name);
@@ -259,6 +301,11 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<string> {
       if (!tool) return failure(`Unknown tool: ${call.name}`);
       const problem = validateToolInput(tool.inputSchema, call.input);
       if (problem) return failure(JSON.stringify({ INVALID_INPUT: problem, received: call.input }));
+      if (hardening?.needsApproval(call.name)) {
+        const decision = await askUser(call);
+        hardening.noteApproval(decision !== 'allow');
+        if (decision !== 'allow' || stopped) return { ...failure(DECLINED_TEXT), declined: true };
+      }
       const output = await tool.execute(call.input as Record<string, SDKJsonValue>, { toolCallId: call.id });
       const { content, isError } = normalizeToolOutput(output);
       return { callId: call.id, content: content || '(no output)', isError };
@@ -270,7 +317,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<string> {
     }
   };
 
-  const maxTurns = MAX_MODEL_TURNS[runMode];
+  const maxTurns = (hardening ? HARDENED_MAX_MODEL_TURNS : MAX_MODEL_TURNS)[runMode];
   let budget = TOOL_RESULT_BUDGET_CHARS;
   let turns = 0;
   let toolsEnabled = true;
@@ -324,21 +371,39 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<string> {
       if (turn.stop !== 'tool_calls' || turn.toolCalls.length === 0) break;
 
       const executed = await race(Promise.all(turn.toolCalls.map(runTool)));
-      const results = executed.map((result) => {
-        const capped = capText(result.content, TOOL_RESULT_MAX_CHARS, `a single result is limited to ${TOOL_RESULT_MAX_CHARS} characters`);
-        if (budget <= 0) return { ...result, content: BUDGET_OMITTED_NOTE };
-        const content = capText(capped, budget, 'this run has used up its budget for tool results');
-        budget = content.length < capped.length ? 0 : budget - content.length;
-        return { ...result, content };
+      let loopStopped = false;
+      const results = executed.map((result, index) => {
+        const raw = hardening && !result.declined ? hardening.maskText(result.content) : result.content;
+        const capped = capText(raw, TOOL_RESULT_MAX_CHARS, `a single result is limited to ${TOOL_RESULT_MAX_CHARS} characters`);
+        let content: string;
+        if (budget <= 0) content = BUDGET_OMITTED_NOTE;
+        else {
+          content = capText(capped, budget, 'this run has used up its budget for tool results');
+          budget = content.length < capped.length ? 0 : budget - content.length;
+        }
+        const { declined: _declined, ...plain } = result;
+        if (!hardening) return { ...plain, content };
+        if (result.declined) return { ...plain, content: hardening.wrapDeclined(turn.toolCalls[index]?.name ?? 'tool') };
+        const call = turn.toolCalls[index];
+        const processed = hardening.processResult(call?.name ?? 'tool', call?.input, { content, isError: result.isError });
+        if (processed.stop) loopStopped = true;
+        return { ...plain, content: processed.content };
       });
-      const atLimit = turns >= maxTurns || budget <= 0;
-      model.addToolResults(results, atLimit ? LIMIT_NOTICE : undefined);
+      const atLimit = turns >= maxTurns || budget <= 0 || loopStopped;
+      model.addToolResults(results, atLimit ? (loopStopped && turns < maxTurns && budget > 0 ? LOOP_STOP_NOTICE : LIMIT_NOTICE) : undefined);
       if (atLimit) toolsEnabled = false;
     }
   } finally {
     clearTimeout(totalTimer);
     if (idleTimer) clearTimeout(idleTimer);
     signal?.removeEventListener('abort', onAbort);
+    if (hardening) {
+      try {
+        options.onGuard?.(hardening.diagnostics());
+      } catch {
+        // diagnostics must never break the run
+      }
+    }
   }
 
   const text = reply.trim();

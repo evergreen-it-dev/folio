@@ -407,6 +407,18 @@ async function persistDocFrontmatter(abs: string, data: FolioFrontmatter, body: 
   await writeFileAtomic(abs, mergeFrontmatter(baseRaw, data, body));
 }
 
+/**
+ * Throws a 409 when the file of a page that is IN the index is gone from the
+ * indexed path: a move or delete whose rescan has not run yet. A writer that
+ * took the path from the row must not re-create the file there — the page lives
+ * elsewhere now, and a second file with its id would be indexed as a duplicate.
+ */
+async function requireFileAtIndexedPath(abs: string): Promise<void> {
+  await fs.access(abs).catch((err: NodeJS.ErrnoException) => {
+    if (err.code === 'ENOENT') throw conflict('the page was moved or deleted meanwhile, reload and try again');
+  });
+}
+
 /** The name writeFileAtomic gives its temp files: `.<file>.<pid>.<random>.tmp`. */
 const ATOMIC_TEMP_RE = /^\..+\.\d+\.[0-9a-z]+\.tmp$/;
 export function isAtomicTempName(name: string): boolean {
@@ -3901,7 +3913,11 @@ export async function writeDocBodyIfChanged(
     if (entry.kind !== 'doc') throw badRequest('page is not a document');
     const icon = resolveIconCoverOverride(overrideIcon, entry.icon);
     const cover = resolveIconCoverOverride(overrideCover, entry.cover);
-    const raw = await fs.readFile(entry.absPath, 'utf8').catch(() => undefined);
+    // A missing file is a page moved or deleted since the row was read — never re-created here (see requireFileAtIndexedPath). Any other read error keeps the old fallback.
+    const raw = await fs.readFile(entry.absPath, 'utf8').catch((err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT') throw conflict('the page was moved or deleted meanwhile, reload and try again');
+      return undefined;
+    });
     const next = mergeFrontmatter(raw, { id: docFileId(entry.space, entry.id), order: entry.explicitOrder, status: entry.explicitStatus, icon, cover }, markdown);
     if (raw !== undefined && sameDocText(next, raw)) return { meta: toPageMeta(entry), written: false };
     await writeFileAtomic(entry.absPath, next);
@@ -3935,6 +3951,7 @@ export async function setDocIconCover(
     // Order/status as the row says NOW (a properties save may have changed them since the caller read `entry`).
     const fresh = (await getEntry(entry.id)) ?? entry;
     if (icon === fresh.icon && cover === fresh.cover) return;
+    await requireFileAtIndexedPath(fresh.absPath);
     await persistDocFrontmatter(fresh.absPath, { id: docFileId(fresh.space, fresh.id), order: fresh.explicitOrder, status: fresh.explicitStatus, icon, cover }, currentBody);
     await query('UPDATE pages_index SET icon = $2, cover = $3 WHERE id = $1', [entry.id, icon ?? null, cover ?? null]);
   });
@@ -3957,6 +3974,7 @@ export async function setDocOrder(entry: PageIndexEntry, order: number, currentB
     // Status/icon/cover as the row says NOW (see setDocIconCover).
     const fresh = (await getEntry(entry.id)) ?? entry;
     if (order === fresh.explicitOrder) return;
+    await requireFileAtIndexedPath(fresh.absPath);
     await persistDocFrontmatter(fresh.absPath, { id: docFileId(fresh.space, fresh.id), order, status: fresh.explicitStatus, icon: fresh.icon, cover: fresh.cover }, currentBody);
     await query('UPDATE pages_index SET sort_order = $2 WHERE id = $1', [entry.id, order]);
   });
@@ -4222,6 +4240,7 @@ export async function renameDocDirect(id: string, title: string): Promise<PageMe
     if (entry.kind !== 'doc') throw badRequest('page is not a document');
     const current = entry.body ?? (await readFreshDocBody(id));
     const updated = replaceFirstH1(current, title);
+    await requireFileAtIndexedPath(entry.absPath);
     await persistDocFrontmatter(entry.absPath, { id: docFileId(entry.space, entry.id), order: entry.explicitOrder, status: entry.explicitStatus, icon: entry.icon, cover: entry.cover }, updated);
     return { entry, updated };
   });
@@ -4431,10 +4450,15 @@ export async function movePage(id: string, toParentPathRaw: string): Promise<Pag
 
 /** movePage plus the bookkeeping collab.movePage needs to fix links (see PageMoveResult); `moved` is empty when the page is already at the destination. */
 export async function movePageTracked(id: string, toParentPathRaw: string): Promise<PageMoveResult> {
-  const entry = await requireEntry(id);
-  if (entry.isIndex && entry.dirPath === '') throw badRequest('cannot move the space root');
+  // Read before the lock only to learn the space (and refuse the root early): a move can wait many seconds for the lock while an earlier
+  // one relocates this very page, so the entry is re-read inside the lock and this stale copy is never used for paths.
+  const stale = await requireEntry(id);
+  if (stale.isIndex && stale.dirPath === '') throw badRequest('cannot move the space root');
 
-  return withSpaceLock(entry.space, async () => {
+  return withSpaceLock(stale.space, async () => {
+    const entry = await requireEntry(id);
+    // A move never changes a page's space; if the id somehow lives elsewhere now, it is not the page this request was about.
+    if (entry.space !== stale.space) throw notFound('page');
     const toParentPath = normalizePageParentDir(toParentPathRaw);
     const space = entry.space;
     const srcAbs = entry.isIndex ? path.dirname(entry.absPath) : entry.absPath;
@@ -4495,7 +4519,11 @@ export async function movePageTracked(id: string, toParentPathRaw: string): Prom
     await mkdirParents(destDirAbs);
     await claimIdsForMove(space, srcAbs, destAbs);
     if (childDirSrcAbs && childDirDestAbs) await claimIdsForMove(space, childDirSrcAbs, childDirDestAbs);
-    await fs.rename(srcAbs, destAbs);
+    // The index row can outlive the file (a delete or move that has not been rescanned yet): a conflict, not a server fault.
+    await fs.rename(srcAbs, destAbs).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT') throw conflict('the page was moved or deleted meanwhile, reload and try again');
+      throw err;
+    });
     if (childDirSrcAbs && childDirDestAbs) {
       try {
         await fs.rename(childDirSrcAbs, childDirDestAbs);
@@ -5181,12 +5209,15 @@ export function normalizeFreeFileName(raw: string, ext: string): string {
 }
 
 export async function renamePageSlug(id: string, rawSlug: string): Promise<SlugRenameResult> {
-  const entry = await requireEntry(id);
-  const free = isFreeNameKind(entry.kind);
-  const slug = free ? normalizeFreeFileName(rawSlug, entry.kind === 'canvas' ? '.canvas' : '.base') : validateSlug(rawSlug);
-  if (entry.isIndex && entry.dirPath === '') throw badRequest('cannot change the slug of the space root');
+  // Pre-lock read only for the space and input checks; the entry is re-read inside the lock (see movePageTracked).
+  const stale = await requireEntry(id);
+  const free = isFreeNameKind(stale.kind);
+  const slug = free ? normalizeFreeFileName(rawSlug, stale.kind === 'canvas' ? '.canvas' : '.base') : validateSlug(rawSlug);
+  if (stale.isIndex && stale.dirPath === '') throw badRequest('cannot change the slug of the space root');
 
-  return withSpaceLock(entry.space, async () => {
+  return withSpaceLock(stale.space, async () => {
+    const entry = await requireEntry(id);
+    if (entry.space !== stale.space) throw notFound('page');
     const space = entry.space;
     let srcAbs: string;
     let destAbs: string;
@@ -5276,7 +5307,10 @@ export async function renamePageSlug(id: string, rawSlug: string): Promise<SlugR
     await fs.mkdir(path.dirname(destAbs), { recursive: true });
     await claimIdsForMove(space, srcAbs, destAbs);
     if (childDirSrcAbs && childDirDestAbs) await claimIdsForMove(space, childDirSrcAbs, childDirDestAbs);
-    await fs.rename(srcAbs, destAbs);
+    await fs.rename(srcAbs, destAbs).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT') throw conflict('the page was moved or deleted meanwhile, reload and try again');
+      throw err;
+    });
     if (childDirSrcAbs && childDirDestAbs) {
       try {
         await fs.rename(childDirSrcAbs, childDirDestAbs);
@@ -5663,10 +5697,13 @@ async function pagePayload(space: string, pageId: string, dirPrefix: string | un
  * the backfill can reconstruct anyway.
  */
 export async function deletePage(id: string, deletedBy: string | null = null): Promise<void> {
-  const entry = await requireEntry(id);
-  const space = entry.space;
+  // Pre-lock read only for the space; the entry is re-read inside the lock (see movePageTracked).
+  const stale = await requireEntry(id);
+  const space = stale.space;
 
   await withSpaceLock(space, async () => {
+    const entry = await requireEntry(id);
+    if (entry.space !== space) throw notFound('page');
     const srcAbs = entry.isIndex ? path.dirname(entry.absPath) : entry.absPath;
     const relFromSpace = path.relative(spaceDir(space), srcAbs).split(path.sep).join('/');
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');

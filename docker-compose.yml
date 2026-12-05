@@ -81,6 +81,8 @@ services:
       FOLIO_SLACK_TEAM_ID: ${FOLIO_SLACK_TEAM_ID:-}
       FOLIO_TEAMS_APP_ID: ${FOLIO_TEAMS_APP_ID:-}
       FOLIO_TEAMS_TENANT_ID: ${FOLIO_TEAMS_TENANT_ID:-}
+      FOLIO_TEAMS_SSO_APP_ID: ${FOLIO_TEAMS_SSO_APP_ID:-}
+      FOLIO_TEAMS_CATALOG_APP_ID: ${FOLIO_TEAMS_CATALOG_APP_ID:-}
       FOLIO_TEAMS_APP_PASSWORD: ${FOLIO_TEAMS_APP_PASSWORD:-}
       # Public sites (see docs/INSTALL.md); all optional, empty means the
       # default or off.

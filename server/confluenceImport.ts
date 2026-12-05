@@ -37,6 +37,19 @@ import { ulid } from 'ulidx';
 import * as matterNS from 'gray-matter';
 import type { ConfluenceSource, ImportJob } from '../shared/contracts.js';
 import { translitSlug } from './translit.js';
+import {
+  BG_TOKENS,
+  CELL_LIST_BULLET,
+  CELL_LIST_INDENT,
+  bgClass,
+  cellListOrderedMarker,
+  cellListTaskMarker,
+  cellKey,
+  formatTableAttrLine,
+  HEADER_ROW,
+  type BgToken,
+  type TableAttrs,
+} from '../shared/markdownTable.js';
 import { resolveStatusColor, serializeStatus, statusClassNames, type StatusColor } from '../shared/status.js';
 import { AGENT_FOLDER } from './agentPath.js';
 import * as storage from './storage.js';
@@ -1193,10 +1206,6 @@ function reduceCellBlocks(table: DomTableElement): void {
  * first. A nested level starts its own count at 1, and the run rules match
  * formatCellLines exactly (see numberCellListLines below).
  */
-const CELL_LIST_BULLET = '•';
-const CELL_LIST_INDENT = '  ';
-const cellListOrderedMarker = (ordinal: number): string => `${ordinal}.`;
-const cellListTaskMarker = (checked: boolean): string => (checked ? '[x]' : '[ ]');
 
 /**
  * The item prefix travels through turndown as a MARKER, not as its final text,
@@ -1627,25 +1636,10 @@ function resolveLinksAndImagesWithin(root: DomElement, ctx: PageConversionContex
 // which export_view generation rendered it) -- an attribute, an inline
 // style, or a class -- so all of them are read, defensively: whatever
 // doesn't parse is simply not a colour, never a thrown error.
-//
-// BG_TOKENS/bgClass and the A1-style cell addressing below are a byte-for-
-// byte duplicate of web/src/markdown/tableSyntax.ts's own contract (the
-// shared vocabulary round 17 introduces for the editor's own colour palette
-// and the pipe-table metadata line) -- NOT an import: tsconfig.node.json
-// (server's own program) only includes server/shared/db, and
-// tableSyntax.ts lives in web/, a boundary this round's own instructions
-// keep this file on the right side of. Keep the two definitions in sync by
-// hand if the palette or the addressing scheme ever changes.
 // ---------------------------------------------------------------------------
 
-/** The fixed background palette -- shared with the editor/reading-mode token set (round 17). Values must match tableSyntax.ts's BG_TOKENS exactly; order is cosmetic. */
-export const BG_TOKENS = ['yellow', 'green', 'teal', 'blue', 'purple', 'red', 'orange', 'gray'] as const;
-export type BgToken = (typeof BG_TOKENS)[number];
-
-/** The class a token renders as on a complex table's `<td>`/`<th>` -- markdown.css (round 17, web/**, not this round's zone) is the single source of truth for what it looks like in either theme. */
-export function bgClass(token: BgToken): string {
-  return `folio-bg-${token}`;
-}
+// The palette and the class it renders as come from shared/markdownTable.ts; re-exported for callers of this module.
+export { BG_TOKENS, bgClass, type BgToken };
 
 const HEX_COLOR_RE = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i;
 const RGB_COLOR_RE = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*(?:,\s*([\d.]+)\s*)?\)$/i;
@@ -1853,17 +1847,6 @@ function extractTableBg(table: DomTableElement): CellBgEntry[] {
   return out;
 }
 
-/** `0 -> A`, `25 -> Z`, `26 -> AA` -- byte-for-byte the same algorithm as web/src/markdown/tableSyntax.ts's columnLabel (see this section's own header comment on why it's duplicated, not imported). */
-function columnLabel(col: number): string {
-  let out = '';
-  let n = col;
-  while (n >= 0) {
-    out = String.fromCharCode(65 + (n % 26)) + out;
-    n = Math.floor(n / 26) - 1;
-  }
-  return out;
-}
-
 /**
  * Applies each resolved colour as the ONLY class on a complex table's cell
  * -- called AFTER sanitizeForCleanTable has already stripped every original
@@ -1878,23 +1861,6 @@ function applyBgClasses(table: DomTableElement, entries: readonly CellBgEntry[])
     const cell = table.rows[entry.row]?.cells[entry.col];
     cell?.setAttribute('class', bgClass(entry.token));
   }
-}
-
-/**
- * Formats the `bg=A1:yellow,B2:green` payload for the metadata line, sorted
- * column-then-row the same way web/src/markdown/tableSyntax.ts's own
- * compareCellKeys does (cosmetic -- it's a dict either way -- but matching
- * it means an import and a hand-edit of the same table produce the same
- * ordering, not just an equivalent one). Row/col here are 0-based
- * table.rows/row.cells positions; row 0 is always the header
- * (ensureHeadingRow forces it, the same convention tableSyntax.ts's own
- * HEADER_ROW addressing assumes), so the sheet row number is simply
- * `row + 1` -- `A1` is header col A, `A2` the first body row.
- */
-function formatBgAttrPayload(entries: readonly CellBgEntry[]): string | null {
-  if (entries.length === 0) return null;
-  const sorted = [...entries].sort((a, b) => a.col - b.col || a.row - b.row);
-  return sorted.map((e) => `${columnLabel(e.col)}${e.row + 1}:${e.token}`).join(',');
 }
 
 /**
@@ -1915,17 +1881,25 @@ function formatBgAttrPayload(entries: readonly CellBgEntry[]): string | null {
  * placement all of them read back as a table with a non-table line before
  * it, not inside it, and the under-the-delimiter shape survives there only
  * as a read-only legacy fallback, not something new output should target).
- * The marker text is plain ASCII letters/digits/`:`/`,`, chosen so
+ * The marker carries the whole metadata line percent-encoded (letters,
+ * digits and `%` only apart from `-`/`(`/`)`), chosen so
  * turndown's own markdown-escaping (backslash/asterisk/underscore/
  * brackets/leading `-+#>` and digit-dot patterns) never touches it.
  */
 const TABLE_BG_MARKER_RE = /¶FOLIO-TABLE-BG:([^¶]*)¶/g;
 
 function insertSimpleTableBgMarker(table: DomTableElement, document: DomDocument, entries: readonly CellBgEntry[]): void {
-  const payload = formatBgAttrPayload(entries);
-  if (!payload) return;
+  if (entries.length === 0) return;
+  // Cells are addressed with the shared cellKey (header = row -1), and the line
+  // is written by the shared formatter, the same code the editor writes it with.
+  // `table.rows[0]` is the header here, so the body row index is `row - 1`.
+  const bg: TableAttrs['bg'] = {};
+  for (const e of entries) bg[cellKey(e.row === 0 ? HEADER_ROW : e.row - 1, e.col)] = e.token;
+  const line = formatTableAttrLine({ bg, width: {} });
+  if (!line) return;
+  // Percent-encoded so turndown's Markdown escaping cannot touch it; decoded in convertPageHtml.
   const marker = document.createElement('p');
-  marker.textContent = `¶FOLIO-TABLE-BG:${payload}¶`;
+  marker.textContent = `¶FOLIO-TABLE-BG:${encodeURIComponent(line)}¶`;
   table.parentNode?.insertBefore(marker, table);
 }
 
@@ -2439,7 +2413,14 @@ export function convertPageHtml(td: TurndownService, html: string, ctx: PageConv
   return md
     .replace(/¶BR¶/g, '<br>')
     .replace(CELL_LIST_MARKER_RE, (_m, depth: string, kind: string, arg: string) => renderCellListMarker(Number(depth), kind, Number(arg)))
-    .replace(TABLE_BG_MARKER_RE, (_m, payload: string) => `[//]: # (folio-table: bg=${payload})`)
+    .replace(TABLE_BG_MARKER_RE, (match, encoded: string) => {
+      // A page may carry the marker text as plain prose; malformed escapes then stay as written.
+      try {
+        return decodeURIComponent(encoded);
+      } catch {
+        return match;
+      }
+    })
     .replace(PAGETREE_MARKER_RE, '::pagetree')
     .replace(/\n{3,}/g, '\n\n')
     .trim();

@@ -142,6 +142,7 @@ describe('cards with buttons', () => {
     const card = await open(view, at('helpdesk'));
     expect(card!.textContent).toContain('helpdesk@varus.ua');
     expect(button()!.textContent).toBe('Write');
+    expect(document.querySelectorAll('.cm-folio-preview__btn')).toHaveLength(1);
   });
 
   it('external card shows the address and an Open button that opens a new tab', async () => {
@@ -151,6 +152,20 @@ describe('cards with buttons', () => {
     expect(card!.textContent).toContain('https://example.com/x');
     button()!.click();
     expect(win).toHaveBeenCalledWith('https://example.com/x', '_blank', 'noopener,noreferrer');
+  });
+
+  it('external card also has the new-tab icon, which opens the address and closes the card', async () => {
+    const view = mount();
+    const win = vi.spyOn(window, 'open').mockReturnValue(null);
+    await open(view, at('site]'));
+    const buttons = document.querySelectorAll<HTMLButtonElement>('.cm-folio-preview__btn');
+    // Open, the new-tab icon, then Edit and Remove for a markdown link in the text.
+    expect(buttons).toHaveLength(4);
+    expect(buttons[1].title).toBe('Open in new tab');
+    expect([buttons[2].title, buttons[3].title]).toEqual(['Edit link', 'Remove link']);
+    buttons[1].click();
+    expect(win).toHaveBeenCalledWith('https://example.com/x', '_blank', 'noopener,noreferrer');
+    expect(document.querySelector('.cm-folio-preview')).toBeNull();
   });
 });
 

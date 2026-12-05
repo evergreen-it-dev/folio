@@ -938,7 +938,7 @@ sensitive field types are never stored.
 
 An assistant in the side panel with two modes: **Ask** (read only) and
 **Agent** (read and write). Each person adds a key in their account settings
-(a Cursor key or a Claude API key), or an administrator provides a shared key
+(Cursor, Claude, MiniMax or an OpenAI-compatible endpoint), or an administrator provides a shared key
 (see "Who pays" below).
 
 The assistant uses **the same set of tools** as external clients do through
@@ -996,17 +996,37 @@ recorded in the audit log, and the conversation page shows who opened it and
 when. Everyone else does not see the page, and a personal access token is
 refused there.
 
-**Bring your own key.** The assistant runs on a key you already have. Cursor
-and Claude (an Anthropic API key billed by usage; a Claude subscription cannot
-be used) are supported. The model picker groups models by provider. Claude
-remembers only the text of earlier messages, not earlier tool results. A reply
-is produced by the selected provider, so the pages the assistant reads go to
-it.
+**Bring your own key.** The assistant runs on a key you already have. Cursor,
+Claude (an Anthropic API key billed by usage; a Claude subscription cannot
+be used), MiniMax (an API key; on by default) and any OpenAI-compatible endpoint
+(OpenRouter, Ollama, vLLM, LM Studio, the OpenAI API) are supported. An
+OpenAI-compatible connection is a base URL, an optional key and a list of
+models (the settings can load the list from the server); it can be personal,
+of a space or of the instance. Instance administrators may use any http or
+https address, local ones included; space administrators and personal connections only
+public https addresses; cloud metadata addresses are refused for everyone, at
+save time and before every request. A run through a space's connection can
+see only that space, and the panel shows "model · via host" next to the reply.
+The model picker groups models by provider. Claude remembers only the text of
+earlier messages, not earlier tool results. A reply is produced by the
+selected provider, so the pages the assistant reads go to it (to the address
+you set, for an OpenAI-compatible connection).
+
+**Hardened mode.** MiniMax and OpenAI-compatible models have no safety harness
+of their own, so their runs add one: tool results are wrapped as data, text
+that looks like an injected instruction is flagged (never silently dropped),
+the same call repeated three times in a row, the same error three times or two
+calls alternating get a hint, and then the run loses its tools, keys and tokens in
+tool results are masked before the model sees them, and Agent mode gets 25
+turns instead of 40. Agent mode also asks for approval before a delete tool
+runs: the panel shows the tool and its arguments, and Allow or Deny decides;
+no answer within 10 minutes, a stopped run or a finished run counts as a
+refusal.
 
 **Who pays: personal, space and instance keys.** A run uses the first key that
 exists, in this order: the person's own key, the key of the space the question
 is asked in, the key of the instance, the key from the server
-environment (`CURSOR_API_KEY` or `ANTHROPIC_API_KEY`, per provider). A space administrator sets the key of a space (space menu, "Folio
+environment (`CURSOR_API_KEY`, `ANTHROPIC_API_KEY`, `MINIMAX_API_KEY` or `OPENAI_COMPAT_*`, per provider). A space administrator sets the key of a space (space menu, "Folio
 AI key"); an instance administrator sets the instance key (the "Shared key"
 tab of Assistant analytics) and can turn personal keys off so that everyone
 uses the shared one: a stored personal key is then ignored and the form for
@@ -1022,14 +1042,16 @@ the site). Visitors are anonymous. The run is **Ask mode only**, confined to
 that one space and to its public pages: it cannot write, cannot read page
 history, and a page that is restricted, in `.agent` or a template is "not
 found" to it, like any other page that does not exist. It uses the key of the
-space, else of the instance, else the server environment (Cursor when it resolves, else a shared Claude key; never a personal key); the owner of that key pays,
+space, else of the instance, else the server environment (Cursor when it resolves, else a shared Claude, MiniMax or OpenAI-compatible connection; never a personal key); the owner of that key pays,
 and without any key the site says Folio AI is not set up. A conversation is
 tied to the browser that started it by a random token (only its hash is
 stored). Questions are rate limited per address and per site
 (`PUBLIC_ASSISTANT_RUNS_PER_HOUR`, default 20; `PUBLIC_ASSISTANT_SPACE_RUNS_PER_HOUR`,
 default 200) and appear in the analytics as "Public visitor". The space's
 `.agent` rules are part of every run, public ones included: do not put
-anything secret in them.
+anything secret in them. If the space has its own OpenAI-compatible connection
+(or another space-level key), visitors' questions and the public content the run
+reads go to that provider or address.
 
 Runs live **on the server**, not in the browser tab: close the browser and the
 work continues; come back and read on from where it stopped.

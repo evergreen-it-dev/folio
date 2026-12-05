@@ -244,7 +244,7 @@ describe('the cursor name tag inside a list item', () => {
   // inherited the list line's hanging `text-indent: -1.5em`. The tag and its caret must reset it.
   it('resets the inherited hanging indent on the tag, the caret and the dot', () => {
     // Read from disk: `editor.css?raw` comes back empty under vitest's CSS handling.
-    const editorCss = readFileSync(resolve(process.cwd(), 'web/src/editor/editor.css'), 'utf8');
+    const editorCss = readFileSync(resolve(import.meta.dirname, 'editor.css'), 'utf8');
     expect(editorCss).toMatch(/\.cm-md-li\s*\{[^}]*text-indent:\s*-1\.5em/);
     const rule = (editorCss.match(/[^{}]*\{[^{}]*\}/g) ?? []).find((r) => /\.cm-ySelectionInfo/.test(r.split('{')[0]) && /text-indent/.test(r));
     expect(rule, 'a rule resetting text-indent for .cm-ySelectionInfo').toBeDefined();

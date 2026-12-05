@@ -14,7 +14,6 @@
  */
 import { EditorView, WidgetType } from '@codemirror/view';
 import {
-  STATUS_COLORS,
   cleanStatusLabel,
   parseStatusAt,
   serializeStatus,
@@ -25,7 +24,7 @@ import { clipboardHtml } from './copy-html';
 import { statusTarget } from './format';
 import { visibleBlocks } from './visible-text';
 import { t } from './i18n';
-import { buildPaletteSwatches } from './palette-swatches';
+import { openStatusEditor } from './status-editor';
 import { pageContextFacet } from './live-preview';
 
 /* ----------------------------------------------------------------- widget -- */
@@ -88,40 +87,15 @@ export class StatusWidget extends WidgetType {
 
 /* ---------------------------------------------------------------- popover -- */
 
-let openPopover: { dispose(): void } | null = null;
-
-/** Keep a fixed-position panel inside the viewport, below the anchor when it fits. */
-function place(dom: HTMLElement, rect: { left: number; top: number; bottom: number }): void {
-  dom.style.left = '0px';
-  dom.style.top = '0px';
-  const size = dom.getBoundingClientRect();
-  const left = Math.max(8, Math.min(rect.left, window.innerWidth - size.width - 8));
-  const below = rect.bottom + 6 + size.height + 8 <= window.innerHeight;
-  dom.style.left = `${Math.round(left)}px`;
-  dom.style.top = `${Math.round(below ? rect.bottom + 6 : Math.max(8, rect.top - size.height - 6))}px`;
-}
-
 /**
- * Opens the edit popover for the tag that starts at `from`: a text field and
- * six colour dots. Edits are written to the document as they are made (the
- * badge behind the popover follows), except while an IME composition is in
- * flight — half a syllable is not text yet. Enter / Escape / a click outside
- * close it; emptying the field and closing removes the tag.
+ * Opens the edit popover for the tag that starts at `from`: the shared editor
+ * (status-editor.ts) over the document. Edits are plain `view.dispatch`es.
  */
 export function openStatusPopover(view: EditorView, from: number): void {
-  openPopover?.dispose();
   const initial = tagAt(view, from);
   if (!initial) return;
-  const parsed = parseStatusAt(initial.raw)!;
 
-  /** Where the tag is NOW: remote edits may have shifted it since the last write. */
-  let raw = initial.raw;
-  let at = initial.from;
-  let label = parsed.label;
-  let color: StatusColor = parsed.color;
-  let composing = false;
-
-  const locate = (): { from: number; to: number } | null => {
+  const locate = (raw: string, at: number): { from: number; to: number } | null => {
     const doc = view.state.doc;
     if (doc.sliceString(at, at + raw.length) === raw) return { from: at, to: at + raw.length };
     // Shifted by someone else's edit: look for the same text on its line, then anywhere.
@@ -132,190 +106,35 @@ export function openStatusPopover(view: EditorView, from: number): void {
     return anywhere >= 0 ? { from: anywhere, to: anywhere + raw.length } : null;
   };
 
-  const dom = document.createElement('div');
-  dom.className = 'folio-status-pop';
-  dom.setAttribute('role', 'dialog');
-  dom.setAttribute('aria-label', t('statusTag.edit'));
-  dom.style.position = 'fixed';
-  dom.style.zIndex = '1200';
-
-  const input = document.createElement('input');
-  input.type = 'text';
-  input.className = 'folio-status-pop__input';
-  input.value = label;
-  input.maxLength = 60;
-  input.spellcheck = false;
-  input.setAttribute('aria-label', t('statusTag.text'));
-  input.autocomplete = 'off';
-
-  const swatches = buildPaletteSwatches({
-    use: 'status',
-    label: t('statusTag.color'),
-    current: color,
-    onPick: (choice) => {
-      if (choice === 'none') return;
-      color = choice;
-      markSelected();
-      write();
+  openStatusEditor(
+    {
+      locate,
+      replace: (range, next) => view.dispatch({ changes: { from: range.from, to: range.to, insert: next }, userEvent: 'input.status' }),
+      remove: (range) => view.dispatch({ changes: { from: range.from, to: range.to }, userEvent: 'delete.status' }),
+      /** The badge on screen, else the text position — whichever the editor can tell us. */
+      anchorRect(at) {
+        for (const badge of view.contentDOM.querySelectorAll<HTMLElement>('.cm-md-status')) {
+          try {
+            if (view.posAtDOM(badge) === at) return badge.getBoundingClientRect();
+          } catch {
+            /* a badge being torn down */
+          }
+        }
+        const coords = view.coordsAtPos(at);
+        return coords ? { left: coords.left, top: coords.top, bottom: coords.bottom } : null;
+      },
+      editable: () => isEditable(view),
+      copyHtml: (raw) => clipboardHtml(raw, view.state.facet(pageContextFacet)),
+      closed({ refocus, range, cutAt }) {
+        if (!refocus) return;
+        view.focus();
+        if (range) view.dispatch({ selection: { anchor: range.to } });
+        if (cutAt !== null && cutAt <= view.state.doc.length) view.dispatch({ selection: { anchor: cutAt } });
+      },
     },
-  });
-  const markSelected = () => swatches.setCurrent(color);
-
-  dom.append(input, swatches.el);
-
-  /** Writes label + colour to the document; a transiently empty label waits. */
-  const write = () => {
-    const clean = cleanStatusLabel(label);
-    if (clean === '') return;
-    const range = locate();
-    if (!range) return dispose();
-    const next = serializeStatus(clean, color);
-    if (next !== raw) {
-      view.dispatch({
-        changes: { from: range.from, to: range.to, insert: next },
-        userEvent: 'input.status',
-      });
-    }
-    at = range.from;
-    raw = next;
-  };
-
-  /** Closing with nothing typed takes the tag out — an empty badge is nothing to look at. */
-  const removeIfEmpty = () => {
-    if (cleanStatusLabel(label) !== '') return;
-    const range = locate();
-    if (range) view.dispatch({ changes: { from: range.from, to: range.to }, userEvent: 'delete.status' });
-  };
-
-  const reposition = () => {
-    const rect = anchorRect();
-    if (rect) place(dom, rect);
-  };
-
-  /** The badge on screen, else the text position — whichever the editor can tell us. */
-  const anchorRect = (): { left: number; top: number; bottom: number } | null => {
-    for (const badge of view.contentDOM.querySelectorAll<HTMLElement>('.cm-md-status')) {
-      try {
-        if (view.posAtDOM(badge) === at) return badge.getBoundingClientRect();
-      } catch {
-        /* a badge being torn down */
-      }
-    }
-    const coords = view.coordsAtPos(at);
-    return coords ? { left: coords.left, top: coords.top, bottom: coords.bottom } : null;
-  };
-
-  let disposed = false;
-  function dispose(refocus = false): void {
-    if (disposed) return;
-    disposed = true;
-    if (openPopover === handle) openPopover = null;
-    document.removeEventListener('mousedown', onOutside, true);
-    window.removeEventListener('resize', reposition);
-    window.removeEventListener('scroll', reposition, true);
-    removeIfEmpty();
-    dom.remove();
-    if (refocus) {
-      const range = locate();
-      view.focus();
-      if (range) view.dispatch({ selection: { anchor: range.to } });
-    }
-  }
-  const handle = { dispose: () => dispose() };
-
-  function onOutside(event: MouseEvent): void {
-    if (!dom.contains(event.target as Node)) dispose();
-  }
-
-  input.addEventListener('compositionstart', () => {
-    composing = true;
-  });
-  input.addEventListener('compositionend', () => {
-    composing = false;
-    label = input.value;
-    write();
-  });
-  input.addEventListener('input', () => {
-    label = input.value;
-    if (!composing) write();
-  });
-  /**
-   * Copy / cut with the whole label (or nothing) selected is a copy of the TAG:
-   * the plain label alone would paste as loose text. A partial selection stays
-   * native so a single word can still be copied.
-   */
-  const wholeTagSelected = (): boolean => {
-    if (composing || cleanStatusLabel(label) === '') return false;
-    const start = input.selectionStart ?? 0;
-    const end = input.selectionEnd ?? 0;
-    return start === end || (start === 0 && end === input.value.length);
-  };
-  const putTagOnClipboard = (event: Event): boolean => {
-    const data = (event as ClipboardEvent).clipboardData;
-    if (!data) return false;
-    event.preventDefault();
-    data.setData('text/plain', raw);
-    try {
-      data.setData('text/html', clipboardHtml(raw, view.state.facet(pageContextFacet)));
-    } catch {
-      // The HTML twin is an enhancement; the markdown alone is still a correct copy.
-    }
-    return true;
-  };
-  input.addEventListener('copy', (event) => {
-    if (wholeTagSelected()) putTagOnClipboard(event);
-  });
-  input.addEventListener('cut', (event) => {
-    if (!wholeTagSelected() || !isEditable(view) || !putTagOnClipboard(event)) return;
-    const range = locate();
-    label = '';
-    input.value = '';
-    dispose(true);
-    if (range && range.from <= view.state.doc.length) view.dispatch({ selection: { anchor: range.from } });
-  });
-  input.addEventListener('paste', (event) => {
-    if (composing) return;
-    const text = ((event as ClipboardEvent).clipboardData?.getData('text/plain') ?? '').trim();
-    const pasted = text ? parseStatusAt(text) : null;
-    if (!pasted || pasted.length !== text.length || cleanStatusLabel(pasted.label) === '') return;
-    event.preventDefault();
-    label = pasted.label;
-    color = pasted.color;
-    input.value = label;
-    markSelected();
-    write();
-  });
-  dom.addEventListener('keydown', (event) => {
-    // 229 / isComposing: the Enter that confirms an IME candidate is not ours.
-    if (event.isComposing || event.keyCode === 229) return;
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
-      dispose(true);
-    } else if (event.key === 'Enter') {
-      event.preventDefault();
-      event.stopPropagation();
-      label = input.value;
-      write();
-      dispose(true);
-    } else if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && event.target !== input) {
-      event.preventDefault();
-      const order = [...swatches.el.querySelectorAll<HTMLButtonElement>('.folio-swatch')];
-      const index = order.indexOf(event.target as HTMLButtonElement);
-      const step = event.key === 'ArrowRight' ? 1 : -1;
-      order[(index + step + order.length) % order.length]?.focus();
-    }
-  });
-
-  document.addEventListener('mousedown', onOutside, true);
-  window.addEventListener('resize', reposition);
-  window.addEventListener('scroll', reposition, true);
-
-  document.body.appendChild(dom);
-  openPopover = handle;
-  reposition();
-  input.focus();
-  input.select();
+    initial.raw,
+    initial.from,
+  );
 }
 
 /* ------------------------------------------------------------ insertion -- */

@@ -103,6 +103,15 @@ describe('CommentsPanel', () => {
     expect(mention.closest('p')?.textContent).toBe('First line\nsecond line, ping @ann');
   });
 
+  it('styles a mention only where the server would notify: not mid-word, not in an e-mail address', () => {
+    const body = 'a+@cat me@host.com (@dan)';
+    const t = thread('t2', { comments: [{ id: 't2-c1', threadId: 't2', author: author('me', 'Me'), body, createdAt: at, editedAt: null }] });
+    mount({ openThreads: [t] });
+    const styled = [...document.querySelectorAll('p span.font-medium')].map((el) => el.textContent);
+    expect(styled).toEqual(['@dan']);
+    expect(document.querySelector('p span.font-medium')?.closest('p')?.textContent).toBe(body);
+  });
+
   it('a board thread names its element, says so when the element was deleted, and a draft posts a target', async () => {
     const onBoard = thread('b1', { quotedText: null, anchorFrom: null, anchorTo: null, target: { kind: 'board_element', elementId: 'e1', label: 'Checkout box' } });
     const gone = { id: 'b1', state: 'detached' as const, from: 0, to: 0 };

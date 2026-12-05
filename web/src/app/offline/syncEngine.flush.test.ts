@@ -144,4 +144,18 @@ describe('flushDirtyDoc', () => {
     expect(world.cleared).toBe(1);
     expect(isDocDirty('p1')).toBe(false);
   });
+
+  it('opens no socket and stops retrying a page the server no longer has', async () => {
+    world.accepts = true;
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ error: 'Not found' }), { status: 404, headers: { 'content-type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+    await flushOnce();
+    // Never connected: nothing reached the server, no headless session was created or torn down.
+    expect(world.server.getText('content').toString()).toBe('# Page\n');
+    expect(world.destroyed).toBe(0);
+    // The mark is dropped, so the 30 s retry timer has nothing to retry; the local copy is not deleted.
+    expect(isDocDirty('p1')).toBe(false);
+    expect(world.cleared).toBe(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });

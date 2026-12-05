@@ -49,6 +49,7 @@ export interface PageContentProps {
    * for it) and answers a missing / forbidden page with a compact notice instead of a full-screen one.
    */
   embedded?: boolean;
+  startInEditMode?: boolean;
 }
 
 /**
@@ -98,7 +99,7 @@ export async function fetchPage(id: string): Promise<PageDoc> {
  * route (id from the URL) so the fetch/dispatch logic exists in exactly one
  * place.
  */
-export function PageContent({ id, embedded = false }: PageContentProps) {
+export function PageContent({ id, embedded = false, startInEditMode = false }: PageContentProps) {
   const { t } = useTranslation('app');
   // The space comes from the URL, not from `data`: when a page did not open
   // (403/404), the page itself is exactly what is missing — and the 403
@@ -354,7 +355,7 @@ export function PageContent({ id, embedded = false }: PageContentProps) {
         <div className="ph-no-capture min-h-0 flex-1">
           {/* Viewers never mount BoardEditor — DEV-PLAN Round 2: "boards render
               the fetched svg statically instead of BoardEditor" for that role. */}
-          {editable ? <BoardEditor pageId={data.id} onEditingChange={setBoardEditing} /> : <StaticBoardView svg={data.svg} title={data.title} />}
+          {editable ? <BoardEditor pageId={data.id} startInEditMode={startInEditMode} onEditingChange={setBoardEditing} /> : <StaticBoardView svg={data.svg} title={data.title} />}
         </div>
       </div>
     );
@@ -475,7 +476,7 @@ export function PageContent({ id, embedded = false }: PageContentProps) {
               collabUrl={collabUrl}
               readOnly={!editable}
               comments={!embedded}
-              defaultMode={startEditing ? 'live' : 'reading'}
+              defaultMode={startEditing || startInEditMode ? 'live' : 'reading'}
               // Under the title (owner, 07.11.2026), not in the chrome row. Reading is reading (owner, 15.10.2026): in
               // reading mode the properties are shown, never added, edited or removed — even by an editor; Live and
               // Source edit them. An editor's "+ Property" in reading switches to Live edit first.

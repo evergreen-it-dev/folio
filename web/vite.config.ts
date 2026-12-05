@@ -61,6 +61,12 @@ export default defineConfig({
       // Artifacts: the sandboxed iframe's files (server/artifact/serve.ts).
       '^/art/': 'http://localhost:4870',
       '/collab': { target: 'ws://localhost:4870', ws: true },
+      // The notifications socket (server/notifications/socket.ts, web/src/app/notifications/socket.ts). It needs a
+      // ws entry of its own: the dev server never answers an upgrade that no proxy entry claims, and a browser
+      // keeps at most one WebSocket in CONNECTING per host:port (RFC 6455 §4.1), so every later socket, /collab
+      // included, waited behind the stuck one and pages stayed on "Loading page…". Dev only: in production one
+      // server answers both. A RegExp key, so that it does not swallow other routes starting with these characters.
+      '^/events(\\?|$)': { target: 'ws://localhost:4870', ws: true },
     },
   },
   // `manifest`: the chunk graph, written next to the chunks. Offline mode reads

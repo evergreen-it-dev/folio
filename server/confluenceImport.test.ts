@@ -749,7 +749,7 @@ describe('confluenceImport.ts pure pieces (round 12, no network)', () => {
           '<tr><td data-highlight-colour="#FFFAE6">Alpha</td><td style="background-color:#E3FCEF">OK</td></tr></table>';
         const md = convertPageHtml(td, html, NOOP_CTX);
 
-        expect(md).toContain('[//]: # (folio-table: bg=A2:yellow,B2:green)');
+        expect(md).toContain('[//]: # (folio-table: bg=A1:yellow,B1:green)');
         const lines = md.split('\n');
         const markerIdx = lines.findIndex((l) => l.includes('folio-table: bg='));
         expect(markerIdx).toBeGreaterThanOrEqual(0);
@@ -780,7 +780,20 @@ describe('confluenceImport.ts pure pieces (round 12, no network)', () => {
         // ensureHeadingRow, so this only passes if colour is read BEFORE that.
         const html = '<table><tr><td data-highlight-colour="#EAE6FF">Header</td></tr><tr><td>Body</td></tr></table>';
         const md = convertPageHtml(td, html, NOOP_CTX);
-        expect(md).toContain('[//]: # (folio-table: bg=A1:purple)');
+        expect(md).toContain('[//]: # (folio-table: bg=HA:purple)');
+      });
+
+      it('a paragraph that contains marker-looking text with a malformed escape converts without throwing and keeps its text', () => {
+        const td = buildTurndownService();
+        const html =
+          '<p>before ¶FOLIO-TABLE-BG:%zz¶ after</p>' +
+          '<table><tr><td>H</td></tr><tr><td data-highlight-colour="#FFFAE6">One</td></tr></table>';
+        let md = '';
+        expect(() => {
+          md = convertPageHtml(td, html, NOOP_CTX);
+        }).not.toThrow();
+        expect(md).toContain('before ¶FOLIO-TABLE-BG:%zz¶ after');
+        expect(md).toContain('[//]: # (folio-table: bg=A1:yellow)');
       });
 
       it('multiple simple tables on the same page each get their own correctly-matched metadata line', () => {
@@ -792,10 +805,10 @@ describe('confluenceImport.ts pure pieces (round 12, no network)', () => {
           <table><tr><td>H2</td></tr><tr><td data-highlight-colour="#DEEBFF">Two</td></tr></table>
         `;
         const md = convertPageHtml(td, html, NOOP_CTX);
-        expect(md).toContain('[//]: # (folio-table: bg=A2:yellow)');
-        expect(md).toContain('[//]: # (folio-table: bg=A2:blue)');
-        expect(md.indexOf('bg=A2:yellow')).toBeLessThan(md.indexOf('Two'));
-        expect(md.indexOf('bg=A2:blue')).toBeGreaterThan(md.indexOf('One'));
+        expect(md).toContain('[//]: # (folio-table: bg=A1:yellow)');
+        expect(md).toContain('[//]: # (folio-table: bg=A1:blue)');
+        expect(md.indexOf('bg=A1:yellow')).toBeLessThan(md.indexOf('Two'));
+        expect(md.indexOf('bg=A1:blue')).toBeGreaterThan(md.indexOf('One'));
       });
     });
   });
@@ -1806,7 +1819,7 @@ describe('round 28b: the body of an expand macro', () => {
       // Round 16b's background metadata rides along, one blank line above the
       // table, which is where readTableSource (web/src/markdown/
       // tableExtensions.ts) looks for it.
-      expect(md).toMatch(/\[\/\/\]: # \(folio-table: bg=A1:blue,B1:green\)\n\n\| \*\*General PreSale\*\*/);
+      expect(md).toMatch(/\[\/\/\]: # \(folio-table: bg=HA:blue,HB:green\)\n\n\| \*\*General PreSale\*\*/);
     });
 
     it('links inside an expand are rewritten — the leak round 16 left open', () => {

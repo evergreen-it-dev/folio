@@ -50,6 +50,7 @@ import type { AssistantRoute } from './runtime/types.js';
 import { createDeltaBatcher, type DeltaBatcher } from './deltaBatcher.js';
 import { authorizeAssistantNavigation } from './access.js';
 import { createGenerationProgress, realToolName, type GenerationProgress, type GenerationProgressTracker } from './genProgress.js';
+import { createApprovalStore, type ApprovalStore, type DecideResult } from './runtime/guard/approvals.js';
 import { createRunTiming, type RunTiming, type RunTimingSnapshot } from './runTiming.js';
 import { reconcileFinalText, withParagraphGap } from './runText.js';
 
@@ -88,6 +89,8 @@ interface RunState {
   progress: GenerationProgressTracker;
   /** Per-step timing of the run (logged at the end, persisted to ai_runs.timing). */
   timing: RunTiming;
+  /** Pending user approvals of delete tools (hardened Agent runs). */
+  approvals: ApprovalStore;
   /** A tool call (or another non-text event) happened since the last text: the next text chunk starts a new paragraph. */
   textGap: boolean;
 }
@@ -245,7 +248,7 @@ export async function loadTerminalFromDb(runId: string): Promise<{ userId: strin
     event = { type: 'stopped', conversationId: row.conversation_id, seq: HISTORICAL_EVENT_SEQ };
   } else {
     // 'error', or a stale 'running' this call raced with recoverAfterRestart on — both surface as an error to the client.
-    event = { type: 'error', code: 'ASSISTANT_PROVIDER_FAILED', seq: HISTORICAL_EVENT_SEQ };
+    event = { type: 'error', code: 'ASSISTANT_PROVIDER_FAILED', seq: HISTORICAL_EVENT_SEQ, ...providerErrorFields(row.error) };
   }
   return { userId: row.user_id, conversationId: row.conversation_id, event };
 }
@@ -317,6 +320,7 @@ export async function startRun(input: StartRunInput): Promise<{ runId: string; c
   // deltaBatcher's onFlush closes over `run`, which doesn't exist yet at
   // object-literal time — declared with `let` and assigned right after.
   let run!: RunState;
+  const abort = new AbortController();
   const deltaBatcher = createDeltaBatcher({
     intervalMs: DELTA_BATCH_MS,
     onFlush: (text) => emit(run, { type: 'delta', text }),
@@ -340,7 +344,7 @@ export async function startRun(input: StartRunInput): Promise<{ runId: string; c
     events: [],
     seq: 0,
     subscribers: new Set(),
-    abort: new AbortController(),
+    abort,
     lastPersist: 0,
     donePromise,
     resolveDone,
@@ -348,6 +352,11 @@ export async function startRun(input: StartRunInput): Promise<{ runId: string; c
     model: input.route.provider === 'cursor' ? input.route.modelId : `${input.route.provider}:${input.route.modelId}`,
     progress,
     timing: createRunTiming(),
+    approvals: createApprovalStore({
+      signal: abort.signal,
+      onRequested: (request) => emit(run, { type: 'approval_requested', ...request }),
+      onResolved: (resolved) => emit(run, { type: 'approval_resolved', ...resolved }),
+    }),
     textGap: false,
   };
   runsById.set(runId, run);
@@ -469,6 +478,13 @@ async function executeRun(run: RunState, input: StartRunInput): Promise<void> {
           logTiming(run, milestone.replace('-', '_'), { ms: run.timing.milestone(milestone) });
         },
         onWarm: (warm) => run.timing.setWarm(warm),
+        requestApproval: (request) => (run.status === 'running' ? run.approvals.request(request) : Promise.resolve({ decision: 'deny' as const })),
+        onGuard: (guard) => {
+          run.timing.setGuard(guard);
+          if (guard.injectionHits > 0 || guard.loopHints > 0 || guard.loopStops > 0 || guard.redactions > 0) {
+            logTiming(run, 'guard', { ...guard });
+          }
+        },
         onToolFinished: (timing) => {
           run.timing.toolFinished(timing);
           logTiming(run, 'tool', { tool: timing.tool, ms: timing.ms, ok: timing.ok });
@@ -517,6 +533,22 @@ async function executeRun(run: RunState, input: StartRunInput): Promise<void> {
   } catch (err) {
     await finishError(run, withoutSecret(err, input.route.secret));
   }
+}
+
+const MAX_PROVIDER_DETAIL_CHARS = 200;
+
+/** A short reason for the client: key-like strings and bearer tokens removed, one line, capped. The stored message was already stripped of the credential itself. */
+export function providerErrorFields(message: string | null): { detail?: string; httpStatus?: number } {
+  if (!message) return {};
+  const detail = message
+    .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]')
+    .replace(/\b(?:sk|key|tok|pat|ghp|xox[a-z])[-_][A-Za-z0-9_-]{12,}/gi, '[redacted]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_PROVIDER_DETAIL_CHARS);
+  if (!detail) return {};
+  const status = /\b(?:HTTP|status)\s+(\d{3})\b/i.exec(detail);
+  return { detail, ...(status ? { httpStatus: Number(status[1]) } : {}) };
 }
 
 /** Whatever a provider library put in the message, the credential itself never reaches ai_runs.error or the log. */
@@ -571,11 +603,13 @@ async function finishError(run: RunState, err: unknown): Promise<void> {
     console.warn(`assistant run ${run.id}: failed to persist terminal error:`, dbErr instanceof Error ? dbErr.message : dbErr);
   });
   console.warn(`assistant run ${run.id}: provider failed (conversation ${run.conversationId}): ${message}`);
-  emit(run, { type: 'error', code: 'ASSISTANT_PROVIDER_FAILED' });
+  emit(run, { type: 'error', code: 'ASSISTANT_PROVIDER_FAILED', ...providerErrorFields(message) });
   settle(run);
 }
 
 function settle(run: RunState): void {
+  // Whatever ended the run (done, error, timeout, stop), a request still waiting for the user is denied and can no longer be answered.
+  run.approvals.close();
   if (run.pingTimer) clearInterval(run.pingTimer);
   run.deltaBatcher.dispose(); // each finish* already flushed; this only guards a path that somehow didn't
   if (activeByConversation.get(run.conversationId) === run.id) activeByConversation.delete(run.conversationId);
@@ -619,6 +653,15 @@ export async function stop(runId: string, userId: string): Promise<boolean> {
     await run.donePromise;
   }
   return true;
+}
+
+/** `decideApproval(runId, userId, approvalId, decision)` — the user's answer to an `approval_requested` event. `not_found`: unknown run or approval, or a run of another user; `conflict`: already decided or expired. */
+export function decideApproval(runId: string, userId: string, approvalId: string, decision: 'allow' | 'deny'): DecideResult {
+  const run = runsById.get(runId);
+  if (!run || run.userId !== userId) return 'not_found';
+  // A run that is no longer running cannot act on an answer: same 409 as for an expired request.
+  if (run.status !== 'running') return run.approvals.decide(approvalId, decision) === 'not_found' ? 'not_found' : 'conflict';
+  return run.approvals.decide(approvalId, decision);
 }
 
 export function getActiveRunForUser(userId: string): AssistantRunInfo | null {

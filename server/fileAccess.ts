@@ -58,6 +58,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import * as fastifyStaticModule from '@fastify/static';
+import type { User } from '../shared/contracts.js';
 import * as session from './auth/session.js';
 import * as collab from './collab.js';
 import { query } from './db/pool.js';
@@ -330,14 +331,15 @@ export async function publicMayReadFile(space: string, relPath: string): Promise
 /** Session caller: throws (401/403/404) unless the user may read this file (module doc). */
 export async function requireSessionFileAccess(request: FastifyRequest, space: string, relPath: string): Promise<void> {
   await session.requireSpaceRole(request, space, 'viewer');
-  const user = request.authUser!;
-
   const pages = await pagesAt(space, relPath);
   if (pages.length > 0) {
     for (const page of pages) await session.requirePageRole(request, page.id, 'viewer');
     return;
   }
+  await requireUnindexedFileAccess(request.authUser!, space, relPath);
+}
 
+async function requireUnindexedFileAccess(user: User, space: string, relPath: string): Promise<void> {
   const hidden = await pageAccess.hiddenPages(user.id, space, await session.canAdministerSpace(user, space));
   if (hidden.length === 0) return;
   const root = storage.getSpaceDir(space);
@@ -386,6 +388,30 @@ async function isPlainFileInside(root: string, relPath: string): Promise<boolean
     return (await fs.stat(realFile)).isFile();
   } catch {
     return false;
+  }
+}
+
+/** Read a page's repository cover for a viewer who can open both the page and the file. */
+export async function readRepositoryCover(entry: PageIndexEntry, viewer: User, reference: string, maxBytes: number): Promise<Buffer | undefined> {
+  const relPath = resolveReference(reference, entry.relPath, entry.space);
+  if (!relPath || !(await session.effectivePageRole(viewer, entry))) return undefined;
+  const pages = await pagesAt(entry.space, relPath);
+  for (const page of pages) {
+    const indexed = await storage.getEntry(page.id);
+    if (!indexed || !(await session.effectivePageRole(viewer, indexed))) return undefined;
+  }
+  if (!pages.length) await requireUnindexedFileAccess(viewer, entry.space, relPath);
+  const root = storage.getSpaceDir(entry.space);
+  if (!(await isPlainFileInside(root, relPath))) return undefined;
+  const file = await fs.open(path.join(root, relPath), 'r');
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile() || stat.size === 0 || stat.size > maxBytes) return undefined;
+    const data = Buffer.alloc(stat.size);
+    const { bytesRead } = await file.read(data, 0, stat.size, 0);
+    return bytesRead === stat.size ? data : undefined;
+  } finally {
+    await file.close();
   }
 }
 

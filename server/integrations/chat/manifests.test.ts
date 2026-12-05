@@ -23,6 +23,7 @@ describe('chat app manifests', () => {
     expect(m.composeExtensions[0].botId).toBe('app-id');
     expect(m.composeExtensions[0].messageHandlers[0]).toEqual({ type: 'link', value: { domains: ['folio.example.com', '*.sites.example.com', 'docs.example.org'], supportsAnonymizedPayloads: true } });
     expect(m.validDomains).toEqual(['folio.example.com']);
+    expect(m).not.toHaveProperty('webApplicationInfo');
     expect(teamsDomains({ host: 'h.example.com', sitesDomain: null, customDomains: [] })).toEqual(['h.example.com']);
 
     const zip = await JSZip.loadAsync(await teamsPackageZip(BASE, 'app-id', D));
@@ -30,5 +31,21 @@ describe('chat app manifests', () => {
     const png = await zip.file('color.png')!.async('nodebuffer');
     expect(png.subarray(1, 4).toString()).toBe('PNG');
     expect(JSON.parse(await zip.file('manifest.json')!.async('string')).icons).toEqual({ color: 'color.png', outline: 'outline.png' });
+  });
+
+  it('registers compose actions with the bot ID unchanged and uses a separate ID for sign-in', () => {
+    const manifest = teamsManifest(BASE, 'bot-id', D, 'sso-id');
+    expect(manifest).toMatchObject({ id: 'bot-id', version: '1.3.0', webApplicationInfo: { id: 'sso-id', resource: 'api://folio.example.com/sso-id' } });
+    expect(manifest).toMatchObject({ configurableTabs: [{ configurationUrl: 'https://folio.example.com/teams/config', canUpdateConfiguration: true, scopes: ['team', 'groupChat'], context: ['channelTab', 'privateChatTab', 'meetingChatTab'] }] });
+    expect(manifest).toMatchObject({ manifestVersion: '1.25', supportsChannelFeatures: 'tier1', $schema: 'https://developer.microsoft.com/en-us/json-schemas/teams/v1.25/MicrosoftTeams.schema.json' });
+    expect(teamsManifest(BASE, 'bot-id', D, 'sso-id', '2.0.1')).toMatchObject({ version: '2.0.1' });
+    const plain = teamsManifest(BASE, 'bot-id', D);
+    expect(plain).not.toHaveProperty('configurableTabs');
+    expect(plain).not.toHaveProperty('supportsChannelFeatures');
+    expect(plain).toMatchObject({ version: '1.0.0' });
+    expect(manifest.composeExtensions).toMatchObject([{ botId: 'bot-id', commands: [
+      { id: 'createDocument', type: 'action', context: ['compose'], fetchTask: true },
+      { id: 'createBoard', type: 'action', context: ['compose'], fetchTask: true },
+    ] }]);
   });
 });

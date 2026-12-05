@@ -23,14 +23,14 @@ import { UI_LANGUAGES } from '../i18n/languages';
 import { emojiFavouritesFacet } from './emoji-complete';
 import { openEmojiPicker } from './emoji-popover';
 import { insertStatus } from './status-widget';
-import { serializeGfmTable } from './gfm-table';
+import { serializeGfmTable } from './table/model/gfm-table';
 import { isTableAttrLine } from '../markdown/tableSyntax';
 import { isVerbatimLine } from './visible-text';
-import { tableAt } from './table-pointer';
+import { tableAt } from './table/table-pointer';
 import type { IconName } from './icons';
 import { restyleListEdit, type ListKind } from './list-run';
 import { NS, t } from './i18n';
-import { requestTableFocus } from './table-widget';
+import { requestTableFocus } from './table/cm/table-widget';
 import { pickImageFiles } from './uploads';
 
 export interface BlockItem {
@@ -557,6 +557,22 @@ function containerEnd(state: EditorState, pos: number): number | null {
   return quoteEndAround(state, pos) ?? listEndAround(state, pos);
 }
 
+/** Blocks whose lines are literal text: a block command run in one must not write into it. */
+const LITERAL_BLOCKS = new Set(['FencedCode', 'HTMLBlock', 'CommentBlock']);
+
+/** The end (line end) of the fenced / HTML / comment block that contains `pos`, or null. */
+export function literalBlockEnd(state: EditorState, pos: number): number | null {
+  const tree = ensureSyntaxTree(state, state.doc.length, 100);
+  if (!tree) return null;
+  const at = Math.min(pos, state.doc.length);
+  for (const side of [-1, 1] as const) {
+    for (let node: ReturnType<typeof tree.resolveInner> | null = tree.resolveInner(at, side); node; node = node.parent) {
+      if (LITERAL_BLOCKS.has(node.name)) return state.doc.lineAt(Math.max(node.from, node.to - 1)).to;
+    }
+  }
+  return null;
+}
+
 /**
  * Replace an empty list item (the dangling `- `) with the block, at column 0
  * and after a blank line. `to` extends the range past the line when the «/»
@@ -638,6 +654,20 @@ export function runBlockCommand(view: EditorView, item: BlockItem): void {
 
   const state = view.state;
   const range = state.selection.main;
+  // With the caret or a selection end inside a fenced code block (or an HTML block) the block goes after it:
+  // written into the fence, the new block's own ``` closes the fence early and turns the rest of the page into
+  // code (fuzz seed 1 episode 29). A fence in a quote or list item goes after that container, as any block does.
+  if (isBlockItem(item)) {
+    const inFence = [range.from, range.to].map((pos) => literalBlockEnd(state, pos)).filter((end): end is number => end !== null);
+    if (inFence.length) {
+      const fenceEnd = Math.max(...inFence, state.doc.lineAt(range.to).to);
+      const end = containerEnd(state, fenceEnd) ?? fenceEnd;
+      const at = openBlockLineAt(view, end);
+      item.insert(view, at, at, null);
+      view.focus();
+      return;
+    }
+  }
   // From a table's markdown (its source open, or a selection ending in it) the
   // block goes after the whole table: opened after one of its rows, it cut the
   // grid in two and left the rest as loose `| … |` lines.

@@ -215,3 +215,43 @@ describe('reading new-tab clicks', () => {
     expect(open).toHaveBeenCalledWith('/s/eng/p/XYZ#sec', '_blank', 'noopener');
   });
 });
+
+describe('reading links inside a table cell', () => {
+  const TABLE = '| Name | Link |\n| --- | --- |\n| one | [Alpha](alpha.md) and [site](https://example.com) |\n';
+
+  function setupTable() {
+    const view = render(
+      <MemoryRouter>
+        <Markdown markdown={TABLE} space="eng" pagePath="a.md" />
+        <Where />
+      </MemoryRouter>,
+    );
+    const link = (text: string) => Array.from(view.container.querySelectorAll('td a')).find((a) => a.textContent === text)!;
+    return { ...view, link };
+  }
+
+  it('shows the page card over a link in a cell', async () => {
+    stubFetch();
+    const { link } = setupTable();
+    fireEvent.mouseOver(link('Alpha'));
+    await waitFor(() => expect(card()?.textContent).toContain('Alpha body text.'), { timeout: 2000 });
+  });
+
+  it('a click follows the page link, a Cmd+click opens a new tab', async () => {
+    stubFetch();
+    const tab = { location: { href: '' }, close: vi.fn(), opener: {} } as unknown as Window;
+    const open = vi.spyOn(window, 'open').mockReturnValue(tab);
+    const { link, getByTestId } = setupTable();
+    fireEvent.click(link('Alpha'), { metaKey: true });
+    expect(open).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(tab.location.href).toBe('/s/eng/p/A'));
+    fireEvent.click(link('Alpha'));
+    await waitFor(() => expect(getByTestId('where').textContent).toBe('/s/eng/p/A'));
+  });
+
+  it('draws an external link in a cell as a real anchor with its address', () => {
+    stubFetch();
+    const { link } = setupTable();
+    expect(link('site').getAttribute('href')).toBe('https://example.com');
+  });
+});

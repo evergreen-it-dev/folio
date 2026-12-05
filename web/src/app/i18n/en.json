@@ -1549,12 +1549,38 @@
       "checkOk": "{{provider}} confirmed the key.",
       "checkFailed": "{{provider}} didn't confirm the key. Check it or create a new one.",
       "checkError": "Couldn't check the key.",
-      "names": { "cursor": "Cursor", "anthropic": "Claude (API key)", "minimax": "MiniMax", "codex": "Codex (ChatGPT)" },
+      "names": { "cursor": "Cursor", "anthropic": "Claude (API key)", "minimax": "MiniMax", "codex": "Codex (ChatGPT)", "openai": "OpenAI-compatible" },
       "minimax": {
         "name": "MiniMax",
         "keyLabel": "MiniMax API key",
         "keyPlaceholder": "Paste a MiniMax API key",
         "hint": "The key is checked with MiniMax and stored encrypted."
+      },
+      "openai": {
+        "name": "OpenAI-compatible",
+        "notice": "Page content and your messages are sent to this server when you use these models.",
+        "baseUrlLabel": "Base URL",
+        "baseUrlPlaceholder": "https://openrouter.ai/api/v1",
+        "baseUrlHintInstance": "e.g. http://localhost:11434/v1 for Ollama. As an administrator you may use a local or private network address.",
+        "baseUrlHintPublic": "Public https address only.",
+        "keyLabel": "API key (optional)",
+        "keyPlaceholder": "Paste an API key if the server needs one",
+        "keyPlaceholderSaved": "Leave empty to keep the saved key",
+        "keyHint": "Stored encrypted. Servers such as Ollama need no key.",
+        "keyHintSaved": "A key you type here replaces the saved one. Saving with this field empty keeps the saved key while the base URL is unchanged; if you change the base URL, the key is dropped and you must type it again.",
+        "modelsLabel": "Models",
+        "modelsPlaceholder": "One model id per line",
+        "modelsHint": "One model id per line, at most {{max}}.",
+        "tooMany": "Too many models: at most {{max}}.",
+        "loadModels": "Load models",
+        "loadedLegend": "Models the server offers ({{count}})",
+        "noModels": "The server did not list any models. Type the ids by hand.",
+        "unreachable": "Could not reach the server. Check the address.",
+        "loadFailed": "Couldn't load the models.",
+        "saveRefused": "The server didn't accept this connection. Check the address, the key and the model ids.",
+        "checkFailed": "The server didn't confirm the connection.",
+        "savedBaseUrl": "Address: {{url}}",
+        "savedModels": "Models: {{models}}"
       },
       "anthropic": {
         "name": "Claude (API key)",
@@ -1588,6 +1614,27 @@
       "sharedNotConfigured": "No shared {{provider}} key yet.",
       "sharedReplace": "Replace with a new {{provider}} key",
       "sharedSaved": "Shared {{provider}} key connected."
+    },
+    "approval": {
+      "title": "Allow the assistant to delete?",
+      "tool": "Action: {{tool}}",
+      "details": "Details",
+      "allow": "Allow",
+      "deny": "Deny",
+      "timeLeft": "Time left: {{time}}",
+      "allowed": "Allowed",
+      "denied": "Denied",
+      "expired": "Expired",
+      "answered": "Already answered",
+      "failed": "Couldn't send your answer. Try again.",
+      "truncated": "Preview truncated: the full arguments are longer than shown.",
+      "outcome": {
+        "allowed": "Deletion allowed: {{tool}}",
+        "denied": "Deletion denied: {{tool}}",
+        "expired": "Request expired: {{tool}}"
+      },
+      "outcomeRows": "rows: {{n}}",
+      "outcomeItems": "items: {{n}}"
     },
     "sharedKey": {
       "titleInstance": "Shared Folio AI key",
@@ -1623,7 +1670,7 @@
       "noHistory": "No conversations yet.",
       "untitled": "Untitled conversation",
       "notConfiguredTitle": "Connect a model first",
-      "notConfiguredDescription": "The assistant needs a connected model provider, such as a Cursor or Claude API key, and a compatible server runtime.",
+      "notConfiguredDescription": "The assistant needs a connected model provider, such as Cursor, Claude, MiniMax or an OpenAI-compatible endpoint, and a compatible server runtime.",
       "openSettings": "Open settings",
       "emptyTitle": "How can I help?",
       "status": {
@@ -1648,6 +1695,9 @@
       "send": "Send",
       "modes": { "ask": "Ask", "agent": "Agent" },
       "modeHints": { "ask": "Read-only", "agent": "Can make allowed changes" },
+      "routeVia": "{{model}} · via {{host}}",
+      "modelDiffers": "This chat uses {{current}}. Start a new chat to use {{selected}}.",
+      "routeViaHint": "This server receives your messages and the page content the assistant reads",
       "agentRules": ".agent rules ({{count}})",
       "agentRulesHint": "Rules for the AI assistant in this space — admins maintain them.",
       "privacyNote": "Administrators can review conversations with the assistant.",
@@ -1672,7 +1722,13 @@
       "errors": {
         "keyRequired": "Connect a model provider in settings first.",
         "busy": "Please wait, the previous request is still running.",
-        "generic": "Couldn't get a reply. Please try again."
+        "generic": "Couldn't get a reply. Please try again.",
+        "keyRejected": "The model provider rejected the API key.",
+        "modelNotFound": "Model not found on the server.",
+        "rateLimited": "Rate limited by the provider — try again in a moment.",
+        "unavailable": "The model provider is unavailable ({{status}}). Try again in a moment.",
+        "rejected": "The model provider rejected the request ({{status}}): {{detail}}",
+        "failedWithDetail": "The model provider returned an error: {{detail}}"
       }
     }
   },
@@ -1963,7 +2019,7 @@
         "answer": "On the “Release process” page: seven steps, the last one is the rollback plan.",
         "source": "Release process"
       },
-      "byos": "Bring your own key: the assistant runs on your own Cursor or Claude API key. Connect one whenever you like — the account menu, “Folio AI”."
+      "byos": "Bring your own model: the assistant runs on your own Cursor, Claude, MiniMax or OpenAI-compatible connection. Connect one whenever you like — the account menu, “Folio AI”."
     },
     "finish": {
       "doc": "Create my first document",
@@ -2857,5 +2913,39 @@
       "properties": "properties — under the title",
       "rightPanel": "graph, outline and TODO — here"
     }
+  },
+  "teams": {
+    "connecting": "Signing in with Microsoft Teams…",
+    "outsideTitle": "Open this in Microsoft Teams",
+    "outsideBody": "This page is the Folio tab for Microsoft Teams and only works inside Teams.",
+    "openFolio": "Open Folio in the browser",
+    "connectTitle": "Connect your Folio account",
+    "connectBody": "Your Teams account is not linked to a Folio account yet. Connect it once and this tab will sign you in automatically.",
+    "connectButton": "Connect Folio account",
+    "connectFailed": "The connection was cancelled or failed.",
+    "retry": "Try again",
+    "error": "Could not sign in with Microsoft Teams.",
+    "errorConsent": "Teams could not issue a sign-in token. Ask an administrator to check the Entra app setup (Expose an API, access_as_user).",
+    "space": "Space",
+    "pickTitle": "Choose a Folio page for this tab",
+    "searchLabel": "Search pages",
+    "searchPlaceholder": "Type a title…",
+    "typeToSearch": "Type to search documents and boards.",
+    "noResults": "Nothing found.",
+    "selected": "Selected: {{title}}",
+    "invalidCompose": "This Folio action is not available here.",
+    "newDocument": "New Folio document",
+    "newBoard": "New Folio board",
+    "pageTitle": "Title",
+    "loadingSpaces": "Loading spaces…",
+    "spacesFailed": "Could not load spaces.",
+    "noWritableSpaces": "You need edit access to a Folio space to create a page.",
+    "create": "Create",
+    "creating": "Creating…",
+    "createFailed": "Could not create the page.",
+    "insertInMessage": "Insert in message",
+    "insertFailed": "Could not insert the link into the message.",
+    "openInBrowser": "Open in browser",
+    "noPage": "This tab has no Folio page set."
   }
 }

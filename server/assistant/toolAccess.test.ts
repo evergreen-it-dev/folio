@@ -64,7 +64,8 @@ const storage = await import('../storage.js');
 const pageAccess = await import('../pageAccess.js');
 const { buildAssistantTools, READ_SKILL_TOOL } = await import('./tools.js');
 const { MCP_WRITE_TOOL_NAMES } = await import('../mcp.js');
-const { runCursorAssistant, ASSISTANT_BUILTIN_TOOLS } = await import('./cursorRuntime.js');
+const { runCursorAssistant, warmCursorConversation, ASSISTANT_BUILTIN_TOOLS } = await import('./cursorRuntime.js');
+const { closeAllWarmSlots } = await import('./warmSlots.js');
 const assistantStore = await import('./store.js');
 
 type Tools = Awaited<ReturnType<typeof buildAssistantTools>>;
@@ -452,21 +453,37 @@ describe('assistant tools only return what the user may read (real PG, in-proces
     const run = (mode: 'ask' | 'agent') =>
       runCursorAssistant({ runId: 'r1', apiKey: 'k', user: alice, conversation, message: 'hi', currentPath: null, space: slugA, pageId: null, runMode: mode });
 
+    const restricted = (options: unknown) => (options as { tools?: string[] }).tools;
     sdkMock.resume.mockClear();
     sdkMock.create.mockClear();
-    // First: resume finds nothing -> create is used.
+    await closeAllWarmSlots();
+    // First: resume finds nothing -> create is used. The finished run parks this agent in the warm slot.
     sdkMock.resume.mockRejectedValueOnce(new Error('agent not found'));
     expect(await run('ask')).toBe('Stub reply');
     expect(sdkMock.create).toHaveBeenCalledTimes(1);
-    expect((sdkMock.create.mock.calls[0]![0] as { tools?: string[] }).tools).toEqual(['mcp']);
-    // Second: an existing agent is resumed — the restriction is not persisted by the SDK, so it must be passed again.
+    expect(restricted(sdkMock.create.mock.calls[0]![0])).toEqual(['mcp']);
+    // Second: the parked agent is reused without any SDK call; it is the one created above with the restriction.
+    expect(await run('agent')).toBe('Stub reply');
+    expect(sdkMock.create).toHaveBeenCalledTimes(1);
+    expect(sdkMock.resume).toHaveBeenCalledTimes(1);
+    // Third: no warm slot -> an existing agent is resumed. The restriction is not persisted by the SDK, so it must be passed again.
+    await closeAllWarmSlots();
     expect(await run('agent')).toBe('Stub reply');
     expect(sdkMock.resume).toHaveBeenCalledTimes(2);
-    expect((sdkMock.resume.mock.calls[1]![1] as { tools?: string[] }).tools).toEqual(['mcp']);
+    expect(restricted(sdkMock.resume.mock.calls[1]![1])).toEqual(['mcp']);
+    // Fourth: the panel warm-up creates/resumes the agent itself; a run that takes that slot gets the same restriction.
+    await closeAllWarmSlots();
+    expect(warmCursorConversation({ apiKey: 'k', user: alice, conversation, model: undefined, runMode: 'agent', currentPath: null, space: slugA, pageId: null })).toBe(true);
+    expect(await run('agent')).toBe('Stub reply');
+    expect(sdkMock.resume).toHaveBeenCalledTimes(3);
+    expect(restricted(sdkMock.resume.mock.calls[2]![1])).toEqual(['mcp']);
+    expect((sdkMock.resume.mock.calls[2]![1] as { local?: { customTools?: unknown } }).local?.customTools).toBeUndefined();
+    await closeAllWarmSlots();
     for (const call of [...sdkMock.create.mock.calls.map((c) => c[0]), ...sdkMock.resume.mock.calls.map((c) => c[1])]) {
       const options = call as { tools?: string[]; disallowedTools?: string[]; local?: { customTools?: Record<string, unknown> } };
-      expect(options.tools).toBeDefined();
-      expect(Object.keys(options.local?.customTools ?? {})).toContain('read_skill');
+      expect(options.tools).toEqual(['mcp']);
+      // The warm-up builds no tools handle (a run always passes its own to send()); it is the call without custom tools.
+      if (options.local?.customTools) expect(Object.keys(options.local.customTools)).toContain('read_skill');
     }
   });
 });

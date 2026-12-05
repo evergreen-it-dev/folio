@@ -38,9 +38,9 @@ import { syntaxTree } from '@codemirror/language';
 import { EditorSelection, EditorState, Prec, Transaction, findClusterBreak, type Extension, type Text } from '@codemirror/state';
 import { keymap, type Command } from '@codemirror/view';
 import type { SyntaxNode, Tree } from '@lezer/common';
-import { nearestLinkEdge } from './gfm-table';
+import { nearestLinkEdge } from './table/model/gfm-table';
 import { readCallout } from './live-decorations';
-import { liveModeFacet } from './live-preview';
+import { isLive, liveOnly } from './live-preview';
 import { ofmOwned, ofmOwns } from './ofm-live';
 
 /**
@@ -270,9 +270,8 @@ function splittableChainAt(tree: Tree, doc: Text, pos: number): SplitChain | nul
  * newline never lands between a marker pair. Either way the newline itself
  * comes from `insertNewlineContinueMarkup`, so list continuation still works.
  */
-const constructEnterGuard: Command = (view) => {
+const constructEnterGuard: Command = liveOnly((view) => {
   const { state } = view;
-  if (!state.facet(liveModeFacet)) return false;
   const tree = syntaxTree(state);
 
   const main = state.selection.main;
@@ -316,7 +315,7 @@ const constructEnterGuard: Command = (view) => {
   if (!changed) return false;
   view.dispatch({ selection: EditorSelection.create(ranges, state.selection.mainIndex) });
   return insertNewlineContinueMarkup(view);
-};
+});
 
 /**
  * Enter at the start of an ATX heading's text opens a line ABOVE the heading.
@@ -329,9 +328,8 @@ const constructEnterGuard: Command = (view) => {
  * text, as in Notion or Obsidian. Anywhere else in the heading — middle, end,
  * an empty heading — Enter is untouched.
  */
-const headingEnterGuard: Command = (view) => {
+const headingEnterGuard: Command = liveOnly((view) => {
   const { state } = view;
-  if (!state.facet(liveModeFacet)) return false;
   if (state.selection.ranges.length !== 1 || !state.selection.main.empty) return false;
   const head = state.selection.main.head;
   const line = state.doc.lineAt(head);
@@ -349,7 +347,7 @@ const headingEnterGuard: Command = (view) => {
     userEvent: 'input',
   });
   return true;
-};
+});
 
 /**
  * One grapheme cluster back from / forward of `pos`, or the line break when
@@ -405,7 +403,7 @@ const BLOCK_MARKUP_PREFIX = /^\s*(?:(?:[-*+]|\d+[.)])(?:\s+\[[ xX]\])?|>|#{1,6})
 function constructDeleteGuard(forward: boolean): Command {
   return (view) => {
     const { state } = view;
-    if (state.readOnly || !state.facet(liveModeFacet)) return false;
+    if (state.readOnly || !isLive(state)) return false;
     const tree = syntaxTree(state);
     const doc = state.doc;
     let handled = false;
@@ -484,7 +482,7 @@ function atxHeadingAt(tree: Tree, lineFrom: number): SyntaxNode | null {
  */
 const headingBackspaceGuard: Command = (view) => {
   const { state } = view;
-  if (state.readOnly || !state.facet(liveModeFacet)) return false;
+  if (state.readOnly || !isLive(state)) return false;
   const tree = syntaxTree(state);
   const doc = state.doc;
   let handled = false;
@@ -549,7 +547,7 @@ function constructEmptiedBy(tree: Tree, doc: Text, from: number, to: number): Fo
  * I removed the text — the formatting has to go too".
  */
 const emptyConstructCleanup = EditorState.transactionFilter.of((tr) => {
-  if (!tr.docChanged || !tr.isUserEvent('delete') || !tr.startState.facet(liveModeFacet)) return tr;
+  if (!tr.docChanged || !tr.isUserEvent('delete') || !isLive(tr.startState)) return tr;
   const tree = syntaxTree(tr.startState);
   const doc = tr.startState.doc;
   const drops: { from: number; to: number }[] = [];
@@ -638,7 +636,7 @@ export function edgeSpacePos(tree: Tree, doc: Text, pos: number): number {
  * nothing. "It may not be only bold" — it is every format with hidden markers.
  */
 const edgeSpaceGuard = EditorState.transactionFilter.of((tr) => {
-  if (!tr.docChanged || !tr.isUserEvent('input') || !tr.startState.facet(liveModeFacet)) return tr;
+  if (!tr.docChanged || !tr.isUserEvent('input') || !isLive(tr.startState)) return tr;
   // Mid-composition the browser owns where the text is; moving it would fight the IME.
   if (tr.isUserEvent('input.type.compose')) return tr;
   const state = tr.startState;

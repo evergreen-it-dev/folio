@@ -9,67 +9,22 @@
  * the person's full name via the native `title` attribute — that IS this
  * surface's "hover preview", no separate tooltip component needed.
  *
- * Token-boundary rules are a deliberate duplicate of EDITOR's own
- * `editor/mentions.ts` (same handle shape as `usernameSchema` in
+ * Token-boundary rules (same handle shape as `usernameSchema` in
  * shared/contracts.ts: 2-32 chars, `[a-z0-9][a-z0-9._-]*`, matched
- * case-insensitively) rather than an import from it — this module has to run
- * standalone wherever `<Markdown>` is mounted, including EDITOR's own
+ * case-insensitively) live in `shared/mentions.ts`, shared with EDITOR's own
+ * `editor/mentions.ts` without either zone importing the other — this module
+ * has to run standalone wherever `<Markdown>` is mounted, including EDITOR's
  * detached-root hover-preview card and live html-widget (see mountReact in
- * editor/react-host.ts), which is exactly the kind of cross-zone coupling
- * DEV-PLAN keeps SHELL/MARKDOWN and EDITOR independent to avoid. Keep the
- * two files' boundary behaviour in sync by hand if either one changes.
+ * editor/react-host.ts).
  */
 import type { Element, ElementContent, Root } from 'hast';
+import { findMentionTokens } from '@shared/mentions';
 
-/** Handle length bounds, mirroring `usernameSchema` in shared/contracts.ts. */
-export const MIN_HANDLE = 2;
-export const MAX_HANDLE = 32;
-
-/**
- * What may *not* sit in front of an `@` for it to count as a mention: letters
- * and digits (mid-word), and the characters an e-mail address is made of —
- * `a@b`, `team.lead@folio.dev` and `x-1@y` all land on this rule. Line start,
- * a space or ordinary punctuation (`(@ann)`, `«@ann»`) all pass.
- */
-const BLOCKED_BEFORE = /[\p{L}\p{N}_@.+-]/u;
-
-/** Handles as written in text: matched case-insensitively, looked up in lower case. */
-const HANDLE_IN_TEXT = /@([A-Za-z0-9][A-Za-z0-9._-]*)/g;
-
-/** `.`/`-`/`_` at the end of a token is sentence punctuation, not the handle. */
-const TRAILING_PUNCTUATION = /[._-]+$/;
+// The token rules live in shared/mentions.ts (also used by the editor); re-exported for callers.
+export { MAX_HANDLE, MIN_HANDLE, findMentionTokens, type MentionToken } from '@shared/mentions';
 
 /** Tags whose text is never a mention — `` `@types/node` `` is not a person. */
 const SKIP_TAGS = new Set(['code', 'pre']);
-
-export interface MentionToken {
-  /** Offset of the `@` itself, within the text passed in. */
-  from: number;
-  /** End of the handle, exclusive. */
-  to: number;
-  /** The handle without `@`, lower-cased for lookup. */
-  handle: string;
-}
-
-/**
- * Every `@handle` in `text`. Nothing here decides whether a handle is real —
- * that is `lookup`'s job in `splitMentionText`/`rehypeMentions` below. Works
- * on multi-line text (a hast text node can contain literal `\n` from a soft
- * line break within one paragraph) — `BLOCKED_BEFORE` never matches `\n`, so
- * a handle right after one is correctly treated as "start of line".
- */
-export function findMentionTokens(text: string): MentionToken[] {
-  const tokens: MentionToken[] = [];
-  HANDLE_IN_TEXT.lastIndex = 0;
-  for (let match = HANDLE_IN_TEXT.exec(text); match; match = HANDLE_IN_TEXT.exec(text)) {
-    const at = match.index;
-    if (at > 0 && BLOCKED_BEFORE.test(text[at - 1])) continue;
-    const handle = match[1].replace(TRAILING_PUNCTUATION, '');
-    if (handle.length < MIN_HANDLE || handle.length > MAX_HANDLE) continue;
-    tokens.push({ from: at, to: at + 1 + handle.length, handle: handle.toLowerCase() });
-  }
-  return tokens;
-}
 
 /** Display name for a known handle; undefined leaves the text plain. */
 export type MentionLookup = (handle: string) => string | undefined;

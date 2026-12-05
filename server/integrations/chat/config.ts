@@ -26,8 +26,12 @@ export interface SlackConfig {
 
 export interface TeamsConfig {
   appId: string;
+  ssoAppId?: string;
+  catalogAppId?: string;
   /** The Entra tenant the bot is registered in (single-tenant); requests from any other tenant are refused. */
   tenantId: string;
+  /** Client secret of the Teams app registration (FOLIO_TEAMS_APP_PASSWORD): needed for the Microsoft sign-in that binds a Teams link to the real person. Without it linking refuses. */
+  appPassword?: string;
 }
 
 /** Slack: all four of signing secret, bot token, client id and client secret, plus FOLIO_SECRET for the tokens at rest. */
@@ -45,7 +49,13 @@ export function slackConfig(): SlackConfig | null {
 
 /** Teams: the bot's app id and its tenant, plus FOLIO_SECRET. */
 export function teamsConfig(): TeamsConfig | null {
-  const cfg: TeamsConfig = { appId: env('FOLIO_TEAMS_APP_ID'), tenantId: env('FOLIO_TEAMS_TENANT_ID') };
+  const cfg: TeamsConfig = {
+    appId: env('FOLIO_TEAMS_APP_ID'),
+    tenantId: env('FOLIO_TEAMS_TENANT_ID'),
+    ssoAppId: env('FOLIO_TEAMS_SSO_APP_ID') || undefined,
+    catalogAppId: env('FOLIO_TEAMS_CATALOG_APP_ID') || undefined,
+    appPassword: env('FOLIO_TEAMS_APP_PASSWORD') || undefined,
+  };
   if (!cfg.appId || !cfg.tenantId || !hasSecretConfigured()) return null;
   return cfg;
 }
@@ -65,6 +75,8 @@ export function chatEnvPresence(): Record<ChatPlatform, Record<string, boolean>>
     teams: {
       FOLIO_TEAMS_APP_ID: has('FOLIO_TEAMS_APP_ID'),
       FOLIO_TEAMS_TENANT_ID: has('FOLIO_TEAMS_TENANT_ID'),
+      FOLIO_TEAMS_SSO_APP_ID: has('FOLIO_TEAMS_SSO_APP_ID'),
+      FOLIO_TEAMS_CATALOG_APP_ID: has('FOLIO_TEAMS_CATALOG_APP_ID'),
       FOLIO_TEAMS_APP_PASSWORD: has('FOLIO_TEAMS_APP_PASSWORD'),
       FOLIO_SECRET: hasSecretConfigured(),
     },

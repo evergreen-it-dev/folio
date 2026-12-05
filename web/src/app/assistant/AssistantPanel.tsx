@@ -6,6 +6,8 @@ import { Bot, ChevronUp, History, Loader2, MessageCircle, Minus, Plus, Send, Set
 import type { AssistantFeedbackRating, AssistantMessage, AssistantRunMode } from '@shared/contracts';
 import { api } from '../api';
 import { useAssistantRun } from './runState';
+import { runErrorText } from './runError';
+import { ApprovalCard, ApprovalOutcomeLine } from './ApprovalCard';
 import { runStepParts } from './runStream';
 import { useRunElapsed } from './useRunElapsed';
 import { useApiErrorText } from '../errorText';
@@ -255,6 +257,11 @@ export function AssistantPanel({ open, onClose, pendingAsk = null, onAskHandled 
   const storedMessages = startNew ? [] : (conversation.data?.messages ?? []);
   const messages = useMemo(() => [...storedMessages, ...pendingMessages], [storedMessages, pendingMessages]);
   const activeConversationId = conversationId ?? conversation.data?.conversationId ?? null;
+  // An open conversation keeps its own model; the "via host" line follows that route, not the model selected in settings.
+  const chatModelDiffers = Boolean(!startNew && conversation.data?.conversationId && conversation.data.model && settings.data?.model && conversation.data.model !== settings.data.model);
+  const ownRoute = !startNew && conversation.data?.conversationId && conversation.data.model;
+  const routeModel = ownRoute ? conversation.data?.routeModel : settings.data?.routeModel;
+  const routeHost = ownRoute ? conversation.data?.endpointHost : settings.data?.endpointHost;
   // The panel became visible or its conversation changed: let the server get ready (no model call; useAssistantWarm.ts).
   useAssistantWarm({ open, ready, conversationId: startNew ? null : activeConversationId, runMode, space, pageId: pageId ?? null, currentPath });
   const dueSurveyId = conversation.data?.surveyDue?.afterMessageId ?? null;
@@ -515,6 +522,9 @@ export function AssistantPanel({ open, onClose, pendingAsk = null, onAskHandled 
                     <div className="rounded-xl border border-neutral-200 bg-neutral-50 px-3 py-2 text-sm text-neutral-800 dark:border-neutral-700 dark:bg-neutral-800/60 dark:text-neutral-100">
                       <AssistantMessageContent text={message.content} />
                     </div>
+                    {(run.finishedApprovals?.[message.id] ?? []).map((approval) => (
+                      <ApprovalOutcomeLine key={approval.approvalId} approval={approval} />
+                    ))}
                     {rateable && !run.isRunning && (
                       <AssistantFeedbackButtons
                         rating={message.feedback ?? null}
@@ -536,8 +546,14 @@ export function AssistantPanel({ open, onClose, pendingAsk = null, onAskHandled 
                   </div>
                 );
               })}
+              {!run.isRunning && run.runError && !startNew && run.runError.conversationId === activeConversationId && (
+                <div role="alert" className="mr-auto max-w-[88%] rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200">
+                  {runErrorText(t, run.runError)}
+                </div>
+              )}
               {run.isRunning && (
                 <div className="mr-auto max-w-[88%] rounded-xl border border-neutral-200 bg-neutral-50 px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-800/60">
+                  {run.activeRun && (run.approvals ?? []).map((approval) => <ApprovalCard key={approval.approvalId} runId={run.activeRun!.runId} approval={approval} />)}
                   {run.streamText && <AssistantStreamingContent text={run.streamText} className="text-neutral-800 dark:text-neutral-100" />}
                   <div
                     className={`flex items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400 ${
@@ -641,6 +657,16 @@ export function AssistantPanel({ open, onClose, pendingAsk = null, onAskHandled 
               </div>
               <span className="ml-auto truncate text-[11px] text-neutral-400">{t(`assistant.chat.modeHints.${runMode}`)}</span>
             </div>
+            {routeHost && (
+              <p className="mb-2 truncate text-[11px] text-neutral-400" title={t('assistant.chat.routeViaHint')}>
+                {t('assistant.chat.routeVia', { model: routeModel ?? '', host: routeHost })}
+              </p>
+            )}
+            {chatModelDiffers && (
+              <p className="mb-2 text-[11px] text-neutral-500 dark:text-neutral-400">
+                {t('assistant.chat.modelDiffers', { current: conversation.data?.routeModel ?? conversation.data?.model ?? '', selected: settings.data?.routeModel ?? settings.data?.model ?? '' })}
+              </p>
+            )}
             <div className="flex items-end gap-2">
               <textarea
                 rows={2}

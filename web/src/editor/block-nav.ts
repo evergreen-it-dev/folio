@@ -56,10 +56,11 @@ import { syntaxTree } from '@codemirror/language';
 import type { SyntaxNode } from '@lezer/common';
 import { EditorSelection, EditorState, Prec, type Extension, type Line, type Text } from '@codemirror/state';
 import { EditorView, keymap, type Command } from '@codemirror/view';
-import { HEADER_ROW, parseGfmTable } from './gfm-table';
+import { HEADER_ROW, parseGfmTable } from './table/model/gfm-table';
 import { computeBlockSpecs, computeInlineSpecs, type BlockSpec } from './live-decorations';
-import { isMdxState, liveModeFacet } from './live-preview';
-import { openTableCellAt } from './table-widget';
+import { isLive, isMdxState, liveOnly } from './live-preview';
+import { pointerCaretTarget } from './table/table-pointer';
+import { openTableCellAt } from './table/cm/table-widget';
 
 /** Generous cap on how many back-to-back widgets/label lines one key press
  * will step over — real documents never chain anywhere near this many, it is
@@ -83,7 +84,7 @@ function blockSpecsOf(view: EditorView): BlockSpec[] {
 /** Line numbers holding a folded `[!NOTE]`-style callout marker — see the module doc. */
 function calloutLabelLines(view: EditorView): Set<number> {
   const state = view.state;
-  if (!state.facet(liveModeFacet)) return new Set();
+  if (!isLive(state)) return new Set();
   const specs = computeInlineSpecs({
     doc: state.doc,
     tree: syntaxTree(state),
@@ -163,9 +164,8 @@ export function horizontalTarget(
 }
 
 function verticalArrow(forward: boolean): Command {
-  return (view) => {
+  return liveOnly((view) => {
     const { state } = view;
-    if (!state.facet(liveModeFacet)) return false;
     const range = state.selection.main;
     if (!range.empty) return false; // selection extension keeps the default behaviour
 
@@ -191,13 +191,12 @@ function verticalArrow(forward: boolean): Command {
       scrollIntoView: true,
     });
     return true;
-  };
+  });
 }
 
 function horizontalArrow(forward: boolean): Command {
-  return (view) => {
+  return liveOnly((view) => {
     const { state } = view;
-    if (!state.facet(liveModeFacet)) return false;
     const range = state.selection.main;
     if (!range.empty) return false;
 
@@ -212,7 +211,7 @@ function horizontalArrow(forward: boolean): Command {
 
     view.dispatch({ selection: EditorSelection.cursor(pos), scrollIntoView: true });
     return true;
-  };
+  });
 }
 
 /**
@@ -269,27 +268,74 @@ export function tableEscape(
  * The keyboard gets the same treatment where the arrows above do not already
  * decide (PageDown, Cmd-End, a selection the browser reports by itself) — a
  * caret is a caret, and the table unfolds just the same.
+ *
+ * One filter does both jobs (it was two: this and a pointer-only one in
+ * table-pointer.ts, which worked the target out again from the syntax tree).
+ * The block specs decide first; what they leave — a double click's range, a
+ * pointer move that also edits, a read-only page's last table, a table in a
+ * folded `<details>` — falls to `pointerCaretTarget`. Where it sits among the
+ * other caret filters: see the extension list in index.tsx.
+ *
+ * Moving the pointer fallback here also moved it ahead of `caretOffHiddenPrefix`
+ * (callout-title.ts). A table followed directly by a quoted line, `# H`, `## H`
+ * or a callout label used to leave the caret at the start of that line, in
+ * front of its hidden marker; `caretOffHiddenPrefix` now steps it past the
+ * marker. That is the intended result, pinned in table-caret-filters.dom.test.ts.
  */
-const tablePointerGuard = EditorState.transactionFilter.of((tr) => {
-  if (!tr.selection || tr.docChanged || !tr.isUserEvent('select')) return tr;
+export const tablePointerGuard = EditorState.transactionFilter.of((tr) => {
+  if (!tr.selection || !tr.isUserEvent('select')) return tr;
   const state = tr.startState;
-  if (!state.facet(liveModeFacet)) return tr;
   const selection = tr.newSelection;
-  if (selection.ranges.length !== 1 || !selection.main.empty) return tr;
   const head = selection.main.head;
-  // Nearly every caret move is nowhere near a table: ask the tree first, and
-  // only work the blocks out for the few that are. The block a table folds
-  // into starts up to two lines ABOVE its first row — the `[//]: #
-  // (folio-table: …)` metadata line and the blank line under it (see
-  // `tableBlockStart`) — and that line is where a click above a table with
-  // colours or widths lands, so the two lines below the caret are asked too.
+  // The keyboard, and a click that lands on a table folded in the state it
+  // arrives in: a single caret goes the way the table's blocks say.
+  if (isLive(state) && !tr.docChanged && selection.ranges.length === 1 && selection.main.empty && nearTable(state, head)) {
+    const table = computeBlockSpecs({
+      doc: state.doc,
+      tree: syntaxTree(state),
+      selection: state.selection.ranges,
+      ranges: [{ from: 0, to: state.doc.length }],
+      live: true,
+      mdx: isMdxState(state),
+    }).find((spec) => spec.kind === 'table' && head >= spec.from && head <= spec.to);
+    const cameFrom = tr.isUserEvent('select.pointer') ? undefined : state.selection.main.head;
+    const escape = table && tableEscape(state.doc.length, table, head, cameFrom);
+    if (escape && 'pos' in escape) return [tr, { selection: EditorSelection.cursor(escape.pos), sequential: true }];
+    if (escape && !state.readOnly) {
+      return [
+        tr,
+        {
+          changes: { from: escape.insertLine, insert: '\n' },
+          selection: EditorSelection.cursor(escape.insertLine + 1),
+          sequential: true,
+        },
+      ];
+    }
+  }
+  // What the block specs leave: a double click's "word" of the markdown (a
+  // range), a pointer move that also edits the text, a table that ends a
+  // read-only page (no line to make), a table inside a folded `<details>`.
+  if (!tr.isUserEvent('select.pointer') || !isLive(tr.state)) return tr;
+  const target = pointerCaretTarget(tr);
+  return target === null ? tr : [tr, { selection: EditorSelection.cursor(target), sequential: true }];
+});
+
+/**
+ * Nearly every caret move is nowhere near a table: ask the tree first, and only
+ * work the blocks out for the few that are. The block a table folds into starts
+ * up to two lines ABOVE its first row — the `[//]: # (folio-table: …)` metadata
+ * line and the blank line under it (see `tableBlockStart`) — and that line is
+ * where a click above a table with colours or widths lands, so the two lines
+ * below the caret are asked too.
+ */
+function nearTable(state: EditorState, head: number): boolean {
   const tree = syntaxTree(state);
   const line = state.doc.lineAt(head);
   const around = [head];
   for (let number = line.number + 1; number <= Math.min(state.doc.lines, line.number + 2); number++) {
     around.push(state.doc.line(number).from);
   }
-  const nearTable = around.some((pos) =>
+  return around.some((pos) =>
     ([-1, 1] as const).some((side) => {
       for (let node: SyntaxNode | null = tree.resolveInner(pos, side); node; node = node.parent) {
         if (node.name === 'Table') return true;
@@ -297,31 +343,7 @@ const tablePointerGuard = EditorState.transactionFilter.of((tr) => {
       return false;
     }),
   );
-  if (!nearTable) return tr;
-  const table = computeBlockSpecs({
-    doc: state.doc,
-    tree,
-    selection: state.selection.ranges,
-    ranges: [{ from: 0, to: state.doc.length }],
-    live: true,
-    mdx: isMdxState(state),
-  }).find((spec) => spec.kind === 'table' && head >= spec.from && head <= spec.to);
-  if (!table) return tr;
-
-  const cameFrom = tr.isUserEvent('select.pointer') ? undefined : state.selection.main.head;
-  const escape = tableEscape(state.doc.length, table, head, cameFrom);
-  if (!escape) return tr;
-  if ('pos' in escape) return [tr, { selection: EditorSelection.cursor(escape.pos), sequential: true }];
-  if (state.readOnly) return tr;
-  return [
-    tr,
-    {
-      changes: { from: escape.insertLine, insert: '\n' },
-      selection: EditorSelection.cursor(escape.insertLine + 1),
-      sequential: true,
-    },
-  ];
-});
+}
 
 /**
  * Text typed on the line right under a folded table keeps a blank line between
@@ -347,7 +369,7 @@ const tablePointerGuard = EditorState.transactionFilter.of((tr) => {
 const tableTypingGuard = EditorState.transactionFilter.of((tr) => {
   if (!tr.docChanged || !tr.isUserEvent('input') || tr.isUserEvent('input.type.compose')) return tr;
   const state = tr.startState;
-  if (!state.facet(liveModeFacet)) return tr;
+  if (!isLive(state)) return tr;
 
   // Most typing is on a line with text on it: that is answered by the first
   // test, before anything is parsed.
@@ -389,7 +411,7 @@ const tableTypingGuard = EditorState.transactionFilter.of((tr) => {
 const tableCompositionGuard = EditorView.domEventHandlers({
   compositionstart(_event, view) {
     const { state } = view;
-    if (state.readOnly || !state.facet(liveModeFacet) || state.selection.ranges.length !== 1) return false;
+    if (state.readOnly || !isLive(state) || state.selection.ranges.length !== 1) return false;
     const { main } = state.selection;
     if (!main.empty) return false;
     const line = state.doc.lineAt(main.head);

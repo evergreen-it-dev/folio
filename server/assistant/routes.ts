@@ -16,6 +16,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type {
   ActiveAssistantRunResponse,
+  AssistantApprovalDecisionResponse,
   AssistantFeedbackResponse,
   AssistantCodexLoginState,
   AssistantConnectionCheck,
@@ -31,6 +32,7 @@ import type {
   User,
 } from '../../shared/contracts.js';
 import {
+  assistantApprovalDecisionBodySchema,
   assistantFeedbackBodySchema,
   assistantWarmBodySchema,
   assistantSurveyBodySchema,
@@ -57,6 +59,9 @@ import { isKnownProviderModel, parseAssistantModel, PROVIDER_MODELS, providerMod
 import {
   buildProviderKeyInfo,
   deleteProviderCredential,
+  auditHost,
+  checkEndpointOrThrow,
+  loadOpenAiModels,
   parseCredentialProvider,
   parseKeyProvider,
   saveProviderCredential,
@@ -68,9 +73,9 @@ import {
   resolveApiKey,
   resolveAssistantRoute,
   resolveKeySource,
-  resolveProviderSecret,
+  resolveProviderCredential,
 } from './providerRouting.js';
-import { verifyProviderKey } from './runtime/index.js';
+import { verifyOpenAiServer, verifyProviderKey } from './runtime/index.js';
 import { codexEnabled, providerEnabled } from './providerFlags.js';
 import { CodexBusyError } from './codexHome.js';
 import { CodexUnavailableError, cancelCodexLogin, checkCodexLogin, getCodexLoginState, startCodexLogin } from './codexLogin.js';
@@ -123,10 +128,11 @@ async function checkCodexSignIn(userId: string): Promise<boolean> {
   }
 }
 
-async function buildSettingsResponse(userId: string, space: string | null): Promise<AssistantSettings> {
+async function buildSettingsResponse(user: User, space: string | null): Promise<AssistantSettings> {
+  const userId = user.id;
   const settings = await assistantStore.getSettings(userId);
   const picked = await resolveKeySource(userId, space, settings);
-  const [plan, providers] = await Promise.all([planAssistantRoute(userId, space, settings.modelId), describeAssistantProviders(userId, space, picked)]);
+  const [plan, providers] = await Promise.all([planAssistantRoute(userId, space, settings.modelId), describeAssistantProviders(userId, space, picked, user)]);
   const cursorAvailable = cursorRuntimeAvailable();
   return {
     provider: 'CURSOR',
@@ -140,6 +146,8 @@ async function buildSettingsResponse(userId: string, space: string | null): Prom
     runtimeAvailable: plan?.provider === 'codex' ? codexRuntimeAvailable() : plan !== null && plan.provider !== 'cursor' ? true : cursorAvailable,
     cursorRuntimeAvailable: cursorAvailable,
     routeProvider: plan?.provider ?? null,
+    routeModel: plan && plan.provider !== 'cursor' ? plan.modelId : null,
+    endpointHost: plan?.provider === 'openai' ? (plan.endpointHost ?? null) : null,
     providers,
   };
 }
@@ -220,7 +228,14 @@ export async function streamRunEvents(
   runId: string,
   since: number,
   mayRead: (run: { userId: string; conversationId: string }) => boolean | Promise<boolean>,
+  /** The public site: an anonymous visitor gets the code of a failed run, never the provider's own words. */
+  options: { hideProviderDetail?: boolean } = {},
 ): Promise<void> {
+  const shown = (event: AssistantRunEvent): AssistantRunEvent => {
+    if (!options.hideProviderDetail || event.type !== 'error') return event;
+    const { detail: _detail, httpStatus: _httpStatus, ...rest } = event;
+    return rest;
+  };
   const peeked = runs.peek(runId);
   if (peeked) {
     if (!(await mayRead(peeked))) throw notFound('assistant run');
@@ -239,7 +254,7 @@ export async function streamRunEvents(
     let unsubscribe: (() => void) | null = null;
     const send = (event: AssistantRunEvent): void => {
       if (closed || reply.raw.writableEnded || reply.raw.destroyed) return;
-      reply.raw.write(`${JSON.stringify(event)}\n`);
+      reply.raw.write(`${JSON.stringify(shown(event))}\n`);
       if (event.type === 'complete' || event.type === 'stopped' || event.type === 'error') {
         closed = true;
         unsubscribe?.();
@@ -273,7 +288,7 @@ export async function streamRunEvents(
   reply.hijack();
   reply.raw.writeHead(200, ndjsonHeaders);
   if (historical.event.type !== 'ping' && historical.event.seq > since) {
-    reply.raw.write(`${JSON.stringify(historical.event)}\n`);
+    reply.raw.write(`${JSON.stringify(shown(historical.event))}\n`);
   }
   reply.raw.end();
 }
@@ -292,11 +307,28 @@ async function requireSpaceKeyAdmin(request: FastifyRequest, space: string): Pro
   return user;
 }
 
+/** The OpenAI-compatible check of the personal settings screen: the form's values when it sends them, otherwise the saved credential. */
+async function checkOpenAiServer(userId: string, space: string | null, rawBody: unknown): Promise<AssistantConnectionCheck> {
+  const body = (rawBody ?? {}) as { apiKey?: unknown; baseUrl?: unknown; models?: unknown };
+  let endpoint: { baseUrl: string; scope: 'user' | 'space' | 'instance' | 'environment'; model: string; secret: string } | null = null;
+  if (typeof body.baseUrl === 'string' && body.baseUrl.trim()) {
+    const model = Array.isArray(body.models) ? body.models.find((id): id is string => typeof id === 'string' && id.trim() !== '') : undefined;
+    if (!model) throw badRequest('models is required');
+    endpoint = { baseUrl: await checkEndpointOrThrow(body.baseUrl, 'user'), scope: 'user', model: model.trim(), secret: typeof body.apiKey === 'string' ? body.apiKey.trim() : '' };
+  } else {
+    const saved = await resolveProviderCredential(userId, space, 'openai');
+    if (saved?.config) endpoint = { baseUrl: saved.config.baseUrl, scope: saved.scope, model: saved.config.models[0]!, secret: saved.secret };
+  }
+  if (!endpoint) return { ok: false, apiKeyName: null };
+  const result = await verifyOpenAiServer(endpoint.secret, { baseUrl: endpoint.baseUrl, scope: endpoint.scope, model: endpoint.model });
+  return { ok: result.verdict === 'ok', apiKeyName: null, message: result.message ?? null };
+}
+
 export function registerAssistantRoutes(app: FastifyInstance): void {
   app.get('/api/assistant/settings', async (request) => {
     session.requireCookieAuth(request);
     const user = request.authUser!;
-    return buildSettingsResponse(user.id, await authorizedKeySpace(request, user));
+    return buildSettingsResponse(user, await authorizedKeySpace(request, user));
   });
 
   app.get('/api/assistant/models', async (request) => {
@@ -304,7 +336,7 @@ export function registerAssistantRoutes(app: FastifyInstance): void {
     const user = request.authUser!;
     const space = await authorizedKeySpace(request, user);
     const [resolved, current, cursorSource] = await Promise.all([resolveApiKey(user.id, space), assistantStore.getModel(user.id), resolveKeySource(user.id, space)]);
-    const connected = (await describeAssistantProviders(user.id, space, cursorSource)).filter((provider) => provider.id !== 'cursor' && provider.connected);
+    const connected = (await describeAssistantProviders(user.id, space, cursorSource, user)).filter((provider) => provider.id !== 'cursor' && provider.connected);
     let items: AssistantModelsResponse['items'] = [{ id: 'auto', label: 'Auto', description: null }];
     let error: string | null = null;
     if (resolved && cursorRuntimeAvailable()) {
@@ -321,7 +353,9 @@ export function registerAssistantRoutes(app: FastifyInstance): void {
     }
     for (const provider of connected) {
       if (provider.id === 'cursor') continue;
-      for (const model of PROVIDER_MODELS[provider.id]) {
+      // OpenAI-compatible: the models of the credential a run would use, not a fixed catalogue.
+      const catalog = provider.id === 'openai' ? (provider.models ?? []).map((id) => ({ id, label: id, description: null })) : PROVIDER_MODELS[provider.id];
+      for (const model of catalog) {
         items.push({ ...model, id: providerModelId(provider.id, model.id), provider: provider.id });
       }
     }
@@ -347,7 +381,7 @@ export function registerAssistantRoutes(app: FastifyInstance): void {
       if (!models.some((item) => item.id === body.model)) throw badRequest('Cursor model is not available');
     }
     await assistantStore.saveModel(user.id, body.model);
-    return buildSettingsResponse(user.id, space);
+    return buildSettingsResponse(user, space);
   });
 
   app.post('/api/assistant/settings/check', async (request) => {
@@ -401,9 +435,9 @@ export function registerAssistantRoutes(app: FastifyInstance): void {
     const user = request.authUser!;
     const provider = parseKeyProvider((request.params as { provider: string }).provider);
     if (!(await sharedKeys.getPersonalKeysAllowed())) throw forbidden('Personal AI keys are disabled on this instance');
-    const verified = await verifyProviderKeyBody(provider, request.body);
-    await saveProviderCredential(provider, { scope: 'user', userId: user.id }, verified.apiKey, verified.label, user.id);
-    recordAudit(user.id, 'user.assistant_provider_connected', user.id, { provider, source: 'assistant' });
+    const verified = await verifyProviderKeyBody(provider, request.body, { scope: 'user', userId: user.id });
+    await saveProviderCredential(provider, { scope: 'user', userId: user.id }, verified.apiKey, verified.label, user.id, verified.config);
+    recordAudit(user.id, 'user.assistant_provider_connected', user.id, { provider, source: 'assistant', ...(verified.config ? { host: auditHost(verified.config.baseUrl) } : {}) });
     return { ok: true, apiKeyName: verified.label } satisfies AssistantConnectionCheck;
   });
 
@@ -461,10 +495,19 @@ export function registerAssistantRoutes(app: FastifyInstance): void {
     const provider = parseCredentialProvider((request.params as { provider: string }).provider);
     // Codex has no key: the CLI itself says whether the stored ChatGPT sign-in is valid.
     if (provider === 'codex') return { ok: await checkCodexSignIn(user.id), apiKeyName: null } satisfies AssistantConnectionCheck;
+    if (provider === 'openai') return checkOpenAiServer(user.id, await authorizedKeySpace(request, user), request.body);
     const supplied = (request.body as { apiKey?: string } | undefined)?.apiKey?.trim();
-    const secret = supplied || (await resolveProviderSecret(user.id, await authorizedKeySpace(request, user), provider));
+    const secret = supplied || (await resolveProviderCredential(user.id, await authorizedKeySpace(request, user), provider))?.secret;
     if (!secret) return { ok: false, apiKeyName: null } satisfies AssistantConnectionCheck;
     return { ok: (await verifyProviderKey(provider, secret)) === 'ok', apiKeyName: null } satisfies AssistantConnectionCheck;
+  });
+
+  // OpenAI-compatible: the models the server offers, for the "load models" button (personal level).
+  app.post('/api/assistant/settings/providers/openai/models', async (request) => {
+    session.requireCookieAuth(request);
+    const user = request.authUser!;
+    if (!(await sharedKeys.getPersonalKeysAllowed())) throw forbidden('Personal AI keys are disabled on this instance');
+    return loadOpenAiModels(request.body, { scope: 'user', userId: user.id });
   });
 
   // --- Space-wide shared key (/api/spaces/:space/assistant-key) -------------
@@ -515,10 +558,17 @@ export function registerAssistantRoutes(app: FastifyInstance): void {
     const { space, provider: rawProvider } = request.params as { space: string; provider: string };
     const user = await requireSpaceKeyAdmin(request, space);
     const provider = parseKeyProvider(rawProvider);
-    const verified = await verifyProviderKeyBody(provider, request.body);
-    await saveProviderCredential(provider, { scope: 'space', space }, verified.apiKey, verified.label, user.id);
-    recordAudit(user.id, 'assistant.space_provider_key_set', space, { provider, keyName: verified.label });
+    const verified = await verifyProviderKeyBody(provider, request.body, { scope: 'space', space });
+    await saveProviderCredential(provider, { scope: 'space', space }, verified.apiKey, verified.label, user.id, verified.config);
+    recordAudit(user.id, 'assistant.space_provider_key_set', space, { provider, keyName: verified.label, ...(verified.config ? { host: auditHost(verified.config.baseUrl) } : {}) });
     return buildProviderKeyInfo(provider, 'space', space);
+  });
+
+  app.post('/api/spaces/:space/assistant-providers/openai/models', async (request) => {
+    session.requireCookieAuth(request);
+    const { space } = request.params as { space: string };
+    await requireSpaceKeyAdmin(request, space);
+    return loadOpenAiModels(request.body, { scope: 'space', space });
   });
 
   app.delete('/api/spaces/:space/assistant-providers/:provider/key', async (request, reply) => {
@@ -547,10 +597,14 @@ export function registerAssistantRoutes(app: FastifyInstance): void {
       user.id,
     );
     const surveyDue = conversation ? await analytics.computeSurveyDue(conversation.id) : null;
+    // The route of the conversation's own model, resolved as a run would: the model selected in settings may differ.
+    const plan = conversation ? await planAssistantRoute(user.id, await authorizedKeySpace(request, user), conversation.model) : null;
     return {
       conversationId: conversation?.id ?? null,
       title: conversation?.title ?? null,
       model: conversation?.model ?? null,
+      routeModel: plan && plan.provider !== 'cursor' ? plan.modelId : null,
+      endpointHost: plan?.provider === 'openai' ? (plan.endpointHost ?? null) : null,
       messages: messages.map((m) => (m.role === 'assistant' ? { ...serializeMessage(m), feedback: ratings.get(m.id) ?? null } : serializeMessage(m))),
       surveyDue,
       activeRun: conversation ? runs.getActiveRunForConversation(conversation.id) : null,
@@ -650,6 +704,16 @@ export function registerAssistantRoutes(app: FastifyInstance): void {
     if (!stopped) throw notFound('active assistant run');
     reply.status(202);
     return { stopped: true };
+  });
+
+  app.post('/api/assistant/runs/:runId/approvals/:approvalId', async (request) => {
+    session.requireCookieAuth(request);
+    const { runId, approvalId } = request.params as { runId: string; approvalId: string };
+    const { decision } = parseBody(assistantApprovalDecisionBodySchema, request.body);
+    const result = runs.decideApproval(runId, request.authUser!.id, approvalId, decision);
+    if (result === 'not_found') throw notFound('assistant approval request');
+    if (result === 'conflict') throw conflict('This approval request has already been decided, has expired, or its run has ended');
+    return { approvalId, decision } satisfies AssistantApprovalDecisionResponse;
   });
 
   // --- Backward-compatible wrapper: same request, same response shape -----

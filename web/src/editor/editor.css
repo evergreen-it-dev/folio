@@ -551,6 +551,17 @@ html[data-width='wide'] .folio-editor[data-mode='live'] .folio-props-body {
   font-size: 12px;
 }
 
+.folio-editor__toast-action {
+  margin-left: 0.4rem;
+  padding: 0.1rem 0.5rem;
+  border: 1px solid var(--folio-ed-border);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
 /* --------------------------------------------------------------- surface -- */
 
 .folio-editor__surface {
@@ -4190,6 +4201,15 @@ html[data-theme='dark'] .folio-swatch--red { --sw-hl: #4a2131; --sw-badge: #4a21
   height: auto;
   vertical-align: middle;
   border-radius: 4px;
+}
+/* In the open cell a picture is the <img> itself (cell-field.ts): one step for the caret, one Backspace to remove it; a click shows its markdown. */
+.folio-editor .cm-md-cellinput .cm-md-cell-imgbox {
+  cursor: pointer;
+}
+/* An upload's placeholder is an <img> with no src: its alt, quietly. */
+.folio-editor .cm-md-cell-imgpending {
+  color: var(--folio-ed-muted, #6b7280);
+  font-style: italic;
 }
 /* The same image while the cell is edited: its markdown, quietly. */
 .folio-editor .cm-md-cell-imgsrc {

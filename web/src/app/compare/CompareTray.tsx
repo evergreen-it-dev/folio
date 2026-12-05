@@ -102,17 +102,34 @@ export function CompareTray() {
           </div>
         </div>
       )}
-      <button
-        type="button"
-        aria-expanded={open}
+      <div
         data-intro={intro ? 'true' : undefined}
         data-pulse={pulse > 0 ? String(pulse % 2) : undefined}
-        onClick={() => setOpen((value) => !value)}
-        className="folio-compare-chip flex items-center gap-2 rounded-full border border-neutral-900 bg-neutral-900 px-3.5 py-2 text-sm font-medium text-white shadow-lg hover:bg-neutral-700 dark:border-white dark:bg-white dark:text-neutral-900 dark:hover:bg-neutral-200"
+        className="folio-compare-chip flex items-center rounded-full border border-neutral-900 bg-neutral-900 text-sm font-medium text-white shadow-lg dark:border-white dark:bg-white dark:text-neutral-900"
       >
-        <Columns2 size={15} aria-hidden="true" />
-        {t('compare.tray.label', { count: items.length })}
-      </button>
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((value) => !value)}
+          className="flex items-center gap-2 rounded-l-full py-2 pl-3.5 pr-2 hover:bg-neutral-700 dark:hover:bg-neutral-200"
+        >
+          <Columns2 size={15} aria-hidden="true" />
+          {t('compare.tray.label', { count: items.length })}
+        </button>
+        <button
+          type="button"
+          aria-label={t('compare.clear')}
+          title={t('compare.clear')}
+          onClick={(event) => {
+            event.stopPropagation();
+            clear();
+            setOpen(false);
+          }}
+          className="mr-1.5 shrink-0 rounded-full p-1 text-neutral-300 hover:bg-neutral-700 hover:text-white dark:text-neutral-500 dark:hover:bg-neutral-200 dark:hover:text-neutral-900"
+        >
+          <X size={14} aria-hidden="true" />
+        </button>
+      </div>
     </div>
   );
 }

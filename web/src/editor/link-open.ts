@@ -5,10 +5,10 @@
  * caret); double-click selection (dblclick-select.ts) is never a modified click
  * so the two do not meet.
  */
-import { EditorView } from '@codemirror/view';
+import { EditorView, ViewPlugin } from '@codemirror/view';
 import { pageContextFacet } from './live-preview';
 import { pageUrl, resolveWikilinkPage } from './link-preview';
-import { linkTargetAt, type LinkTarget } from './link-target';
+import { cellLinkAt, linkTargetAt, type LinkTarget } from './link-target';
 import { fragmentHash } from '../markdown/wikilinks';
 
 /**
@@ -66,7 +66,40 @@ export function openLinkTarget(view: EditorView, target: LinkTarget): void {
   }
 }
 
+/**
+ * The same for a link inside a table cell, closed or open. A cell opens itself
+ * for editing on a plain mousedown, so this listens in the capture phase on the
+ * editor root, ahead of the cell, and swallows the press: no editor, no caret
+ * change. One listener per editor, however many cells the grid redraws.
+ */
+const cellModClick = ViewPlugin.define((view) => {
+  const press = (event: MouseEvent) => {
+    if (event.button !== 0 || !isOpenModifier(event)) return;
+    const hit = cellLinkAt(view, event.target, event.clientX, event.clientY);
+    if (!hit) return;
+    event.preventDefault();
+    event.stopPropagation();
+    openLinkTarget(view, hit.link);
+  };
+  // As for text: macOS turns Ctrl+click into a context-menu click, and no menu over a link.
+  const menu = (event: MouseEvent) => {
+    if (!event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    if (!cellLinkAt(view, event.target, event.clientX, event.clientY)) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  view.contentDOM.addEventListener('mousedown', press, true);
+  view.contentDOM.addEventListener('contextmenu', menu, true);
+  return {
+    destroy() {
+      view.contentDOM.removeEventListener('mousedown', press, true);
+      view.contentDOM.removeEventListener('contextmenu', menu, true);
+    },
+  };
+});
+
 export const modClickOpensLinks = [
+  cellModClick,
   EditorView.domEventHandlers({
     mousedown(event, view) {
       if (event.button !== 0 || !isOpenModifier(event)) return false;

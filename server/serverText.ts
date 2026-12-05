@@ -62,7 +62,11 @@ export type ServerTextKey =
   | 'chat.wrongWorkspace'
   | 'chat.denied'
   | 'chat.failed'
-  | 'chat.teamsPasteAgain';
+  | 'chat.teamsPasteAgain'
+  | 'chat.teamsNoSecret'
+  | 'chat.teamsLinking'
+  | 'chat.teamsContinue'
+  | 'chat.teamsWrongUser';
 
 const FALLBACK_LANGUAGE = 'en';
 const BUNDLE_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'i18n');
