@@ -1,8 +1,10 @@
 # Folio
 
-**The open-source alternative to Notion and Confluence.**
+**An AI wiki and a shared second brain for people and AI agents: the
+open-source alternative to Notion and Confluence.**
 Your team's wiki lives in Git. People write in the browser, together, in real
-time. AI agents read and write the same pages. One command to run it yourself.
+time. AI agents read and write the same pages over MCP. One command to run it
+yourself.
 
 Website: <https://foliowiki.online> · Featured in [Self-Host Weekly (9 Oct 2026)](https://selfh.st/weekly/2026-10-09/)
 
@@ -668,6 +670,13 @@ Without a key everything else in Folio works as usual.
 ---
 
 ## Built for agents
+
+Folio is an LLM wiki for a team: the pattern where an agent keeps a wiki of
+Markdown pages, except here the wiki is shared, lives in Git, and comes with
+access rights, history and an MCP server. It becomes the team's shared second
+brain: what people write and what agents learn end up on the same pages. More:
+[people and AI agents](https://foliowiki.online/people-and-ai-agents/) and
+[an LLM wiki in Markdown, Git and MCP](https://foliowiki.online/blog/llm-wiki-markdown-git-mcp-for-teams/).
 
 [![evergreen-it-dev/folio MCP server](https://glama.ai/mcp/servers/evergreen-it-dev/folio/badges/score.svg)](https://glama.ai/mcp/servers/evergreen-it-dev/folio)
 
