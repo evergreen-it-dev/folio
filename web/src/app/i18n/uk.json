@@ -2962,7 +2962,7 @@
     "pickTitle": "Оберіть сторінку Folio для цієї вкладки",
     "searchLabel": "Пошук сторінок",
     "searchPlaceholder": "Введіть назву…",
-    "typeToSearch": "Введіть запит, щоб знайти документи й дошки.",
+    "recentPages": "Нещодавно змінені",
     "noResults": "Нічого не знайдено.",
     "selected": "Обрано: {{title}}",
     "invalidCompose": "Ця дія Folio тут недоступна.",

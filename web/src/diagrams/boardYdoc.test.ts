@@ -41,6 +41,7 @@ interface ElementFixture {
   updated?: number;
   /** Only used to make two fixtures with the same version distinguishable objects in one test. */
   x?: number;
+  customData?: Record<string, unknown>;
 }
 
 function element(overrides: ElementFixture): ExcalidrawElement {
@@ -117,6 +118,36 @@ describe('writeElementsToMap', () => {
     // that hadn't yet reconciled the remote delete into its own scene)
     writeElementsToMap(map, [element({ id: 'r1', version: 1, versionNonce: 1, isDeleted: false })]);
     expect(map.get('r1')).toMatchObject({ version: 2, isDeleted: true });
+  });
+});
+
+describe('writeElementsToMap authorship stamp', () => {
+  const cd = (map: ReturnType<typeof boardRoots>['elements'], id: string) =>
+    (map.get(id) as { customData?: Record<string, unknown> }).customData ?? {};
+
+  it('stamps created-by/at on a new element, overwriting a pasted original author', () => {
+    const map = boardRoots(new Y.Doc()).elements;
+    const pasted = element({ id: 'r1', customData: { folioCreatedBy: 'orig', keep: 1 } });
+    writeElementsToMap(map, [pasted], 'u2');
+    expect(cd(map, 'r1')).toMatchObject({ folioCreatedBy: 'u2', folioUpdatedBy: 'u2', keep: 1 });
+    expect(typeof cd(map, 'r1').folioCreatedAt).toBe('number');
+    expect(map.get('r1')).toMatchObject({ version: 1, versionNonce: 1 });
+  });
+
+  it('keeps the creator on update and sets the updater', () => {
+    const map = boardRoots(new Y.Doc()).elements;
+    writeElementsToMap(map, [element({ id: 'r1' })], 'u1');
+    const createdAt = cd(map, 'r1').folioCreatedAt;
+    writeElementsToMap(map, [element({ id: 'r1', version: 2, versionNonce: 2 })], 'u2');
+    expect(cd(map, 'r1')).toMatchObject({ folioCreatedBy: 'u1', folioCreatedAt: createdAt, folioUpdatedBy: 'u2' });
+  });
+
+  it('leaves elements untouched without an author, and legacy shapes stay without a creator', () => {
+    const map = boardRoots(new Y.Doc()).elements;
+    writeElementsToMap(map, [element({ id: 'r1' })]);
+    expect(cd(map, 'r1')).toEqual({});
+    writeElementsToMap(map, [element({ id: 'r1', version: 2, versionNonce: 2 })], 'u2');
+    expect(cd(map, 'r1')).toEqual({ folioUpdatedBy: 'u2' });
   });
 });
 

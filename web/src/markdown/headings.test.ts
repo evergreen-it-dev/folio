@@ -21,6 +21,11 @@ describe('slugify', () => {
 });
 
 describe('createSlugDeduper', () => {
+  it('never hands out a slug twice when a heading text already ends in a suffix', () => {
+    const dedupe = createSlugDeduper();
+    expect(['Step', 'Step', 'Step 2', 'Step'].map(dedupe)).toEqual(['step', 'step-2', 'step-2-2', 'step-3']);
+  });
+
   it('leaves the first occurrence bare and suffixes -2, -3, ... after that', () => {
     const dedupe = createSlugDeduper();
     expect(dedupe('Overview')).toBe('overview');

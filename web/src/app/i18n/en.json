@@ -2930,7 +2930,7 @@
     "pickTitle": "Choose a Folio page for this tab",
     "searchLabel": "Search pages",
     "searchPlaceholder": "Type a title…",
-    "typeToSearch": "Type to search documents and boards.",
+    "recentPages": "Recently changed",
     "noResults": "Nothing found.",
     "selected": "Selected: {{title}}",
     "invalidCompose": "This Folio action is not available here.",

@@ -263,6 +263,12 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<string> {
     emit({ type: 'text-delta', text });
     options.onTextDelta?.(text);
   };
+  // Text of a later model turn starts a new paragraph: the one place that joins turns, for the stream and the stored reply alike.
+  const appendModelText = (text: string, firstOfTurn: boolean): void => {
+    if (!text) return;
+    const separator = firstOfTurn && reply.trim() && !reply.endsWith('\n') ? '\n\n' : '';
+    appendReply(`${separator}${text}`);
+  };
 
   const hardening = options.tier === 'hardened' ? createHardening({ runMode, providerSecret: options.providerSecret }) : null;
   // Delete calls of one turn are asked one after the other.
@@ -332,6 +338,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<string> {
 
       // `step-started` waits for the first sign of the model so that the time-to-first-delta in runTiming stays real.
       let turnStarted = false;
+      let turnHasText = false;
       const announceTurn = (): void => {
         if (turnStarted) return;
         turnStarted = true;
@@ -345,7 +352,10 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<string> {
           if (stopped) return;
           bumpIdle();
           announceTurn();
-          if (delta.type === 'text') appendReply(delta.text);
+          if (delta.type === 'text') {
+            appendModelText(delta.text, !turnHasText);
+            if (delta.text) turnHasText = true;
+          }
           else if (delta.type === 'thinking') emit({ type: 'thinking-delta', text: delta.text });
           else emit({ type: 'partial-tool-call', callId: delta.callId, toolCall: { type: 'mcp', args: { toolName: delta.name, partialArgs: delta.args } } });
         },

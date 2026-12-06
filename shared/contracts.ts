@@ -1489,6 +1489,8 @@ export const usernameSchema = z
 
 /** GET /api/spaces/:space/mentionable — the members of the space (+ instance admins) that have a username. */
 export interface MentionableUser {
+  /** Present only on GET /api/spaces/:space/mentionable. */
+  id?: string;
   username: string;
   name: string;
 }

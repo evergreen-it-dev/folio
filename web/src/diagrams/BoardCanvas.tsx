@@ -90,6 +90,7 @@ import { BoardExportMenu } from './BoardExportMenu';
 import { downloadBlob } from './download';
 import { exportFilename } from './exportFilename';
 import { BoardReactions } from './BoardReactions';
+import { BoardShapeHistory } from './BoardShapeHistory';
 import { useBoardComments } from './BoardComments';
 import { BoardHeadingAction } from './BoardHeadingAction';
 import { StickyNotePalette, STICKY_NOTE_DRAG_MIME } from './StickyNotePalette';
@@ -553,11 +554,30 @@ export default function BoardCanvas({ pageId, shareToken, shareMode, startInEdit
     () => session?.user.id ?? sessionUser?.id ?? `guest:${session?.user.name ?? anonUser().name}`,
     [session, sessionUser],
   );
+  // One-time fetch of the space's people, so offline authors/reactors resolve to names too (peers override).
+  const [spaceNames, setSpaceNames] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (!pageSpace || shareToken) return;
+    let cancelled = false;
+    // Plain fetch, like the editor's mention index: this file stays clear of app/api.ts.
+    fetch(`/api/spaces/${encodeURIComponent(pageSpace)}/mentionable`, { credentials: 'same-origin' })
+      .then((r) => (r.ok ? (r.json() as Promise<{ users?: { id?: string; name: string }[] }>) : { users: [] }))
+      .then(({ users = [] }) => {
+        if (cancelled) return;
+        const out: Record<string, string> = {};
+        for (const u of users) if (u.id) out[u.id] = u.name;
+        setSpaceNames(out);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [pageSpace, shareToken]);
   const reactionNames = useMemo(() => {
-    const out: Record<string, string> = {};
+    const out: Record<string, string> = { ...spaceNames };
     for (const peer of peers) if (peer.user.id) out[peer.user.id] = peer.user.name;
     return out;
-  }, [peers]);
+  }, [peers, spaceNames]);
   const presencePeople = usePagePresence(session?.awareness ?? null, session?.user ?? null);
   usePublishPagePresence(presencePeople);
   // Comments on elements (BoardComments.tsx): a signed-in reader of a board page; a share link never comments.
@@ -1020,13 +1040,13 @@ export default function BoardCanvas({ pageId, shareToken, shareMode, startInEdit
       elementsWriterRef.current = null;
       return;
     }
-    const writer = createThrottledElementsWriter(session.doc, session.elements, ELEMENTS_WRITE_THROTTLE_MS);
+    const writer = createThrottledElementsWriter(session.doc, session.elements, ELEMENTS_WRITE_THROTTLE_MS, reactionUserId);
     elementsWriterRef.current = writer;
     return () => {
       writer.flush();
       elementsWriterRef.current = null;
     };
-  }, [useCollab, session]);
+  }, [useCollab, session, reactionUserId]);
 
   // Collab path: periodic full-scene resync (SYNC_FULL_SCENE_INTERVAL_MS),
   // same self-heal the official multiplayer client runs — pushes this tab's
@@ -1038,10 +1058,10 @@ export default function BoardCanvas({ pageId, shareToken, shareMode, startInEdit
     const interval = setInterval(() => {
       const api = apiRef.current;
       if (!api) return;
-      applyLocalElements(session.doc, session.elements, api.getSceneElementsIncludingDeleted());
+      applyLocalElements(session.doc, session.elements, api.getSceneElementsIncludingDeleted(), reactionUserId);
     }, SYNC_FULL_SCENE_INTERVAL_MS);
     return () => clearInterval(interval);
-  }, [useCollab, session, excalidrawApi, canWrite]);
+  }, [useCollab, session, excalidrawApi, canWrite, reactionUserId]);
 
   async function performSave(): Promise<void> {
     const api = apiRef.current;
@@ -1815,6 +1835,14 @@ export default function BoardCanvas({ pageId, shareToken, shareMode, startInEdit
         doc={session?.doc ?? null}
         reactions={session?.reactions ?? null}
         canReact={canWrite && isEditingNow}
+        userId={reactionUserId}
+        names={reactionNames}
+      />
+      <BoardShapeHistory
+        api={excalidrawApi}
+        containerRef={containerRef}
+        elements={session?.elements ?? null}
+        reactions={session?.reactions ?? null}
         userId={reactionUserId}
         names={reactionNames}
       />

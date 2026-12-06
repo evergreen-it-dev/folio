@@ -26,14 +26,26 @@ export function slugifyHeading(text: string): string {
     .replace(/\s+/g, '-');
 }
 
-/** A slug generator deduped against every slug it has already produced: 1st occurrence bare, 2nd `-2`, 3rd `-3`, ... (the outline's convention). */
+/**
+ * A slug generator deduped against every slug it has already produced: 1st
+ * occurrence bare, 2nd `-2`, 3rd `-3`, ... (the outline's convention). A suffix
+ * that another heading already owns is skipped, so `A`, `A`, `A 2` give `a`,
+ * `a-2`, `a-2-2` and never two equal ids.
+ */
 export function createSlugDeduper(): (text: string) => string {
-  const seen = new Map<string, number>();
+  const counts = new Map<string, number>();
+  const used = new Set<string>();
   return (text: string): string => {
     const base = slugifyHeading(text);
-    const count = seen.get(base) ?? 0;
-    seen.set(base, count + 1);
-    return count === 0 ? base : `${base}-${count + 1}`;
+    let count = counts.get(base) ?? 0;
+    let slug: string;
+    do {
+      count += 1;
+      slug = count === 1 ? base : `${base}-${count}`;
+    } while (used.has(slug));
+    counts.set(base, count);
+    used.add(slug);
+    return slug;
   };
 }
 

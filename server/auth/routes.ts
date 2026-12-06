@@ -242,7 +242,7 @@ export function registerProtectedAuthRoutes(app: FastifyInstance): void {
   app.get('/api/spaces/:space/mentionable', async (request) => {
     const { space } = request.params as { space: string };
     await session.requireSpaceRole(request, space, 'viewer');
-    const users: MentionableUser[] = await store.listMentionableUsers(space);
+    const users: MentionableUser[] = await store.listMentionableUsers(space, true);
     return { users };
   });
 

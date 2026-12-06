@@ -74,6 +74,26 @@ describe('runAgentLoop', () => {
     expect(updates.at(-1)).toEqual({ type: 'turn-ended', usage: { inputTokens: 7, outputTokens: 3, cacheReadTokens: 1 } });
   });
 
+  it('separates the text of a later turn from the text before a tool call', async () => {
+    const model = scriptedModel([
+      ({ onDelta }) => {
+        onDelta({ type: 'text', text: 'A' });
+        onDelta({ type: 'text', text: '!' });
+        return toolTurn('read_page')({ toolsEnabled: true, signal: new AbortController().signal, onDelta });
+      },
+      textTurn('B'),
+    ]);
+    const deltas: string[] = [];
+    const reply = await runAgentLoop({
+      model,
+      tools: { read_page: tool(async () => 'ok') },
+      runMode: 'ask',
+      onTextDelta: (text) => deltas.push(text),
+    });
+    expect(reply).toBe('A!\n\nB');
+    expect(deltas).toEqual(['A', '!', '\n\nB']);
+  });
+
   it('runs the tools of one turn concurrently and keeps their results in call order', async () => {
     let releaseFirst!: () => void;
     const secondStarted = new Promise<void>((resolve) => { releaseFirst = resolve; });

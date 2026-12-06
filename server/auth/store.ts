@@ -156,16 +156,20 @@ export async function listUsers(): Promise<User[]> {
  * access/roleSql.ts's (22.10.2026: one resolver), so a disabled user — who has
  * no role anywhere — is no longer offered.
  */
-export async function listMentionableUsers(space: string): Promise<MentionableUser[]> {
-  return query<MentionableUser>(
-    `SELECT u.username, u.name
+export async function listMentionableUsers(space: string, withIds = false): Promise<MentionableUser[]> {
+  // withIds (board history, resolves ids to names): every space user, username or not; the name falls back
+  // to the email's local part, never the full address. The mention list keeps requiring a username.
+  const rows = await query<MentionableUser & { id: string }>(
+    `SELECT u.id::text AS id, COALESCE(u.username, '') AS username,
+            COALESCE(NULLIF(u.name, ''), split_part(u.email, '@', 1)) AS name
        FROM users u
        JOIN (${effectiveRolesSql({ space: '$1' })}) r ON r.user_id = u.id
-      WHERE u.username IS NOT NULL
-        AND NOT u.is_system
+      WHERE ${withIds ? '' : 'u.username IS NOT NULL AND'} NOT u.is_system
       ORDER BY u.name`,
     [space],
   );
+  // Ids only for the viewer+ route; forms and other callers keep the id-less shape.
+  return withIds ? rows : rows.map(({ username, name }) => ({ username, name }));
 }
 
 export interface CreateUserInput {

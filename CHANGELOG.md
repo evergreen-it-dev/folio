@@ -4,6 +4,15 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ## [Unreleased]
 
+### Added
+
+- Whiteboards: right-click a shape to see who added it, who last edited it and who reacted to it.
+
+### Fixed
+
+- Folio AI: text before and after a tool call no longer runs together.
+- Two headings no longer get the same anchor when one heading's text already ends in a number the duplicate counter would use (`Step`, `Step`, `Step 2` used to give `step`, `step-2`, `step-2`): links to `#step-2` and `[[page#Step 2]]` now reach the heading they name, in the reading view, the outline and the server's link index alike.
+
 ## [0.4.8] - 2026-12-05
 
 ### Added

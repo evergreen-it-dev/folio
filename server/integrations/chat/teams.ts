@@ -39,13 +39,13 @@ import {
   NOACCESS_TEXT,
   NOACCESS_TITLE,
   OPEN_IN_FOLIO,
+  RESTRICTED_NOTE,
   SIGNIN_TEXT,
   breadcrumbLine,
   headingsText,
-  kindLine,
+  metaLine,
   tagsText,
   truncate,
-  updatedText,
 } from './render.js';
 import { signTicket } from './ticket.js';
 import { teamsCardImageUrl } from './teamsCardImage.js';
@@ -146,6 +146,10 @@ function runs(text: string, style: Record<string, unknown> = {}): Element {
   return { type: 'RichTextBlock', inlines: [{ type: 'TextRun', text, ...style }] };
 }
 
+function tight(el: Element): Element {
+  return { ...el, spacing: 'Small' };
+}
+
 function adaptive(body: Element[], url?: string, actionTitle = OPEN_IN_FOLIO): Element {
   return {
     type: 'AdaptiveCard',
@@ -160,16 +164,18 @@ export function teamsCard(card: ChatCardResult, image?: string): Element {
   if (card.status !== 'ok') {
     return adaptive([runs(`🔒 ${NOACCESS_TITLE}`, { weight: 'Bolder', size: 'Medium' }), runs(card.status === 'signin' ? SIGNIN_TEXT : NOACCESS_TEXT, { isSubtle: true })], card.url);
   }
-  const body: Element[] = [runs(truncate(`${card.icon} ${card.title}`, 200), { weight: 'Bolder', size: 'Medium' })];
-  const crumb = breadcrumbLine(card);
-  if (crumb) body.push(runs(truncate(crumb, 300), { isSubtle: true, size: 'Small' }));
-  if (image) body.push({ type: 'Image', url: image, altText: truncate(card.title, 200), size: 'stretch' });
-  if (card.excerpt) body.push(runs(card.excerpt));
+  // Compact on purpose: Teams already frames the card with the app name, so the title is normal size and
+  // where / what / when share one subtle line; blocks sit close together.
+  const body: Element[] = [runs(truncate(`${card.icon} ${card.title}`, 200), { weight: 'Bolder' })];
+  const meta = metaLine(card);
+  if (meta) body.push(tight(runs(truncate(meta, 400), { isSubtle: true, size: 'Small' })));
+  if (card.limited) body.push(tight(runs(RESTRICTED_NOTE, { isSubtle: true, size: 'Small' })));
+  if (image) body.push({ type: 'Image', url: image, altText: truncate(card.title, 200), size: 'stretch', spacing: 'Small' });
+  if (card.excerpt) body.push(tight(runs(card.excerpt)));
   const headings = headingsText(card);
-  if (headings) body.push(runs(headings));
-  for (const line of [image && card.kind === 'board' ? undefined : kindLine(card), tagsText(card), updatedText(card)]) {
-    if (line) body.push(runs(truncate(line, 500), { isSubtle: true, size: 'Small' }));
-  }
+  if (headings) body.push(tight(runs(headings)));
+  const tags = tagsText(card);
+  if (tags) body.push(tight(runs(truncate(tags, 500), { isSubtle: true, size: 'Small' })));
   return adaptive(body, card.url);
 }
 

@@ -350,7 +350,6 @@ describe('Adaptive Card', () => {
           {
             "inlines": [
               {
-                "size": "Medium",
                 "text": "🚀 Release *process*",
                 "type": "TextRun",
                 "weight": "Bolder",
@@ -363,10 +362,11 @@ describe('Adaptive Card', () => {
               {
                 "isSubtle": true,
                 "size": "Small",
-                "text": "Engineering / Handbook",
+                "text": "Engineering / Handbook · Updated 2026-10-15 by Ada",
                 "type": "TextRun",
               },
             ],
+            "spacing": "Small",
             "type": "RichTextBlock",
           },
           {
@@ -376,6 +376,7 @@ describe('Adaptive Card', () => {
                 "type": "TextRun",
               },
             ],
+            "spacing": "Small",
             "type": "RichTextBlock",
           },
           {
@@ -386,6 +387,7 @@ describe('Adaptive Card', () => {
                 "type": "TextRun",
               },
             ],
+            "spacing": "Small",
             "type": "RichTextBlock",
           },
           {
@@ -397,17 +399,7 @@ describe('Adaptive Card', () => {
                 "type": "TextRun",
               },
             ],
-            "type": "RichTextBlock",
-          },
-          {
-            "inlines": [
-              {
-                "isSubtle": true,
-                "size": "Small",
-                "text": "Updated 2026-10-15 by Ada",
-                "type": "TextRun",
-              },
-            ],
+            "spacing": "Small",
             "type": "RichTextBlock",
           },
         ],

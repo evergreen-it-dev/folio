@@ -809,6 +809,12 @@ PostgreSQL, not in Git.
   fullscreen element and the exit button would be unreachable, and switching
   between the two must not remount the iframe.
 
+- Heading anchors come from one function, `createSlugDeduper` in
+  `shared/headingSlug.ts`, used by the reading view, the outline, embeds and the
+  server's link index (`server/indexV2`). It must never hand out the same id
+  twice on a page (`Step`, `Step`, `Step 2` give `step`, `step-2`, `step-2-2`),
+  and pages without a collision must keep their anchors, or existing links break.
+
 ## Lessons that cost something
 
 Each of these was a real defect. They are here so that nobody pays twice.
