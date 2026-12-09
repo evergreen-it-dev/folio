@@ -23,6 +23,17 @@ export const pageMetaOutput = z.looseObject({
   updatedAt: z.string().describe('Last change, ISO timestamp'),
   icon: z.string().optional().describe('Emoji icon, if the page has one'),
   cover: z.string().optional().describe('Cover image URL, if the page has one'),
+  verification: z
+    .looseObject({
+      state: z.string().describe('unverified, verified, changed or overdue'),
+      owner: z.string().optional(),
+      verified: z.string().optional().describe('Verification date, YYYY-MM-DD'),
+      reviewBy: z.string().optional().describe('Review deadline, YYYY-MM-DD'),
+      daysOverdue: z.number().optional(),
+      invalid: z.array(z.string()).optional().describe('Properties whose dates could not be read'),
+    })
+    .optional()
+    .describe('Owner, verification date and review deadline with the computed state; present only on a page with owner, verified or review_by'),
 });
 
 const commentPersonOutput = z.looseObject({ name: z.string(), username: z.string().nullable().describe('Handle used in @mentions') }).nullable().describe('null when the account was deleted');
@@ -165,7 +176,10 @@ export const outputSchemas = {
       .describe('Artifact pages (kind "artifact"): an interactive HTML page; replace it with publish_artifact'),
     entryHtml: z.string().optional().describe('Artifact pages: the HTML of the entry page'),
   },
-  page: pageMetaOutput.shape,
+  page: {
+    ...pageMetaOutput.shape,
+    url: z.string().optional().describe('Link to the page in Folio; returned by the template tools'),
+  },
   /** update_page / create_page: the page, or in a review space (status 'proposed') the proposal that waits for an editor. */
   page_or_proposal: {
     ...pageMetaOutput.partial().shape,
