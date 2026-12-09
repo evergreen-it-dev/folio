@@ -13,7 +13,7 @@ import { escapeHtmlAttr } from './shareMeta.js';
 import { getEntry, type PageIndexEntry } from './storage.js';
 
 const PREVIEW_ROUTE = '/api/link-preview/image.png';
-const RENDERER_VERSION = '2';
+const RENDERER_VERSION = '3';
 const BOARD_SOURCE_LIMIT = 4 * 1024 * 1024;
 const BOARD_DRAWING_LIMIT = 384 * 1024;
 const cache = new Map<string, Buffer>();
@@ -29,6 +29,13 @@ const fontSources = [
   { dir: '/usr/share/fonts/truetype/noto', family: 'Noto Sans', files: ['NotoSans-Regular.ttf', 'NotoSans-Bold.ttf'] },
   { dir: '/System/Library/Fonts/Supplemental', family: 'Arial', files: ['Arial.ttf', 'Arial Bold.ttf'] },
 ];
+// Loaded only for a drawing with Korean, Chinese or Japanese text.
+const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const cjkFontSource = [
+  { family: 'Noto Sans CJK JP', files: ['/usr/share/fonts/noto/NotoSansCJK-Regular.ttc', '/usr/share/fonts/noto/NotoSansCJK-Bold.ttc'] },
+  { family: 'Noto Sans CJK JP', files: ['/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc', '/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc'] },
+  { family: 'Apple SD Gothic Neo', files: ['/System/Library/Fonts/AppleSDGothicNeo.ttc'] },
+].find(({ files }) => files.every((file) => existsSync(file)));
 const fontSource = fontSources.find(({ dir, files }) => files.every((file) => existsSync(path.join(dir, file))));
 const previewFonts = fontSource && {
   loadSystemFonts: false,
@@ -78,8 +85,11 @@ function wrap(value: string, width: number, fontSize: number, maxLines: number):
   return lines;
 }
 
+// For a missing glyph, resvg may take a face of another weight, and a fallback face that has every glyph of
+// the line replaces the whole line. A line with CJK text is therefore set in the CJK font.
 function svgText(value: string, x: number, y: number, size: number, fill: string, weight = 'normal'): string {
-  return `<text x="${x}" y="${y}" font-size="${size}" font-weight="${weight}" fill="${fill}">${escapeHtmlAttr(value)}</text>`;
+  const family = cjkFontSource && CJK.test(value) ? ` font-family="${cjkFontSource.family}"` : '';
+  return `<text x="${x}" y="${y}" font-size="${size}" font-weight="${weight}" fill="${fill}"${family}>${escapeHtmlAttr(value)}</text>`;
 }
 
 function tableDrawing(table: Table, top: number): { svg: string; height: number } {
@@ -185,7 +195,8 @@ async function pageDrawing(entry: PageIndexEntry): Promise<string> {
 
 function rasterize(drawing: string, width = 720, height = 405, viewBox = '0 0 720 405'): Resvg {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${width}" height="${height}" viewBox="${viewBox}"><rect width="720" height="405" fill="#eeedf9"/>${drawing}</svg>`;
-  return new Resvg(svg, { font: previewFonts });
+  const font = previewFonts && cjkFontSource && CJK.test(drawing) ? { ...previewFonts, fontFiles: [...previewFonts.fontFiles, ...cjkFontSource.files] } : previewFonts;
+  return new Resvg(svg, { font });
 }
 
 function coverDrawing(buffer: Buffer): string | undefined {
