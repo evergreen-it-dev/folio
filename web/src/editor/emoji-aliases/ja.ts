@@ -26,7 +26,7 @@ const aliases: Record<string, string> = {
   unlock: 'ロック解除 公開 開錠',
 
   rocket: 'ロケット 打ち上げ リリース',
-  fire: 'ほのお 炎上 緊急',
+  fire: 'ほのお ファイア 緊急',
   eyes: '目玉 レビュー 見る',
   thinking: '考え中 思案 悩む',
   bulb: '電球 アイデア ひらめき',
@@ -37,7 +37,7 @@ const aliases: Record<string, string> = {
   clip: 'クリップ 添付',
   memo: 'メモ 記録 めも',
   page: 'ページ 文書 ドキュメント',
-  folder: 'フォルダ ディレクトリ',
+  folder: 'フォルダー フォルダ ディレクトリ',
   chart: 'チャート グラフ 統計',
   up: '上昇 増加 成長',
   down: '下降 減少 低下',

@@ -20,7 +20,7 @@
     "warning": "警告",
     "caution": "注意",
     "info": "情報",
-    "todo": "To-do",
+    "todo": "ToDo",
     "abstract": "概要",
     "success": "成功",
     "question": "質問",
@@ -42,12 +42,12 @@
   },
   "collapsible": {
     "toggleLabel": "セクションを折りたたむ",
-    "hiddenBlocks_one": "非表示のブロック: {{count}}件",
-    "hiddenBlocks_other": "非表示のブロック: {{count}}件"
+    "hiddenBlocks_one": "{{count}}件の非表示ブロック",
+    "hiddenBlocks_other": "{{count}}件の非表示ブロック"
   },
   "link": {
     "shareUnavailable": "このページはこのリンクでは利用できません",
-    "notFound": "ページが見つかりません: {{path}}"
+    "notFound": "ページが見つかりません：{{path}}"
   },
   "image": {
     "viewer": "画像ビューアー",

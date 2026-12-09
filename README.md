@@ -1,5 +1,7 @@
 # Folio
 
+[English](README.md) · [Українська](README.uk.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md)
+
 **An AI wiki and a shared second brain for people and AI agents: the
 open-source alternative to Notion and Confluence.**
 Your team's wiki lives in Git. People write in the browser, together, in real

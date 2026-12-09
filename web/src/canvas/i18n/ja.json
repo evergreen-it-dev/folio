@@ -47,18 +47,18 @@
     "failed": "ボードを作成できませんでした",
     "created": "ボードを作成しました",
     "loss": {
-      "markdownFlattened": "テキストカード内のMarkdown（見出し、強調、リンク）はプレーンテキストになります: {{count}}",
-      "textCut": "カードに収まらない長いテキストは「…」で省略されます: {{count}}",
-      "noteContentNotEmbedded": "ノートカードには内容ではなくノートのタイトルとリンクが表示されます: {{count}}",
-      "imageAsCard": "ボードに含めるには大きすぎる画像は、リンクカードになります: {{count}}",
-      "mediaAsCard": "音声、動画などのファイルはリンクカードになります: {{count}}",
-      "linkPreview": "Webページのカードはリンクになります: {{count}}",
-      "groupBackground": "グループの背景画像は削除されます: {{count}}",
-      "nestedGroups": "入れ子のグループは別々のフレームになります: {{count}}",
-      "edgeRouting": "曲線の接続は直角の矢印になります: {{count}}",
-      "noAccessCards": "アクセス権のないカードは「アクセス権なし」のプレースホルダーになります: {{count}}",
-      "missingCards": "ファイルが見つからないカードには、見つからないパスのみが残ります: {{count}}",
-      "skippedInvalid": "読み取れなかったファイルの部分は除外されます: {{count}}"
+      "markdownFlattened": "テキストカード内のMarkdown（見出し、強調、リンク）はプレーンテキストになります：{{count}}",
+      "textCut": "カードに収まらない長いテキストは「…」で省略されます：{{count}}",
+      "noteContentNotEmbedded": "ノートカードには内容ではなくノートのタイトルとリンクが表示されます：{{count}}",
+      "imageAsCard": "ボードに含めるには大きすぎる画像は、リンクカードになります：{{count}}",
+      "mediaAsCard": "音声、動画などのファイルはリンクカードになります：{{count}}",
+      "linkPreview": "Webページのカードはリンクになります：{{count}}",
+      "groupBackground": "グループの背景画像は削除されます：{{count}}",
+      "nestedGroups": "入れ子のグループは別々のフレームになります：{{count}}",
+      "edgeRouting": "曲線の接続は直角の矢印になります：{{count}}",
+      "noAccessCards": "アクセス権のないカードは「アクセス権なし」のプレースホルダーになります：{{count}}",
+      "missingCards": "ファイルが見つからないカードには、見つからないパスのみが残ります：{{count}}",
+      "skippedInvalid": "読み取れなかったファイルの部分は除外されます：{{count}}"
     }
   }
 }

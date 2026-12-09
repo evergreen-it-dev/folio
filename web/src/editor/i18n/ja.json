@@ -7,13 +7,13 @@
     "liveTitle": "書式をその場で反映して編集",
     "readingTitle": "表示されるページを確認",
     "aria": "エディターモード",
-    "pick": "モード: {{mode}}。変更"
+    "pick": "モード：{{mode}}。変更"
   },
   "status": {
     "connected": "接続済み",
     "connecting": "接続中",
     "offline": "オフライン",
-    "title": "共同編集: {{state}}",
+    "title": "共同編集：{{state}}",
     "peers": "· ほか{{count}}人",
     "unsaved": "変更が保存されていません",
     "unsavedShort": "未保存",
@@ -48,7 +48,7 @@
     "writeLost": "開いている間にセルが変更されたため、何も書き込まれませんでした",
     "columnMenu": "列{{n}}: メニュー",
     "rowMenu": "行{{n}}: メニュー",
-    "cellMenu": "セル: メニュー",
+    "cellMenu": "セル：メニュー",
     "insertColumnHere": "ここに列を挿入",
     "insertRowHere": "ここに行を挿入",
     "insertColumnBefore": "左に列を挿入",
@@ -70,14 +70,14 @@
     "pinScroll": "テーブルを固定（内部スクロール、ヘッダー固定）",
     "unpinScroll": "テーブルの固定を解除（ページスクロールのみ）",
     "widthNarrow": "狭いテーブル",
-    "widthMedium": "中程度のテーブル",
+    "widthMedium": "中幅のテーブル",
     "widthFull": "全幅テーブル",
     "bg": {
-      "yellow": "黄",
-      "green": "緑",
+      "yellow": "イエロー",
+      "green": "グリーン",
       "teal": "ティール",
-      "blue": "青",
-      "purple": "紫",
+      "blue": "ブルー",
+      "purple": "パープル",
       "red": "ピンク",
       "orange": "オレンジ",
       "gray": "グレー",
@@ -120,8 +120,8 @@
     "show": "コマンドツールバーを表示（{{key}}）",
     "hint": "ツールバーは非表示です。モード切り替えの横のボタンか{{key}}で再表示できます。「/」でブロックを挿入します。",
     "callout": "コールアウト",
-    "indent": "リスト項目をネスト",
-    "dedent": "リスト項目のネストを解除"
+    "indent": "リスト項目をインデント",
+    "dedent": "リスト項目のインデントを解除"
   },
   "mdx": {
     "titleJsx": "MDXコンポーネント — ソースで編集",
@@ -158,7 +158,7 @@
     "save": "保存",
     "delete": "削除",
     "deleteTitle": "画像を削除",
-    "notFound": "画像が見つかりません: {{src}}",
+    "notFound": "画像が見つかりません：{{src}}",
     "revealMarkdown": "Markdown",
     "revealMarkdownTitle": "Markdownを表示（画像をAlt+クリック）"
   },
@@ -205,7 +205,7 @@
     "visualLoading": "ビジュアルエディターを読み込み中…",
     "visualFailed": "ビジュアルエディターでこの図を処理できませんでした。左でコードを編集し、右でプレビューを確認してください",
     "connect": "接続",
-    "connectTitle": "接続モード: ノードから別のノードへドラッグ",
+    "connectTitle": "接続モード：ノードから別のノードへドラッグ",
     "addHint": "(+)で接続された要素を追加、横のハンドルをドラッグでリンク、リンク上の(+)でその間に挿入します",
     "linkTitle": "ここから別の要素へドラッグして接続",
     "addTitle": "{{thing}}をキャンバスに追加",
@@ -354,7 +354,7 @@
       "description": "区別して表示される引用文"
     },
     "note": {
-      "name": "ノート",
+      "name": "メモ",
       "description": "中立的な情報のコールアウト"
     },
     "tip": {
@@ -388,7 +388,7 @@
     },
     "status": {
       "name": "ステータス",
-      "description": "Confluenceのロゼンジのような色付きステータスバッジ"
+      "description": "Confluenceのステータスマクロのような色付きバッジ"
     }
   },
   "base": {
@@ -407,11 +407,11 @@
     "defaultText": "ステータス",
     "colors": {
       "grey": "グレー",
-      "blue": "青",
-      "green": "緑",
-      "yellow": "黄",
-      "red": "赤",
-      "purple": "紫"
+      "blue": "ブルー",
+      "green": "グリーン",
+      "yellow": "イエロー",
+      "red": "レッド",
+      "purple": "パープル"
     }
   },
   "linkPopover": {
@@ -450,16 +450,16 @@
     "defaultColor": "デフォルトの色",
     "colors": {
       "grey": "グレー",
-      "brown": "茶",
+      "brown": "ブラウン",
       "orange": "オレンジ",
-      "yellow": "黄",
-      "green": "緑",
+      "yellow": "イエロー",
+      "green": "グリーン",
       "teal": "ティール",
-      "blue": "青",
+      "blue": "ブルー",
       "indigo": "インディゴ",
-      "purple": "紫",
+      "purple": "パープル",
       "pink": "ピンク",
-      "red": "赤"
+      "red": "レッド"
     }
   }
 }

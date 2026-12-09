@@ -20,19 +20,19 @@
       "google": "Googleで続行",
       "orDivider": "または",
       "continueWith": "{{name}}で続行",
-      "ssoEnforced": "お客様の組織は{{name}}でサインインします。",
-      "ssoAvailable": "お客様の組織は{{name}}でもサインインできます。上のボタンをご利用ください。",
+      "ssoEnforced": "ご利用の組織は{{name}}でサインインします。",
+      "ssoAvailable": "ご利用の組織は{{name}}でもサインインできます。上のボタンをご利用ください。",
       "breakGlass": "パスワードによる緊急時の管理者サインインです。監査ログに記録されます。",
       "ssoError": {
-        "domain": "このサインインは、お客様の組織のメールドメインでのみ利用できます。",
+        "domain": "このサインインは、ご利用の組織のメールドメインでのみ利用できます。",
         "unverified": "メールアドレスがIDプロバイダーで確認されていません。別の方法でサインインしてください。",
         "disabled": "このアカウントは無効です。",
         "noAccount": "Folioアカウントがまだありません。管理者に招待を依頼してください。",
         "noEmail": "IDプロバイダーからメールアドレスが送信されませんでした。管理者にサインイン設定の確認を依頼してください。",
-        "linkUnverified": "このメールアドレスのアカウントは既に存在しますが、IDプロバイダーがメールを確認していないためリンクできません。管理者に連絡してください。",
-        "linkNotAuthoritative": "このサインインプロバイダーは、リンク用のメールアドレス確認を行う信頼済みプロバイダーではありません。管理者に連絡してください。",
-        "linkDomain": "このメールアドレスのアカウントは既に存在し、このプロバイダー経由ではリンクできません。通常の方法でサインインするか、管理者に連絡してください。",
-        "alreadyLinked": "このFolioアカウントは、このプロバイダーの別のアカウントに既にリンクされています。管理者に連絡してください。",
+        "linkUnverified": "このメールアドレスのアカウントは既に存在しますが、IDプロバイダーがメールを確認していないため連携できません。管理者に連絡してください。",
+        "linkNotAuthoritative": "このサインインプロバイダーは、アカウント連携用のメールアドレス確認を行う信頼済みプロバイダーではありません。管理者に連絡してください。",
+        "linkDomain": "このメールアドレスのアカウントは既に存在し、このプロバイダー経由では連携できません。通常の方法でサインインするか、管理者に連絡してください。",
+        "alreadyLinked": "このFolioアカウントは、このプロバイダーの別のアカウントに既に連携されています。管理者に連絡してください。",
         "invite": "招待は無効になっています。",
         "inviteEmail": "招待は別のメールアドレスに送信されました。",
         "denied": "IDプロバイダーでサインインがキャンセルされました。",
@@ -232,8 +232,8 @@
     "assetNotFound": "ファイルが見つかりません。",
     "trashItemNotFound": "その項目はゴミ箱にありません。",
     "inviteInvalid": "この招待は無効です。使用上限に達したか、無効化または期限切れです。",
-    "lastSpaceAdmin": "このスペースの最後の管理者です。先に別の管理者を任命してください。",
-    "lastInstanceAdmin": "最後の有効なFolio管理者です。先に別の管理者を任命してください。",
+    "lastSpaceAdmin": "このスペースの最後の管理者です。先に別の管理者を指定してください。",
+    "lastInstanceAdmin": "最後の有効なFolio管理者です。先に別の管理者を指定してください。",
     "pageSlugTaken": "このフォルダーには同じアドレスのページが既にあります。",
     "pageExistsAtDestination": "移動先のフォルダーに同じ名前のページが既にあります。",
     "emailTaken": "このメールアドレスのユーザーは既に存在します。",
@@ -569,7 +569,7 @@
     "createForm": "フォームを作成",
     "createBase": "新しいベース",
     "saveAsBase": "ベースとして保存…",
-    "cycleTheme": "テーマを切り替え（現在: {{theme}}）",
+    "cycleTheme": "テーマを切り替え（現在：{{theme}}）",
     "syncSpace": "スペースを同期",
     "label": "クイックスイッチャー",
     "placeholder": "ページ名またはアクション…",
@@ -599,7 +599,7 @@
     "public": {
       "pill": "リンクで開いています · {{mode}}",
       "whatIs": "Folioとは？",
-      "whatIsTagline": "現代のチームのためのAIフレンドリーなウィキ",
+      "whatIsTagline": "現代のチームのためのAIフレンドリーなWiki",
       "editMode": "編集",
       "viewMode": "閲覧のみ",
       "invalid": "このリンクは無効です。無効化されたか、存在しません。",
@@ -652,10 +652,10 @@
     "failed": "ページをエクスポートできませんでした",
     "pdfUnavailable": "PDFエクスポートは利用できません。サーバーにchromiumがありません。管理者にお問い合わせください。MarkdownとDOCXは引き続き使えます。",
     "truncated": {
-      "pages": "ドキュメントが切り詰められました。ページ数の上限を超えました。保存したページ: {{pages}}。",
-      "bytes": "ドキュメントが切り詰められました。サイズの上限を超えました。保存したページ: {{pages}}。",
-      "rows": "ドキュメントが切り詰められました。テーブルの行数が多すぎます。保存したページ: {{pages}}。",
-      "generic": "ドキュメントが結合の上限により切り詰められました。保存したページ: {{pages}}。"
+      "pages": "ドキュメントが切り詰められました。ページ数の上限を超えました。保存したページ：{{pages}}。",
+      "bytes": "ドキュメントが切り詰められました。サイズの上限を超えました。保存したページ：{{pages}}。",
+      "rows": "ドキュメントが切り詰められました。テーブルの行数が多すぎます。保存したページ：{{pages}}。",
+      "generic": "ドキュメントが結合の上限により切り詰められました。保存したページ：{{pages}}。"
     },
     "tableView": "テーブルビュー"
   },
@@ -716,14 +716,14 @@
       "reasonExhausted": "この招待リンクはすでに上限回数まで使用されています。",
       "reasonNotFound": "この招待は見つかりませんでした。",
       "title": "{{name}}さんから招待されました",
-      "spacesIntro": "招待先:",
+      "spacesIntro": "招待先：",
       "subtitle": "招待を承諾するにはアカウントを作成してください。",
       "emailPinnedHint": "このメールアドレスは招待に固定されています",
       "chooseTheme": "テーマを選択",
       "failed": "招待を承諾できませんでした",
       "accepting": "承諾中…",
       "submit": "承諾してログイン",
-      "ssoSubtitle": "組織は{{name}}でサインインします。そちら経由で招待を承諾してください。",
+      "ssoSubtitle": "ご利用の組織は{{name}}でサインインします。そちら経由で招待を承諾してください。",
       "withSso": "{{name}}で承諾"
     },
     "empty": "有効な招待はまだありません。",
@@ -736,7 +736,7 @@
     "instanceAdmin": "インスタンス管理者",
     "usesOf": "{{uses}}/{{max}}回使用",
     "expiresAt": "{{date}}まで",
-    "presetSpace": "スペース「{{space}}」、ロール:",
+    "presetSpace": "スペース「{{space}}」、ロール：",
     "grantInstanceAdmin": "インスタンス管理者権限を付与",
     "expiresInDays": "有効期限（日数）",
     "maxUses": "使用回数の上限",
@@ -756,7 +756,7 @@
       "basic": "クラウド（メール + トークン）"
     },
     "email": "メール",
-    "pat": "パーソナルアクセストークン",
+    "pat": "個人アクセストークン",
     "apiToken": "APIトークン",
     "target": {
       "label": "インポート先",
@@ -807,10 +807,10 @@
     "conflictBanner": {
       "intro": "このスペースには未解決のGitコンフリクトがあります。次の",
       "outro": "マーカーがあるページを開き、プレーンテキストとして解決してください。",
-      "affectedPages": "影響を受けるページ:",
+      "affectedPages": "影響を受けるページ：",
       "resolved": "コンフリクトを解決しました。次回の同期で公開されます。",
       "resolveFailed": "コンフリクトを解決できませんでした",
-      "choiceIntro": "これらのファイルは、片側で変更され、もう片側で削除または置き換えられました。残すバージョンを選択してください。選択するまで何も公開されません:",
+      "choiceIntro": "これらのファイルは、片側で変更され、もう片側で削除または置き換えられました。残すバージョンを選択してください。選択するまで何も公開されません：",
       "kindBinary": "（両側でファイルが置き換えられました）",
       "kindDeletedByGit": "（こちらで編集、Gitで削除）",
       "kindDeletedByYou": "（こちらで削除、Gitで編集）",
@@ -834,7 +834,7 @@
       "confirmTitle": "Gitのバージョンを採用しますか？",
       "confirmBody": "Gitにまだ反映されていないローカルの変更は、Gitのバージョンで置き換えられます。現在の状態のバックアップはサーバーに保持されます。",
       "confirmButton": "Gitのバージョンを採用",
-      "success": "Gitのバージョンを採用しました。変更されたファイル: {{count}}",
+      "success": "Gitのバージョンを採用しました。変更されたファイル：{{count}}",
       "failed": "Gitのバージョンを採用できませんでした"
     },
     "pageConflictBanner": {
@@ -868,7 +868,7 @@
       "host": "ホスト",
       "token": "アクセストークン (PAT)",
       "label": "ラベル",
-      "labelPlaceholder": "任意（例: 「個人用」）",
+      "labelPlaceholder": "任意（例：「個人用」）",
       "saveFailed": "認証情報を保存できませんでした",
       "connecting": "接続中…",
       "connect": "接続",
@@ -890,8 +890,8 @@
         }
       },
       "tokenHelp": {
-        "github": "GitHub: クラシックトークンにはrepoスコープが必要です。細粒度トークンにはContents（読み取りと書き込み）とMetadata（読み取り）が必要です。",
-        "gitlab": "GitLab: トークンにはread_apiとwrite_repositoryスコープが必要です。",
+        "github": "GitHub：クラシックトークンにはrepoスコープが必要です。細粒度トークンにはContents（読み取りと書き込み）とMetadata（読み取り）が必要です。",
+        "gitlab": "GitLab：トークンにはread_apiとwrite_repositoryスコープが必要です。",
         "createLink": "トークンを作成",
         "oauthNote": "「GitHubで接続」を使うと、Folioはアカウントがアクセスできるすべてのリポジトリにアクセスできます。細粒度トークンは選択したリポジトリに限定できます。"
       }
@@ -955,8 +955,8 @@
       "undone": "直前の変更を元に戻しました",
       "undoFailed": "変更を元に戻せませんでした",
       "rename": "{{before}} → {{after}}",
-      "move": "移動: {{before}} → {{after}}",
-      "slug": "アドレス: {{before}} → {{after}}",
+      "move": "移動：{{before}} → {{after}}",
+      "slug": "アドレス：{{before}} → {{after}}",
       "create": "ページを作成しました",
       "copy": "ページのコピーを作成しました",
       "delete": "「{{title}}」を削除しました"
@@ -976,11 +976,11 @@
     "search": "検索",
     "scanSettings": {
       "title": "インデックスとファイル",
-      "ignoreLabel": "インデックスしない",
+      "ignoreLabel": "インデックスに含めない",
       "ignoreHint": "Folioがスキップする最上位のファイルとフォルダー。1行に1つの名前を入力します。「*」は任意の文字列に一致し、末尾の「/」はフォルダーのみを意味します。ディスク上のファイルは変更されません。",
-      "defaultsLabel": "常にスキップ:",
+      "defaultsLabel": "常にスキップ：",
       "ignorePlaceholder": "Templates/\ndraft-*",
-      "invalid": "無効な項目です: {{entry}}。最上位のファイルまたはフォルダーの名前を指定してください（「..」や「/」は使えません）。",
+      "invalid": "無効な項目です：{{entry}}。最上位のファイルまたはフォルダーの名前を指定してください（「..」や「/」は使えません）。",
       "tooMany": "最大{{max}}件までです。",
       "lightLabel": "軽量モード（ファイルにIDを書き込まない）",
       "lightHint": "今後Folioが書き込む内容にのみ適用されます。ファイルに既にあるIDは残ります。",
@@ -1039,7 +1039,7 @@
       "collapse": "折りたたむ",
       "expand": "展開",
       "addPage": "ページを追加",
-      "conflictMarker": "このページにはGitのマージコンフリクトが未解決です",
+      "conflictMarker": "このページには未解決のGitマージコンフリクトがあります",
       "lockRestricted": "このページへのアクセスは制限されています",
       "lockInherited": "親ページにより制限されています",
       "childCount_one": "サブページ{{count}}件",
@@ -1058,17 +1058,17 @@
       "templateOpen": "開く",
       "moveUp": "上へ移動",
       "moveDown": "下へ移動",
-      "reorderFailed": "ページを並べ替えできませんでした",
+      "reorderFailed": "ページを並べ替えられませんでした",
       "deleteFailed": "ページを削除できませんでした",
       "deleteConfirmTitle": "このページを削除しますか？",
-      "deleteConfirmBody": "「{{title}}」は次の場所に移動されます:",
-      "deleteConfirmBodyWithChildren": "「{{title}}」とそのすべての子ページは次の場所に移動されます:"
+      "deleteConfirmBody": "「{{title}}」は次の場所に移動されます：",
+      "deleteConfirmBodyWithChildren": "「{{title}}」とそのすべての子ページは次の場所に移動されます："
     },
     "agent": {
       "empty": "ルールのページはまだありません。「+」で最初のページを追加してください。",
       "about": "これらのページは、このスペースでのリクエストごとにAIアシスタントのコンテキストに追加されます。管理者のみ表示されます。",
       "hint": "このスペースのAIアシスタント用ルール。すべてのリクエストのコンテキストに追加されます。管理者のみ。",
-      "demoNote": "共有デモ: 誰でもこれらのルールを編集でき、毎日リセットされます。",
+      "demoNote": "共有デモ：誰でもこれらのルールを編集でき、毎日リセットされます。",
       "createRules": "執筆ルールを作成",
       "createRulesHint": "スターターページ.agent/writing-rules.mdを追加します。以後、ページはこのルールに照らしてチェックされます（ページヘッダーの「執筆ルールで確認」、およびMCPツールcheck_page_writing_rules）。",
       "createRulesFailed": "執筆ルールを作成できませんでした"
@@ -1096,19 +1096,19 @@
     "slug": {
       "menuLabel": "スラッグを変更",
       "title": "スラッグを変更 —「{{title}}」",
-      "current": "現在のスラッグ: {{slug}}",
+      "current": "現在のスラッグ：{{slug}}",
       "label": "新しいスラッグ",
       "hint": "小文字、数字、ハイフン",
       "invalid": "使用できるのは小文字のアルファベット、数字、ハイフンのみです（先頭のハイフンは不可）",
-      "preview": "新しいパス: {{path}}",
-      "warning": "受信リンクは自動的に更新されます",
+      "preview": "新しいパス：{{path}}",
+      "warning": "このページへのリンクは自動的に更新されます",
       "conflict": "このスラッグは既に使われています",
       "notLive": "サーバーがまだ更新されていません。スラッグの変更は近日対応予定です",
       "failed": "スラッグを変更できませんでした",
       "changing": "変更中…",
       "action": "変更",
       "renameTitle": "名前を変更 —「{{title}}」",
-      "currentName": "現在の名前: {{name}}",
+      "currentName": "現在の名前：{{name}}",
       "nameLabel": "新しい名前",
       "nameHint": "文字、数字、スペースを使用できます。拡張子{{ext}}は維持されます",
       "nameInvalid": "名前は空にできません。先頭や末尾にドットを使えず、/ \\ : * ? \" < > | も使えません",
@@ -1133,7 +1133,7 @@
       "rootPath": "リポジトリ内のルートパス",
       "rootPathPlaceholder": "空 = リポジトリのルート",
       "rootPathHint": "リポジトリ全体を使う場合は空のままにします。1つのリポジトリに複数のスペースがある場合はサブフォルダーを指定してください。",
-      "rootPathTreeLabel": "またはリポジトリのフォルダーツリーから選択:",
+      "rootPathTreeLabel": "またはリポジトリのフォルダーツリーから選択：",
       "rootPathTreeRoot": "リポジトリのルート",
       "rootPathTreeToggle": "フォルダーを展開 / 折りたたむ",
       "rootPathTreeEmpty": "サブフォルダーがありません",
@@ -1149,7 +1149,7 @@
         "preparing": "インポートを準備中…",
         "checking": "リポジトリを確認中…",
         "cloning": "リポジトリをダウンロード中…",
-        "scanning": "ページをインデックス中…",
+        "scanning": "ページのインデックスを作成中…",
         "finalizing": "セットアップを完了中…",
         "done": "インポート完了",
         "error": "インポートに失敗しました",
@@ -1177,12 +1177,12 @@
     "revealOnce": "今すぐコピーしてください。再表示されません。",
     "copiedDismiss": "コピーしたので閉じる",
     "createdAt": "作成日 {{date}}",
-    "lastUsedAt": "使用日 {{date}}",
+    "lastUsedAt": "最終使用 {{date}}",
     "neverUsed": "未使用",
     "revokeNamed": "{{name}}を無効化",
     "revoke": "無効化",
     "name": "名前",
-    "namePlaceholder": "例: ノートPCのMCP",
+    "namePlaceholder": "例：ノートPCのMCP",
     "creating": "作成中…",
     "createFailed": "トークンを作成できませんでした",
     "revokeFailed": "トークンを無効化できませんでした",
@@ -1201,7 +1201,7 @@
       "confirmBody": "「{{name}}」は直ちにFolioへアクセスできなくなります。後から再接続できます。",
       "failed": "アプリの接続を解除できませんでした",
       "from": "{{host}}経由",
-      "demoNote": "共有デモアカウント: 他の訪問者の接続もここに表示され、毎日リセットされます。"
+      "demoNote": "共有デモアカウント：他の訪問者の接続もここに表示され、毎日リセットされます。"
     },
     "chatApps": {
       "title": "チャットアプリ",
@@ -1286,7 +1286,7 @@
       "roleLabel": "ロール",
       "selectSpace": "スペースを選択…",
       "addSpace": "スペースを追加",
-      "copyFrom": "アクセスをコピー元",
+      "copyFrom": "アクセスのコピー元",
       "selectUser": "ユーザーを選択…",
       "copyApply": "コピー"
     },
@@ -1375,7 +1375,7 @@
       "changeFailed": "アクセスを変更できませんでした",
       "spaceActions": "「{{name}}」の操作",
       "goToSpace": "スペースを開く",
-      "copyMembersFrom": "すべてのメンバーを追加元…"
+      "copyMembersFrom": "他のスペースから全メンバーを追加…"
     },
     "spaces": {
       "visibility": "公開範囲",
@@ -1401,7 +1401,7 @@
       "toPrivateBody": "「{{space}}」は明示的なメンバーにのみ表示されます。次のユーザーはアクセスできなくなります：",
       "toPrivateNoneLost": "アクセスを失うユーザーはいません。このスペースを見られる全員がすでに明示的なメンバーです。",
       "toPublicTitle": "「{{space}}」をインターネットに公開しますか？",
-      "toPublicBody": "インターネット上の誰でも、サインインなしでこのスペースを読めるようになります。制限付きページと.agentルールは非表示のままです。",
+      "toPublicBody": "インターネット上の誰でも、サインインなしでこのスペースを閲覧できるようになります。制限付きページと.agentルールは非表示のままです。",
       "toInstanceFromPublicBody": "「{{space}}」は公開されなくなります。インスタンスの全{{count}}人のユーザーには、閲覧専用で引き続き表示されます。"
     },
     "log": {
@@ -1664,7 +1664,7 @@
       "saved": "共有キーを接続しました：{{name}}",
       "remove": "キーを削除",
       "removeTitle": "共有キーを削除しますか？",
-      "removeConfirmBody": "キーはサーバーから削除されます。新しいキーが設定されるまで、これに頼っている全員のアシスタントが動作しなくなります。続行しますか？",
+      "removeConfirmBody": "キーはサーバーから削除されます。新しいキーが設定されるまで、このキーを使っている全員のアシスタントが動作しなくなります。続行しますか？",
       "removeFailed": "キーを削除できませんでした。",
       "encryptionUnavailable": "サーバーでFOLIO_SECRETが設定されていないため、キーを安全に保存できません。",
       "policyLabel": "メンバーが自分の個人キーを使うことを許可",
@@ -1831,8 +1831,8 @@
         "empty": "開いた記録はまだありません。",
         "loadFailed": "開いた記録の一覧を読み込めませんでした。",
         "deletedUser": "削除されたユーザー",
-        "earlier_one": "ほか以前の記録{{count}}件",
-        "earlier_other": "ほか以前の記録{{count}}件"
+        "earlier_one": "さらに以前の記録{{count}}件",
+        "earlier_other": "さらに以前の記録{{count}}件"
       }
     }
   },
@@ -2063,11 +2063,11 @@
       "subtitle": "あなたのWikiを理解するアシスタントです。任意機能で、使わなくてもFolioはフルに使えます。",
       "items": {
         "ask": {
-          "title": "質問",
+          "title": "Ask",
           "text": "質問すると、ページの内容から回答します。このモードは読み取り専用で、何も変更しません。"
         },
         "agent": {
-          "title": "エージェント",
+          "title": "Agent",
           "text": "ページの作成、テーブルの入力、ホワイトボードの作図を頼めます。あなた自身に許可されていることだけを実行できます。"
         },
         "rules": {
@@ -2076,7 +2076,7 @@
         },
         "mcp": {
           "title": "自分のエージェントに開放",
-          "text": "個人用アクセストークンを使ったMCPエンドポイントで、外部のエージェントやスクリプトがWikiを読み書きできます。"
+          "text": "個人アクセストークンを使ったMCPエンドポイントで、外部のエージェントやスクリプトがWikiを読み書きできます。"
         }
       },
       "art": {
@@ -2243,10 +2243,10 @@
     "saveFailed": "サイト設定を保存できませんでした",
     "loadFailed": "サイト設定を読み込めませんでした",
     "visibility": {
-      "heading": "このスペースを読める人",
+      "heading": "このスペースを閲覧できる人",
       "privateHint": "メンバーとして追加した人のみ。",
-      "instanceHint": "このFolioインスタンスにサインインしているすべてのユーザーが読めます。",
-      "publicHint": "インターネット上の誰でも、サインインなしでWebサイトとして読めます。制限付きページと.agentルールは非表示のままです。"
+      "instanceHint": "このFolioインスタンスにサインインしているすべてのユーザーが閲覧できます。",
+      "publicHint": "インターネット上の誰でも、サインインなしでWebサイトとして閲覧できます。制限付きページと.agentルールは非表示のままです。"
     },
     "site": {
       "heading": "Webサイト",
@@ -2280,7 +2280,7 @@
     "repoFile": {
       "open": "リポジトリで開く",
       "notCreated": "まだリポジトリにありません。保存時に作成されます",
-      "legacy": "旧い場所です。保存時に.folio/へ移動します"
+      "legacy": "従来の場所です。保存時に.folio/へ移動します"
     },
     "conflict": {
       "title": "リポジトリで変更されました",
@@ -2300,7 +2300,7 @@
       "change": "変更…",
       "visibility": "公開範囲",
       "addresses": "アドレス",
-      "needsPublic": "ウェブサイトを有効にするには、スペースを公開にしてください。"
+      "needsPublic": "Webサイトを有効にするには、スペースを公開にしてください。"
     },
     "seo": {
       "title": "検索と共有",
@@ -2396,7 +2396,7 @@
     "conflict": "編集中に、これらのプロパティが別の場所（リポジトリまたは他のユーザー）で変更されました。変更は保存されていません。再読み込みして最新の値を確認してください。",
     "remoteChanged": "他のユーザーが「{{value}}」に変更しました。Enterで自分の値を維持、Escで相手の値を採用します。",
     "remoteCleared": "他のユーザーがこの値を消去しました。Enterで自分の値を維持、Escで相手の値を採用します。",
-    "remoteRemoved": "他のユーザーがこのプロパティを削除しました。Enterで自分の値で復元します。",
+    "remoteRemoved": "他のユーザーがこのプロパティを削除しました。Enterで自分の値のまま復元します。",
     "reload": "再読み込み",
     "remove": "プロパティ{{name}}を削除",
     "removeChip": "{{chip}}を削除",
@@ -2470,7 +2470,7 @@
   },
   "ssoAdmin": {
     "title": "シングルサインオン",
-    "intro": "OpenID ConnectまたはSAML 2.0を使って、ID プロバイダーでサインインできるようにします（Keycloak、Authentik、Entra ID、Okta、Googleなど）。各プロバイダーに表示されるURLをID プロバイダー側に登録してください。",
+    "intro": "OpenID ConnectまたはSAML 2.0を使って、IDプロバイダーでサインインできるようにします（Keycloak、Authentik、Entra ID、Okta、Googleなど）。各プロバイダーに表示されるURLをIDプロバイダー側に登録してください。",
     "loadFailed": "プロバイダーを読み込めませんでした",
     "noFolioSecret": "FOLIO_SECRETが設定されていないため、ここではクライアントシークレットを保存できません。FOLIO_SECRETを設定するか、環境変数でプロバイダーを定義してください。",
     "empty": "プロバイダーはまだありません。",
@@ -2530,7 +2530,7 @@
       "hint": "空欄 = すべてのグループ。それ以外はプレフィックスのリスト（\"folio-, team-\"）、またはスラッシュで囲んだ正規表現（\"/^team-/\"）を指定します。プロバイダーからのメンバーシップはサインインのたびに追加・削除されます。"
     },
     "saml": {
-      "idpHint": "ID プロバイダーは、メタデータ（Folioが1時間ごとに再読み込みするURL、または貼り付けたXML）、あるいはエンティティID、SSO URL、署名証明書で指定します。入力した項目はメタデータより優先されます。",
+      "idpHint": "IDプロバイダーは、メタデータ（Folioが1時間ごとに再読み込みするURL、または貼り付けたXML）、あるいはエンティティID、SSO URL、署名証明書で指定します。入力した項目はメタデータより優先されます。",
       "metadataUrl": "IdPメタデータURL",
       "metadataXml": "IdPメタデータXML",
       "idpEntityId": "IdPエンティティID（発行者）",
@@ -2554,7 +2554,7 @@
       "emailAuthoritativeHint": "SAMLには「メール確認済み」フラグがありません。このオプションがないと、同じメールのFolioアカウントをすでに持つ人は、このIdP経由でサインインできません。プロバイダーはメールの確認を信頼されていない、と表示されます。IdPが許可されたドメインのアカウントを管理している場合にのみオンにしてください。そのメールは確認済みとみなされ、初回サインイン時に既存のFolioアカウントが連携されます。",
       "allowIdpInitiated": "IdP起点のサインインを許可",
       "allowIdpInitiatedHint": "IdPのアプリポータルから開始できるようにします。このような応答はこのブラウザーのリクエストに対するものではなく、紐付けられません。必要な場合以外はオフのままにしてください。",
-      "linkHint": "既存のアカウントは、IdPが権威ありとして設定され、メールのドメインが許可されている場合にのみ連携されます。ID はIdPエンティティIDとNameIDの組み合わせです。永続的なNameIDを使用してください。"
+      "linkHint": "既存のアカウントは、IdPが権威ありとして設定され、メールのドメインが許可されている場合にのみ連携されます。IDはIdPエンティティIDとNameIDの組み合わせです。永続的なNameIDを使用してください。"
     },
     "field": {
       "kind": "プロトコル",
@@ -2575,7 +2575,7 @@
   },
   "scimAdmin": {
     "title": "SCIMプロビジョニング",
-    "intro": "SCIM 2.0を通じて、ID プロバイダーがFolio内のユーザーとグループを作成、更新、無効化できるようにします。ベースURLとトークンをプロビジョニング設定に貼り付けてください（Okta：SCIMコネクターのベースURL + HTTPヘッダートークン、Entra ID：テナントURL + シークレットトークン）。",
+    "intro": "SCIM 2.0を通じて、IDプロバイダーがFolio内のユーザーとグループを作成、更新、無効化できるようにします。ベースURLとトークンをプロビジョニング設定に貼り付けてください（Okta：SCIMコネクターのベースURL + HTTPヘッダートークン、Entra ID：テナントURL + シークレットトークン）。",
     "loadFailed": "SCIMの状態を読み込めませんでした",
     "saveFailed": "SCIMトークンを変更できませんでした",
     "baseUrl": "SCIMベースURL",
@@ -2583,7 +2583,7 @@
     "tokenActive": "{{prefix}}… 作成日{{date}}",
     "noToken": "なし：SCIMはオフです",
     "lastSync": "最終同期",
-    "never": "なし",
+    "never": "未同期",
     "provisioned": "プロビジョニング済み",
     "users_one": "{{count}}人",
     "users_other": "{{count}}人",
@@ -2594,7 +2594,7 @@
     "rotate": "トークンをローテーション",
     "revoke": "トークンを無効化",
     "rotateTitle": "SCIMトークンをローテーションしますか？",
-    "rotateBody": "現在のトークンはただちに使えなくなります。新しいトークンをID プロバイダーに貼り付けてください。",
+    "rotateBody": "現在のトークンはただちに使えなくなります。新しいトークンをIDプロバイダーに貼り付けてください。",
     "revokeTitle": "SCIMプロビジョニングをオフにしますか？",
     "revokeBody": "トークンは使えなくなります。すでにプロビジョニングされたユーザーとグループはそのまま残ります。",
     "auditLink": "監査ログのSCIMイベント",
@@ -2640,11 +2640,11 @@
     "title": "グラフ",
     "settings": "グラフ設定",
     "reset": "初期設定に戻す",
-    "counts": "ページ: {{pages}} · リンク: {{links}}",
+    "counts": "ページ：{{pages}} · リンク：{{links}}",
     "truncated": "{{total}}件のうち、最近変更された{{shown}}件のページを表示しています。ページのローカルグラフを開くと、その周辺を確認できます。",
     "error": "グラフを読み込めませんでした。",
     "empty": "表示するものがありません。フィルターに一致するページがありません。",
-    "aria": "リンクグラフ: ノード{{nodes}}個、リンク{{links}}本。+と-でズーム、矢印キーで移動、0で全体表示。",
+    "aria": "リンクグラフ：ノード{{nodes}}個、リンク{{links}}本。+と-でズーム、矢印キーで移動、0で全体表示。",
     "zoomIn": "拡大",
     "zoomOut": "縮小",
     "fit": "画面に合わせる",
@@ -2653,7 +2653,7 @@
     "searchTag": "検索",
     "local": {
       "title": "ローカルグラフ",
-      "of": "グラフ: {{title}}",
+      "of": "グラフ：{{title}}",
       "wholeSpace": "スペース全体",
       "short": "隣接ページ",
       "depth": "深さ",
@@ -2671,13 +2671,13 @@
       "depthHint3": "3 — 2ページ経由",
       "collapse": "ローカルグラフを折りたたむ",
       "expandSection": "ローカルグラフを展開",
-      "depthLabel1": "リンク: 直接",
-      "depthLabel2": "リンク: + 隣接ページ",
-      "depthLabel3": "リンク: + さらに1段階",
+      "depthLabel1": "リンク：直接",
+      "depthLabel2": "リンク：+ 隣接ページ",
+      "depthLabel3": "リンク：+ さらに1段階",
       "depthRow1": "直接のリンクのみ",
       "depthRow2": "+ 隣接ページのリンク",
       "depthRow3": "+ さらに1段階",
-      "showing": "表示中:",
+      "showing": "表示中：",
       "showLabel1": "直接のリンク",
       "showLabel2": "+ 隣接ページのリンク",
       "showLabel3": "+ さらに1段階",
@@ -2685,7 +2685,7 @@
     },
     "filters": {
       "title": "フィルター",
-      "search": "検索: 単語、tag:、kind:、in:、status:",
+      "search": "検索：単語、tag:、kind:、in:、status:",
       "hint": "検索と同じ構文です。ページを絞り込み、タグ、ファイル、未解決のリンクは対応するページに従います。",
       "tags": "タグ",
       "files": "添付ファイル",
@@ -2702,7 +2702,7 @@
       "byTag": "タグ",
       "none": "なし",
       "color": "グループの色",
-      "query": "クエリ（例: tag:project、in:docs/）",
+      "query": "クエリ（例：tag:project、in:docs/）",
       "remove": "グループを削除",
       "add": "新しいグループ",
       "rootFolder": "スペースのルート",
@@ -2780,7 +2780,7 @@
       "noBase": "一番左の列に比較できるテキストがありません。",
       "tooLarge": "このページは大きすぎるためハイライトできません。",
       "identical": "基準との差分はありません。",
-      "summary": "変更されたブロック: {{changed}}、削除された断片: {{removed}}",
+      "summary": "変更されたブロック：{{changed}}、削除された断片：{{removed}}",
       "removed": "基準にあり、ここにはありません"
     },
     "history": {
@@ -2837,7 +2837,7 @@
       "page_file_replaced": "ファイルを置換",
       "page_file_restored": "ファイルのバージョンを復元",
       "page_access": "ページのアクセスを変更",
-      "page_base": "基準を変更",
+      "page_base": "ベースを変更",
       "page_properties": "ページのプロパティを変更",
       "page_artifact_replaced": "アーティファクトを置換",
       "table_rows_inserted": "テーブルの行を追加",
@@ -2865,7 +2865,7 @@
       "group_delete": "グループを削除",
       "group_member_add": "グループにメンバーを追加",
       "group_member_remove": "グループからメンバーを削除",
-      "group_manager_set": "グループの管理者を設定",
+      "group_manager_set": "グループのマネージャーを設定",
       "auth_sso_login": "SSOでサインイン",
       "auth_sso_link": "SSOアカウントを連携",
       "auth_sso_jit_create": "初回SSOサインイン時にアカウントを作成",
@@ -2933,8 +2933,8 @@
     "revokeFailed": "デバイスをサインアウトできませんでした。",
     "thisDevice": "このデバイス",
     "unknownDevice": "不明なデバイス",
-    "lastActive": "最終アクティブ: {{when}}",
-    "signedInAt": "サインイン: {{when}}",
+    "lastActive": "最終アクティブ：{{when}}",
+    "signedInAt": "サインイン：{{when}}",
     "revoke": "サインアウト",
     "signOutOthers": "他のデバイスをサインアウト",
     "signOutEverywhere": "すべてサインアウト",
@@ -2997,7 +2997,7 @@
     "searchPlaceholder": "タイトルを入力…",
     "recentPages": "最近変更",
     "noResults": "見つかりませんでした。",
-    "selected": "選択中: {{title}}",
+    "selected": "選択中：{{title}}",
     "invalidCompose": "このFolioの操作はここでは使用できません。",
     "newDocument": "新しいFolioドキュメント",
     "newBoard": "新しいFolioボード",

@@ -13,7 +13,7 @@
   "checkboxYes": "はい",
   "answersRestored": "{{time}}の回答を復元しました。",
   "answersClear": "クリア",
-  "answersSkipped": "ファイルは保持されません。もう一度添付してください: {{fields}}。",
+  "answersSkipped": "ファイルは保持されません。もう一度添付してください：{{fields}}。",
   "choiceNone": "選択できる項目はまだありません",
   "choiceClear": "選択を解除",
   "choicePlaceholder": "選択…",
@@ -22,5 +22,5 @@
   "choiceRemove": "{{value}}を削除",
   "linkUrl": "リンクURL",
   "linkLabel": "ラベル（任意）",
-  "answersDropped": "次の回答は選択肢になくなったため、除外されました: {{fields}}。"
+  "answersDropped": "次の回答は選択肢になくなったため、除外されました：{{fields}}。"
 }

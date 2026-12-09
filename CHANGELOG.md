@@ -7,6 +7,7 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 ### Added
 
 - Japanese interface (日本語): the web interface, offline reader, server-generated text, emoji search and editor aliases, palette names, writing-rules feedback and the whiteboard toolbar. Japanese can be selected and saved (migration 068) without changing existing language preferences or defaults.
+- The README in Ukrainian, Japanese, Korean, Spanish and Brazilian Portuguese (`README.uk.md`, `README.ja.md`, `README.ko.md`, `README.es.md`, `README.pt-BR.md`): a shorter version of the English README, linked from the top of it.
 - Whiteboards: right-click a shape to see who added it, who last edited it and who reacted to it.
 
 ### Fixed

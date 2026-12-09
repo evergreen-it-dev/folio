@@ -91,7 +91,7 @@
     "or": "または",
     "joiner": "結合",
     "column": "列",
-    "operator": "条件",
+    "operator": "演算子",
     "value": "値",
     "pickValues": "値を選択",
     "from": "開始",
@@ -123,7 +123,7 @@
     "hide": "非表示",
     "resize": "列「{{name}}」の幅を変更",
     "delete": "列を削除",
-    "deleteConfirm": "列「{{name}}」を値ごと削除しますか？",
+    "deleteConfirm": "列「{{name}}」とその値をすべて削除しますか？",
     "sortAsc": "昇順で並べ替え",
     "sortDesc": "降順で並べ替え",
     "name": "名前",
@@ -180,7 +180,7 @@
   },
   "row": {
     "panel": "行パネル",
-    "counter": "{{index}} / {{total}}行目",
+    "counter": "{{total}}行中{{index}}行目",
     "previous": "前の行",
     "next": "次の行",
     "copyLink": "この行へのリンクをコピー",
@@ -190,7 +190,7 @@
     "add": "行を追加"
   },
   "selection": {
-    "count": "選択中: {{n}}",
+    "count": "{{n}}件を選択中",
     "setValue": "値を設定",
     "delete": "削除",
     "deleteConfirm": "選択した行を削除しますか？",
@@ -222,7 +222,7 @@
     "modeAppend": "追加",
     "modeReplace": "行を置換",
     "type": "列「{{name}}」の種類",
-    "summary": "行: {{rows}}、列: {{columns}}",
+    "summary": "行：{{rows}}、列：{{columns}}",
     "more": "…ほか{{n}}行",
     "willCreate": "1行目から列が作成されます。種類は下で変更できます。",
     "willMap": "値は既存の列（{{n}}）に順番に入ります。"

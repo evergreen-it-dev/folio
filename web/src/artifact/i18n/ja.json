@@ -19,7 +19,7 @@
     "showSource": "ソースを表示",
     "replace": "置き換え…"
   },
-  "partial": "一部のみ動作します: {{what}}はFolioでは利用できません。",
+  "partial": "一部のみ動作します：{{what}}はFolioでは利用できません。",
   "capability": {
     "claude": "Claudeの呼び出し",
     "network": "ネットワークリクエスト",
@@ -28,7 +28,7 @@
   },
   "warningsTitle": "このアーティファクトに関する注記（{{count}}）",
   "sourceDialog": {
-    "title": "ソース: {{name}}",
+    "title": "ソース：{{name}}",
     "loading": "ソースを読み込み中…",
     "failed": "ソースを読み込めませんでした。",
     "copy": "コピー",
@@ -74,7 +74,7 @@
       "title": "Folioはclaude.aiやCursorのページをダウンロードしません",
       "body": "Anthropicの利用規約により、共有されたアーティファクトのコピーは認められていません。取り込み方法は2つあります。",
       "optionEmbed": "Claudeでアーティファクトを開き、共有 → 埋め込みコードを取得を選んで、コードをリンクタブに貼り付けます。",
-      "optionMcp": "Folio MCPを接続したClaudeまたはCursorで、次のように依頼します:",
+      "optionMcp": "Folio MCPを接続したClaudeまたはCursorで、次のように依頼します：",
       "prompt": "このアーティファクトをFolioに公開して",
       "copy": "依頼文をコピー",
       "copied": "コピーしました"
