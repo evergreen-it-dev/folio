@@ -87,13 +87,26 @@ export interface SearchWindow {
 
 const escapeLike = (s: string): string => s.replace(/[\\%_]/g, '\\$&');
 
+/**
+ * Japanese, Korean and Chinese (migration 070): the 'simple' parser makes one token of an unspaced run, so such text
+ * is indexed one character per lexeme (folio_cjk_split) and a query word that has such a character is searched as a
+ * phrase of its characters (検索 = 検 followed by 索) and, in a title, as a plain substring. Same ranges as the SQL.
+ */
+const CJK_CHAR = /[\u1100-\u11FF\u3040-\u30FF\u3130-\u318F\u31F0-\u31FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF66-\uFF9F]/;
+export const hasCjk = (s: string): boolean => CJK_CHAR.test(s);
+/** The separator folio_cjk_split inserts (thin space); removed again from a snippet. */
+const CJK_SEPARATOR = /\u2009/g;
+
 const HEADLINE_OPTIONS = `'MaxWords=30, MinWords=10, ShortWord=3, HighlightAll=false'`;
+// A CJK character is a word of its own: more of them make a readable line, and none is "short".
+const HEADLINE_OPTIONS_CJK = `'MaxWords=80, MinWords=40, ShortWord=0, HighlightAll=false'`;
 
 interface BuiltSearch {
   /** AND-ed conditions on `p` (everything but the ACL and the space). */
   conditions: string[];
   /** The ts_headline query: the positive (words + phrases) tsquery, or an empty one. */
   headlineQuery: string;
+  headlineOptions: string;
   orderBy: string;
 }
 
@@ -122,20 +135,33 @@ function propCondition(prop: { key: string; value?: string }, params: unknown[])
 function buildSearch(ast: SearchQueryAst, params: unknown[], publicReader: boolean): BuiltSearch {
   const conditions: string[] = [];
 
-  const wordsText = ast.words.join(' ');
-  const wordsParam = ast.words.length > 0 ? sqlParam(params, wordsText) : null;
-  const tsWords = wordsParam ? `plainto_tsquery('simple', unaccent(${wordsParam}))` : null;
-  const tsPhrases = ast.phrases.length > 0 ? ast.phrases.map((ph) => `phraseto_tsquery('simple', unaccent(${sqlParam(params, ph)}))`).join(' && ') : null;
-  const positive = tsWords && tsPhrases ? `(${tsWords} && ${tsPhrases})` : (tsWords ?? (tsPhrases ? `(${tsPhrases})` : null));
+  // Words with a CJK character are phrases of characters and a substring of the title; the others keep the plain logic.
+  const cjkWords = ast.words.filter(hasCjk);
+  const plainWords = ast.words.filter((w) => !hasCjk(w));
+  const wordsParam = plainWords.length > 0 ? sqlParam(params, plainWords.join(' ')) : null;
+  const cjkPhrase = (text: string): string => `phraseto_tsquery('simple', unaccent(folio_cjk_split(${sqlParam(params, text)})))`;
+  const wordParts = [
+    ...(wordsParam ? [`plainto_tsquery('simple', unaccent(${wordsParam}))`] : []),
+    ...cjkWords.map(cjkPhrase),
+  ];
+  const tsWords = wordParts.length > 0 ? wordParts.join(' && ') : null;
+  const tsPhrases = ast.phrases.length > 0 ? ast.phrases.map((ph) => (hasCjk(ph) ? cjkPhrase(ph) : `phraseto_tsquery('simple', unaccent(${sqlParam(params, ph)}))`)).join(' && ') : null;
+  const positive = tsWords && tsPhrases ? `(${tsWords} && ${tsPhrases})` : tsWords ? (wordParts.length > 1 ? `(${tsWords})` : tsWords) : tsPhrases ? `(${tsPhrases})` : null;
+
+  // The title net: trigram similarity for the plain words (the typo net), a substring for each CJK word.
+  const titleNet =
+    ast.words.length > 0
+      ? [...(wordsParam ? [`p.title % ${wordsParam}`] : []), ...cjkWords.map((w) => `p.title ILIKE ${sqlParam(params, `%${escapeLike(w)}%`)}`)].join(' AND ')
+      : null;
 
   if (positive) {
-    if (wordsParam && !tsPhrases) conditions.push(`(p.tsv @@ ${positive} OR p.title % ${wordsParam})`);
-    else if (wordsParam && tsPhrases) conditions.push(`(p.tsv @@ ${positive} OR (p.title % ${wordsParam} AND p.tsv @@ (${tsPhrases})))`);
+    if (titleNet && !tsPhrases) conditions.push(`(p.tsv @@ ${positive} OR (${titleNet}))`);
+    else if (titleNet && tsPhrases) conditions.push(`(p.tsv @@ ${positive} OR ((${titleNet}) AND p.tsv @@ (${tsPhrases})))`);
     else conditions.push(`p.tsv @@ ${positive}`);
   }
 
   if (ast.excluded.length > 0) {
-    const excluded = ast.excluded.map((e) => `${/\s/.test(e) ? 'phraseto_tsquery' : 'plainto_tsquery'}('simple', unaccent(${sqlParam(params, e)}))`);
+    const excluded = ast.excluded.map((e) => `${/\s/.test(e) || hasCjk(e) ? 'phraseto_tsquery' : 'plainto_tsquery'}('simple', unaccent(folio_cjk_split(${sqlParam(params, e)})))`);
     conditions.push(`NOT coalesce(p.tsv @@ (${excluded.join(' || ')}), false)`);
   }
 
@@ -165,6 +191,7 @@ function buildSearch(ast: SearchQueryAst, params: unknown[], publicReader: boole
   return {
     conditions,
     headlineQuery: positive ?? `''::tsquery`,
+    headlineOptions: [...ast.words, ...ast.phrases].some(hasCjk) ? HEADLINE_OPTIONS_CJK : HEADLINE_OPTIONS,
     orderBy: positive ? `ORDER BY (${rank}) DESC, p.title, p.id` : 'ORDER BY p.updated_at DESC, p.title, p.id',
   };
 }
@@ -179,7 +206,7 @@ async function runSearch(ast: SearchQueryAst, window: SearchWindow, params: unkn
   const offset = sqlParam(params, clampSearchOffset(window.offset));
   const rows = await query<SearchRow>(
     `SELECT p.id, p.space_slug AS space, p.path, p.title, p.kind,
-            ts_headline('simple', coalesce(NULLIF(p.plain_text, ''), p.title), ${built.headlineQuery}, ${HEADLINE_OPTIONS}) AS snippet
+            ts_headline('simple', folio_cjk_split(coalesce(NULLIF(p.plain_text, ''), p.title)), ${built.headlineQuery}, ${built.headlineOptions}) AS snippet
        FROM pages_index p
       WHERE ${[...built.conditions, visible].join('\n        AND ')}
       ${built.orderBy}
@@ -202,7 +229,7 @@ async function runSearch(ast: SearchQueryAst, window: SearchWindow, params: unkn
     space: r.space,
     path: r.path,
     title: r.title,
-    snippet: r.snippet.replace(/<\/?b>/g, '').trim(),
+    snippet: r.snippet.replace(/<\/?b>/g, '').replace(CJK_SEPARATOR, '').trim(),
     kind: r.kind,
     tags: tagsById.get(r.id) ?? [],
   }));

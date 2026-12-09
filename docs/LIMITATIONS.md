@@ -94,7 +94,14 @@ what is not there.
    does see them, so after such a move they show up among the space's
    unresolved links.
 6. **Search has no stemming** — a compromise for several languages at once:
-   different forms of a word are different words.
+   different forms of a word are different words. Japanese, Korean and Chinese
+   are the exception to "word": their text is indexed one character at a time
+   and a query word is matched as a run of neighbouring characters, so 検索
+   finds 「日本語のページを検索する」 and 위키 finds 위키를. This is substring
+   matching, not word segmentation: there is no stemming or reading-based
+   match (half-width and full-width kana, or kana and kanji, are different
+   characters), and in a very long page (roughly past 16 000 characters) a
+   run of characters may not be found.
 7. **Whiteboard reactions live in the board's live state, not in its file.**
    They are saved in the database with the board's real-time snapshot, not in
    the `.excalidraw.svg` file, so they are not in Git history and do not

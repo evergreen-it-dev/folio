@@ -13,6 +13,7 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ### Fixed
 
+- Search finds Japanese, Korean and Chinese words inside a sentence: 検索 and ページ in 「日本語のページを検索する」, 위키 in 위키를, Latin words next to Japanese text, and a short word in a title. Text in these scripts is now indexed one character at a time and a query is matched as a run of neighbouring characters. Migration `070_cjk_search.sql` re-indexes the existing pages that contain such text at startup; Latin and Cyrillic search is unchanged.
 - Folio AI: text before and after a tool call no longer runs together.
 - Two headings no longer get the same anchor when one heading's text already ends in a number the duplicate counter would use (`Step`, `Step`, `Step 2` used to give `step`, `step-2`, `step-2`): links to `#step-2` and `[[page#Step 2]]` now reach the heading they name, in the reading view, the outline and the server's link index alike.
 - MCP clients that check a tool's result against its output schema, such as the TypeScript SDK client, no longer reject `read_page`, `resolve_folio_url` and `update_page` on a page with `owner`, `verified` or `review_by`, or the results of `create_template`, `save_page_as_template` and `create_page_from_template` (reported in #49).

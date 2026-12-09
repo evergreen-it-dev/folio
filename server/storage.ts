@@ -763,8 +763,8 @@ async function upsertPagesIndexRow(entry: PageIndexEntry, fileMtime: Date, fileS
   // (adoptAcrossSpaces below) — a file carried from one space to the other.
   const sql = `INSERT INTO pages_index (id, space_slug, path, kind, title, sort_order, status, icon, cover, updated_at, plain_text, is_index, file_mtime, file_size, tsv)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,
-       setweight(to_tsvector('simple', unaccent($5)), 'A') ||
-       setweight(to_tsvector('simple', unaccent(coalesce($15, ''))), 'B'))
+       setweight(to_tsvector('simple', unaccent(folio_cjk_split($5))), 'A') ||
+       setweight(to_tsvector('simple', unaccent(folio_cjk_split(coalesce($15, '')))), 'B'))
      ON CONFLICT (id) DO UPDATE SET
        space_slug = EXCLUDED.space_slug, path = EXCLUDED.path, kind = EXCLUDED.kind,
        title = EXCLUDED.title, sort_order = EXCLUDED.sort_order, status = EXCLUDED.status,
@@ -3744,7 +3744,7 @@ export async function patchEntryContent(entry: PageIndexEntry, newBody: string):
   await query(
     `UPDATE pages_index SET
        title = $2, updated_at = $3, plain_text = $4,
-       tsv = setweight(to_tsvector('simple', unaccent($2)), 'A') || setweight(to_tsvector('simple', unaccent(coalesce($4, ''))), 'B')
+       tsv = setweight(to_tsvector('simple', unaccent(folio_cjk_split($2))), 'A') || setweight(to_tsvector('simple', unaccent(folio_cjk_split(coalesce($4, '')))), 'B')
      WHERE id = $1`,
     [entry.id, title, updatedAt, entry.kind === 'doc' ? docIndexText(newBody) : newBody],
   );
@@ -4224,7 +4224,7 @@ export async function writeTableDoc(id: string, doc: TableDoc): Promise<PageMeta
   await query(
     `UPDATE pages_index SET
        title = $2, updated_at = $3, plain_text = $4,
-       tsv = setweight(to_tsvector('simple', unaccent($2)), 'A') || setweight(to_tsvector('simple', unaccent(coalesce($4, ''))), 'B')
+       tsv = setweight(to_tsvector('simple', unaccent(folio_cjk_split($2))), 'A') || setweight(to_tsvector('simple', unaccent(folio_cjk_split(coalesce($4, '')))), 'B')
      WHERE id = $1`,
     [id, title, updatedAt, plainText],
   );
@@ -4358,7 +4358,7 @@ export async function writeFormDoc(
   await query(
     `UPDATE pages_index SET
        title = $2, updated_at = $3, plain_text = $4,
-       tsv = setweight(to_tsvector('simple', unaccent($2)), 'A') || setweight(to_tsvector('simple', unaccent(coalesce($4, ''))), 'B')
+       tsv = setweight(to_tsvector('simple', unaccent(folio_cjk_split($2))), 'A') || setweight(to_tsvector('simple', unaccent(folio_cjk_split(coalesce($4, '')))), 'B')
      WHERE id = $1`,
     [id, title, updatedAt, plainText],
   );
