@@ -31,7 +31,7 @@ const MANIFEST_URL = '/assets/manifest.json';
 const BOARD_ENTRY = /(^|\/)diagrams\/BoardCanvas\.tsx$/;
 /** Excalidraw's interface language chunks, limited to the locales Folio ships. */
 const LOCALE_FILE = /^(?:[a-z]{2,3}(?:-[A-Z][A-Za-z]{1,3})?)-[A-Z0-9]{8}-[\w-]+\.js$/;
-const KEPT_LOCALE = /^(?:en|uk-UA|ko-KR|ja-JP)-/;
+const KEPT_LOCALE = /^(?:en|uk-UA|ko-KR|ja-JP|es-ES|pt-BR|fr-FR)-/;
 const CONCURRENCY = 4;
 
 /**

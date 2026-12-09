@@ -56,12 +56,11 @@ describe('CalloutLabelWidget', () => {
     expect(render('note')).toBe('Note');
     expect(render('caution')).toBe('Caution');
 
-    const headings = new Set<string>();
-    for (const lang of UI_LANGUAGES) {
+    // Spanish and Portuguese both say "Nota" and French "Note", so only the others must differ from English.
+    for (const lang of UI_LANGUAGES.filter(lang => lang !== 'en' && lang !== 'fr')) {
       await i18next.changeLanguage(lang);
-      headings.add(render('note'));
+      expect(render('note'), lang).not.toBe('Note');
     }
-    expect(headings.size).toBe(UI_LANGUAGES.length);
   });
 
   it('names every alert type in every language', async () => {

@@ -17,6 +17,20 @@ describe('writing rules response language', () => {
     expect(writingRulesCheckMessage(target)).toContain('in Japanese, whatever language these instructions are in');
   });
 
+  it('asks for Spanish and Portuguese feedback for their interface tags', () => {
+    expect(writingRulesLanguageName('es')).toBe('Spanish');
+    expect(writingRulesLanguageName('es-MX')).toBe('Spanish');
+    expect(writingRulesLanguageName('pt')).toBe('Portuguese');
+    expect(writingRulesLanguageName('pt-BR')).toBe('Portuguese');
+    const target = { pageId: 'example-page', title: 'Example page', uiLanguage: 'Spanish' as const };
+    expect(writingRulesCheckMessage(target)).toContain('in Spanish, whatever language these instructions are in');
+  });
+
+  it('asks for French feedback for French interface tags', () => {
+    expect(writingRulesLanguageName('fr')).toBe('French');
+    expect(writingRulesLanguageName('fr-FR')).toBe('French');
+  });
+
   it('retains existing language names and the English fallback', () => {
     expect(writingRulesLanguageName('uk-UA')).toBe('Ukrainian');
     expect(writingRulesLanguageName('en')).toBe('English');

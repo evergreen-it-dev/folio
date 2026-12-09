@@ -5,9 +5,14 @@
 export const YES_WORDS: readonly string[] = [
   'yes',
   'так',
+  'sí',
+  'sim',
+  'oui',
 ];
 
 export const NO_WORDS: readonly string[] = [
   'no',
   'ні',
+  'não',
+  'non',
 ];

@@ -1,0 +1,89 @@
+{
+  "mermaid": {
+    "rendering": "Rendu du diagramme…",
+    "errorTitle": "Échec du rendu du diagramme",
+    "staleVersion": "Une nouvelle version de Folio est disponible — veuillez recharger la page (⌘R)",
+    "copySource": "Copier la source du diagramme",
+    "copied": "Copié"
+  },
+  "board": {
+    "loading": "Chargement du tableau blanc…",
+    "loadingEditor": "Chargement de l’éditeur de tableau blanc…",
+    "unavailableOffline": "Ce tableau blanc n’est pas disponible hors ligne : il n’a pas encore été ouvert sur cet appareil. Il se chargera de lui-même dès que la connexion sera rétablie.",
+    "editorUnavailableOffline": "L’éditeur de tableau blanc n’a pas encore été téléchargé sur cet appareil, et il n’y a pas de connexion pour le récupérer. Le tableau blanc lui-même est enregistré ici et s’ouvrira dès que la connexion sera rétablie.",
+    "editorFailed": "Impossible de charger l’éditeur de tableau blanc.",
+    "retry": "Réessayer",
+    "mode": {
+      "view": "Affichage",
+      "edit": "Modification",
+      "aria": "Mode du tableau blanc"
+    },
+    "menu": {
+      "aria": "Menu du tableau blanc"
+    },
+    "newBoardHint": "Nouveau tableau blanc — commencez à dessiner",
+    "fitToScreen": "Ajuster à l’écran",
+    "stickyNotes": {
+      "aria": "Notes autocollantes",
+      "colors": {
+        "yellow": "Note autocollante jaune",
+        "pink": "Note autocollante rose",
+        "blue": "Note autocollante bleue",
+        "green": "Note autocollante verte",
+        "violet": "Note autocollante violette",
+        "orange": "Note autocollante orange"
+      }
+    },
+    "heading": {
+      "make": "Transformer en titre"
+    },
+    "reactions": {
+      "add": "Ajouter une réaction",
+      "pick": "Choisir une réaction",
+      "you": "Vous",
+      "labels": {
+        "yes": "Oui",
+        "no": "Non",
+        "inProgress": "En cours",
+        "thumbsUp": "J’aime",
+        "heart": "Adoré",
+        "laugh": "Drôle",
+        "party": "Fêter",
+        "thinking": "Réflexion",
+        "eyes": "Je regarde",
+        "fire": "Génial",
+        "clap": "Applaudissements"
+      }
+    },
+    "history": {
+      "title": "Historique",
+      "added": "Ajouté par",
+      "edited": "Dernière modification par",
+      "unknown": "Auteur inconnu",
+      "reactions": "Réactions"
+    },
+    "reload": "Réessayer",
+    "loadFailed": "Impossible de charger le tableau blanc — l’enregistrement est désactivé",
+    "sessionExpired": "Session expirée — veuillez vous reconnecter",
+    "invalidLink": "Ce lien n’est plus valide",
+    "save": {
+      "saving": "Enregistrement…",
+      "saved": "Enregistré",
+      "savedAt": "Enregistré {{time}}",
+      "failed": "Échec de l’enregistrement",
+      "retry": "Réessayer",
+      "connecting": "Connexion…",
+      "connected": "En direct",
+      "offline": "Pas de connexion"
+    },
+    "export": {
+      "button": "Exporter",
+      "aria": "Menu d’exportation",
+      "png": "PNG",
+      "svg": "SVG",
+      "copyToClipboard": "Copier dans le presse-papiers",
+      "copied": "Copié",
+      "failed": "Échec de l’exportation"
+    }
+  }
+}

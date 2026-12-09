@@ -6,6 +6,7 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ### Added
 
+- Spanish (Español), Brazilian Portuguese (Português) and French (Français) interfaces: the web interface, offline reader, server-generated text, emoji search and editor aliases, palette names, writing-rules feedback and the whiteboard toolbar. All three can be selected and saved (migration 069) without changing existing language preferences or defaults. The translations are machine-made; fixes from native speakers are welcome.
 - Japanese interface (日本語): the web interface, offline reader, server-generated text, emoji search and editor aliases, palette names, writing-rules feedback and the whiteboard toolbar. Japanese can be selected and saved (migration 068) without changing existing language preferences or defaults.
 - The README in Ukrainian, Japanese, Korean, Spanish, Brazilian Portuguese and French (`README.uk.md`, `README.ja.md`, `README.ko.md`, `README.es.md`, `README.pt-BR.md`, `README.fr.md`): a shorter version of the English README, linked from the top of it.
 - Whiteboards: right-click a shape to see who added it, who last edited it and who reacted to it.

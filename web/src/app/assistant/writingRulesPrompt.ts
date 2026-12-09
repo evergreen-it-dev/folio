@@ -11,9 +11,12 @@
  */
 
 /** The interface language ('en', 'uk-UA', ...) as the name the prompt uses; English for anything without a bundle of its own. */
-export function writingRulesLanguageName(language: string | undefined): 'Ukrainian' | 'English' | 'Korean' | 'Japanese' {
+export function writingRulesLanguageName(language: string | undefined): 'Ukrainian' | 'English' | 'Korean' | 'Japanese' | 'Spanish' | 'Portuguese' | 'French' {
   if (/^ko(\b|[-_])/i.test(language ?? '')) return 'Korean';
   if (/^ja(\b|[-_])/i.test(language ?? '')) return 'Japanese';
+  if (/^es(\b|[-_])/i.test(language ?? '')) return 'Spanish';
+  if (/^pt(\b|[-_])/i.test(language ?? '')) return 'Portuguese';
+  if (/^fr(\b|[-_])/i.test(language ?? '')) return 'French';
   return /^uk(\b|[-_])/i.test(language ?? '') ? 'Ukrainian' : 'English';
 }
 

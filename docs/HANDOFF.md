@@ -1051,17 +1051,21 @@ Each of these was a real defect. They are here so that nobody pays twice.
 
 **Languages**
 
-- The interface ships in English, Ukrainian, Korean and Japanese. Which languages a build has
+- The interface ships in English, Ukrainian, Korean, Japanese, Spanish, Brazilian Portuguese and French. Which languages a build has
   is decided by the bundle files that exist (`web/src/*/i18n/<code>.json`,
   `server/i18n/<code>.json`, `web/src/emoji/keywords/<code>.ts`,
   `web/src/editor/emoji-aliases/<code>.ts`). New locales also need to be accepted
   by the shared language schema and the users.lang database constraint, and
   mapped to an Excalidraw locale when its code differs. Migration 066 adds
   Korean without rewriting existing preferences, and migration 068 does the same
-  for Japanese; the Docker image includes Noto CJK fonts for Korean, Chinese and
+  for Japanese, and migration 069 (`069_user_lang_es_pt_fr.sql`) for Spanish (`es`), Brazilian Portuguese (`pt`; the
+  file code is `pt` because `toUiLanguage()` maps browser tags by their first two letters); the Docker image includes Noto CJK fonts for Korean, Chinese and
   Japanese PDF export. Existing language defaults and browser
   detection remain in place.
-- Korean and Japanese are also wired into starter templates, palette labels, writing-rules
+- Spanish, Portuguese and French bundles carry a `_many` twin of every `_other` plural key
+  (i18next does not fall back from the CLDR `many` category, so 1,000,000 would show
+  the raw key); the bundle test allows these extra keys.
+- Korean, Japanese, Spanish, Portuguese and French are also wired into starter templates, palette labels, writing-rules
   feedback and Excalidraw's offline locale cache.
 - Code, comments, tests and the assistant's prompts are in English. Tests run
   in English; a test that needs language-specific text lives in a file of its own.

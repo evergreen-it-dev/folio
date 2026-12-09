@@ -28,24 +28,24 @@ export function resolvePaletteToken(raw: string | null | undefined): PaletteToke
   return PALETTE_ALIASES[value] ?? null;
 }
 
-export const PALETTE_NAMES: Readonly<Record<PaletteToken, { en: string; uk: string; ko: string; ja: string }>> = {
-  grey: { en: 'Grey', uk: 'Сірий', ko: '회색', ja: 'グレー' },
-  brown: { en: 'Brown', uk: 'Коричневий', ko: '갈색', ja: 'ブラウン' },
-  orange: { en: 'Orange', uk: 'Помаранчевий', ko: '주황색', ja: 'オレンジ' },
-  yellow: { en: 'Yellow', uk: 'Жовтий', ko: '노란색', ja: 'イエロー' },
-  green: { en: 'Green', uk: 'Зелений', ko: '초록색', ja: 'グリーン' },
-  teal: { en: 'Teal', uk: 'Бірюзовий', ko: '청록색', ja: 'ティール' },
-  blue: { en: 'Blue', uk: 'Синій', ko: '파란색', ja: 'ブルー' },
-  indigo: { en: 'Indigo', uk: 'Індиго', ko: '남색', ja: 'インディゴ' },
-  purple: { en: 'Purple', uk: 'Фіолетовий', ko: '보라색', ja: 'パープル' },
-  pink: { en: 'Pink', uk: 'Рожевий', ko: '분홍색', ja: 'ピンク' },
-  red: { en: 'Red', uk: 'Червоний', ko: '빨간색', ja: 'レッド' },
+export const PALETTE_NAMES: Readonly<Record<PaletteToken, { en: string; uk: string; ko: string; ja: string; es: string; pt: string; fr: string }>> = {
+  grey: { en: 'Grey', uk: 'Сірий', ko: '회색', ja: 'グレー', es: 'Gris', pt: 'Cinza', fr: 'Gris' },
+  brown: { en: 'Brown', uk: 'Коричневий', ko: '갈색', ja: 'ブラウン', es: 'Marrón', pt: 'Marrom', fr: 'Marron' },
+  orange: { en: 'Orange', uk: 'Помаранчевий', ko: '주황색', ja: 'オレンジ', es: 'Naranja', pt: 'Laranja', fr: 'Orange' },
+  yellow: { en: 'Yellow', uk: 'Жовтий', ko: '노란색', ja: 'イエロー', es: 'Amarillo', pt: 'Amarelo', fr: 'Jaune' },
+  green: { en: 'Green', uk: 'Зелений', ko: '초록색', ja: 'グリーン', es: 'Verde', pt: 'Verde', fr: 'Vert' },
+  teal: { en: 'Teal', uk: 'Бірюзовий', ko: '청록색', ja: 'ティール', es: 'Verde azulado', pt: 'Azul-petróleo', fr: 'Sarcelle' },
+  blue: { en: 'Blue', uk: 'Синій', ko: '파란색', ja: 'ブルー', es: 'Azul', pt: 'Azul', fr: 'Bleu' },
+  indigo: { en: 'Indigo', uk: 'Індиго', ko: '남색', ja: 'インディゴ', es: 'Índigo', pt: 'Índigo', fr: 'Indigo' },
+  purple: { en: 'Purple', uk: 'Фіолетовий', ko: '보라색', ja: 'パープル', es: 'Morado', pt: 'Roxo', fr: 'Violet' },
+  pink: { en: 'Pink', uk: 'Рожевий', ko: '분홍색', ja: 'ピンク', es: 'Rosa', pt: 'Rosa', fr: 'Rose' },
+  red: { en: 'Red', uk: 'Червоний', ko: '빨간색', ja: 'レッド', es: 'Rojo', pt: 'Vermelho', fr: 'Rouge' },
 };
 
 /** The name of a token in a shipped interface language, with English as the fallback. */
 export function paletteName(token: PaletteToken, language: string | undefined): string {
   const tag = (language ?? '').toLowerCase();
-  const locale = tag.startsWith('uk') ? 'uk' : /^ko(?:$|[-_])/.test(tag) ? 'ko' : /^ja(?:$|[-_])/.test(tag) ? 'ja' : 'en';
+  const locale = tag.startsWith('uk') ? 'uk' : /^ko(?:$|[-_])/.test(tag) ? 'ko' : /^ja(?:$|[-_])/.test(tag) ? 'ja' : /^es(?:$|[-_])/.test(tag) ? 'es' : /^pt(?:$|[-_])/.test(tag) ? 'pt' : /^fr(?:$|[-_])/.test(tag) ? 'fr' : 'en';
   return PALETTE_NAMES[token][locale];
 }
 
