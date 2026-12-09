@@ -12,6 +12,8 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 - Folio AI: text before and after a tool call no longer runs together.
 - Two headings no longer get the same anchor when one heading's text already ends in a number the duplicate counter would use (`Step`, `Step`, `Step 2` used to give `step`, `step-2`, `step-2`): links to `#step-2` and `[[page#Step 2]]` now reach the heading they name, in the reading view, the outline and the server's link index alike.
+- MCP clients that check a tool's result against its output schema, such as the TypeScript SDK client, no longer reject `read_page`, `resolve_folio_url` and `update_page` on a page with `owner`, `verified` or `review_by`, or the results of `create_template`, `save_page_as_template` and `create_page_from_template` (reported in #49).
+- Link preview pictures of documents and boards draw Korean, Chinese and Japanese text instead of empty boxes. In a document, a bold line with such text stays bold (reported in #50).
 
 ## [0.4.8] - 2026-12-05
 
