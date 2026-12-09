@@ -1,6 +1,6 @@
 # Folio
 
-[English](README.md) · [Українська](README.uk.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md)
+[English](README.md) · [Українська](README.uk.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Français](README.fr.md)
 
 **Folio (foliowiki): uma wiki com IA e um «segundo cérebro» compartilhado para
 pessoas e agentes de IA, a alternativa open source ao Notion e ao Confluence.**

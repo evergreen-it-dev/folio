@@ -1,6 +1,6 @@
 # Folio (foliowiki)
 
-[English](README.md) · [Українська](README.uk.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md)
+[English](README.md) · [Українська](README.uk.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Français](README.fr.md)
 
 **사람과 AI 에이전트를 위한 AI 위키이자 공유 세컨드 브레인입니다. Notion과 Confluence를 대체하는 오픈소스입니다.**
 팀의 위키는 Git에 있습니다. 사람은 브라우저에서 함께 실시간으로 작성하고, AI 에이전트는 MCP로 같은 페이지를 읽고 씁니다. 셀프 호스팅은 명령어 하나로 시작할 수 있습니다.

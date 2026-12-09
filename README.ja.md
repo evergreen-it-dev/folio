@@ -1,6 +1,6 @@
 # Folio (foliowiki)
 
-[English](README.md) · [Українська](README.uk.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md)
+[English](README.md) · [Українська](README.uk.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Français](README.fr.md)
 
 **人とAIエージェントのためのAI Wikiと共有のセカンドブレイン。NotionやConfluenceに代わるオープンソースです。**
 チームのWikiはGitの中にあります。メンバーはブラウザで同時にリアルタイム編集でき、AIエージェントはMCP経由で同じページを読み書きします。セルフホストは1つのコマンドで始められます。
