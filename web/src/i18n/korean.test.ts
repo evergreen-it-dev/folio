@@ -28,16 +28,16 @@ for (const [file, value] of Object.entries(modules)) {
 const placeholders = (text: string) =>
   [...text.matchAll(/\{\{?\s*([\w.-]+)\s*\}?\}/g)].map(match => match[1]).sort();
 
-describe('Korean translation bundles', () => {
+describe.each([['ko', 'Korean'], ['ja', 'Japanese']])('%s (%s) translation bundles', (code, name) => {
   it('accepts every shipped language in the shared API contract', () => {
     for (const language of UI_LANGUAGES) expect(uiLanguageSchema.parse(language)).toBe(language);
   });
 
   for (const [folder, bundles] of groups) {
-    it(`${folder}: provides Korean with exactly the English keys and placeholders`, () => {
+    it(`${folder}: provides ${name} with exactly the English keys and placeholders`, () => {
       expect(Object.keys(bundles).sort()).toEqual([...UI_LANGUAGES].sort());
       expect(bundles.en).toBeDefined();
-      const korean = bundles.ko;
+      const korean = bundles[code];
       expect(Object.keys(korean).sort()).toEqual(Object.keys(bundles.en).sort());
       for (const [key, reference] of Object.entries(bundles.en)) {
         expect(korean[key].trim(), key).not.toBe('');

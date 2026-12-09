@@ -1,0 +1,93 @@
+{
+  "loading": "読み込み中…",
+  "frameTitle": "{{title}}（アーティファクト）",
+  "empty": "このアーティファクトには表示するページがありません。",
+  "emptyHint": "新しくインポートして置き換えるか、ClaudeまたはCursorからもう一度公開してください。",
+  "source": {
+    "claude": "Claudeから",
+    "cursor": "Cursorから",
+    "url": "リンクから",
+    "upload": "アップロードしたファイル",
+    "other": "ソース",
+    "openOriginal": "元を開く"
+  },
+  "toolbar": {
+    "fullscreen": "全画面表示",
+    "exitFullscreen": "全画面表示を終了",
+    "openInTab": "新しいタブで開く",
+    "download": ".zipをダウンロード",
+    "showSource": "ソースを表示",
+    "replace": "置き換え…"
+  },
+  "partial": "一部のみ動作します: {{what}}はFolioでは利用できません。",
+  "capability": {
+    "claude": "Claudeの呼び出し",
+    "network": "ネットワークリクエスト",
+    "connectors": "コネクタ",
+    "storage": "ストレージ"
+  },
+  "warningsTitle": "このアーティファクトに関する注記（{{count}}）",
+  "sourceDialog": {
+    "title": "ソース: {{name}}",
+    "loading": "ソースを読み込み中…",
+    "failed": "ソースを読み込めませんでした。",
+    "copy": "コピー",
+    "copied": "コピーしました"
+  },
+  "import": {
+    "title": "アーティファクト",
+    "replaceTitle": "アーティファクトを置き換え",
+    "name": "タイトル",
+    "namePlaceholder": "空欄の場合はページから取得します",
+    "location": "場所",
+    "rootLabel": "スペースのルート",
+    "tabs": {
+      "link": "リンク",
+      "file": "ファイル",
+      "paste": "HTMLを貼り付け"
+    },
+    "link": {
+      "label": "リンクまたは埋め込みコード",
+      "placeholder": "https://… または <iframe src=\"…\"></iframe>",
+      "hint": ".html、.zip、.svg、.mdファイルへの直接リンクはコピーとしてダウンロードされます。Claudeのアーティファクトは、埋め込みコード（共有 → 埋め込みコードを取得）を貼り付けてください。"
+    },
+    "file": {
+      "label": "ファイル",
+      "hint": ".html、.htm、.zip、.svg、.md。.zipはルートにindex.html（またはartifact.yaml）が必要です。",
+      "choose": "ファイルを選択…",
+      "none": "ファイルが選択されていません"
+    },
+    "paste": {
+      "label": "HTML",
+      "placeholder": "<!doctype html>…"
+    },
+    "mcpHint": "Folio MCPを接続したClaudeまたはCursorで「このアーティファクトをFolioに公開して」と伝えてください。",
+    "create": "インポート",
+    "creating": "インポート中…",
+    "replace": "置き換え",
+    "replacing": "置き換え中…",
+    "cancel": "キャンセル",
+    "created": "アーティファクトをインポートしました",
+    "replaced": "アーティファクトを置き換えました",
+    "nothingToImport": "先にリンク、ファイル、またはHTMLを追加してください。",
+    "useMcp": {
+      "title": "Folioはclaude.aiやCursorのページをダウンロードしません",
+      "body": "Anthropicの利用規約により、共有されたアーティファクトのコピーは認められていません。取り込み方法は2つあります。",
+      "optionEmbed": "Claudeでアーティファクトを開き、共有 → 埋め込みコードを取得を選んで、コードをリンクタブに貼り付けます。",
+      "optionMcp": "Folio MCPを接続したClaudeまたはCursorで、次のように依頼します:",
+      "prompt": "このアーティファクトをFolioに公開して",
+      "copy": "依頼文をコピー",
+      "copied": "コピーしました"
+    },
+    "errors": {
+      "badUrl": "そのリンクをダウンロードできませんでした。時間内に応答する公開のhttp(s)アドレスである必要があります。",
+      "tooLarge": "サイズが大きすぎてインポートできません。",
+      "tooManyFiles": "アーカイブのファイル数が多すぎます。",
+      "badZip": "アーカイブを読み込めないか、ルートにindex.htmlまたはartifact.yamlがありません。",
+      "badPath": "バンドル内のファイルのパスが安全ではありません。",
+      "noEntry": "表示するページがありません。HTMLページを追加してください。",
+      "unsupportedType": "この種類のファイルには対応していません。",
+      "generic": "アーティファクトをインポートできませんでした。"
+    }
+  }
+}

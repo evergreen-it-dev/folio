@@ -7,6 +7,11 @@ describe('mapToExcalidrawLangCode', () => {
     expect(mapToExcalidrawLangCode('KO-kr')).toBe('ko-KR');
   });
 
+  it('maps Japanese and its regional form to the shipped ja-JP locale', () => {
+    expect(mapToExcalidrawLangCode('ja')).toBe('ja-JP');
+    expect(mapToExcalidrawLangCode('JA-jp')).toBe('ja-JP');
+  });
+
   it('maps uk to Excalidraw\'s uk-UA locale', () => {
     expect(mapToExcalidrawLangCode('uk')).toBe('uk-UA');
   });

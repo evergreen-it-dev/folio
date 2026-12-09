@@ -1,0 +1,465 @@
+{
+  "mode": {
+    "source": "ソース",
+    "live": "ライブ編集",
+    "reading": "閲覧",
+    "sourceTitle": "Markdownをそのまま編集",
+    "liveTitle": "書式をその場で反映して編集",
+    "readingTitle": "表示されるページを確認",
+    "aria": "エディターモード",
+    "pick": "モード: {{mode}}。変更"
+  },
+  "status": {
+    "connected": "接続済み",
+    "connecting": "接続中",
+    "offline": "オフライン",
+    "title": "共同編集: {{state}}",
+    "peers": "· ほか{{count}}人",
+    "unsaved": "変更が保存されていません",
+    "unsavedShort": "未保存",
+    "unsavedHint": "サーバーが最新の変更を確認していません。変更はこのブラウザーに保持されています。タブを閉じないでください。解消しない場合は、このページを編集する権限がない可能性があります。"
+  },
+  "readonly": "読み取り専用",
+  "loadingPage": "ページを読み込み中…",
+  "unavailableOffline": "このページはオフラインでは利用できません。このデバイスでまだ開かれていません。接続が回復すると自動的に読み込まれます。",
+  "connecting": "接続中…",
+  "placeholder": "Markdownを入力 — 「/」でブロックを挿入、⌘Fでページ内を検索します。",
+  "pagesHeader": "ページを検索 — 入力を開始",
+  "emptyHint": {
+    "insert": " — ブロックを挿入（テーブル、図、画像…）",
+    "links": " — ページへのリンク      (( — 絵文字      :name — 名前で絵文字",
+    "search": " — 検索とナビゲーション"
+  },
+  "table": {
+    "addMenu": "追加…",
+    "addRow": "行",
+    "addRowTitle": "行を追加",
+    "addColumn": "列",
+    "addColumnTitle": "列を追加",
+    "source": "ソース",
+    "sourceTitle": "Markdownソースを表示",
+    "deleteColumn": "列を削除",
+    "deleteRow": "行を削除",
+    "headerPlaceholder": "列{{n}}",
+    "errorMoved": "テーブルが変更されたため、編集は適用されませんでした",
+    "errorParse": "テーブルを解析できなかったため、編集は適用されませんでした",
+    "openCellRemoved": "編集中の行または列が削除または移動されたため、テキストは保存されませんでした",
+    "copyDraft": "テキストをコピー",
+    "writeLost": "開いている間にセルが変更されたため、何も書き込まれませんでした",
+    "columnMenu": "列{{n}}: メニュー",
+    "rowMenu": "行{{n}}: メニュー",
+    "cellMenu": "セル: メニュー",
+    "insertColumnHere": "ここに列を挿入",
+    "insertRowHere": "ここに行を挿入",
+    "insertColumnBefore": "左に列を挿入",
+    "insertColumnAfter": "右に列を挿入",
+    "insertRowAbove": "上に行を挿入",
+    "insertRowBelow": "下に行を挿入",
+    "alignLeft": "左揃え",
+    "alignCenter": "中央揃え",
+    "alignRight": "右揃え",
+    "alignNone": "配置なし",
+    "merge": "セルを結合",
+    "unmerge": "セルの結合を解除",
+    "background": "背景",
+    "emoji": "絵文字…",
+    "resetWidth": "列幅を自動調整",
+    "columnWidth": "列{{n}}の幅 — ドラッグ",
+    "tableWidth": "テーブルの幅 — 外側の端をドラッグ",
+    "widthGroup": "テーブルの幅",
+    "pinScroll": "テーブルを固定（内部スクロール、ヘッダー固定）",
+    "unpinScroll": "テーブルの固定を解除（ページスクロールのみ）",
+    "widthNarrow": "狭いテーブル",
+    "widthMedium": "中程度のテーブル",
+    "widthFull": "全幅テーブル",
+    "bg": {
+      "yellow": "黄",
+      "green": "緑",
+      "teal": "ティール",
+      "blue": "青",
+      "purple": "紫",
+      "red": "ピンク",
+      "orange": "オレンジ",
+      "gray": "グレー",
+      "none": "背景なし"
+    }
+  },
+  "cellSlash": {
+    "aria": "セルにコンテンツを挿入",
+    "bullet": "箇条書きリスト",
+    "task": "チェックリスト",
+    "ordered": "番号付きリスト",
+    "heading1": "見出し1",
+    "heading2": "見出し2",
+    "heading3": "見出し3",
+    "link": "リンク",
+    "image": "画像",
+    "emoji": "絵文字",
+    "linkPlaceholder": "テキスト"
+  },
+  "format": {
+    "aria": "テキストの書式",
+    "bold": "太字",
+    "italic": "斜体",
+    "underline": "下線",
+    "strike": "取り消し線",
+    "code": "コード",
+    "highlight": "ハイライト",
+    "highlightColor": "ハイライトの色",
+    "highlightNone": "ハイライトなし",
+    "clear": "書式をクリア",
+    "quote": "引用",
+    "link": "リンク",
+    "status": "ステータス",
+    "comment": "コメント"
+  },
+  "toolbar": {
+    "aria": "コマンドツールバー",
+    "more": "その他のコマンド",
+    "unpin": "ツールバーを隠す（{{key}}）",
+    "show": "コマンドツールバーを表示（{{key}}）",
+    "hint": "ツールバーは非表示です。モード切り替えの横のボタンか{{key}}で再表示できます。「/」でブロックを挿入します。",
+    "callout": "コールアウト",
+    "indent": "リスト項目をネスト",
+    "dedent": "リスト項目のネストを解除"
+  },
+  "mdx": {
+    "titleJsx": "MDXコンポーネント — ソースで編集",
+    "titleEsm": "MDXインポート — ソースで編集",
+    "badgeJsx": "MDXコンポーネント",
+    "badgeEsm": "MDXインポート"
+  },
+  "html": {
+    "title": "HTMLブロック — ソースで編集"
+  },
+  "details": {
+    "toggle": "展開または折りたたみ",
+    "untitled": "詳細",
+    "empty": "まだ中身がありません",
+    "editHint": "折りたたみブロック — ソースで編集"
+  },
+  "preview": {
+    "loading": "読み込み中…",
+    "missing": "ページが見つかりません",
+    "open": "開く",
+    "openNewTab": "新しいタブで開く",
+    "write": "入力",
+    "editLink": "リンクを編集",
+    "removeLink": "リンクを削除"
+  },
+  "image": {
+    "clickToEdit": "クリックしてMarkdownソースを開く",
+    "edit": "画像を編集",
+    "description": "説明",
+    "descriptionPlaceholder": "画像の説明を入力",
+    "size": "サイズ",
+    "sizeAuto": "自動",
+    "cancel": "キャンセル",
+    "save": "保存",
+    "delete": "削除",
+    "deleteTitle": "画像を削除",
+    "notFound": "画像が見つかりません: {{src}}",
+    "revealMarkdown": "Markdown",
+    "revealMarkdownTitle": "Markdownを表示（画像をAlt+クリック）"
+  },
+  "task": {
+    "done": "タスク完了",
+    "notDone": "タスク未完了"
+  },
+  "upload": {
+    "placeholder": "{{name}}をアップロード中…",
+    "failed": "{{name}}をアップロードできませんでした",
+    "onlyImages": "挿入できるのは画像のみです"
+  },
+  "pasteChooser": {
+    "title": "Markdownドキュメントを貼り付けました",
+    "lines": "Markdownドキュメントを貼り付けました（{{count}}行）",
+    "body": "本文に挿入",
+    "link": "子ページを作成してリンクを挿入",
+    "cancel": "キャンセル",
+    "failed": "ページを作成できませんでした",
+    "untitled": "貼り付けたドキュメント"
+  },
+  "emoji": {
+    "searchPlaceholder": "絵文字を検索…"
+  },
+  "mermaid": {
+    "edit": "図を編集",
+    "notFound": "図のブロックが見つかりませんでした",
+    "doubleClickToEdit": "ドラッグで移動、Ctrl/⌘ + ホイールで拡大縮小、ダブルクリックで編集",
+    "zoomIn": "拡大",
+    "zoomOut": "縮小",
+    "zoomReset": "図に合わせる",
+    "modalAria": "図エディター",
+    "modalTitle": "Mermaid図",
+    "fullscreen": "全画面で開く",
+    "restore": "全画面を終了",
+    "close": "閉じる",
+    "templates": "テンプレート",
+    "replaceConfirm": "現在のコードをこのテンプレートで置き換えますか？",
+    "hint": "⌘/Ctrl + Enter — 保存 · Esc — キャンセル",
+    "cancel": "キャンセル",
+    "save": "保存",
+    "deleted": "図のブロックが削除されたため、変更は保存されませんでした",
+    "changed": "図のブロックが変更されたため、変更は保存されませんでした",
+    "visualLoading": "ビジュアルエディターを読み込み中…",
+    "visualFailed": "ビジュアルエディターでこの図を処理できませんでした。左でコードを編集し、右でプレビューを確認してください",
+    "connect": "接続",
+    "connectTitle": "接続モード: ノードから別のノードへドラッグ",
+    "addHint": "(+)で接続された要素を追加、横のハンドルをドラッグでリンク、リンク上の(+)でその間に挿入します",
+    "linkTitle": "ここから別の要素へドラッグして接続",
+    "addTitle": "{{thing}}をキャンバスに追加",
+    "addHintFlat": "要素上の(+)でもう1つ追加します",
+    "addHintSequence": "ライフライン上の(+)でイベントを挿入、別の参加者へドラッグして接続します",
+    "plus": {
+      "grow": "{{thing}}を追加して接続",
+      "split": "{{thing}}をこの接続に挿入",
+      "child": "{{thing}}を内側に追加",
+      "append": "{{thing}}を追加"
+    },
+    "label": {
+      "node": "ノード",
+      "state": "状態",
+      "class": "クラス",
+      "entity": "エンティティ",
+      "participant": "参加者",
+      "task": "タスク",
+      "slice": "スライス",
+      "period": "期間",
+      "idea": "アイデア",
+      "item": "項目"
+    },
+    "thing": {
+      "node": "ノード",
+      "state": "状態",
+      "class": "クラス",
+      "entity": "エンティティ",
+      "participant": "参加者",
+      "task": "タスク",
+      "slice": "スライス",
+      "period": "期間",
+      "idea": "アイデア",
+      "item": "項目"
+    },
+    "new": {
+      "node": "新しいノード",
+      "state": "新しい状態",
+      "class": "NewClass",
+      "entity": "NEW_ENTITY",
+      "participant": "新しい参加者",
+      "task": "新しいタスク",
+      "slice": "新しいスライス",
+      "period": "新しい期間 : 新しいイベント",
+      "idea": "新しいアイデア",
+      "item": "新しい項目"
+    }
+  },
+  "template": {
+    "flowchart": "フローチャート",
+    "sequence": "シーケンス",
+    "class": "クラス",
+    "state": "状態",
+    "er": "ER図",
+    "gantt": "ガント",
+    "timeline": "タイムライン",
+    "pie": "円グラフ",
+    "mindmap": "マインドマップ"
+  },
+  "fence": {
+    "mermaid": "コードの代わりに図を表示"
+  },
+  "templateCode": {
+    "flowchart": "flowchart TD\n  A[開始] --> B{条件?}\n  B -- はい --> C[処理]\n  B -- いいえ --> D[その他]\n  C --> E[終了]\n  D --> E",
+    "sequence": "sequenceDiagram\n  participant A as クライアント\n  participant S as サーバー\n  A->>S: リクエスト\n  S-->>A: レスポンス\n  Note over A,S: やり取り完了",
+    "class": "classDiagram\n  class Page {\n    +string id\n    +string title\n    +render()\n  }\n  class Space\n  Space \"1\" --> \"*\" Page",
+    "state": "stateDiagram-v2\n  [*] --> Draft\n  Draft --> Published: publish\n  Published --> Archived: archive\n  Archived --> [*]",
+    "er": "erDiagram\n  SPACE ||--o{ PAGE : contains\n  PAGE ||--o{ ASSET : embeds\n  PAGE {\n    string id\n    string title\n  }",
+    "gantt": "gantt\n  title 作業計画\n  dateFormat YYYY-MM-DD\n  section 第1段階\n  分析 :a1, 2026-01-05, 7d\n  開発 :after a1, 14d",
+    "timeline": "timeline\n  title プロジェクトの歴史\n  2024 : アイデア\n  2025 : プロトタイプ : 最初のユーザー\n  2026 : リリース",
+    "pie": "pie showData\n  title 時間の配分\n  \"開発\" : 45\n  \"レビュー\" : 25\n  \"会議\" : 30",
+    "mindmap": "mindmap\n  root((Folio))\n    ページ\n      Markdown\n      図\n    コラボレーション\n      CRDT\n      カーソル"
+  },
+  "slash": {
+    "heading1": {
+      "name": "見出し1",
+      "description": "大きなセクション見出し"
+    },
+    "heading2": {
+      "name": "見出し2",
+      "description": "小見出し"
+    },
+    "heading3": {
+      "name": "見出し3",
+      "description": "第3レベルの見出し"
+    },
+    "text": {
+      "name": "プレーンテキスト",
+      "description": "書式のない段落"
+    },
+    "list": {
+      "name": "箇条書きリスト",
+      "description": "行頭記号付きの項目"
+    },
+    "ordered": {
+      "name": "番号付きリスト",
+      "description": "順番に並んだ項目"
+    },
+    "task": {
+      "name": "チェックリスト",
+      "description": "チェックボックス付きのタスク"
+    },
+    "table": {
+      "name": "テーブル",
+      "description": "ページ上で直接編集できる表"
+    },
+    "columns2": {
+      "name": "2列",
+      "description": "枠線なしの2列ページレイアウト"
+    },
+    "columns3": {
+      "name": "3列",
+      "description": "枠線なしの3列ページレイアウト"
+    },
+    "columns4": {
+      "name": "4列",
+      "description": "枠線なしの4列ページレイアウト"
+    },
+    "columns5": {
+      "name": "5列",
+      "description": "枠線なしの5列ページレイアウト"
+    },
+    "code": {
+      "name": "コードブロック",
+      "description": "シンタックスハイライト付きの等幅ブロック"
+    },
+    "mermaid": {
+      "name": "Mermaid図",
+      "description": "テキストから自動で描画される図",
+      "code": "flowchart TD\nA[開始] --> B[終了]"
+    },
+    "image": {
+      "name": "画像",
+      "description": "お使いのコンピューターからファイルをアップロード"
+    },
+    "link": {
+      "name": "リンク",
+      "description": "選択範囲をリンクにする"
+    },
+    "imageLink": {
+      "name": "URLで画像を挿入",
+      "description": "パスを手入力してマークアップを挿入"
+    },
+    "quote": {
+      "name": "引用",
+      "description": "区別して表示される引用文"
+    },
+    "note": {
+      "name": "ノート",
+      "description": "中立的な情報のコールアウト"
+    },
+    "tip": {
+      "name": "ヒント",
+      "description": "ヒントのコールアウト"
+    },
+    "important": {
+      "name": "重要",
+      "description": "要点のコールアウト"
+    },
+    "warning": {
+      "name": "警告",
+      "description": "リスクについてのコールアウト"
+    },
+    "expand": {
+      "name": "展開",
+      "description": "詳細を隠すブロック",
+      "summary": "タイトル"
+    },
+    "emoji": {
+      "name": "絵文字",
+      "description": "パレットから記号を選択"
+    },
+    "divider": {
+      "name": "区切り線",
+      "description": "ブロック間の水平線"
+    },
+    "pagetree": {
+      "name": "ページツリー（サブページ）",
+      "description": "このページの子ページをリスト表示"
+    },
+    "status": {
+      "name": "ステータス",
+      "description": "Confluenceのロゼンジのような色付きステータスバッジ"
+    }
+  },
+  "base": {
+    "editHint": "ベースビュー — YAMLはソースで編集",
+    "badge": "BASE"
+  },
+  "pagetree": {
+    "placeholder": "ページツリー（深さ{{depth}}）",
+    "badge": "TREE",
+    "editHint": "ページツリー — ソースで編集"
+  },
+  "statusTag": {
+    "edit": "ステータスを編集",
+    "text": "ステータステキスト",
+    "color": "ステータスの色",
+    "defaultText": "ステータス",
+    "colors": {
+      "grey": "グレー",
+      "blue": "青",
+      "green": "緑",
+      "yellow": "黄",
+      "red": "赤",
+      "purple": "紫"
+    }
+  },
+  "linkPopover": {
+    "placeholder": "リンクを貼り付けるかページを検索",
+    "aria": "リンクを追加",
+    "hint": "Webアドレスを入力するか、ページのタイトルを入力し始めてください",
+    "linkTo": "{{url}}へのリンク",
+    "noPages": "ページが見つかりません"
+  },
+  "listStart": {
+    "label": "開始番号",
+    "apply": "適用"
+  },
+  "find": {
+    "find": "検索",
+    "replace": "置換後の文字列",
+    "matchCase": "大文字と小文字を区別",
+    "regexp": "正規表現",
+    "wholeWord": "単語単位",
+    "previous": "前の一致",
+    "next": "次の一致",
+    "close": "閉じる",
+    "toggleReplace": "置換を表示",
+    "replaceOne": "置換",
+    "replaceAll": "すべて置換",
+    "noResults": "結果なし",
+    "count": "{{current}} / {{total}}",
+    "total": "{{total}}件見つかりました"
+  },
+  "callout": {
+    "changeType": "コールアウトの種類を変更",
+    "custom": "カスタム…",
+    "pickEmoji": "絵文字を選択",
+    "clearEmoji": "絵文字を削除",
+    "color": "コールアウトの色",
+    "defaultColor": "デフォルトの色",
+    "colors": {
+      "grey": "グレー",
+      "brown": "茶",
+      "orange": "オレンジ",
+      "yellow": "黄",
+      "green": "緑",
+      "teal": "ティール",
+      "blue": "青",
+      "indigo": "インディゴ",
+      "purple": "紫",
+      "pink": "ピンク",
+      "red": "赤"
+    }
+  }
+}

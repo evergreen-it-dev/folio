@@ -1,0 +1,89 @@
+{
+  "mermaid": {
+    "rendering": "図を描画中…",
+    "errorTitle": "図の描画に失敗しました",
+    "staleVersion": "Folioの新しいバージョンがあります。ページを再読み込みしてください（⌘R）",
+    "copySource": "図のソースをコピー",
+    "copied": "コピーしました"
+  },
+  "board": {
+    "loading": "ボードを読み込み中…",
+    "loadingEditor": "ボードエディターを読み込み中…",
+    "unavailableOffline": "このボードはオフラインでは利用できません。このデバイスではまだ開かれていません。接続が戻ると自動的に読み込まれます。",
+    "editorUnavailableOffline": "ボードエディターがこのデバイスにまだダウンロードされておらず、取得するための接続もありません。ボード自体はここに保存されており、接続が戻るとすぐに開けます。",
+    "editorFailed": "ボードエディターを読み込めませんでした。",
+    "retry": "再試行",
+    "mode": {
+      "view": "表示",
+      "edit": "編集",
+      "aria": "ボードのモード"
+    },
+    "menu": {
+      "aria": "ボードメニュー"
+    },
+    "newBoardHint": "新しいボード。描き始めましょう",
+    "fitToScreen": "画面に合わせる",
+    "stickyNotes": {
+      "aria": "付箋",
+      "colors": {
+        "yellow": "黄色の付箋",
+        "pink": "ピンクの付箋",
+        "blue": "青の付箋",
+        "green": "緑の付箋",
+        "violet": "紫の付箋",
+        "orange": "オレンジの付箋"
+      }
+    },
+    "heading": {
+      "make": "見出しにする"
+    },
+    "reactions": {
+      "add": "リアクションを追加",
+      "pick": "リアクションを選択",
+      "you": "あなた",
+      "labels": {
+        "yes": "はい",
+        "no": "いいえ",
+        "inProgress": "進行中",
+        "thumbsUp": "いいね",
+        "heart": "大好き",
+        "laugh": "面白い",
+        "party": "お祝い",
+        "thinking": "考え中",
+        "eyes": "確認中",
+        "fire": "熱い",
+        "clap": "拍手"
+      }
+    },
+    "history": {
+      "title": "履歴",
+      "added": "追加者",
+      "edited": "最終編集者",
+      "unknown": "作成者不明",
+      "reactions": "リアクション"
+    },
+    "reload": "再試行",
+    "loadFailed": "ボードを読み込めませんでした。保存は無効です",
+    "sessionExpired": "セッションの有効期限が切れました。もう一度ログインしてください",
+    "invalidLink": "このリンクは無効になっています",
+    "save": {
+      "saving": "保存中…",
+      "saved": "保存しました",
+      "savedAt": "{{time}}に保存しました",
+      "failed": "保存に失敗しました",
+      "retry": "再試行",
+      "connecting": "接続中…",
+      "connected": "ライブ",
+      "offline": "接続なし"
+    },
+    "export": {
+      "button": "エクスポート",
+      "aria": "エクスポートメニュー",
+      "png": "PNG",
+      "svg": "SVG",
+      "copyToClipboard": "クリップボードにコピー",
+      "copied": "コピーしました",
+      "failed": "エクスポートに失敗しました"
+    }
+  }
+}

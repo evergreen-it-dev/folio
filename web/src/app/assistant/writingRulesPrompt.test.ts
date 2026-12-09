@@ -10,6 +10,13 @@ describe('writing rules response language', () => {
     expect(writingRulesFixMessage(target)).toContain('in Korean');
   });
 
+  it('asks for Japanese feedback for Japanese interface tags', () => {
+    expect(writingRulesLanguageName('ja')).toBe('Japanese');
+    expect(writingRulesLanguageName('ja-JP')).toBe('Japanese');
+    const target = { pageId: 'example-page', title: 'Example page', uiLanguage: 'Japanese' as const };
+    expect(writingRulesCheckMessage(target)).toContain('in Japanese, whatever language these instructions are in');
+  });
+
   it('retains existing language names and the English fallback', () => {
     expect(writingRulesLanguageName('uk-UA')).toBe('Ukrainian');
     expect(writingRulesLanguageName('en')).toBe('English');

@@ -1051,16 +1051,17 @@ Each of these was a real defect. They are here so that nobody pays twice.
 
 **Languages**
 
-- The interface ships in English, Ukrainian and Korean. Which languages a build has
+- The interface ships in English, Ukrainian, Korean and Japanese. Which languages a build has
   is decided by the bundle files that exist (`web/src/*/i18n/<code>.json`,
   `server/i18n/<code>.json`, `web/src/emoji/keywords/<code>.ts`,
   `web/src/editor/emoji-aliases/<code>.ts`). New locales also need to be accepted
   by the shared language schema and the users.lang database constraint, and
   mapped to an Excalidraw locale when its code differs. Migration 066 adds
-  Korean without rewriting existing preferences; the Docker image includes
-  Noto CJK fonts for Korean PDF export. Existing language defaults and browser
+  Korean without rewriting existing preferences, and migration 068 does the same
+  for Japanese; the Docker image includes Noto CJK fonts for Korean, Chinese and
+  Japanese PDF export. Existing language defaults and browser
   detection remain in place.
-- Korean is also wired into starter templates, palette labels, writing-rules
+- Korean and Japanese are also wired into starter templates, palette labels, writing-rules
   feedback and Excalidraw's offline locale cache.
 - Code, comments, tests and the assistant's prompts are in English. Tests run
   in English; a test that needs language-specific text lives in a file of its own.

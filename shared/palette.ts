@@ -28,24 +28,24 @@ export function resolvePaletteToken(raw: string | null | undefined): PaletteToke
   return PALETTE_ALIASES[value] ?? null;
 }
 
-export const PALETTE_NAMES: Readonly<Record<PaletteToken, { en: string; uk: string; ko: string }>> = {
-  grey: { en: 'Grey', uk: 'Сірий', ko: '회색' },
-  brown: { en: 'Brown', uk: 'Коричневий', ko: '갈색' },
-  orange: { en: 'Orange', uk: 'Помаранчевий', ko: '주황색' },
-  yellow: { en: 'Yellow', uk: 'Жовтий', ko: '노란색' },
-  green: { en: 'Green', uk: 'Зелений', ko: '초록색' },
-  teal: { en: 'Teal', uk: 'Бірюзовий', ko: '청록색' },
-  blue: { en: 'Blue', uk: 'Синій', ko: '파란색' },
-  indigo: { en: 'Indigo', uk: 'Індиго', ko: '남색' },
-  purple: { en: 'Purple', uk: 'Фіолетовий', ko: '보라색' },
-  pink: { en: 'Pink', uk: 'Рожевий', ko: '분홍색' },
-  red: { en: 'Red', uk: 'Червоний', ko: '빨간색' },
+export const PALETTE_NAMES: Readonly<Record<PaletteToken, { en: string; uk: string; ko: string; ja: string }>> = {
+  grey: { en: 'Grey', uk: 'Сірий', ko: '회색', ja: 'グレー' },
+  brown: { en: 'Brown', uk: 'Коричневий', ko: '갈색', ja: 'ブラウン' },
+  orange: { en: 'Orange', uk: 'Помаранчевий', ko: '주황색', ja: 'オレンジ' },
+  yellow: { en: 'Yellow', uk: 'Жовтий', ko: '노란색', ja: 'イエロー' },
+  green: { en: 'Green', uk: 'Зелений', ko: '초록색', ja: 'グリーン' },
+  teal: { en: 'Teal', uk: 'Бірюзовий', ko: '청록색', ja: 'ティール' },
+  blue: { en: 'Blue', uk: 'Синій', ko: '파란색', ja: 'ブルー' },
+  indigo: { en: 'Indigo', uk: 'Індиго', ko: '남색', ja: 'インディゴ' },
+  purple: { en: 'Purple', uk: 'Фіолетовий', ko: '보라색', ja: 'パープル' },
+  pink: { en: 'Pink', uk: 'Рожевий', ko: '분홍색', ja: 'ピンク' },
+  red: { en: 'Red', uk: 'Червоний', ko: '빨간색', ja: 'レッド' },
 };
 
 /** The name of a token in a shipped interface language, with English as the fallback. */
 export function paletteName(token: PaletteToken, language: string | undefined): string {
   const tag = (language ?? '').toLowerCase();
-  const locale = tag.startsWith('uk') ? 'uk' : /^ko(?:$|[-_])/.test(tag) ? 'ko' : 'en';
+  const locale = tag.startsWith('uk') ? 'uk' : /^ko(?:$|[-_])/.test(tag) ? 'ko' : /^ja(?:$|[-_])/.test(tag) ? 'ja' : 'en';
   return PALETTE_NAMES[token][locale];
 }
 

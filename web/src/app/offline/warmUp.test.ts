@@ -9,7 +9,7 @@ const manifest: BuildManifest = {
   'src/diagrams/BoardCanvas.tsx': {
     file: 'assets/BoardCanvas-EEEEEEEE.js',
     imports: ['index.html', '_shared.js', '_core.js'],
-    dynamicImports: ['_roundRect.js', '_uk.js', '_de.js', '_en.js', '_ko.js'],
+    dynamicImports: ['_roundRect.js', '_uk.js', '_de.js', '_en.js', '_ko.js', '_ja.js'],
     css: ['assets/BoardCanvas-FFFFFFFF.css'],
   },
   '_core.js': { file: 'assets/chunk-EIO257PC-GGGGGGGG.js', assets: ['assets/Assistant-Bold-HHHHHHHH.woff2'] },
@@ -18,6 +18,7 @@ const manifest: BuildManifest = {
   '_de.js': { file: 'assets/de-DE-XR44H4JA-KKKKKKKK.js' },
   '_en.js': { file: 'assets/en-B4ZKOASM-LLLLLLLL.js' },
   '_ko.js': { file: 'assets/ko-KR-ABCDEFGH-MMMMMMMM.js' },
+  '_ja.js': { file: 'assets/ja-JP-ABCDEFGH-MMMMMMMM.js' },
 };
 
 describe('boardEditorFiles', () => {
@@ -44,10 +45,11 @@ describe('boardEditorFiles', () => {
     expect(files).not.toContain('assets/TableGrid-DDDDDDDD.js');
   });
 
-  it('keeps the three interface languages Folio speaks and drops the others', () => {
+  it('keeps the four interface languages Folio speaks and drops the others', () => {
     expect(files).toContain('assets/uk-UA-QMV73CPH-JJJJJJJJ.js');
     expect(files).toContain('assets/en-B4ZKOASM-LLLLLLLL.js');
     expect(files).toContain('assets/ko-KR-ABCDEFGH-MMMMMMMM.js');
+    expect(files).toContain('assets/ja-JP-ABCDEFGH-MMMMMMMM.js');
     expect(files).not.toContain('assets/de-DE-XR44H4JA-KKKKKKKK.js');
   });
 

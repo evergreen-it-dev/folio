@@ -1,0 +1,64 @@
+{
+  "loading": "キャンバスを読み込み中…",
+  "readOnlyNote": "Obsidianのキャンバス — そのまま読み取り専用で表示しています。Folioがファイルを変更することはありません。",
+  "errorTitle": "このキャンバスを開けませんでした",
+  "errorHint": "ファイルは変更されません。Obsidianで開くか、Gitで修正してください。",
+  "warningsTitle": "このキャンバスの一部をスキップしました（{{count}}）",
+  "empty": "このキャンバスは空です。",
+  "toolbar": {
+    "fit": "画面に合わせる",
+    "zoomIn": "拡大",
+    "zoomOut": "縮小",
+    "zoomReset": "100%に戻す",
+    "convert": "Folioボードに変換"
+  },
+  "card": {
+    "noAccess": "アクセス権なし",
+    "missing": "ファイルが見つかりません",
+    "open": "開く",
+    "openFile": "ファイルを開く",
+    "subpathMissing": "セクションが見つかりません — ノートの先頭を表示しています",
+    "emptyNote": "空のノート",
+    "openLink": "リンクを開く",
+    "kind": {
+      "doc": "ノート",
+      "board": "ボード",
+      "table": "テーブル",
+      "form": "フォーム",
+      "pdf": "PDF",
+      "office": "Officeファイル",
+      "canvas": "キャンバス",
+      "folder": "フォルダー"
+    }
+  },
+  "convert": {
+    "title": "Folioボードに変換",
+    "intro": "このキャンバスから新しいボードを作成します。キャンバス自体は変更されません。",
+    "name": "ボード名",
+    "location": "フォルダー",
+    "locationRoot": "スペースのルート",
+    "keep": "キャンバスを残す",
+    "keepHint": "常に残ります。キャンバスファイルは変更も削除もされません。",
+    "lossesTitle": "ボードで変わること",
+    "lossesLoading": "変更内容を確認中…",
+    "noLosses": "失われるものはありません。",
+    "submit": "ボードを作成",
+    "creating": "作成中…",
+    "failed": "ボードを作成できませんでした",
+    "created": "ボードを作成しました",
+    "loss": {
+      "markdownFlattened": "テキストカード内のMarkdown（見出し、強調、リンク）はプレーンテキストになります: {{count}}",
+      "textCut": "カードに収まらない長いテキストは「…」で省略されます: {{count}}",
+      "noteContentNotEmbedded": "ノートカードには内容ではなくノートのタイトルとリンクが表示されます: {{count}}",
+      "imageAsCard": "ボードに含めるには大きすぎる画像は、リンクカードになります: {{count}}",
+      "mediaAsCard": "音声、動画などのファイルはリンクカードになります: {{count}}",
+      "linkPreview": "Webページのカードはリンクになります: {{count}}",
+      "groupBackground": "グループの背景画像は削除されます: {{count}}",
+      "nestedGroups": "入れ子のグループは別々のフレームになります: {{count}}",
+      "edgeRouting": "曲線の接続は直角の矢印になります: {{count}}",
+      "noAccessCards": "アクセス権のないカードは「アクセス権なし」のプレースホルダーになります: {{count}}",
+      "missingCards": "ファイルが見つからないカードには、見つからないパスのみが残ります: {{count}}",
+      "skippedInvalid": "読み取れなかったファイルの部分は除外されます: {{count}}"
+    }
+  }
+}

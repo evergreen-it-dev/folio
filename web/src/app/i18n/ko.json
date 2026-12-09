@@ -2995,7 +2995,7 @@
     "pickTitle": "이 탭에 표시할 Folio 페이지 선택",
     "searchLabel": "페이지 검색",
     "searchPlaceholder": "제목을 입력하세요…",
-    "typeToSearch": "문서와 보드를 검색하려면 입력하세요.",
+    "recentPages": "최근 변경됨",
     "noResults": "결과가 없습니다.",
     "selected": "선택됨: {{title}}",
     "invalidCompose": "이 Folio 작업은 여기서 사용할 수 없습니다.",

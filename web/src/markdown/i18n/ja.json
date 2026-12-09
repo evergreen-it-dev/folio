@@ -1,0 +1,76 @@
+{
+  "pagetree": {
+    "loading": "ページツリーを読み込み中…",
+    "empty": "子ページはありません",
+    "fallback": "ページツリー"
+  },
+  "base": {
+    "unavailable": "ベースのビューは、Folioにサインインしている閲覧者にのみ表示されます"
+  },
+  "form": {
+    "loading": "フォームを読み込み中…",
+    "notFound": "フォームが見つかりません",
+    "fallback": "フォーム",
+    "publicUnavailable": "フォームはFolio内でのみ入力できます"
+  },
+  "alerts": {
+    "note": "メモ",
+    "tip": "ヒント",
+    "important": "重要",
+    "warning": "警告",
+    "caution": "注意",
+    "info": "情報",
+    "todo": "To-do",
+    "abstract": "概要",
+    "success": "成功",
+    "question": "質問",
+    "failure": "失敗",
+    "danger": "危険",
+    "bug": "バグ",
+    "example": "例",
+    "quote": "引用",
+    "toggle": "トグル"
+  },
+  "table": {
+    "switchToScroll": "元の列幅で表示（スクロール）",
+    "switchToFit": "テーブルをコンテナの幅に合わせる",
+    "pinScroll": "テーブルを固定（内部スクロール、ヘッダー固定）",
+    "unpinScroll": "テーブルの固定を解除（ページスクロールのみ）"
+  },
+  "backlinks": {
+    "title": "バックリンク"
+  },
+  "collapsible": {
+    "toggleLabel": "セクションを折りたたむ",
+    "hiddenBlocks_one": "非表示のブロック: {{count}}件",
+    "hiddenBlocks_other": "非表示のブロック: {{count}}件"
+  },
+  "link": {
+    "shareUnavailable": "このページはこのリンクでは利用できません",
+    "notFound": "ページが見つかりません: {{path}}"
+  },
+  "image": {
+    "viewer": "画像ビューアー",
+    "zoomOut": "縮小",
+    "zoomIn": "拡大",
+    "resetZoom": "ズームをリセット",
+    "close": "閉じる"
+  },
+  "embed": {
+    "loading": "「{{title}}」を読み込み中…",
+    "cycle": "「{{title}}」は上に表示済みのため、再度埋め込みません",
+    "depth": "埋め込まれたノートは{{max}}階層まで表示されます",
+    "missing": "「{{title}}」が見つかりません",
+    "fragment": "「{{title}}」の埋め込みセクションが見つかりません",
+    "forbidden": "「{{title}}」へのアクセス権限がありません",
+    "unsupported": "「{{title}}」はここに埋め込めません",
+    "failed": "「{{title}}」を読み込めませんでした",
+    "open": "「{{title}}」を開く"
+  },
+  "wikilink": {
+    "notFound": "ページ「{{name}}」は存在しません",
+    "create": "ページ「{{name}}」を作成",
+    "creating": "作成中…",
+    "createFailed": "ページを作成できませんでした"
+  }
+}
