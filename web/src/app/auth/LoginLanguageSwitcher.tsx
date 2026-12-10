@@ -17,7 +17,7 @@ export function LoginLanguageSwitcher() {
     <div
       role="group"
       aria-label={t('settings.language.label')}
-      className="absolute right-3 top-3 flex gap-0.5 rounded-md bg-neutral-100 p-0.5 dark:bg-neutral-800"
+      className="absolute left-3 right-3 top-3 ml-auto flex w-fit max-w-[calc(100%-1.5rem)] flex-wrap justify-end gap-0.5 rounded-md bg-neutral-100 p-0.5 dark:bg-neutral-800"
     >
       {UI_LANGUAGES.map((lang: UiLanguage) => (
         <button
@@ -26,7 +26,7 @@ export function LoginLanguageSwitcher() {
           lang={lang}
           aria-pressed={current === lang}
           onClick={() => void setUiLanguage(lang, { persist: false })}
-          className={`rounded px-2 py-1 text-xs font-medium transition-colors ${
+          className={`whitespace-nowrap rounded px-2 py-1 text-xs font-medium transition-colors ${
             current === lang
               ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-600 dark:text-neutral-50'
               : 'text-neutral-500 hover:text-neutral-700 dark:text-neutral-400 dark:hover:text-neutral-200'
