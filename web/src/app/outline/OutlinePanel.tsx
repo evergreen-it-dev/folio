@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
@@ -111,7 +111,11 @@ export interface OutlinePanelProps {
  * (non-persisted) open state for a `min-[1100px]:hidden` floating trigger +
  * full-height overlay drawer, covering exactly that gap — entirely
  * self-contained here rather than threaded up into Header/Shell, since the
- * heading data/scroll wiring already lives in this file alone.
+ * heading data/scroll wiring already lives in this file alone. The chrome
+ * show/hide button is not a second trigger at that width (editor.css hides
+ * it): it only flips the docked panel. The floating button is hidden while
+ * the drawer is open; the drawer already closes from its own button, the
+ * backdrop and Escape, and focus returns to the floating button.
  *
  * The "Notes" section below the heading list (owner ask, round 30ish) is the
  * same idea one level down: markdown/notes.ts's extractNotes() finds every
@@ -165,6 +169,9 @@ export function OutlinePanel({ markdown, pageId, title }: OutlinePanelProps) {
   const hasGraph = !!space && !!pageId;
   const [activeSlug, setActiveSlug] = useState<string | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const outlineFabRef = useRef<HTMLButtonElement>(null);
+  const outlineCloseRef = useRef<HTMLButtonElement>(null);
+  const outlineWasOpen = useRef(false);
 
   // `data-note-index` (assigned by noteIds.ts) is this entry's position in
   // the FULL `notes` array, not in whatever filtered subset ends up on
@@ -200,6 +207,20 @@ export function OutlinePanel({ markdown, pageId, title }: OutlinePanelProps) {
     }
     document.addEventListener('keydown', handleKey);
     return () => document.removeEventListener('keydown', handleKey);
+  }, [mobileOpen]);
+
+  // The trigger unmounts while the drawer is open, so focus has to move on
+  // purpose: onto the close button when it opens, back onto the trigger when
+  // it closes. preventScroll keeps a long page from jumping to the button.
+  useEffect(() => {
+    if (mobileOpen) {
+      outlineWasOpen.current = true;
+      outlineCloseRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    if (!outlineWasOpen.current) return;
+    outlineWasOpen.current = false;
+    outlineFabRef.current?.focus({ preventScroll: true });
   }, [mobileOpen]);
 
   useEffect(() => {
@@ -468,18 +489,25 @@ export function OutlinePanel({ markdown, pageId, title }: OutlinePanelProps) {
     <>
       {dockedPanel}
 
-      {/* <1100px only: floating trigger, independent of the ≥1100px `open`
-          state above (see this file's own docblock — Round 22 prod-QA fix). */}
-      <button
-        type="button"
-        onClick={() => setMobileOpen(true)}
-        aria-label={t('outline.show')}
-        title={t('outline.show')}
-        data-outline-fab=""
-        className="fixed right-4 bottom-4 z-40 flex h-11 w-11 items-center justify-center rounded-full bg-white text-neutral-600 shadow-lg ring-1 ring-neutral-200 min-[1100px]:hidden dark:bg-neutral-900 dark:text-neutral-300 dark:ring-neutral-700"
-      >
-        <ListTree size={18} />
-      </button>
+      {/* <1100px only: the one way in. Not rendered while the drawer is open —
+          the drawer covers this corner anyway, and a second control there only
+          repeats Close. Independent of the ≥1100px docked panel (see this
+          file's own docblock — Round 22 prod-QA fix). */}
+      {!mobileOpen && (
+        <button
+          ref={outlineFabRef}
+          type="button"
+          onClick={() => setMobileOpen(true)}
+          aria-expanded={false}
+          aria-haspopup="dialog"
+          aria-label={t('outline.show')}
+          title={t('outline.show')}
+          data-outline-fab=""
+          className="fixed right-4 bottom-4 z-40 flex h-11 w-11 items-center justify-center rounded-full bg-white text-neutral-600 shadow-lg ring-1 ring-neutral-200 min-[1100px]:hidden dark:bg-neutral-900 dark:text-neutral-300 dark:ring-neutral-700"
+        >
+          <ListTree size={18} />
+        </button>
+      )}
 
       {mobileOpen && (
         <div className="fixed inset-0 z-50 min-[1100px]:hidden" role="dialog" aria-modal="true" aria-label={t('outline.label')}>
@@ -491,6 +519,7 @@ export function OutlinePanel({ markdown, pageId, title }: OutlinePanelProps) {
             <div className="flex shrink-0 items-center justify-between border-b border-neutral-200 p-3 dark:border-neutral-800">
               <span className="text-sm font-medium text-neutral-700 dark:text-neutral-300">{t('outline.label')}</span>
               <button
+                ref={outlineCloseRef}
                 type="button"
                 onClick={() => setMobileOpen(false)}
                 aria-label={t('ui.close')}

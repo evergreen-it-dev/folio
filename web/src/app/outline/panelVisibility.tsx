@@ -70,7 +70,12 @@ export function useToolbarButtonMounted(): boolean {
   return useSyncExternalStore(subscribe, () => toolbarCount > 0, () => false);
 }
 
-/** The icon button for the editor's toolbar row (after the mode switch); renders only where a panel exists. */
+/**
+ * The icon button for the editor's toolbar row (after the mode switch); renders only where a panel exists.
+ * Below 1100px the docked panel is not shown, so editor.css hides this button there. The floating outline
+ * button in OutlinePanel is the control at that width — this one would otherwise stay visible (its own
+ * `display` beats a utility class) and flip a flag the narrow layout never paints.
+ */
 export function PanelVisibilityToggle() {
   const { t } = useTranslation('app');
   const isHidden = usePanelHidden();
@@ -89,7 +94,7 @@ export function PanelVisibilityToggle() {
   return (
     <button
       type="button"
-      className="folio-editor__panel-toggle max-[1099px]:hidden"
+      className="folio-editor__panel-toggle"
       aria-label={label}
       title={label}
       data-panel-visibility=""

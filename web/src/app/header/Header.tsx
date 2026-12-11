@@ -117,11 +117,12 @@ export function Header({ space, pageId, pagePath, title, icon, table, fileAction
     // makes the header a stacking context of its own, so their z-50 only
     // counts inside it. Without a z-index on the header itself the editor's
     // sticky toolbar (z-20, later in the document) painted over them (the
-    // owner, 29.09.2026: "the toolbar covers the offline notice"). Dialogs stay above at z-50+.
+    // owner, 29.09.2026: "the toolbar covers the offline notice"). Dialogs stay above, at z-[80].
     <header className="relative z-30 flex h-12 shrink-0 items-center gap-1 border-b border-neutral-200 bg-white/90 px-2 backdrop-blur dark:border-neutral-800 dark:bg-neutral-950/90">
       <button
         type="button"
         onClick={onToggleCollapse}
+        data-sidebar-toggle=""
         aria-label={collapsed ? t('header.showSidebar') : t('header.hideSidebar')}
         // Shortcut hint (Shell.tsx handles Cmd/Ctrl+B) — same ⌘-vs-Ctrl rule as SearchBox's ⌘K.
         title={`${collapsed ? t('header.showSidebar') : t('header.hideSidebar')} (${SIDEBAR_SHORTCUT})`}
