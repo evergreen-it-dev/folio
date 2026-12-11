@@ -13,6 +13,9 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ### Fixed
 
+- Below 1100px the show/hide panel button in the editor chrome is hidden. It only toggles the docked outline, which is not on screen at that width, so the click did nothing. The floating outline button opens the outline and is hidden while that drawer is open.
+- On a phone the sidebar drawer has a close button beside its top row, the same size as a dialog's close button. The dimmed backdrop and Escape still close it.
+- Dialogs, including Folio AI settings, open above the Folio AI chat, so the settings are no longer hidden behind it on a narrow screen.
 - The language picker in personal settings and on the login screen wraps onto a second row instead of breaking 日本語 and 한국어 into one letter per line, and no longer runs off narrow screens.
 - Search finds Japanese, Korean and Chinese words inside a sentence: 検索 and ページ in 「日本語のページを検索する」, 위키 in 위키를, Latin words next to Japanese text, and a short word in a title. Text in these scripts is now indexed one character at a time and a query is matched as a run of neighbouring characters. Migration `070_cjk_search.sql` re-indexes the existing pages that contain such text at startup; Latin and Cyrillic search is unchanged.
 - Folio AI: text before and after a tool call no longer runs together.
