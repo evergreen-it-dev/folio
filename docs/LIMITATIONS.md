@@ -88,6 +88,13 @@ what is not there.
    pages that link to it: it is hidden from a member only while every page
    linking to it is closed to them, and a file no page links to is open to
    every member of the space.
+4a. **A signed-in person can tell that a private space exists.** For a space
+    where the caller has no role, the REST API answers 403, and 404 only for a
+    slug that does not exist, with a session or an API token alike: the browser
+    needs the 403 to show the "no access" screen with its request-access button.
+    The 403 carries neither content nor the space's name; sending an access
+    request does return the name, and notifies the instance and space
+    administrators. MCP answers "space not found" in both cases.
 5. **Only `[text](path)` links and images and Obsidian wikilinks (`[[…]]`) are
    rewritten** when a page is moved or renamed; HTML tags (`<img>`, `<a>`) and
    reference-style links (`[x]: path`) are left as they are. The page index
