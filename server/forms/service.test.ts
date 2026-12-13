@@ -333,7 +333,7 @@ describe('server/forms (real fs + real PG)', () => {
   // resolvePairedTableId must still resolve the pair by its TREE position
   // (the table is still the form's own child) rather than staying stuck on
   // the stale path, and heal the stored path so the next lookup is cheap.
-  // Healing writes the form file, so only a write path asks for it: the page view and a submit leave the file alone.
+  // Healing writes the form file, so only an editor's actions ask for it: the page doc and a submit leave the file alone.
   it('resolvePairedTableId still finds the paired table after its slug changes; reads leave the stale path, heal rewrites it', async () => {
     const space = await storage.createSpace(`Forms Stale Path ${Date.now()}`, null);
     try {

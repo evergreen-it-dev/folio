@@ -42,8 +42,8 @@ export class FormValidationError extends Error {
  * neither at the stored path nor findable by tree position — which really
  * is a dangling reference, not a "try again" case.
  *
- * `heal` rewrites the form file, so only write paths pass it: a read (read_page, the page view, a submit) must
- * leave the file and its etag alone.
+ * `heal` rewrites the form file, so only an editor's actions pass it: update_form, and GET /api/forms/:id/table
+ * from a web session. Any other read (read_page, the page doc, a submit) leaves the file and its etag alone.
  */
 export async function resolvePairedTableId(formEntry: PageIndexEntry, tableRelPath: string, { heal = false } = {}): Promise<string> {
   const tableEntry = await storage.resolvePairedTableEntry(formEntry, tableRelPath);

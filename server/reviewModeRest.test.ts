@@ -663,4 +663,29 @@ describe('review mode covers token writes over REST', () => {
       expect([outside.statusCode, outside.json().error]).toEqual([403, 'requires viewer+ role in this space to submit this form']);
     });
   });
+
+  describe('GET /api/forms/:id/table', () => {
+    // A form whose paired table changed slug: its stored `table:` path is stale until something heals it.
+    const stalePair = async (s: string) => {
+      const form = await storage.createPage({ space: s, parentPath: '', title: `Stale ${s}`, kind: 'form' } as never);
+      const tableId = (await storage.getEntryIdByExactPath(s, (await storage.readFreshFormDoc(form.id)).table))!;
+      await storage.renamePageSlug(tableId, `stale-answers-${run}`);
+      return { formId: form.id, tableId };
+    };
+    const resolveTable = (formId: string, auth: Auth) =>
+      app.inject({ method: 'GET', url: `/api/forms/${formId}/table`, headers: auth.cookie ? { cookie: auth.cookie } : { authorization: `Bearer ${auth.pat}` } });
+
+    it('a token resolves the table without rewriting the form, in a direct and a review space; a web session heals it', async () => {
+      for (const [s, pat] of [[direct, editorRead], [review, editorWrite]] as const) {
+        const { formId, tableId } = await stalePair(s);
+        const before = await fileOf(formId);
+        const res = await resolveTable(formId, { pat });
+        expect([res.statusCode, res.json().id]).toEqual([200, tableId]);
+        expect(await fileOf(formId)).toBe(before);
+      }
+      const { formId, tableId } = await stalePair(direct);
+      expect((await resolveTable(formId, { cookie: editorCookie })).json().id).toBe(tableId);
+      expect((await storage.readFreshFormDoc(formId)).table).toBe((await storage.requireEntry(tableId)).relPath);
+    });
+  });
 });
