@@ -723,6 +723,13 @@ function CodeMirrorHost({ session, live, space, pagePath, pageId, title, canRepa
   const viewRef = useRef<EditorView | null>(null);
   const modeCompartment = useMemo(() => new Compartment(), []);
   const emojiCompartment = useMemo(() => new Compartment(), []);
+  // `services` follows the page (its path changes when the title auto-renames the file). Reconfiguring the facet keeps
+  // the view — and with it the caret, the selection and the focus — instead of rebuilding the editor on every rename.
+  const servicesCompartment = useMemo(() => new Compartment(), []);
+  /** Re-run when the editor loses focus: see the title-repair effect below. */
+  const repairTitleRef = useRef<() => void>(() => {});
+  /** The open-time repair has had its one chance; anything later waits for a blur. */
+  const repairTitleAttempted = useRef(false);
 
   useEffect(() => {
     const parent = hostRef.current;
@@ -765,7 +772,7 @@ function CodeMirrorHost({ session, live, space, pagePath, pageId, title, canRepa
           guardTitle ? protectPageTitle() : [],
           selectTitleOnDoubleClick(),
           underTitle ? titleSlot(underTitle) : [],
-          editorServicesFacet.of(services),
+          servicesCompartment.of(editorServicesFacet.of(services)),
           // Reconfigured below whenever mode or page context changes.
           modeCompartment.of(livePreviewConfig(false, { space: '', pagePath: '', pageId: '' })),
           emojiCompartment.of(emojiFavouritesFacet.of(emojiFavourites)),
@@ -782,16 +789,24 @@ function CodeMirrorHost({ session, live, space, pagePath, pageId, title, canRepa
     viewRef.current = view;
     setMountedEditorView(view);
     const detachRemotePresence = attachRemotePresenceExpiry(view.dom, session.provider.awareness);
+    // The legacy-title repair below waits while the person is typing; leaving the whole editor commits it.
+    const onFocusOut = (event: FocusEvent) => {
+      const next = event.relatedTarget;
+      if (next instanceof Node && parent.contains(next)) return;
+      repairTitleRef.current();
+    };
+    parent.addEventListener('focusout', onFocusOut);
     // Take focus only when the user isn't typing somewhere else (e.g. the search box).
     if (!document.activeElement || document.activeElement === document.body) view.focus();
 
     return () => {
+      parent.removeEventListener('focusout', onFocusOut);
       detachRemotePresence();
       viewRef.current = null;
       clearMountedEditorView(view);
       view.destroy();
     };
-  }, [session, services, modeCompartment, emojiCompartment, guardTitle, underTitle]);
+  }, [session, modeCompartment, emojiCompartment, servicesCompartment, guardTitle, underTitle]);
 
   // After the view effect above: a fresh view is given its comment ranges once it exists.
   useCommentsInView(viewRef, session, comments);
@@ -824,7 +839,11 @@ function CodeMirrorHost({ session, live, space, pagePath, pageId, title, canRepa
     };
   }, [session, pageId, space, queryClient]);
 
-  useEffect(() => {
+  // The repair is for a legacy page whose H1 was erased — never for one being retyped. While the editor has focus the
+  // first line may be temporarily empty (`# `), and a refetch of the page in that moment used to put the server's title
+  // back under the person's caret, in the middle of typing it. It runs once on open (as before), then only when the
+  // editor loses focus. The title is read through a ref, so the blur handler sees the latest one.
+  repairTitleRef.current = () => {
     if (!canRepairTitle || !title) return;
     const current = session.ytext.toString();
     const repaired = ensureProtectedPageTitle(current, title);
@@ -833,6 +852,16 @@ function CodeMirrorHost({ session, live, space, pagePath, pageId, title, canRepa
       session.ytext.delete(0, session.ytext.length);
       session.ytext.insert(0, repaired);
     }, 'folio-title-repair');
+  };
+  useEffect(() => {
+    if (!canRepairTitle) return;
+    if (!repairTitleAttempted.current) {
+      repairTitleAttempted.current = true;
+      repairTitleRef.current();
+      return;
+    }
+    if (viewRef.current?.hasFocus) return;
+    repairTitleRef.current();
   }, [session, title, canRepairTitle]);
 
   useEffect(() => {
@@ -840,6 +869,12 @@ function CodeMirrorHost({ session, live, space, pagePath, pageId, title, canRepa
       effects: emojiCompartment.reconfigure(emojiFavouritesFacet.of(emojiFavourites)),
     });
   }, [emojiFavourites, emojiCompartment]);
+
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: servicesCompartment.reconfigure(editorServicesFacet.of(services)),
+    });
+  }, [services, servicesCompartment]);
 
   // Images the index resolved by name (`![](x.png)` -> `Attachments/x.png`): the page's typed links, asked once per page
   // (a share link asks its own route, which answers with file links only).

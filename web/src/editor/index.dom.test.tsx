@@ -103,16 +103,17 @@ afterEach(() => {
   collab.session = null;
 });
 
-function mount(
-  props: { readOnly?: boolean; chromeStart?: boolean; mode?: EditorMode; title?: string; lightFootprint?: boolean; slots?: boolean | 'by-mode' } = {},
-): HTMLElement {
-  const container = document.createElement('div');
-  document.body.append(container);
-  const root = createRoot(container);
-  mounted.push({ root, container });
-  // PageEditor reads useQueryClient() for paste-chooser.ts's "create a child
-  // page" service — no query actually runs in these chrome-row tests.
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+interface MountProps {
+  readOnly?: boolean;
+  chromeStart?: boolean;
+  mode?: EditorMode;
+  title?: string;
+  lightFootprint?: boolean;
+  slots?: boolean | 'by-mode';
+  pagePath?: string;
+}
+
+function renderEditor(root: Root, queryClient: QueryClient, props: MountProps): void {
   act(() => {
     root.render(
       <MemoryRouter>
@@ -120,7 +121,7 @@ function mount(
           <PageEditor
             pageId="PAGE1"
             space="eng"
-            pagePath="a/b.md"
+            pagePath={props.pagePath ?? 'a/b.md'}
             title={props.title}
             lightFootprint={props.lightFootprint}
             collabUrl="ws://localhost/collab"
@@ -143,7 +144,22 @@ function mount(
       </MemoryRouter>,
     );
   });
-  return container;
+}
+
+function mountWithRerender(props: MountProps = {}): { container: HTMLElement; rerender: (next: MountProps) => void } {
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  mounted.push({ root, container });
+  // PageEditor reads useQueryClient() for paste-chooser.ts's "create a child
+  // page" service — no query actually runs in these chrome-row tests.
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  renderEditor(root, queryClient, props);
+  return { container, rerender: (next) => renderEditor(root, queryClient, next) };
+}
+
+function mount(props: MountProps = {}): HTMLElement {
+  return mountWithRerender(props).container;
 }
 
 const modeButtons = (container: HTMLElement): HTMLButtonElement[] =>
@@ -192,6 +208,39 @@ describe('PageEditor title repair on open', () => {
     const container = mount({ mode: 'live', title: 'Page', lightFootprint: true });
     expect(container.querySelector('.cm-editor')).not.toBeNull();
     expect(session.ytext.toString()).toBe('Body without a heading.\n');
+  });
+
+  it('does not put the title back under the caret while the title is being retyped', () => {
+    // The owner's report: a page whose title is cleared and retyped got the server's title written back after a few
+    // seconds, in the middle of the typing. The page refetch updates `title`; the repair must wait for a blur.
+    const session = liveSession('# Old title\n\nBody.\n');
+    collab.session = session;
+    const { container, rerender } = mountWithRerender({ mode: 'live', title: 'Old title' });
+
+    act(() => container.querySelector<HTMLElement>('.cm-content')!.focus());
+    act(() => session.ytext.delete(2, 'Old title'.length)); // the person erases the title to type another
+    expect(session.ytext.toString()).toBe('# \n\nBody.\n');
+
+    rerender({ mode: 'live', title: 'Server title' });
+    expect(session.ytext.toString()).toBe('# \n\nBody.\n');
+
+    const outside = document.createElement('button');
+    document.body.append(outside);
+    act(() => outside.focus()); // the editor loses focus: now the repair may run
+    outside.remove();
+    expect(session.ytext.toString()).toBe('# Server title\n\nBody.\n');
+  });
+
+  it('keeps the same editor when the page path changes under it (a title auto-renames the file)', () => {
+    const session = liveSession('# Title\n\nBody.\n');
+    collab.session = session;
+    const { container, rerender } = mountWithRerender({ mode: 'live', title: 'Title', pagePath: 'new-page.md' });
+    const editor = container.querySelector('.cm-editor');
+    expect(editor).not.toBeNull();
+
+    rerender({ mode: 'live', title: 'Title', pagePath: 'title.md' });
+
+    expect(container.querySelector('.cm-editor')).toBe(editor);
   });
 });
 

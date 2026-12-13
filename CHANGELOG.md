@@ -4,6 +4,10 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ## [Unreleased]
 
+### Fixed
+
+- A page title typed directly in the editor stays as typed. The server's title is put back only after the editor loses focus; before, a refetch while the title was cleared or retyped wrote the old title under the caret and broke the edit. A title that renames the file also no longer rebuilds the editor under the person typing it.
+
 ## [0.4.9] - 2026-12-13
 
 Security release. Fixes the authorization gaps reported privately in [GHSA-q7mj-rv5j-pw2m](https://github.com/evergreen-it-dev/folio/security/advisories/GHSA-q7mj-rv5j-pw2m) by Damien Degois ([@babs](https://github.com/babs)).
