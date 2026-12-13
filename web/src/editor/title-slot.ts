@@ -63,8 +63,14 @@ function watchHeight(host: HTMLElement, view: EditorView) {
 
 function build(state: EditorState, widget: TitleSlotWidget): DecorationSet {
   const first = state.doc.line(1);
+  // Anchored on the NEXT line, before it, rather than at the end of line 1: a block widget on the line break made
+  // CodeMirror read a keystroke in the title back from the DOM WITHOUT that break, so the edit looked like it
+  // replaced everything from the caret to the end of the page. The H1 guard rejected it, and the title could not be
+  // typed into at all (owner, 13.12.2026). In front of the next line the widget still draws right under the H1. A
+  // document that is only one line has nowhere else to put it.
+  const afterLine = first.number < state.doc.lines ? state.doc.line(2).from : first.to;
   const deco = H1.test(first.text)
-    ? Decoration.widget({ widget, block: true, side: 1 }).range(first.to)
+    ? Decoration.widget({ widget, block: true, side: -1 }).range(afterLine)
     : Decoration.widget({ widget, block: true, side: -1 }).range(0);
   return Decoration.set([deco]);
 }

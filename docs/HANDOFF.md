@@ -285,6 +285,14 @@ Plain TypeScript with no DOM lives in `shared/` so both sides import it.
   the whole document on a page that held only its title (`# Title`) is a title
   edit: the marker comes back and the typed line becomes the title, not a
   paragraph under the old one (`protected-title.ts`, `isTitleOnlyDocument`).
+  Typing in front of the marker only shifts it right; the guard moves that same
+  marker back to the start and deletes the shifted one, so the typed text joins
+  the title instead of the line gaining a second `#`. Erasing the blank after
+  `#` restores the blank (`protectPageTitle`'s repair).
+  The properties block sits on the next line, before it, never on the H1's
+  line break: there CodeMirror read a keystroke in the title back without the
+  break, the H1 guard took it for a replacement of the rest of the page and
+  dropped it, and the title could not be typed into (`title-slot.ts`).
 - **Status tag**, `:status[Done]{color=green}`: a remark text directive.
   `shared/status.ts` holds the palette (grey, blue, green, yellow, red,
   purple; anything else is grey), the label escaping and the parser of the

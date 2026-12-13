@@ -1,8 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest';
-import { EditorState } from '@codemirror/state';
+import { EditorState, type Extension } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
+import { protectPageTitle } from './protected-title';
 import { keepTitleSlot, placeTitleSlot, titleSlot } from './title-slot';
+
+// jsdom has no layout: CodeMirror asks for the rectangles of a range when it measures a line.
+Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList;
+Range.prototype.getBoundingClientRect ??= () => new DOMRect();
 
 function host(): HTMLElement {
   const el = document.createElement('div');
@@ -60,10 +65,10 @@ describe('placeTitleSlot (reading)', () => {
 });
 
 describe('titleSlot (live / source)', () => {
-  function view(doc: string, slot: HTMLElement): EditorView {
+  function view(doc: string, slot: HTMLElement, extra: Extension[] = []): EditorView {
     const parent = document.createElement('div');
     document.body.append(parent);
-    const v = new EditorView({ state: EditorState.create({ doc, extensions: [titleSlot(slot)] }), parent });
+    const v = new EditorView({ state: EditorState.create({ doc, extensions: [titleSlot(slot), ...extra] }), parent });
     views.push(v);
     return v;
   }
@@ -75,6 +80,35 @@ describe('titleSlot (live / source)', () => {
     expect(lines.indexOf(slot)).toBe(1);
     expect(lines[0].textContent).toBe('# Title');
     expect(slot.contentEditable).toBe('false');
+  });
+
+  it('takes a keystroke typed in the title with the property slot under it', async () => {
+    // The slot used to sit ON the line break at the end of the H1. CodeMirror then read the browser's keystroke back
+    // without that break, so the edit looked like it replaced everything to the end of the page and the H1 guard
+    // dropped it: a title could not be typed into at all (owner, 13.12.2026).
+    const slot = host();
+    const v = view('# Title\n\nBody', slot, [protectPageTitle()]);
+    v.focus();
+    v.dispatch({ selection: { anchor: 4 } }); // between "Ti" and "tle"
+    // Put the browser's caret where the state says it is, then let the browser do what typing does: change the DOM
+    // text and report an input event.
+    const walker = document.createTreeWalker(v.contentDOM.querySelector('.cm-line')!, NodeFilter.SHOW_TEXT);
+    let column = 4;
+    let node: Text | null = null;
+    for (let next = walker.nextNode() as Text | null; next; next = walker.nextNode() as Text | null) {
+      if (column <= next.length) {
+        node = next;
+        break;
+      }
+      column -= next.length;
+    }
+    expect(node).not.toBeNull();
+    window.getSelection()!.collapse(node!, column);
+    node!.insertData(column, 'X');
+    v.contentDOM.dispatchEvent(new InputEvent('beforeinput', { data: 'X', inputType: 'insertText', bubbles: true, cancelable: true }));
+    v.contentDOM.dispatchEvent(new InputEvent('input', { data: 'X', inputType: 'insertText', bubbles: true, cancelable: true }));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(v.state.doc.toString()).toBe('# TiXtle\n\nBody');
   });
 
   it('stays under the title when Enter is pressed at its end, and keeps the same node', () => {

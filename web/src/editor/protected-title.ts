@@ -116,7 +116,30 @@ export function protectPageTitle(): Extension {
       // The user selected the whole title INCLUDING the hidden `# ` marker and
       // typed over it: keep what they typed, put the marker back.
       if (!confinedToFirstLine(tr)) return tr;
-      return [tr, { changes: { from: 0, insert: '# ' }, sequential: true }];
+      const marker = /^#[ \t]*/.exec(tr.startState.doc.line(1).text)![0];
+      // Typing in FRONT of the marker only shifts it right (`X# Title`), it does
+      // not erase it. Put the same marker back at the start and drop the shifted
+      // one; prepending a second marker instead left the first in the title
+      // ("# X# Title", owner in Source view, 13.12.2026).
+      const shiftedFrom = tr.changes.mapPos(0, 1);
+      const shiftedTo = tr.changes.mapPos(marker.length, -1);
+      if (shiftedFrom > 0 && tr.newDoc.sliceString(shiftedFrom, shiftedTo) === marker) {
+        return [
+          tr,
+          { changes: { from: shiftedFrom, to: shiftedTo }, sequential: true },
+          { changes: { from: 0, insert: marker }, sequential: true },
+        ];
+      }
+      return [
+        tr,
+        // Only the blank after `#` was erased (Backspace on `# Title`, or a
+        // keystroke typed over it): keep the `#` and give it its blank back. A
+        // line that no longer starts with `#` at all had the marker typed over.
+        {
+          changes: first.startsWith('#') ? { from: 1, insert: ' ' } : { from: 0, insert: '# ' },
+          sequential: true,
+        },
+      ];
     }
     const oldFirst = tr.startState.doc.line(1).text;
     // A new page whose only content is its title: Ctrl+A then typing is a title

@@ -8,6 +8,8 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 - A page title typed directly in the editor stays as typed. The server's title is put back only after the editor loses focus; before, a refetch while the title was cleared or retyped wrote the old title under the caret and broke the edit. A title that renames the file also no longer rebuilds the editor under the person typing it.
 - On a page whose only content is its title, Ctrl+A and typing now replaces the title instead of keeping the old one and turning the typed text into the first paragraph. This made a freshly created page's title impossible to change that way.
+- Clicking into the title and typing works again. The properties panel under the title sat on the H1's line break, so every keystroke in the title was read back from the DOM without that break, looked like a replacement of the rest of the page and was refused by the H1 guard. The panel is now anchored on the next line and still draws directly under the title.
+- Typing in front of the title's `#` marker, as Source view shows it, keeps one marker: the text becomes the start of the title instead of adding a second `#` to the line. Backspace on the blank after `#` restores the blank instead of duplicating the marker.
 
 ## [0.4.9] - 2026-12-13
 

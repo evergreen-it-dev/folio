@@ -68,6 +68,27 @@ describe('protected page title', () => {
     expect(multiline.doc.toString()).toBe('# New page\n\nFirst line\n\nA body.');
   });
 
+  it('keeps one marker when the caret sits in front of it and text is typed there', () => {
+    // Source mode shows the structural `# `. Typing at the very start of the line used to prepend another marker,
+    // so the marker stayed in the text ("# X# Title") and the title grew an extra "#" with every edit.
+    let state = EditorState.create({ doc: '# Title\n\nBody', extensions: [protectPageTitle()] });
+    state = state.update({ changes: { from: 0, insert: 'X' }, selection: { anchor: 1 }, userEvent: 'input.type' }).state;
+    expect(state.doc.toString()).toBe('# XTitle\n\nBody');
+    expect(state.selection.main.head).toBe(3);
+    state = state.update({ changes: { from: 3, insert: 'Y' }, selection: { anchor: 4 }, userEvent: 'input.type' }).state;
+    expect(state.doc.toString()).toBe('# XYTitle\n\nBody');
+  });
+
+  it('restores the separating space instead of adding a second marker', () => {
+    let state = EditorState.create({ doc: '# Title\n\nBody', extensions: [protectPageTitle()] });
+    // Backspace on the space after `#`.
+    state = state.update({ changes: { from: 1, to: 2 }, userEvent: 'delete.backward' }).state;
+    expect(state.doc.toString()).toBe('# Title\n\nBody');
+    // Typing over that space keeps the typed text in the title.
+    state = state.update({ changes: { from: 1, to: 2, insert: 'X' }, userEvent: 'input.type' }).state;
+    expect(state.doc.toString()).toBe('# XTitle\n\nBody');
+  });
+
   it('lets the title be emptied to retype it, and puts the marker back when it was typed over', () => {
     let state = EditorState.create({ doc: '# Old\n\nBody', extensions: [protectPageTitle()] });
     // Backspace over the whole title text: «# » alone is allowed mid-rename.
