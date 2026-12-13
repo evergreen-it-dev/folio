@@ -1146,12 +1146,12 @@ Each of these was a real defect. They are here so that nobody pays twice.
 - After upgrading, the boot backfill records trash leftovers of older versions
   under their slug (`deleted_by` and `payload` NULL); the first operator query
   under "Trash and space slugs" lists those older than the live space.
+- At startup, a directory under `data/repos` without a space row becomes a
+  space unless it is empty or its name is not a valid slug: a non-empty
+  directory left by an interrupted clone is still registered.
 
 **Defects**
 
-- `withTransaction` (`server/db/pool.ts`) holds a checked-out client with no
-  `error` listener: a database disconnect during a transaction is an uncaught
-  exception, and the process exits. `deleteSpace` has its own listener.
 - Many server test suites still delete into the checkout's `data/.trash`. A
   vitest `setupFiles` pointing `__setTrashRootForTests` at a temporary
   directory under `data/` would fix them all at once (a root on another

@@ -895,7 +895,7 @@ async function peekTitleFromRoot(dir: string): Promise<string | null> {
   return null;
 }
 
-/** For every dir under data/repos not yet in the `spaces` registry, insert a row (rootPath '', no remote -> status 'local'). Visibility stays membership-based — an auto-registered space is invisible to non-admins until someone adds members, by design. Returns the dirs that are spaces afterwards; `onlySlugs` narrows the dirs considered (tests). */
+/** For every non-empty dir under data/repos whose name is a valid slug and not yet in the `spaces` registry, insert a row (rootPath '', no remote -> status 'local'). Visibility stays membership-based — an auto-registered space is invisible to non-admins until someone adds members, by design. Returns the dirs that are spaces afterwards; `onlySlugs` narrows the dirs considered (tests). */
 export async function registerReposOnBoot(onlySlugs?: readonly string[]): Promise<string[]> {
   await fs.mkdir(REPOS_DIR, { recursive: true });
   const dirs = await listDirs(REPOS_DIR);
@@ -906,13 +906,24 @@ export async function registerReposOnBoot(onlySlugs?: readonly string[]): Promis
       registered.push(slug);
       continue;
     }
+    // The name becomes the slug, so it must be one; an empty directory is a leftover reservation (uniqueSpaceSlug), not a space.
+    if (translitSlug(slug) !== slug) {
+      // eslint-disable-next-line no-console
+      console.warn(`[boot] skipped repo "${slug}": its name is not a valid space slug`);
+      continue;
+    }
+    const dir = path.join(REPOS_DIR, slug);
+    if ((await fs.readdir(dir).catch(() => [])).length === 0) {
+      // eslint-disable-next-line no-console
+      console.warn(`[boot] skipped repo "${slug}": the directory is empty or unreadable`);
+      continue;
+    }
     // A directory the trash holds the slug of (e.g. left by a refused creation) is not adopted: the new space would inherit that trash.
     if (await isSpaceSlugTaken(slug)) {
       // eslint-disable-next-line no-console
       console.warn(`[boot] skipped repo "${slug}": the trash still holds its slug`);
       continue;
     }
-    const dir = path.join(REPOS_DIR, slug);
     const name = (await peekTitleFromRoot(dir)) ?? humanize(slug);
     // A folder dropped in with an `.obsidian/` inside is a vault: register it light, so the first scan writes nothing into it.
     const vault = await isObsidianVault(dir);

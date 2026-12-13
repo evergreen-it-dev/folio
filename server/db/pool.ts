@@ -61,16 +61,24 @@ export async function queryOne<T extends object = Record<string, unknown>>(text:
 /** Runs `fn` inside a BEGIN/COMMIT, ROLLBACK on throw. */
 export async function withTransaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
   const client = await getPool().connect();
+  // The pool drops its 'error' listener on checkout: a connection lost mid-transaction would otherwise be an uncaught exception.
+  let lost: Error | undefined;
+  const onLost = (e: Error) => {
+    lost ??= e;
+  };
+  client.on('error', onLost);
   try {
     await client.query('BEGIN');
     const result = await fn(client);
     await client.query('COMMIT');
     return result;
   } catch (err) {
-    await client.query('ROLLBACK').catch(() => {});
+    await client.query('ROLLBACK').catch((e: Error) => onLost(e));
     throw err;
   } finally {
-    client.release();
+    client.off('error', onLost);
+    // A lost connection, or one that could not roll back, is destroyed rather than pooled.
+    client.release(lost);
   }
 }
 

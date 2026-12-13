@@ -4,6 +4,11 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ## [Unreleased]
 
+### Fixed
+
+- A database connection lost during a transaction fails that one request instead of stopping the server. A PostgreSQL restart or failover, `idle_in_transaction_session_timeout` or an administrator ending the session used to exit the process. The server discards the broken connection and the next query opens a new one.
+- At startup, the server no longer registers an empty directory under `data/repos` as a space, nor one whose name is not a valid space slug, such as a name with capital letters or spaces. A crash during space creation can leave such an empty directory. The server logs a warning and leaves the directory in place.
+
 ## [0.4.9] - 2026-12-13
 
 Security release. Fixes the authorization gaps reported privately in [GHSA-q7mj-rv5j-pw2m](https://github.com/evergreen-it-dev/folio/security/advisories/GHSA-q7mj-rv5j-pw2m) by Damien Degois ([@babs](https://github.com/babs)).

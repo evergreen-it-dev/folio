@@ -914,6 +914,28 @@ describe('trash service (trash round, real fs + real PG)', () => {
     expect(await hasSpaceToken(slug)).toBe(false);
   });
 
+  it('boot registration skips an empty directory and a name that is not a slug, with a warning', async () => {
+    const empty = `${RUN}-boot-empty-restored`;
+    const weird = `Weird Name ${RUN}`;
+    const accented = `${RUN}-café`;
+    const valid = `${RUN}-boot-valid`;
+    for (const slug of [empty, weird, accented, valid]) {
+      createdSlugs.add(slug);
+      await fs.mkdir(storage.getRepoDir(slug), { recursive: true });
+      if (slug !== empty) await fs.writeFile(path.join(storage.getRepoDir(slug), 'index.md'), '# Boot\n', 'utf8');
+    }
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(await storage.registerReposOnBoot([empty, weird, accented, valid])).toEqual([valid]);
+      const warned = warn.mock.calls.map((c) => String(c[0]));
+      for (const slug of [empty, weird, accented]) expect(warned.some((w) => w.includes(`"${slug}"`))).toBe(true);
+    } finally {
+      warn.mockRestore();
+    }
+    for (const slug of [empty, weird, accented]) expect(await storage.spaceExists(slug)).toBe(false);
+    expect(await pathExists(storage.getRepoDir(empty))).toBe(true);
+  });
+
   it('git tokens: the self-heal of a deleted-space row whose files are gone drops the token, unless the slug is still held', async () => {
     const spaceRow = async (slug: string, n: number) =>
       (await queryOne<{ id: string }>(
