@@ -281,7 +281,10 @@ Plain TypeScript with no DOM lives in `shared/` so both sides import it.
   first line, a refetched `title` must never be written under the caret — the
   line is allowed to be `# ` for a moment. A title that auto-renames the file
   changes the page path, so the editor's services facet is reconfigured in a
-  compartment; the CodeMirror view, caret and focus are not rebuilt.
+  compartment; the CodeMirror view, caret and focus are not rebuilt. Replacing
+  the whole document on a page that held only its title (`# Title`) is a title
+  edit: the marker comes back and the typed line becomes the title, not a
+  paragraph under the old one (`protected-title.ts`, `isTitleOnlyDocument`).
 - **Status tag**, `:status[Done]{color=green}`: a remark text directive.
   `shared/status.ts` holds the palette (grey, blue, green, yellow, red,
   purple; anything else is grey), the label escaping and the parser of the

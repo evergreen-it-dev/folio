@@ -7,6 +7,7 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 ### Fixed
 
 - A page title typed directly in the editor stays as typed. The server's title is put back only after the editor loses focus; before, a refetch while the title was cleared or retyped wrote the old title under the caret and broke the edit. A title that renames the file also no longer rebuilds the editor under the person typing it.
+- On a page whose only content is its title, Ctrl+A and typing now replaces the title instead of keeping the old one and turning the typed text into the first paragraph. This made a freshly created page's title impossible to change that way.
 
 ## [0.4.9] - 2026-12-13
 

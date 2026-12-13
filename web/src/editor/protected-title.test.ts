@@ -53,6 +53,21 @@ describe('protected page title', () => {
     expect(state.doc.toString()).toBe('# Fresh\n\nnew body');
   });
 
+  it('lets Ctrl+A and typing replace the title of a page that is only its title', () => {
+    // A freshly created page holds nothing but `# New page`; selecting all and
+    // typing must retype the title, not keep the old one and make the typed
+    // text the first paragraph (owner, 13.12.2026).
+    let state = EditorState.create({ doc: '# New page\n', extensions: [protectPageTitle()] });
+    state = state.update({ changes: { from: 0, to: state.doc.length, insert: 'My new title' }, userEvent: 'input' }).state;
+    expect(state.doc.toString()).toBe('# My new title');
+
+    // A multiline paste over such a page is a document, not a title: the old
+    // title stays above it, as before.
+    let multiline = EditorState.create({ doc: '# New page\n', extensions: [protectPageTitle()] });
+    multiline = multiline.update({ changes: { from: 0, to: multiline.doc.length, insert: 'First line\n\nA body.' }, userEvent: 'input.paste' }).state;
+    expect(multiline.doc.toString()).toBe('# New page\n\nFirst line\n\nA body.');
+  });
+
   it('lets the title be emptied to retype it, and puts the marker back when it was typed over', () => {
     let state = EditorState.create({ doc: '# Old\n\nBody', extensions: [protectPageTitle()] });
     // Backspace over the whole title text: «# » alone is allowed mid-rename.

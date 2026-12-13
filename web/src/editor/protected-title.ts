@@ -56,6 +56,14 @@ function replacesWholeDocument(tr: Transaction): boolean {
   return whole && count === 1;
 }
 
+/** A page whose whole content is its own title: `# Title`, `# ` or an empty document. */
+function isTitleOnlyDocument(doc: { lines: number; line(n: number): { text: string } }): boolean {
+  const first = doc.line(1).text;
+  if (!LEADING_H1.test(first) && !EMPTY_H1.test(first)) return false;
+  for (let n = 2; n <= doc.lines; n++) if (doc.line(n).text.trim() !== '') return false;
+  return true;
+}
+
 /** All changes lie inside the OLD first line (an edit/erase of the heading itself). */
 function confinedToFirstLine(tr: Transaction): boolean {
   const firstTo = tr.startState.doc.line(1).to;
@@ -111,6 +119,14 @@ export function protectPageTitle(): Extension {
       return [tr, { changes: { from: 0, insert: '# ' }, sequential: true }];
     }
     const oldFirst = tr.startState.doc.line(1).text;
+    // A new page whose only content is its title: Ctrl+A then typing is a title
+    // edit, not a replacement of the whole page. Keep the marker and use what
+    // was typed as the title (owner, 13.12.2026: the title "could not be
+    // changed at all" on a fresh page, because Ctrl+A made the old title stay
+    // and the new one became the first paragraph).
+    if (!tr.newDoc.line(1).text.startsWith('#') && isTitleOnlyDocument(tr.startState.doc) && tr.newDoc.lines === 1 && tr.newDoc.line(1).text.trim() !== '') {
+      return [tr, { changes: { from: 0, insert: '# ' }, sequential: true }];
+    }
     const title = LEADING_H1.test(oldFirst) ? oldFirst : '# Untitled';
     const prefix = `${title}\n\n`;
     const body = tr.newDoc.toString();
