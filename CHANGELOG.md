@@ -4,6 +4,10 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ## [Unreleased]
 
+## [0.4.9] - 2026-12-13
+
+Security release. Fixes the authorization gaps reported privately in [GHSA-q7mj-rv5j-pw2m](https://github.com/evergreen-it-dev/folio/security/advisories/GHSA-q7mj-rv5j-pw2m) by Damien Degois ([@babs](https://github.com/babs)).
+
 ### Added
 
 - Spanish (Español), Brazilian Portuguese (Português) and French (Français) interfaces: the web interface, offline reader, server-generated text, emoji search and editor aliases, palette names, writing-rules feedback and the whiteboard toolbar. All three can be selected and saved (migration 069) without changing existing language preferences or defaults. The translations are machine-made; fixes from native speakers are welcome.
@@ -11,10 +15,27 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 - The README in Ukrainian, Japanese, Korean, Spanish, Brazilian Portuguese and French (`README.uk.md`, `README.ja.md`, `README.ko.md`, `README.es.md`, `README.pt-BR.md`, `README.fr.md`): a shorter version of the English README, linked from the top of it.
 - Whiteboards: right-click a shape to see who added it, who last edited it and who reacted to it.
 
+### Changed
+
+- **Review mode covers API-token writes over REST.** In a space set to **Send edits for review**, a token's REST write answers 403, except comments, an empty document from `POST /api/pages`, a page from a template, `make-template`, `POST /api/spaces/:space/sync`, page and space timers and an artifact's saved state. `PUT /api/pages/:id` with Markdown alone still becomes a proposal; with `icon`, `cover` or `order` it is refused. Copying a page into such a space, restoring, purging or emptying its trash, resolving a git conflict, submitting a form and importing from Confluence into it are refused to a token too. The review refusal is given only for a target the token can see. Browser sessions are unchanged.
+- A space's agent mode, git connection, reset to the remote, scan settings and export settings change from a browser session only: `PATCH /api/spaces/:space/agent-settings`, `POST …/connect-git`, `POST …/git/reset-to-remote`, `PATCH …/scan-settings` and `PUT …/export-settings` answer 403 to an API token. `PUT …/asset-mode` still takes a token.
+- The trash through an API token covers only the spaces the token's owner administers, for an instance administrator too. Deleted spaces are listed, restored and purged from a browser session only, and `DELETE /api/trash` with a token must name `?space=` (400 without).
+- Submitting a form with an API token needs the `write` scope.
+- Resolving a git conflict with an API token needs an editor role in the space; an instance administrator's token without one gets 403. Deleting a page through a conflict resolution needs the same rights as an ordinary deletion, so an instance administrator with no role on the page gets 403. Choosing "delete" for a conflicted file that is not an indexed page needs a space administrator (an API token: an administrator membership in the space, not just an instance administrator account); an editor gets 403 and the conflict stays unresolved.
+- A page title is one line. `POST /api/pages`, `POST /api/pages/from-template`, `POST /api/pages/:id/make-template`, `POST /api/spaces/:space/templates` and `POST /api/pages/:id/rename` answer 400 for a title with a line break inside it; elsewhere (MCP, duplicate, the `{{title}}` and `{{author}}` template values) a line break is written as a space.
+
 ### Fixed
 
 - The language picker in personal settings and on the login screen wraps onto a second row instead of breaking 日本語 and 한국어 into one letter per line, and no longer runs off narrow screens.
 - Search finds Japanese, Korean and Chinese words inside a sentence: 検索 and ページ in 「日本語のページを検索する」, 위키 in 위키를, Latin words next to Japanese text, and a short word in a title. Text in these scripts is now indexed one character at a time and a query is matched as a run of neighbouring characters. Migration `070_cjk_search.sql` re-indexes the existing pages that contain such text at startup; Latin and Cyrillic search is unchanged.
+- The server answers 400 to deleting a space's home page, and the tree offers neither Delete nor Make template on that page. A space is deleted from the Spaces tab of the administration, by an instance administrator.
+- Deleting a page needs an editor role on every page it takes along: with a subpage the caller cannot edit or cannot see, it answers 403 and nothing moves, for space administrators too. Undoing a page creation follows the same rule.
+- A new space whose name was used by a deleted space gets `<slug>-2` while the trash holds anything of the deleted one, and a space restored as `<slug>-restored` skips such slugs. A deleted space's trash entry is shown to an instance administrator and to the administrators it had. Git tokens stay with their space. Two spaces created at once under one name each get their own directory.
+- Purging a deleted space from the trash (one entry, empty trash or the retention purge) also purges the page entries trashed before the space was deleted, so its name is not reserved forever and a new space of that name gets the plain slug again. An entry whose files cannot be removed is kept.
+- A deletion records the trash entry before moving the files, and puts them back if the move fails. Emptying the trash and the retention purge remove a page's children folder with the page, and keep an entry listed while its files cannot be removed.
+- Review mode over MCP: a space or page the caller cannot see answers "not found", as in direct mode. A database error while resolving the page fails the call.
+- Renaming a form renames its paired table only when the caller is editor on that table; otherwise only the form changes. Undoing a form rename follows the same rule.
+- Confluence import checks the URL and the credential before it creates a space, and saves the credential only once every check has passed.
 - Folio AI: text before and after a tool call no longer runs together.
 - Two headings no longer get the same anchor when one heading's text already ends in a number the duplicate counter would use (`Step`, `Step`, `Step 2` used to give `step`, `step-2`, `step-2`): links to `#step-2` and `[[page#Step 2]]` now reach the heading they name, in the reading view, the outline and the server's link index alike.
 - MCP clients that check a tool's result against its output schema, such as the TypeScript SDK client, no longer reject `read_page`, `resolve_folio_url` and `update_page` on a page with `owner`, `verified` or `review_by`, or the results of `create_template`, `save_page_as_template` and `create_page_from_template` (reported in #49).

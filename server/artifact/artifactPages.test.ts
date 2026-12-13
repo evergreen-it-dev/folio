@@ -20,7 +20,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { ArtifactPublishResult, PageDoc, User } from '../../shared/contracts.js';
 import * as authStore from '../auth/store.js';
 import * as session from '../auth/session.js';
-import { deleteTestSpace, setUpTestSchema } from '../db/testSchema.js';
+import { deleteTestSpace, setUpTestSchema, allowDelete } from '../db/testSchema.js';
 import { query } from '../db/pool.js';
 import { HttpError } from '../errors.js';
 import { buildFolioMcpServer, type McpActor } from '../mcp.js';
@@ -291,12 +291,12 @@ describe('artifact pages (real fs + real PG)', () => {
     expect(moved.path).toBe('moved/counter.artifact');
     expect(moved.id).toBe(copy.id);
 
-    await storage.deletePage(id, owner.id);
+    await storage.deletePage(id, owner.id, allowDelete);
     expect(await storage.getEntry(id)).toBeUndefined();
-    const items = await listTrash(owner, { space });
+    const items = await listTrash(owner, false, { space });
     const item = items.items.find((i) => i.pageId === id)!;
     expect(item.kind).toBe('artifact');
-    await restoreTrashItem(owner, item.id);
+    await restoreTrashItem(owner, item.id, false);
     const back = await storage.requireEntry(id);
     expect(back.relPath).toBe('apps/clicker.artifact');
     expect(back.kind).toBe('artifact');

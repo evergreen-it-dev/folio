@@ -311,7 +311,7 @@ export const scanIgnoreEntrySchema = z
   .transform((v) => normalizeScanIgnoreEntry(v) as string);
 
 /**
- * PATCH /api/spaces/:space/scan-settings (space admin). Either field may be
+ * PATCH /api/spaces/:space/scan-settings (space admin, cookie-only). Either field may be
  * sent; at least one must be. Changing `scanIgnore` rescans the space (pages
  * under a newly ignored entry leave the index, pages under a released one
  * enter it); `lightFootprint` only affects what Folio writes from then on.
@@ -1268,11 +1268,14 @@ export interface UserAccessResponse {
   groups: Array<{ id: string; slug: string; name: string; isManager: boolean; archived: boolean }>;
 }
 
+/** A page title is written as the file's `# ` line: a line break in it would put the rest into the body. */
+const SINGLE_LINE = /^[^\r\n]*$/;
+
 export const createPageBodySchema = z.object({
   space: z.string(),
   /** Parent directory path relative to space root; "" for space root. */
   parentPath: z.string(),
-  title: z.string().min(1),
+  title: z.string().min(1).regex(SINGLE_LINE, 'must be a single line'),
   kind: pageKindSchema.default('doc'),
   /**
    * Wave 2 (Obsidian): the exact file name of a new DOC, without `.md` — "Create page “Note”" on an unresolved
@@ -1361,7 +1364,10 @@ export type CopyPageBody = z.infer<typeof copyPageBodySchema>;
 export const duplicatePageBodySchema = z.object({
   /**
    * Title for the copy's root page ("X (copy)", worded by the client in the
-   * reader's language). Omitted: the copy keeps the original's title.
+   * reader's language). Omitted: the copy keeps the original's title. Line
+   * breaks are flattened when written, not refused: the client builds this
+   * from an indexed title, which rows indexed before titles were flattened may
+   * still hold on several lines.
    */
   title: z.string().trim().min(1).max(300).optional(),
 });
@@ -1378,7 +1384,7 @@ export const createFromTemplateBodySchema = z.object({
   /** Parent directory relative to the space root; "" for the root — as CreatePageBody.parentPath. */
   parentPath: z.string(),
   /** Title of the new root page. Omitted: the template's own title. */
-  title: z.string().trim().min(1).max(300).optional(),
+  title: z.string().trim().min(1).max(300).regex(SINGLE_LINE, 'must be a single line').optional(),
 });
 export type CreateFromTemplateBody = z.infer<typeof createFromTemplateBodySchema>;
 
@@ -1387,7 +1393,7 @@ export const makeTemplateBodySchema = z.object({
   /** Bring the page's subpages along (default true). */
   includeChildren: z.boolean().default(true),
   /** The template's name (the root copy is retitled). Omitted: the page's own title. */
-  title: z.string().trim().min(1).max(300).optional(),
+  title: z.string().trim().min(1).max(300).regex(SINGLE_LINE, 'must be a single line').optional(),
   /** The template's description, kept in its `template-description` property. Omitted or empty: none. */
   description: z.string().trim().max(1000).optional(),
 });
@@ -1395,7 +1401,7 @@ export type MakeTemplateBody = z.infer<typeof makeTemplateBodySchema>;
 
 /** POST /api/spaces/:space/templates: a blank document template — the "New template" dialog (name + description) in one round trip. */
 export const createBlankTemplateBodySchema = z.object({
-  title: z.string().trim().min(1).max(300),
+  title: z.string().trim().min(1).max(300).regex(SINGLE_LINE, 'must be a single line'),
   description: z.string().trim().max(1000).optional(),
 });
 export type CreateBlankTemplateBody = z.infer<typeof createBlankTemplateBodySchema>;
@@ -1406,7 +1412,7 @@ export const TEMPLATE_DESCRIPTION_KEY = 'template-description';
 /** One row of GET /api/spaces/:space/templates: the template's page plus its description, when it has one. */
 export type TemplateListItem = PageMeta & { description?: string };
 
-export const renamePageBodySchema = z.object({ title: z.string().min(1) });
+export const renamePageBodySchema = z.object({ title: z.string().min(1).regex(SINGLE_LINE, 'must be a single line') });
 export type RenamePageBody = z.infer<typeof renamePageBodySchema>;
 
 // ---------- personal history of page changes ----------
@@ -1913,9 +1919,10 @@ export interface ResolveGitConflictResponse {
 }
 
 /**
- * POST /api/spaces/:space/git/reset-to-remote — "Take the version from Git": owner
- * ask, nobody is ever going to resolve a git-native space's conflicts by
- * hand, so this throws away everything local and makes the space match
+ * POST /api/spaces/:space/git/reset-to-remote — space or instance admin,
+ * cookie-only. "Take the version from Git": owner ask, nobody is ever going
+ * to resolve a git-native space's conflicts by hand, so this throws away
+ * everything local and makes the space match
  * `origin/<branch>` exactly. See server/git.ts's resetToRemote and
  * server/gitSync.ts's resetSpaceToRemote.
  */
@@ -1994,9 +2001,10 @@ export interface RepoBranches {
 }
 
 /**
- * POST /api/spaces/:space/connect-git — "Connect git" on an already existing
- * LOCAL space (no repository yet, `SpaceGitInfo.repoUrl === null`). Only for
- * an EMPTY remote repository: a local space already has its own git history,
+ * POST /api/spaces/:space/connect-git — space admin, cookie-only. "Connect
+ * git" on an already existing LOCAL space (no repository yet,
+ * `SpaceGitInfo.repoUrl === null`). Only for an EMPTY remote repository: a
+ * local space already has its own git history,
  * and silently merging it with somebody else's non-empty one is a conflict of
  * two histories, which the server rejects (409) rather than tries to resolve
  * itself — see server/storage.ts's connectSpaceToRepo.

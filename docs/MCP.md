@@ -26,12 +26,17 @@ Ready-made configs for Claude Code (a plugin with a skill), Cursor, VS Code,
 Codex, n8n, Open WebUI, ChatGPT and Claude are in
 [`integrations/`](../integrations/README.md).
 
-Three access rules:
+Four access rules:
 
 - `/mcp` accepts a personal access token or an OAuth access token (see below); a session cookie is rejected there with 401. An OAuth access token works only on `/mcp`, not on the REST API.
 - Administrative routes (`/api/admin/*`, `/api/access/*`, `/api/invites`) and
-  changes to page access are cookie-only. A token does not reach them with any
-  scope.
+  changes to page access are cookie-only. So are these space routes:
+  `PATCH /api/spaces/:space/agent-settings`,
+  `POST /api/spaces/:space/connect-git`,
+  `POST /api/spaces/:space/git/reset-to-remote`,
+  `PATCH /api/spaces/:space/scan-settings` and
+  `PUT /api/spaces/:space/export-settings`. A token does not reach them with
+  any scope.
 - The space sets the base rights (`viewer`, `editor`, `admin`), and page
   access can narrow them for a particular page. The token scope, too, only
   narrows the rights of its owner.
@@ -132,7 +137,7 @@ Clients are public (no client secret). Redirect URIs must be `https`, or `http` 
 
 52 tools: 25 read-only, 27 that write.
 
-**Review mode.** If a space admin has set **AI agents** to **Send edits for review**, `update_page`, `create_page` and `PUT /api/pages/:id` with an API token return a proposal instead of changing the page; an editor or admin accepts it in the **On review** list. Only Markdown pages are covered: while the mode is on, the tools for boards, tables, forms, bases, properties, tags and artifacts are refused for that space. `add_comment` and `reply_comment` are not queued. `git push` is not intercepted. `add_comment` also takes `elementId` (a whiteboard element) or `rowId` and `columnId` (a table cell). `read_page` and `fetch` return a `verification` block (owner, verified date, review date and state) for a page that has these properties.
+**Review mode.** If a space admin has set **AI agents** to **Send edits for review**, `update_page`, `create_page` and `PUT /api/pages/:id` with an API token return a proposal instead of changing the page (a `PUT` that sets `icon`, `cover` or `order`, or targets a page that is not a document, is refused); an editor or admin accepts it in the **On review** list. Only Markdown pages are covered: while the mode is on, the tools for boards, tables, forms, bases, properties, tags and artifacts are refused for that space. Other REST writes with an API token in that space are refused (403), except comments, an empty document from `POST /api/pages`, a page from a template, `make-template`, `POST /api/spaces/:space/sync`, and state kept beside the page (page and space timers, an artifact's saved state). `add_comment` and `reply_comment` are not queued. `git push` is not intercepted. `add_comment` also takes `elementId` (a whiteboard element) or `rowId` and `columnId` (a table cell). `read_page` and `fetch` return a `verification` block (owner, verified date, review date and state) for a page that has these properties.
 
 **Team skills.** A skill is an ordinary document page tagged `skill`; its name is the page title and its short description the front matter `description`. `list_skills()` returns `{"skills": [{name, description, id, space, path, updatedAt}]}` for the skills you can open (up to 100); `get_skill(skill)` takes a name or a page id and returns the same fields plus `markdown`, the page text. The list is read from the page index on every call, so a page tagged in the browser is there on the next call. Both tools only read, follow the page access rules and are refused on public sites. A page whose title equals the name of a skill built into Folio's own assistant is not listed. The server also offers each skill as an MCP prompt (name: the title in lower case with dashes); it uses the same list, so prompts follow your rights too. Folio does not offer MCP resources. How a client shows prompts differs from client to client; the tools work everywhere. See [Team skills](TEAM-SKILLS.md).
 
@@ -219,6 +224,7 @@ Operator names are case-insensitive, and an unknown `something:else` is an ordin
 | move / rename / change slug | `POST /api/pages/:id/{move,rename,slug}` |
 | copy | `POST /api/pages/:id/copy` `{toSpace, toParentPath, includeChildren?}` — children are copied by default, `false` = the page only; pages hidden from you, and everything below them, are left out, and a copy of a page with its own access rules is private to you |
 | my structural changes / undo one | `GET /api/spaces/:space/changes`; `POST …/changes/:id/undo` |
+| trash | `GET /api/trash`; `POST /api/trash/:id/restore`; `DELETE /api/trash/:id`; `DELETE /api/trash?space=…` — a space admin's items. A token covers only the spaces its owner administers, even for an instance admin, never a deleted space (browser session only), and must name `?space` to empty the trash (`400` without). Restore, purge and empty need scope `write` |
 | history | `GET /api/pages/:id/history`, `…/history/:sha` |
 | export | `GET /api/pages/:id/export.{md,pdf,docx,yaml}` |
 | public link | `POST /api/pages/:id/shares` — browser session only (a share link is a credential, so no API token can list, create, change or revoke one); anyone holding a link reads it through `GET /share/:token.md` |

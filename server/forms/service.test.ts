@@ -4,13 +4,14 @@
  * conventions as server/tables/service.test.ts and server/officePages.test.ts.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { setUpTestSchema, deleteTestSpace } from '../db/testSchema.js';
+import { setUpTestSchema, deleteTestSpace, allowDelete } from '../db/testSchema.js';
 import * as storage from '../storage.js';
 import * as tables from '../tables/service.js';
 import { FormValidationError, renamePairedTableBestEffort, resolvePairedTableId, submitForm } from './service.js';
 import { buildPageDoc } from '../pageDoc.js';
 import * as authStore from '../auth/store.js';
-import type { TableColumn } from '../../shared/contracts.js';
+import type { TableColumn, User } from '../../shared/contracts.js';
+import { setAccess } from '../pageAccess.js';
 
 describe('server/forms (real fs + real PG)', () => {
   let teardownSchema: () => Promise<void>;
@@ -20,6 +21,12 @@ describe('server/forms (real fs + real PG)', () => {
   afterAll(async () => {
     await teardownSchema();
   });
+
+  async function memberOf(space: string, role: 'editor' | 'admin', label: string): Promise<User> {
+    const user = await authStore.createUser({ email: `${label}-${Date.now()}@forms-test.local`, name: label, passwordHash: 'x', isAdmin: false });
+    await authStore.setMembership(space, user.id, role);
+    return user;
+  }
 
   it('"+ → Form" creates the form AND a paired table in one shot, table nested UNDER the form', async () => {
     const space = await storage.createSpace(`Forms Create ${Date.now()}`, null);
@@ -79,7 +86,7 @@ describe('server/forms (real fs + real PG)', () => {
       expect(children.map((c) => c.id)).toEqual([formMeta.id]);
 
       // Deleting the form never deletes the paired table.
-      await storage.deletePage(formMeta.id);
+      await storage.deletePage(formMeta.id, null, allowDelete);
       const tableStillThere = await storage.requireEntry(table.id);
       expect(tableStillThere.kind).toBe('table');
     } finally {
@@ -203,7 +210,7 @@ describe('server/forms (real fs + real PG)', () => {
       await storage.renameFormDirect(formMeta.id, 'A basic survey about products');
       const formDoc = await storage.readFreshFormDoc(formMeta.id);
       const formEntry = await storage.requireEntry(formMeta.id);
-      await renamePairedTableBestEffort(formEntry, formDoc.table, 'A basic survey about products');
+      await renamePairedTableBestEffort(formEntry, formDoc.table, 'A basic survey about products', await memberOf(space.slug, 'editor', 'renamer'));
 
       const tableAfter = await storage.requireEntry(table.id);
       expect(tableAfter.title).toBe('A basic survey about products');
@@ -239,12 +246,63 @@ describe('server/forms (real fs + real PG)', () => {
       expect(await storage.getEntryIdByExactPath(space.slug, formDoc.table)).toBeUndefined();
 
       const formEntry = await storage.requireEntry(formMeta.id);
-      await renamePairedTableBestEffort(formEntry, formDoc.table, 'Questions for training');
+      await renamePairedTableBestEffort(formEntry, formDoc.table, 'Questions for training', await memberOf(space.slug, 'editor', 'renamer'));
 
       expect((await storage.requireEntry(tableId)).title).toBe('Questions for training');
     } finally {
       await deleteTestSpace(space.slug);
     }
+  });
+
+  // The route only checks editor on the FORM; the paired table may be restricted to others.
+  describe('when the paired table is restricted', () => {
+    async function restrictedPair(label: string) {
+      const space = await storage.createSpace(`Forms Rename Restricted ${label} ${Date.now()}`, null);
+      const owner = await memberOf(space.slug, 'admin', `owner-${label}`);
+      const outsider = await memberOf(space.slug, 'editor', `outsider-${label}`);
+      const reader = await memberOf(space.slug, 'editor', `reader-${label}`);
+      const granted = await memberOf(space.slug, 'editor', `granted-${label}`);
+      const formMeta = await storage.createPage({ space: space.slug, parentPath: '', title: 'Survey', kind: 'form' });
+      const staleTablePath = (await storage.readFreshFormDoc(formMeta.id)).table;
+      const tableId = (await storage.getEntryIdByExactPath(space.slug, staleTablePath))!;
+      // A stale `table:` path, so a refused rename must also leave the heal undone.
+      await storage.renamePageSlug(tableId, 'answers');
+      await setAccess(owner, await storage.requireEntry(tableId), 'restricted', [
+        { userId: reader.id, role: 'viewer' },
+        { userId: granted.id, role: 'editor' },
+      ]);
+      return { space, formMeta, staleTablePath, tableId, outsider, reader, granted };
+    }
+
+    it('leaves the table and the stale paired path alone for a form editor who cannot edit the table', async () => {
+      const { space, formMeta, staleTablePath, tableId, outsider, reader } = await restrictedPair('refused');
+      try {
+        const tableTitle = (await storage.requireEntry(tableId)).title;
+        // Two shapes below editor: no access at all, and a viewer grant.
+        for (const [actor, title] of [[outsider, 'Renamed by outsider'], [reader, 'Renamed by reader']] as const) {
+          await storage.renameFormDirect(formMeta.id, title);
+          await renamePairedTableBestEffort(await storage.requireEntry(formMeta.id), staleTablePath, title, actor);
+          expect((await storage.requireEntry(formMeta.id)).title).toBe(title);
+          expect((await storage.requireEntry(tableId)).title).toBe(tableTitle);
+          expect((await storage.readFreshFormDoc(formMeta.id)).table).toBe(staleTablePath);
+        }
+      } finally {
+        await deleteTestSpace(space.slug);
+      }
+    });
+
+    it('renames the table and heals the path for an actor who may edit both', async () => {
+      const { space, formMeta, staleTablePath, tableId, granted } = await restrictedPair('granted');
+      try {
+        await storage.renameFormDirect(formMeta.id, 'Renamed by editor');
+        await renamePairedTableBestEffort(await storage.requireEntry(formMeta.id), staleTablePath, 'Renamed by editor', granted);
+        const table = await storage.requireEntry(tableId);
+        expect(table.title).toBe('Renamed by editor');
+        expect((await storage.readFreshFormDoc(formMeta.id)).table).toBe(table.relPath);
+      } finally {
+        await deleteTestSpace(space.slug);
+      }
+    });
   });
 
   // Reverse direction is intentionally asymmetric: a table can be the target
@@ -314,7 +372,7 @@ describe('server/forms (real fs + real PG)', () => {
       const meta = await storage.createPage({ space: space.slug, parentPath: '', title: 'Survey', kind: 'form' });
       const form = await storage.readFreshFormDoc(meta.id);
       const tableId = await storage.getEntryIdByExactPath(space.slug, form.table);
-      await storage.deletePage(tableId!, 'test-user');
+      await storage.deletePage(tableId!, null, allowDelete);
 
       const formEntry = await storage.requireEntry(meta.id);
       await expect(resolvePairedTableId(formEntry, form.table)).rejects.toThrow(

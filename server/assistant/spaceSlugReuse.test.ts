@@ -4,7 +4,7 @@ import { setUpTestSchema, deleteTestSpace } from '../db/testSchema.js';
 import * as authStore from '../auth/store.js';
 import * as storage from '../storage.js';
 import * as gitSync from '../gitSync.js';
-import { restoreTrashItem } from '../trash/service.js';
+import { emptyTrash, restoreTrashItem } from '../trash/service.js';
 import { query, queryOne } from '../db/pool.js';
 
 // Runs and unanswered reports remember their space by slug, and a space admin
@@ -58,6 +58,9 @@ describe('assistant analytics and a reused space slug', () => {
     const { actor, space, conversationId } = await spaceWithAssistantActivity('recreated');
     await storage.deleteSpace(space.slug, actor.id);
     expect(await spacesOf(conversationId)).toEqual({ run: space.slug, report: space.slug }); // deletion keeps them
+    // The trash keeps the slug reserved; purging it leaves them for insertSpaceRow to detach.
+    await emptyTrash(actor, false, space.slug);
+    expect(await spacesOf(conversationId)).toEqual({ run: space.slug, report: space.slug });
 
     const again = await storage.createSpace(space.name, actor.id);
     try {
@@ -73,7 +76,7 @@ describe('assistant analytics and a reused space slug', () => {
     const { actor, space, conversationId } = await spaceWithAssistantActivity('restored');
     await storage.deleteSpace(space.slug, actor.id);
     const row = await queryOne<{ id: string }>(`SELECT id FROM trash_items WHERE kind = 'space' AND page_id = $1`, [space.slug]);
-    const restored = await restoreTrashItem(actor, row!.id);
+    const restored = await restoreTrashItem(actor, row!.id, false);
     try {
       expect(restored.space).toBe(space.slug);
       expect(await spacesOf(conversationId)).toEqual({ run: space.slug, report: space.slug });

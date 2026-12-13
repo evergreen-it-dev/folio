@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { setUpTestSchema } from './db/testSchema.js';
+import { deleteTestSpace, setUpTestSchema } from './db/testSchema.js';
 import * as storage from './storage.js';
 import * as links from './links.js';
 import { query } from './db/pool.js';
@@ -15,8 +15,7 @@ describe('links / backlinks (real PG)', () => {
   });
 
   afterAll(async () => {
-    const root = (await storage.listEntries(spaceSlug)).find((e) => e.dirPath === '' && e.isIndex);
-    if (root) await storage.deletePage(root.id).catch(() => {});
+    await deleteTestSpace(spaceSlug);
     await teardownSchema();
   });
 

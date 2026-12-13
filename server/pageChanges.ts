@@ -106,20 +106,6 @@ export async function recordPageChange(
   });
 }
 
-/**
- * The newest `trash_items` record for a page that has just been deleted —
- * DELETE /api/pages/:id calls this right after `storage.deletePage` to attach
- * the id of the trash record to `after_state` (`trashItemId`) and then have
- * something to restore the page with through `trash.restoreTrashItem` on undo.
- */
-export async function findTrashItemId(pageId: string): Promise<string | undefined> {
-  const row = await queryOne<{ id: string }>(
-    `SELECT id::text FROM trash_items WHERE page_id = $1 ORDER BY deleted_at DESC LIMIT 1`,
-    [pageId],
-  );
-  return row?.id;
-}
-
 /** The latest actions of the current user in the current space that have not been undone yet. */
 export async function listPageChanges(actorId: string, space: string, limit = 10): Promise<PageChangeInfo[]> {
   const safeLimit = Math.max(1, Math.min(20, Math.trunc(limit)));
@@ -134,7 +120,7 @@ export async function listPageChanges(actorId: string, space: string, limit = 10
   return rows.map(toInfo);
 }
 
-async function renamePage(entry: PageIndexEntry, title: string): Promise<PageMeta> {
+async function renamePage(entry: PageIndexEntry, title: string, actor: User): Promise<PageMeta> {
   if (entry.kind === 'doc') {
     return (await collab.applyH1Rename(entry.id, title))
       ? storage.toPageMeta(await storage.requireEntry(entry.id))
@@ -151,7 +137,7 @@ async function renamePage(entry: PageIndexEntry, title: string): Promise<PageMet
     // follows too — best-effort, see forms.renamePairedTableBestEffort's
     // doc comment.
     const formDoc = await storage.readFreshFormDoc(entry.id);
-    await forms.renamePairedTableBestEffort(entry, formDoc.table, title.trim());
+    await forms.renamePairedTableBestEffort(entry, formDoc.table, title.trim(), actor);
     return result;
   }
   return storage.setBoardTitle(entry.id, title);
@@ -171,7 +157,7 @@ function requireSame(actual: string, expected: string): void {
  * most frequent case quickly and gives a clearer refusal to a user who has
  * no right to edit at all.
  */
-async function undoPageDelete(actor: User, space: string, row: PageChangeRow): Promise<{ undone: PageChangeInfo; page?: PageMeta }> {
+async function undoPageDelete(actor: User, space: string, row: PageChangeRow, viaToken: boolean): Promise<{ undone: PageChangeInfo; page?: PageMeta }> {
   const role = await session.effectiveRole(actor, space);
   if (!session.roleAtLeast(role, 'editor')) throw forbidden('requires editor+ role on this space');
 
@@ -183,7 +169,7 @@ async function undoPageDelete(actor: User, space: string, row: PageChangeRow): P
 
   let restored;
   try {
-    restored = await trash.restoreTrashItem(actor, trashItemId);
+    restored = await trash.restoreTrashItem(actor, trashItemId, viaToken);
   } catch (error) {
     // The trash record no longer exists (purged, or restored earlier) — the
     // same "changed after this action" state as requireSame below.
@@ -205,7 +191,7 @@ async function undoPageDelete(actor: User, space: string, row: PageChangeRow): P
  * or stale one is stopped anyway by the check of the relevant field of the
  * current state.
  */
-export async function undoPageChange(actor: User, space: string, id: string): Promise<{ undone: PageChangeInfo; page?: PageMeta }> {
+export async function undoPageChange(actor: User, space: string, id: string, viaToken: boolean): Promise<{ undone: PageChangeInfo; page?: PageMeta }> {
   const row = await queryOne<PageChangeRow>(
     `SELECT id::text, actor_id, space_slug, page_id, action, before_state, after_state, created_at
        FROM page_change_history
@@ -214,7 +200,7 @@ export async function undoPageChange(actor: User, space: string, id: string): Pr
   );
   if (!row) throw notFound('page change');
 
-  if (row.action === 'page.delete') return undoPageDelete(actor, space, row);
+  if (row.action === 'page.delete') return undoPageDelete(actor, space, row, viaToken);
 
   const entry = await storage.requireEntry(row.page_id);
   const role = await session.effectivePageRole(actor, entry);
@@ -229,7 +215,7 @@ export async function undoPageChange(actor: User, space: string, id: string): Pr
     case 'page.rename':
       if (!row.before_state) throw conflict('this change cannot be undone');
       requireSame(current.title, row.after_state.title);
-      page = await renamePage(entry, row.before_state.title);
+      page = await renamePage(entry, row.before_state.title, actor);
       break;
     case 'page.move':
       if (!row.before_state) throw conflict('this change cannot be undone');
@@ -246,7 +232,7 @@ export async function undoPageChange(actor: User, space: string, id: string): Pr
       requireSame(current.path, row.after_state.path);
       requireSame(current.title, row.after_state.title);
       requireSame(current.updatedAt, row.after_state.updatedAt);
-      await storage.deletePage(entry.id, actor.id);
+      await storage.deletePage(entry.id, actor.id, (e) => session.requireMayDelete(actor, e));
       break;
   }
 

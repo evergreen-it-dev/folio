@@ -18,7 +18,7 @@ import * as yaml from 'js-yaml';
 import type { TableDoc } from '../../shared/contracts.js';
 import { encodeScenePayload } from '../confluenceWhiteboard.js';
 import * as authStore from '../auth/store.js';
-import { setUpTestSchema, deleteTestSpace } from '../db/testSchema.js';
+import { setUpTestSchema, deleteTestSpace, allowDelete } from '../db/testSchema.js';
 import { HttpError } from '../errors.js';
 import * as session from '../auth/session.js';
 import * as shares from '../shares.js';
@@ -349,7 +349,7 @@ describe('R23 export — HTTP routes (real PG, fastify inject)', () => {
       expect(parsed.scene).toEqual({ nodes: [{ id: 'n1', type: 'text', text: 'hello board' }] });
       expect(parsed.body).toBeUndefined(); // board pages get the kind-specific shape, not the doc envelope
 
-      await storage.deletePage(board.id);
+      await storage.deletePage(board.id, null, allowDelete);
     });
 
     it('a table page: delegates VERBATIM to the canonical table YAML (server/tables/service.ts exportTable)', async () => {
@@ -374,7 +374,7 @@ describe('R23 export — HTTP routes (real PG, fastify inject)', () => {
       expect(parsed.title).toBeUndefined();
       expect(parsed.body).toBeUndefined();
 
-      await storage.deletePage(page.id);
+      await storage.deletePage(page.id, null, allowDelete);
     });
 
     it('404s for an unknown page id', async () => {

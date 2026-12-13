@@ -16,7 +16,7 @@ import { z } from 'zod';
 export const agentWriteModeSchema = z.enum(['direct', 'review']);
 export type AgentWriteMode = z.infer<typeof agentWriteModeSchema>;
 
-/** PATCH /api/spaces/:space/agent-settings — space admin. */
+/** PATCH /api/spaces/:space/agent-settings — space admin, cookie-only. */
 export const updateAgentSettingsBodySchema = z.object({ agentWriteMode: agentWriteModeSchema });
 export type UpdateAgentSettingsBody = z.infer<typeof updateAgentSettingsBodySchema>;
 

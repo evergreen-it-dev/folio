@@ -11,6 +11,7 @@ import { ulid } from 'ulidx';
 import type { AddressInfo } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { setUpTestSchema, deleteTestSpace } from './db/testSchema.js';
+import { query } from './db/pool.js';
 import * as storage from './storage.js';
 import * as authStore from './auth/store.js';
 import * as userConfluenceCredentials from './userConfluenceCredentials.js';
@@ -24,6 +25,7 @@ import {
   convertPageHtml,
   emoticonToText,
   extractConfluenceAttachmentName,
+  credentialToSave,
   extractConfluenceContentId,
   extractJiraIssueKeys,
   normalizeUnresolvedConfluenceHref,
@@ -961,6 +963,24 @@ describe('confluenceImport.ts: targetSpace bug fix (real PG + a real local mock 
       expect(allWithPrefix.length).toBe(1); // exactly the original -- no "-2" sibling got created
       await deleteTestSpace(existing.slug);
     });
+
+    it('"new space" mode skips a slug the trash still holds', async () => {
+      const user = await authStore.createUser({ email: 'trash-held@confimport-test.local', name: 'Owner', passwordHash: 'x', isAdmin: false });
+      const name = `Trash Held ${Date.now()}`;
+      const gone = await storage.createSpace(name, user.id);
+      await deleteTestSpace(gone.slug);
+      await query(`INSERT INTO trash_items (space_slug, page_id, kind, orig_path, title, trash_path) VALUES ($1, 'p', 'doc', 'p.md', 'P', $2)`, [
+        gone.slug,
+        `confimport-${randomUUID()}/${gone.slug}/p.md`,
+      ]);
+      const resolved = await resolveOrCreateTargetSpace(name, user.id);
+      try {
+        expect(resolved).toEqual({ slug: `${gone.slug}-2`, isNew: true });
+      } finally {
+        await deleteTestSpace(resolved.slug);
+        await deleteTestSpace(gone.slug);
+      }
+    });
   });
 
   it('THE BUG, reproduced then fixed: importing into a nonexistent target-space NAME creates the space (creator admin) and the job proceeds past space resolution into the actual network walk', async () => {
@@ -1160,21 +1180,21 @@ describe('confluenceImport.ts: targetSpace bug fix (real PG + a real local mock 
       const cred = await userConfluenceCredentials.saveCredential(owner.id, 'wiki.resolve-auth-test.com', 'pat', 'owner-only-token');
 
       await expect(
-        resolveImportAuth(intruder.id, 'https://wiki.resolve-auth-test.com/wiki/spaces/X/pages/1/Y', { credentialId: cred.id }),
+        resolveImportAuth(intruder.id, { credentialId: cred.id }),
       ).rejects.toMatchObject({ status: 404 });
 
       await expect(
-        resolveImportAuth(intruder.id, 'https://wiki.resolve-auth-test.com/wiki/spaces/X/pages/1/Y', { credentialId: randomUUID() }),
+        resolveImportAuth(intruder.id, { credentialId: randomUUID() }),
       ).rejects.toMatchObject({ status: 404 });
 
       // ...but the owner's own credentialId still resolves fine.
-      const auth = await resolveImportAuth(owner.id, 'https://wiki.resolve-auth-test.com/wiki/spaces/X/pages/1/Y', { credentialId: cred.id });
+      const auth = await resolveImportAuth(owner.id, { credentialId: cred.id });
       expect(auth).toEqual({ kind: 'pat', token: 'owner-only-token' });
     });
 
     it('rejects a call with neither credentialId nor auth (defensive -- the route\'s own confluenceImportBodySchema already enforces this before a real request gets here)', async () => {
       const user = await authStore.createUser({ email: 'resolve-auth-neither@confimport-test.local', name: 'Neither', passwordHash: 'x', isAdmin: false });
-      await expect(resolveImportAuth(user.id, 'https://example.com/wiki/spaces/X/pages/1/Y', {})).rejects.toMatchObject({ status: 400 });
+      await expect(resolveImportAuth(user.id, {})).rejects.toMatchObject({ status: 400 });
     });
 
     it('a "pat" credentialId resolves to a Bearer auth object, and a full import run actually sends the DECRYPTED token as the Authorization header', async () => {
@@ -1186,7 +1206,7 @@ describe('confluenceImport.ts: targetSpace bug fix (real PG + a real local mock 
         const cred = await userConfluenceCredentials.saveCredential(user.id, host, 'pat', 'saved-pat-token');
 
         const pageUrl = `${base}/wiki/spaces/ENG/pages/50/Hello`;
-        const auth = await resolveImportAuth(user.id, pageUrl, { credentialId: cred.id });
+        const auth = await resolveImportAuth(user.id, { credentialId: cred.id });
         expect(auth).toEqual({ kind: 'pat', token: 'saved-pat-token' });
 
         const resolved = await resolveOrCreateTargetSpace(`Via Credential ${Date.now()}`, user.id);
@@ -1215,7 +1235,7 @@ describe('confluenceImport.ts: targetSpace bug fix (real PG + a real local mock 
         const cred = await userConfluenceCredentials.saveCredential(user.id, host, 'cloud', 'atl-token', { email: 'me@example.com' });
 
         const pageUrl = `${base}/wiki/spaces/ENG/pages/51/Hello`;
-        const auth = await resolveImportAuth(user.id, pageUrl, { credentialId: cred.id });
+        const auth = await resolveImportAuth(user.id, { credentialId: cred.id });
         expect(auth).toEqual({ kind: 'basic', token: 'atl-token', email: 'me@example.com' }); // 'cloud' (stored) <-> 'basic' (wire) -- see confluenceImport.ts's own comment on this mapping
 
         const resolved = await resolveOrCreateTargetSpace(`Via Cloud Credential ${Date.now()}`, user.id);
@@ -1247,8 +1267,10 @@ describe('confluenceImport.ts: targetSpace bug fix (real PG + a real local mock 
 
         // First run: raw token + save=true -- nothing saved for this host yet.
         expect(await userConfluenceCredentials.getDecryptedTokenForHost(user.id, host)).toBeUndefined();
-        const firstAuth = await resolveImportAuth(user.id, pageUrl, { auth: { kind: 'pat', token: 'first-run-token' }, save: true });
+        const firstAuth = await resolveImportAuth(user.id, { auth: { kind: 'pat', token: 'first-run-token' } });
         expect(firstAuth).toEqual({ kind: 'pat', token: 'first-run-token' }); // the import itself still uses the raw auth as given, save is a side effect
+        const toSave = credentialToSave(pageUrl, firstAuth);
+        await userConfluenceCredentials.saveCredential(user.id, toSave.host, toSave.kind, toSave.token, { email: toSave.email });
 
         const resolved1 = await resolveOrCreateTargetSpace(`Save Then Reuse 1 ${Date.now()}`, user.id);
         slug1 = resolved1.slug;
@@ -1266,7 +1288,7 @@ describe('confluenceImport.ts: targetSpace bug fix (real PG + a real local mock 
         // "Repeat import": credentialId ONLY, no raw token anywhere in this call -- must resolve to the SAME saved token.
         const list = await userConfluenceCredentials.listForUser(user.id);
         const credentialId = list.find((c) => c.host === host)!.id;
-        const secondAuth = await resolveImportAuth(user.id, pageUrl, { credentialId });
+        const secondAuth = await resolveImportAuth(user.id, { credentialId });
         expect(secondAuth).toEqual({ kind: 'pat', token: 'first-run-token' });
 
         const resolved2 = await resolveOrCreateTargetSpace(`Save Then Reuse 2 ${Date.now()}`, user.id);
@@ -1290,9 +1312,9 @@ describe('confluenceImport.ts: targetSpace bug fix (real PG + a real local mock 
 
     it('save=true with a cloud auth missing an email fails the save with a 400 -- no partial/invalid row left behind', async () => {
       const user = await authStore.createUser({ email: 'resolve-auth-save-bad@confimport-test.local', name: 'BadSave', passwordHash: 'x', isAdmin: false });
-      await expect(
-        resolveImportAuth(user.id, 'https://wiki.save-bad-test.com/wiki/spaces/X/pages/1/Y', { auth: { kind: 'basic', token: 'tok' }, save: true }),
-      ).rejects.toMatchObject({ status: 400 });
+      expect(() => credentialToSave('https://wiki.save-bad-test.com/wiki/spaces/X/pages/1/Y', { kind: 'basic', token: 'tok' })).toThrow(
+        expect.objectContaining({ status: 400 }),
+      );
       expect(await userConfluenceCredentials.getDecryptedTokenForHost(user.id, 'wiki.save-bad-test.com')).toBeUndefined();
     });
   });

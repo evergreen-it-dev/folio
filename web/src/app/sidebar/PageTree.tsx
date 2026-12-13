@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { isDirIndexName } from '@shared/mdx';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api';
@@ -121,6 +122,9 @@ export function PageTree({ space, activeId, activeFolderPath, canEdit }: PageTre
   // the tree.
   const [dragged, setDragged] = useState<DraggedNode | null>(null);
   const nodes = useMemo(() => data ? excludeAgentFolder(excludeTemplatesFolder(getTopLevelNodes(data))) : [], [data]);
+  // The server's getTree returns exactly one node, the root index it picked; read before local pages are merged in beside it.
+  const root = serverTree?.tree.length === 1 ? serverTree.tree[0] : undefined;
+  const rootId = root && isDirIndexName(root.path) ? root.id : undefined;
   const directories = useMemo(() => data ? collectDirectories(data.tree) : [], [data]);
 
   if (isLoading) {
@@ -160,6 +164,7 @@ export function PageTree({ space, activeId, activeFolderPath, canEdit }: PageTre
       setDragged={setDragged}
       canEdit={canEdit}
       conflictedIds={conflictedIds}
+      rootId={rootId}
     />
   );
 }

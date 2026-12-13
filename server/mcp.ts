@@ -470,8 +470,10 @@ async function checkPageRole(actor: McpActor, id: string, min: SpaceRole): Promi
   let entry: PageIndexEntry;
   try {
     entry = await storage.requireEntry(id);
-  } catch {
-    return { error: 'page not found' };
+  } catch (err) {
+    // Only a missing page or a non-page id (400, `dir:` nodes) is "not found": a database error must fail the call, or the review guard would let it through.
+    if (err instanceof HttpError && (err.status === 404 || err.status === 400)) return { error: 'page not found' };
+    throw err;
   }
   const publicSpace = publicSpaceOf(actor);
   if (publicSpace !== undefined) {
@@ -612,7 +614,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
   const server = new McpServer({ name: 'folio', version: FOLIO_SERVER_VERSION }, { instructions: FOLIO_MCP_INSTRUCTIONS });
   const hasWriteScope = actor.scopes.includes('write');
   // Agent write mode (migration 062): in a review space the writes without a review path refuse; see mcpReviewGuard.ts.
-  if (hasWriteScope) guardReviewMode(server);
+  if (hasWriteScope) guardReviewMode(server, { space: (s) => checkSpaceRole(actor, s, 'viewer'), page: (id) => checkPageRole(actor, id, 'viewer') });
   /** PUBLIC_URL when set, else the request's own origin; '' (relative links) only when neither is known. */
   const pageUrl = (space: string, id: string): string => `${publicUrlOrOrigin(options.origin ?? '')}/s/${encodeURIComponent(space)}/p/${encodeURIComponent(id)}`;
 

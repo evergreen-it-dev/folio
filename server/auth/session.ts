@@ -163,6 +163,26 @@ export async function effectivePageRole(user: User, entry: PageIndexEntry): Prom
 }
 
 /**
+ * Throws (403) unless `user` may edit `entry` AND every page its deletion takes along: an index page moves its
+ * directory, a leaf its same-named children directory (storage.deletePage). storage.deletePage runs it under the
+ * space lock on the fresh entry. No separate `.agent` check below the target: `.agent` is anchored at the space
+ * root, which is refused, so a `.agent/**` descendant implies a `.agent/**` target, which effectivePageRole denies.
+ */
+export async function requireMayDelete(user: User, entry: PageIndexEntry): Promise<void> {
+  const denied = forbidden('you cannot delete this page');
+  // The root is refused in storage too; never scan '' as a subtree here.
+  if (entry.isIndex && entry.dirPath === '') throw denied;
+  if (isSystemUser(user)) throw denied;
+  if (!roleAtLeast(await effectivePageRole(user, entry), 'editor')) throw denied;
+  const dir = entry.isIndex ? entry.dirPath : (entry.dirPath ? `${entry.dirPath}/` : '') + storage.relPathStem(entry.relPath, entry.kind);
+  const closed = await pageAccess.closedPageIds(user.id, entry.space, 'editor');
+  if (closed.size === 0) return;
+  for (const e of await storage.listEntryMetadata(entry.space)) {
+    if (closed.has(e.id) && e.relPath.startsWith(`${dir}/`)) throw denied;
+  }
+}
+
+/**
  * `knownRole` is the caller's effectiveRole in `space` when the route already resolved it (requireSpaceRole returns
  * it) — saves repeating the membership lookup. Space-admin-ness is derived from that one role: 'admin' only ever comes
  * from an explicit membership (the implicit grant is 'viewer'), so this equals canAdministerSpace without its own query.

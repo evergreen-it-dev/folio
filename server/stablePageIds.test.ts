@@ -18,7 +18,7 @@ import type { PublicPagePayload, User } from '../shared/contracts.js';
 import * as authStore from './auth/store.js';
 import * as session from './auth/session.js';
 import { query } from './db/pool.js';
-import { deleteTestSpace, setUpTestSchema } from './db/testSchema.js';
+import { deleteTestSpace, setUpTestSchema, allowDelete } from './db/testSchema.js';
 import { HttpError } from './errors.js';
 import { registerPublicLlmsRoutes } from './publicLlms.js';
 import { resolvePublicSiteHead } from './publicSiteMeta.js';
@@ -148,7 +148,7 @@ describe('stable page ids (real PG)', () => {
   it('without FOLIO_STABLE_IDS a deleted page and a new one at its path do not share an id', async () => {
     const space = await newSpace('Plain ids');
     const a = await storage.createPage({ space, parentPath: '', title: 'Same name', kind: 'doc' });
-    await storage.deletePage(a.id);
+    await storage.deletePage(a.id, null, allowDelete);
     const b = await storage.createPage({ space, parentPath: '', title: 'Same name', kind: 'doc' });
     expect(b.id).not.toBe(a.id);
   });

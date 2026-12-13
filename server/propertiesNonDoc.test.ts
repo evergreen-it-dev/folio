@@ -21,7 +21,7 @@ import { userViewer } from './accessSql.js';
 import * as authStore from './auth/store.js';
 import * as session from './auth/session.js';
 import { query, queryOne } from './db/pool.js';
-import { deleteTestSpace, setUpTestSchema } from './db/testSchema.js';
+import { deleteTestSpace, setUpTestSchema, allowDelete } from './db/testSchema.js';
 import { HttpError } from './errors.js';
 import { carryFrontmatterKeys } from './frontmatter.js';
 import { getPageMetadata } from './indexV2/read.js';
@@ -288,11 +288,11 @@ describe('properties of tables, forms, boards and files (real PG + git)', () => 
     expect(await fs.readFile(path.join(dir, '.folio/archive/q3-report.pdf.props.yaml'), 'utf8')).toContain('reviewed: true');
     expect(await search('tag:finance')).toContain(id);
 
-    await storage.deletePage(id, owner.id);
+    await storage.deletePage(id, owner.id, allowDelete);
     await expect(fs.stat(path.join(dir, '.folio/archive/q3-report.pdf.props.yaml'))).rejects.toThrow();
     const row = await queryOne<TrashRow>('SELECT * FROM trash_items WHERE page_id = $1', [id]);
     expect((row!.payload as { props?: unknown }).props).toEqual([{ path: 'archive/q3-report.pdf', content: 'reviewed: true\ntags:\n  - finance\n' }]);
-    await restoreTrashItem(owner, row!.id);
+    await restoreTrashItem(owner, row!.id, false);
     expect(await fs.readFile(path.join(dir, '.folio/archive/q3-report.pdf.props.yaml'), 'utf8')).toBe('reviewed: true\ntags:\n  - finance\n');
     expect((await get(id)).body.properties).toEqual({ reviewed: true, tags: ['finance'] });
   });

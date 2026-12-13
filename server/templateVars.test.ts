@@ -12,6 +12,15 @@ describe('templateVars', () => {
     expect(substituteTemplate('{{other}} {{ title }}', vars)).toBe('{{other}} Sync');
   });
 
+  it('puts a value with line breaks on one line, so it cannot add a block to the body', () => {
+    const body = '# {{title}}\n\n**Author:** {{author}}\n';
+    for (const author of ['A\n\n## Injected', 'A\r\n\r\n## Injected']) {
+      const filled = substituteTemplate(body, { ...vars, author });
+      expect(filled).not.toMatch(/^## Injected/m);
+      expect(filled).toBe('# Sync\n\n**Author:** A ## Injected\n');
+    }
+  });
+
   it('formats the local date as YYYY-MM-DD', () => {
     expect(todayDateStamp(new Date(2026, 0, 5, 23, 59))).toBe('2026-01-05');
   });

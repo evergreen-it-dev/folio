@@ -165,7 +165,9 @@ what is not there.
     interface only.
 12a. **Review mode covers Markdown pages only.** While a space is set to
     **Send edits for review**, the agent tools for boards, tables, forms, bases,
-    properties, tags and artifacts are refused, `git push` is not intercepted,
+    properties, tags and artifacts are refused, as are other REST writes with
+    an API token (exceptions in [MCP.md](MCP.md)); `git push` is not
+    intercepted,
     and people editing in the browser do not go through the queue.
 12b. **Notifications are in the bell only.** There is no email, and no
     notification for a person who cannot see the page.
@@ -252,11 +254,6 @@ Link previews in Slack and Microsoft Teams ([setup](CHAT-PREVIEWS.md)).
 24. **Connecting needs the desktop or web client** of Teams (Teams mobile
     unfurls only links that need no sign-in), and an `https` `PUBLIC_URL`
     reachable from the internet. Cards are in English.
-
-## Known defects
-
-25. **Emptying the trash** may leave a folder with nested pages inside the
-    service trash folder.
 
 ## Graph view
 

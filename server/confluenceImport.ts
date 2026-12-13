@@ -2597,8 +2597,16 @@ function setJob(id: string, patch: Partial<JobInternal>): void {
 
 export interface ResolvedTargetSpace {
   slug: string;
-  /** true iff this call just created the space — the route uses this to skip the editor+ role check (any authenticated user may create a space, round 2) rather than requiring one on a space that didn't exist a moment ago. */
+  /** true iff this call just created the space — the route uses this to skip the editor+ role and review checks (any authenticated user may create a space, round 2) rather than requiring one on a space that didn't exist a moment ago. */
   isNew: boolean;
+}
+
+/** The existing space `targetSpaceInput` names, as a slug or as a name (its translit slug); undefined when it names none. */
+export async function findTargetSpace(targetSpaceInput: string): Promise<string | undefined> {
+  if (await storage.spaceExists(targetSpaceInput)) return targetSpaceInput;
+  const asSlug = translitSlug(targetSpaceInput);
+  if (asSlug !== targetSpaceInput && (await storage.spaceExists(asSlug))) return asSlug;
+  return undefined;
 }
 
 /**
@@ -2624,9 +2632,8 @@ export interface ResolvedTargetSpace {
  * DB row, and the creator granted admin on it.
  */
 export async function resolveOrCreateTargetSpace(targetSpaceInput: string, createdBy: string): Promise<ResolvedTargetSpace> {
-  if (await storage.spaceExists(targetSpaceInput)) return { slug: targetSpaceInput, isNew: false };
-  const asSlug = translitSlug(targetSpaceInput);
-  if (asSlug !== targetSpaceInput && (await storage.spaceExists(asSlug))) return { slug: asSlug, isNew: false };
+  const found = await findTargetSpace(targetSpaceInput);
+  if (found) return { slug: found, isNew: false };
   const created = await storage.createSpace(targetSpaceInput, createdBy);
   await authStore.setMembership(created.slug, createdBy, 'admin');
   return { slug: created.slug, isNew: true };
@@ -2689,13 +2696,10 @@ function credentialToAuth(cred: userConfluenceCredentials.DecryptedConfluenceCre
  *    identical treatment either way, never a 403 that would confirm the id
  *    is real.
  *  - otherwise -> the raw `auth` from the request body is used as-is (the
- *    "one-off import" path DEV-PLAN explicitly keeps around). When `save`
- *    is true, it's ALSO persisted under the host parsed from pageUrl, so
- *    the NEXT import against this host can use credentialId instead — a
- *    cloud credential with no email fails this save with a 400
- *    (userConfluenceCredentials.saveCredential's own validation); the
- *    import itself still proceeds with whatever raw auth was given either
- *    way, since save is a side effect layered on top, not a precondition.
+ *    "one-off import" path DEV-PLAN explicitly keeps around). Nothing is
+ *    saved here: the route persists a `save: true` auth itself, with
+ *    credentialToSave, once its own checks pass, so a refused import
+ *    saves nothing.
  *  - the caller must supply EXACTLY one of credentialId/auth — the route's
  *    own confluenceImportBodySchema already enforces this before this
  *    function ever runs, so a call with neither is only reachable from a
@@ -2703,8 +2707,7 @@ function credentialToAuth(cred: userConfluenceCredentials.DecryptedConfluenceCre
  */
 export async function resolveImportAuth(
   userId: string,
-  pageUrl: string,
-  input: { credentialId?: string; auth?: ConfluenceSource['auth']; save?: boolean },
+  input: { credentialId?: string; auth?: ConfluenceSource['auth'] },
 ): Promise<ConfluenceSource['auth']> {
   if (input.credentialId) {
     const cred = await userConfluenceCredentials.getDecryptedTokenById(userId, input.credentialId);
@@ -2712,12 +2715,17 @@ export async function resolveImportAuth(
     return credentialToAuth(cred);
   }
   if (!input.auth) throw badRequest('either credentialId or auth is required');
-  if (input.save) {
-    const host = new URL(parseConfluenceUrl(pageUrl).base).host;
-    const kind: userConfluenceCredentials.ConfluenceCredentialKind = input.auth.kind === 'pat' ? 'pat' : 'cloud';
-    await userConfluenceCredentials.saveCredential(userId, host, kind, input.auth.token, { email: input.auth.email });
-  }
   return input.auth;
+}
+
+/** What `save: true` stores for this import, under the host of `pageUrl`; throws saveCredential's own 400/500 without writing. */
+export function credentialToSave(
+  pageUrl: string,
+  auth: ConfluenceSource['auth'],
+): { host: string; kind: userConfluenceCredentials.ConfluenceCredentialKind; token: string; email?: string } {
+  const kind: userConfluenceCredentials.ConfluenceCredentialKind = auth.kind === 'pat' ? 'pat' : 'cloud';
+  const valid = userConfluenceCredentials.validateCredential(new URL(parseConfluenceUrl(pageUrl).base).host, kind, auth.email);
+  return { host: valid.host, kind, token: auth.token, email: valid.email };
 }
 
 /**

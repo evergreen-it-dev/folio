@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { setUpTestSchema } from '../db/testSchema.js';
+import { deleteTestSpace, setUpTestSchema } from '../db/testSchema.js';
 import * as storage from '../storage.js';
 import * as store from './store.js';
 
@@ -54,8 +54,7 @@ describe('auth/store (real PG)', () => {
     expect(await store.countSpaceAdmins(space.slug, admin1.id)).toBe(1);
     expect(await store.countSpaceAdmins(space.slug, undefined)).toBe(2);
 
-    const root = (await storage.listEntries(space.slug)).find((e) => e.dirPath === '' && e.isIndex);
-    if (root) await storage.deletePage(root.id);
+    await deleteTestSpace(space.slug);
   });
 
   it('stars round-trip and are isolated per user', async () => {

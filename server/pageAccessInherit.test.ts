@@ -20,7 +20,7 @@ import type { PageAccessInfo, TreeNode, User } from '../shared/contracts.js';
 import * as authStore from './auth/store.js';
 import * as session from './auth/session.js';
 import { query } from './db/pool.js';
-import { deleteTestSpace, setUpTestSchema } from './db/testSchema.js';
+import { deleteTestSpace, setUpTestSchema, allowDelete } from './db/testSchema.js';
 import { HttpError } from './errors.js';
 import { buildFolioMcpServer, type McpActor } from './mcp.js';
 import * as pageAccess from './pageAccess.js';
@@ -351,7 +351,7 @@ describe('inherited page restrictions (real PG + fs)', () => {
     // Bob cannot copy what he cannot open (the routes refuse it; storage too).
     await expect(storage.copyPage(ids['secret/child.md'], slug, '', undefined, true, await resolveCopyScope(bob, await entry('secret/child.md'), true))).rejects.toThrow();
     await pageAccess.setAccess(owner, await entry('_templates/tpl.md'), 'space', []);
-    for (const id of [copy.id, dup.id, template.id, fromInner.id]) await storage.deletePage(id).catch(() => undefined);
+    for (const id of [copy.id, dup.id, template.id, fromInner.id]) await storage.deletePage(id, null, allowDelete).catch(() => undefined);
   });
 
   it('share links keep their semantics: a subtree link cuts at pages with a rule of their own, its own root is always in', async () => {
@@ -372,23 +372,70 @@ describe('inherited page restrictions (real PG + fs)', () => {
   });
 
   it('trash: a child deleted on its own and restored after its parent is gone comes back restricted', async () => {
-    await storage.deletePage(ids['secret/child/deep.md'], owner.id);
+    await storage.deletePage(ids['secret/child/deep.md'], owner.id, allowDelete);
     const item = (await query<{ id: string; payload: { access?: Array<{ inheritedFrom?: string[] }> } }>('SELECT id, payload FROM trash_items WHERE page_id = $1', [ids['secret/child/deep.md']]))[0];
     expect(item.payload.access?.some((entry) => entry.inheritedFrom?.length)).toBe(true);
     // Restored while the parents are still there: no rule of its own, the parents restrict it again.
-    await trash.restoreTrashItem(owner, item.id);
+    await trash.restoreTrashItem(owner, item.id, false);
     expect((await query('SELECT 1 FROM page_access WHERE page_id = $1', [ids['secret/child/deep.md']])).length).toBe(0);
     expect(await role(bob, 'secret/child/deep.md')).toBeUndefined();
     expect(await role(alice, 'secret/child/deep.md')).toBe('viewer');
 
     // Deleted again, then its restricted parent goes too: the restore keeps the parents' audience.
-    await storage.deletePage(ids['secret/child/deep.md'], owner.id);
+    await storage.deletePage(ids['secret/child/deep.md'], owner.id, allowDelete);
     const again = (await query<{ id: string }>('SELECT id FROM trash_items WHERE page_id = $1 ORDER BY deleted_at DESC LIMIT 1', [ids['secret/child/deep.md']]))[0];
     await pageAccess.setAccess(owner, await entry('secret.md'), 'space', []);
-    await trash.restoreTrashItem(owner, again.id);
+    await trash.restoreTrashItem(owner, again.id, false);
     expect(await role(bob, 'secret/child/deep.md')).toBeUndefined();
     expect(await role(alice, 'secret/child/deep.md')).toBe('viewer');
     expect(await role(carol, 'secret/child/deep.md')).toBe('editor');
     expect(await role(owner, 'secret/child/deep.md')).toBe('editor');
+  });
+});
+
+// POST /api/pages/:id/rename checks editor on the form only; the paired table keeps its own restriction.
+describe('renaming a form whose paired table the caller cannot edit (real PG + fs)', () => {
+  let teardown: () => Promise<void>;
+  let app: FastifyInstance;
+  let slug: string;
+  let formId: string;
+  let tableId: string;
+  let cookie: string;
+  let pat: string;
+
+  beforeAll(async () => {
+    teardown = await setUpTestSchema();
+    app = await buildApp();
+    const stamp = Date.now();
+    const mk = (name: string) => authStore.createUser({ email: `form-rename-${name}-${stamp}@example.com`, name, passwordHash: 'x', isAdmin: false });
+    const owner = await mk('owner');
+    const outsider = await mk('outsider');
+    const reader = await mk('reader');
+    slug = (await storage.createSpace(`Form rename ${stamp}`, owner.id)).slug;
+    await authStore.setMembership(slug, owner.id, 'admin');
+    await authStore.setMembership(slug, outsider.id, 'editor');
+    await authStore.setMembership(slug, reader.id, 'editor');
+    formId = (await storage.createPage({ space: slug, parentPath: '', title: 'Survey', kind: 'form' })).id;
+    tableId = (await storage.getEntryIdByExactPath(slug, (await storage.readFreshFormDoc(formId)).table))!;
+    await storage.renameTableFile(tableId, 'Answers');
+    await pageAccess.setAccess(owner, (await storage.getEntry(tableId))!, 'restricted', [{ userId: reader.id, role: 'viewer' }]);
+    cookie = `${session.SESSION_COOKIE_NAME}=${(await authStore.createSession(outsider.id)).token}`;
+    pat = (await authStore.createApiToken(reader.id, 'write', ['read', 'write'])).token;
+  });
+  afterAll(async () => {
+    await app.close();
+    await deleteTestSpace(slug).catch(() => undefined);
+    await teardown();
+  });
+
+  it.each([
+    ['a cookie session with no access to the table', () => ({ cookie })],
+    ['a write PAT with a viewer grant on the table', () => ({ authorization: `Bearer ${pat}` })],
+  ])('renames the form, not the table, for %s', async (label, headers) => {
+    const title = `Renamed by ${label}`;
+    const res = await app.inject({ method: 'POST', url: `/api/pages/${formId}/rename`, headers: headers(), payload: { title } });
+    expect(res.statusCode).toBe(200);
+    expect((await storage.getEntry(formId))!.title).toBe(title);
+    expect((await storage.getEntry(tableId))!.title).toBe('Answers');
   });
 });

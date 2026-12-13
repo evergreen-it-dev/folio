@@ -38,7 +38,8 @@ export function MakeTemplateDialog({ space, mode, page, hasChildren = false, onC
   const { t } = useTranslation('app');
   const errorText = useApiErrorText();
   const queryClient = useQueryClient();
-  const [name, setName] = useState(mode === 'make' ? (page?.title ?? '') : '');
+  // An indexed title may still hold a line break (rows indexed before titles were flattened); the server takes one line.
+  const [name, setName] = useState(mode === 'make' ? (page?.title ?? '').replace(/[\r\n]+/g, ' ') : '');
   const [description, setDescription] = useState('');
   const [includeChildren, setIncludeChildren] = useState(true);
   const [error, setError] = useState<string | null>(null);

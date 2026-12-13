@@ -19,8 +19,8 @@
  * ConfluenceSource.auth.kind (round 12, unchanged by this round) is
  * 'pat' | 'basic' — 'basic' there means exactly the same thing as 'cloud'
  * here (HTTP Basic auth with an email). The two vocabularies map 1:1
- * (cloud <-> basic); confluenceImport.ts's resolveImportAuth is the one
- * place that translates between them.
+ * (cloud <-> basic); confluenceImport.ts (credentialToAuth, credentialToSave)
+ * is the one place that translates between them.
  *
  * The request/response shapes below (saveConfluenceCredentialBodySchema,
  * ConfluenceCredentialInfo) are a pending shared/contracts.ts addition —
@@ -90,6 +90,18 @@ export async function listForUser(userId: string): Promise<ConfluenceCredentialI
   return rows.map(rowToInfo);
 }
 
+/** saveCredential's own refusals (500, 400), without writing: lets a caller refuse before it creates anything else. */
+export function validateCredential(host: string, kind: ConfluenceCredentialKind, email?: string): { host: string; email?: string } {
+  if (!hasSecretConfigured()) {
+    throw new HttpError(500, 'FOLIO_SECRET is not configured on this server — Confluence credentials cannot be stored securely. Contact an administrator.');
+  }
+  const trimmedEmail = email?.trim() || undefined;
+  if (kind === 'cloud' && !trimmedEmail) {
+    throw badRequest('email is required for a cloud (email + API token) Confluence credential');
+  }
+  return { host: normalizeHost(host), email: kind === 'cloud' ? trimmedEmail : undefined };
+}
+
 /**
  * One saved credential per (user, host) — a second save for the same host
  * REPLACES the first (upsert), matching the UNIQUE(user_id, host)
@@ -110,21 +122,14 @@ export async function saveCredential(
   token: string,
   opts?: { email?: string; label?: string },
 ): Promise<ConfluenceCredentialInfo> {
-  if (!hasSecretConfigured()) {
-    throw new HttpError(500, 'FOLIO_SECRET is not configured on this server — Confluence credentials cannot be stored securely. Contact an administrator.');
-  }
-  const trimmedEmail = opts?.email?.trim() || undefined;
-  if (kind === 'cloud' && !trimmedEmail) {
-    throw badRequest('email is required for a cloud (email + API token) Confluence credential');
-  }
-  const normalizedHost = normalizeHost(host);
+  const { host: normalizedHost, email: trimmedEmail } = validateCredential(host, kind, opts?.email);
   const tokenEnc = encryptSecret(token);
   const row = await queryOne<CredRow>(
     `INSERT INTO confluence_credentials (id, user_id, host, kind, email, token_enc, label)
      VALUES ($1, $2, $3, $4, $5, $6, $7)
      ON CONFLICT (user_id, host) DO UPDATE SET kind = EXCLUDED.kind, email = EXCLUDED.email, token_enc = EXCLUDED.token_enc, label = EXCLUDED.label
      RETURNING *`,
-    [randomUUID(), userId, normalizedHost, kind, kind === 'cloud' ? trimmedEmail : null, tokenEnc, opts?.label?.trim() || null],
+    [randomUUID(), userId, normalizedHost, kind, trimmedEmail ?? null, tokenEnc, opts?.label?.trim() || null],
   );
   return rowToInfo(row!);
 }

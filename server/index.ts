@@ -15,34 +15,17 @@ import { loadEnv } from './env.js';
 import { HttpError } from './errors.js';
 import * as storage from './storage.js';
 import * as collab from './collab.js';
-import { registerRoutes, registerPublicShareRoutes, registerPublicInviteRoutes } from './routes.js';
-import { registerTableRoutes } from './tables/routes.js';
-import { registerFormRoutes, registerPublicFormRoutes } from './forms/routes.js';
-import { registerExportRoutes, registerPublicExportRoutes } from './export/routes.js';
-import { registerAccessRoutes } from './access/routes.js';
-import { registerGroupRoutes } from './groups/routes.js';
-import { registerPublicSiteRoutes, registerPublicSiteAdminRoutes } from './publicSiteRoutes.js';
+import { registerPublicShareRoutes, registerPublicInviteRoutes } from './routes.js';
+import { registerPublicFormRoutes } from './forms/routes.js';
+import { registerPublicExportRoutes } from './export/routes.js';
+import { registerPublicSiteRoutes } from './publicSiteRoutes.js';
 import { publicSiteForShell } from './publicSites.js';
 import { resolvePublicSiteHead } from './publicSiteMeta.js';
 import { registerLinkPreviewImageRoute } from './linkPreviewImage.js';
 import { registerPublicLlmsRoutes } from './publicLlms.js';
 import { registerPublicSeoRoutes } from './publicSeo.js';
-import { registerSpaceAppearanceRoutes } from './spaceAppearanceRoutes.js';
-import { registerPageTimerRoutes } from './pageTimerRoutes.js';
-import { registerPropertiesRoutes } from './propertiesRoutes.js';
 import { startReviewReminders } from './verification.js';
-import { registerBaseRoutes } from './bases/routes.js';
-import { registerSpaceFilesRoutes } from './spaceFilesRoutes.js';
-import { registerTrashRoutes } from './trash/routes.js';
-import { registerPageChangeRoutes } from './pageChangesRoutes.js';
-import { registerTagRoutes } from './tagsRoutes.js';
-import { registerSavedSearchRoutes } from './savedSearchesRoutes.js';
-import { registerCommentRoutes } from './commentsRoutes.js';
-import { registerProposalRoutes } from './proposalsRoutes.js';
-import { registerAssistantRoutes } from './assistant/routes.js';
 import { registerPublicAssistantRoutes } from './assistant/publicRoutes.js';
-import { registerAssistantAdminRoutes } from './assistant/adminRoutes.js';
-import { registerNotificationRoutes } from './notifications/routes.js';
 import * as notificationSocket from './notifications/socket.js';
 import { startTreeSignal, stopTreeSignal } from './treeSignal.js';
 import * as assistantRuns from './assistant/runs.js';
@@ -51,16 +34,13 @@ import { shutdownCodexLogins } from './assistant/codexLogin.js';
 import { shutdownCodexRuns } from './assistant/codexHome.js';
 import { registerCodexRunMcpRoutes, setCodexRunMcpPort } from './assistant/codexRunMcp.js';
 import { registerMcpRoutes } from './mcpRoutes.js';
+import { registerProtectedRoutes } from './protectedRoutes.js';
 import { registerOAuthRoutes } from './oauth/routes.js';
-import { registerChatIntegrationProtectedRoutes, registerChatIntegrationRoutes } from './integrations/chat/routes.js';
-import * as session from './auth/session.js';
-import { registerPublicAuthRoutes, registerProtectedAuthRoutes } from './auth/routes.js';
-import { registerSessionRoutes } from './auth/sessionRoutes.js';
-import { registerAuditRoutes } from './auditRoutes.js';
+import { registerChatIntegrationRoutes } from './integrations/chat/routes.js';
+import { registerPublicAuthRoutes } from './auth/routes.js';
 import { registerOidcRoutes } from './auth/oidc.js';
 import { registerSamlRoutes } from './auth/saml.js';
-import { registerAuthProviderRoutes } from './auth/providerRoutes.js';
-import { registerScimAdminRoutes, registerScimRoutes } from './scim/routes.js';
+import { registerScimRoutes } from './scim/routes.js';
 import { syncEnvProviders } from './auth/providers.js';
 import { registerGitHubConnectRoutes } from './auth/githubConnect.js';
 import { requestLogSerializers } from './logRedaction.js';
@@ -71,7 +51,6 @@ import { getRedis, closeRedis } from './db/redis.js';
 import { registerAssetRoute } from './assetRoute.js';
 import { registerFileRoutes } from './fileAccess.js';
 import { registerArtifactServeRoutes } from './artifact/serve.js';
-import { registerArtifactRoutes } from './artifact/routes.js';
 import { ensureAskpassScript } from './gitCredentials.js';
 import { startPeriodicFetchForAllSpaces, stopAllPeriodicFetch, flushAllPendingSyncs } from './gitSync.js';
 import { stopGitTreeCache } from './gitTree.js';
@@ -309,57 +288,12 @@ async function main(): Promise<void> {
   // so `requireSession` must live on its OWN scope that the public routes
   // are never part of.
   await app.register(async (protectedScope) => {
-    protectedScope.addHook('onRequest', session.requireSession);
-
     // /files/<space>/... (share-token-or-session) and /a/:sha/:filename (fully
     // public) both moved OUT of this scope in round 8's follow-up — see the
     // dedicated filesScope above and the public /a/ route above that, plus
     // their doc comments for why each had to leave this blanket-requireSession
     // scope specifically.
-
-    registerProtectedAuthRoutes(protectedScope);
-    // Stage 4 (groups + SSO): sign-in sessions (own / admin) and the instance audit log screen's API.
-    registerSessionRoutes(protectedScope);
-    registerAuditRoutes(protectedScope);
-    registerRoutes(protectedScope);
-    // R26/R23/R27: each round owns its own route module (server/tables,
-    // server/export, server/access) instead of growing server/routes.ts —
-    // see DEV-PLAN.md's "Round 26" for why (that file is the single biggest
-    // source of merge conflicts across parallel rounds). One line each, added
-    // once by the orchestrator; the round's own agents never touch this file.
-    registerTableRoutes(protectedScope);
-    registerFormRoutes(protectedScope);
-    registerExportRoutes(protectedScope);
-    registerAccessRoutes(protectedScope);
-    registerGroupRoutes(protectedScope);
-    registerPublicSiteAdminRoutes(protectedScope);
-    // 14.10.2026: GET/PUT /api/spaces/:space/appearance and its assets — the space's `.folio/` folder.
-    registerSpaceAppearanceRoutes(protectedScope);
-    registerPropertiesRoutes(protectedScope);
-    // 16.10.2026: Obsidian Bases — a `.base` page's rows, its YAML, the visual editor's writes, ```base blocks.
-    registerBaseRoutes(protectedScope);
-    // 21.10.2026: artifacts — publish / replace / download a bundle, and the bridge's server-side state.
-    registerArtifactRoutes(protectedScope);
-    // 16.10.2026: the shared page timer — state in memory, fan-out over the /events socket (server/pageTimer.ts).
-    registerPageTimerRoutes(protectedScope);
-    registerSpaceFilesRoutes(protectedScope);
-    registerTrashRoutes(protectedScope);
-    registerPageChangeRoutes(protectedScope);
-    registerAssistantRoutes(protectedScope);
-    registerAssistantAdminRoutes(protectedScope);
-    // /admin/auth: single sign-on providers (instance admin, cookie only).
-    registerAuthProviderRoutes(protectedScope);
-    registerScimAdminRoutes(protectedScope);
-    registerNotificationRoutes(protectedScope);
-    // 14.10.2026 (Obsidian wave 3): tag pages + rename, and the person's saved searches.
-    registerTagRoutes(protectedScope);
-    registerSavedSearchRoutes(protectedScope);
-    // 02.11.2026: inline comment threads on doc pages (anchors are opaque Y.RelativePosition bytes).
-    registerCommentRoutes(protectedScope);
-    // 09.11.2026: agent write mode of a space and its review queue (migration 062).
-    registerProposalRoutes(protectedScope);
-    // Chat link previews: the person's own links, and the instance admin's status page.
-    registerChatIntegrationProtectedRoutes(protectedScope);
+    registerProtectedRoutes(protectedScope);
   });
 
   // Production: the built SPA is served by this same process (Docker image has no

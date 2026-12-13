@@ -6,6 +6,7 @@
  * server/git.ts) to look up the right token — the only thing that ever
  * touches the token besides this file is that one child-process env var.
  */
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,33 +17,64 @@ export const ASKPASS_SCRIPT = path.join(AUTH_DIR, 'askpass.mjs');
 
 type CredentialsFile = Record<string, { token: string }>;
 
+let credentialsFile = CREDENTIALS_FILE;
+
+/** Test-only. Pass null to restore the real data/system/git-credentials.json. */
+export function __setCredentialsFileForTests(file: string | null): void {
+  credentialsFile = file ?? CREDENTIALS_FILE;
+}
+
 async function readCredentials(): Promise<CredentialsFile> {
   try {
-    return JSON.parse(await fs.readFile(CREDENTIALS_FILE, 'utf8')) as CredentialsFile;
+    return JSON.parse(await fs.readFile(credentialsFile, 'utf8')) as CredentialsFile;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return {};
     throw err;
   }
 }
 
+// Every mutation rewrites the whole file: two interleaved read-modify-writes would drop one's change.
+let mutations: Promise<unknown> = Promise.resolve();
+
+/** Runs read, edit, write as one step after every earlier mutation of this process; `edit` returns false when nothing changed. */
+function mutateCredentials(edit: (creds: CredentialsFile) => boolean): Promise<void> {
+  const run = mutations.then(async () => {
+    const creds = await readCredentials();
+    if (!edit(creds)) return;
+    const file = credentialsFile;
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    // A reader (askpass, another request) sees the old file or the new one, never a half-written one.
+    const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+      await fs.writeFile(tmp, JSON.stringify(creds, null, 2), { mode: 0o600 });
+      await fs.rename(tmp, file);
+    } catch (err) {
+      await fs.rm(tmp, { force: true }).catch(() => {});
+      throw err;
+    }
+  });
+  mutations = run.catch(() => {});
+  return run;
+}
+
 export async function setSpaceToken(space: string, token: string): Promise<void> {
-  const creds = await readCredentials();
-  creds[space] = { token };
-  await fs.mkdir(AUTH_DIR, { recursive: true });
-  await fs.writeFile(CREDENTIALS_FILE, JSON.stringify(creds, null, 2), { mode: 0o600 });
-  await fs.chmod(CREDENTIALS_FILE, 0o600).catch(() => {});
+  await mutateCredentials((creds) => {
+    creds[space] = { token };
+    return true;
+  });
 }
 
 export async function hasSpaceToken(space: string): Promise<boolean> {
   const creds = await readCredentials();
-  return Boolean(creds[space]?.token);
+  return Object.hasOwn(creds, space) && Boolean(creds[space]?.token);
 }
 
 export async function removeSpaceToken(space: string): Promise<void> {
-  const creds = await readCredentials();
-  if (!(space in creds)) return;
-  delete creds[space];
-  await fs.writeFile(CREDENTIALS_FILE, JSON.stringify(creds, null, 2), { mode: 0o600 });
+  await mutateCredentials((creds) => {
+    if (!Object.hasOwn(creds, space)) return false;
+    delete creds[space];
+    return true;
+  });
 }
 
 const ASKPASS_SOURCE = `#!/usr/bin/env node

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { setUpTestSchema, deleteTestSpace } from './db/testSchema.js';
+import { setUpTestSchema, deleteTestSpace, allowDelete } from './db/testSchema.js';
 import * as storage from './storage.js';
 import * as git from './git.js';
 import * as gitSync from './gitSync.js';
@@ -1203,7 +1203,7 @@ describe('THE DOUBLING fix: Y.Doc identity survives a server restart via a persi
       await collab.bindState(page.id, ydoc);
       expect(await collab.loadSnapshot(page.id)).toBeDefined();
 
-      await storage.deletePage(page.id);
+      await storage.deletePage(page.id, null, allowDelete);
 
       const rows = await query('SELECT 1 FROM ydoc_state WHERE page_id = $1', [page.id]);
       expect(rows.length).toBe(0);

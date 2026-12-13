@@ -16,7 +16,6 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import * as proposals from './proposals.js';
-import * as storage from './storage.js';
 
 /** Writes that go to the review queue (they handle review mode inside their own handler). */
 export const REVIEW_QUEUED_TOOL_NAMES: ReadonlySet<string> = new Set(['create_page', 'update_page']);
@@ -49,31 +48,41 @@ export const REVIEW_REFUSED_TOOL_NAMES: ReadonlySet<string> = new Set([
   'publish_artifact',
 ]);
 
-/** The spaces a call touches: its `space` argument, and the space of its `id` page. */
-async function spacesOf(args: unknown): Promise<string[]> {
-  if (!args || typeof args !== 'object') return [];
+/** The caller's own visibility checks (server/mcp.ts): `space` answers null when the space is visible, `page` gives the entry of a visible page. */
+type CanSee = {
+  space: (space: string) => Promise<string | null>;
+  page: (id: string) => Promise<{ entry?: { space: string } }>;
+};
+
+/**
+ * True when a target the caller can see is in a review space: the `space` argument first, then the space of the `id` page.
+ * An invisible target is left to the tool, which answers "not found" as in direct mode. Once `space` refuses, `id` is not
+ * resolved, so the answer's timing says nothing about a hidden page.
+ */
+async function inReviewSpace(args: unknown, canSee: CanSee): Promise<boolean> {
+  if (!args || typeof args !== 'object') return false;
   const { space, id } = args as { space?: unknown; id?: unknown };
-  const out: string[] = [];
-  if (typeof space === 'string') out.push(space);
-  if (typeof id === 'string') {
-    const entry = await storage.getEntry(id);
-    if (entry) out.push(entry.space);
+  const isReview = async (slug: string) => (await proposals.getAgentWriteMode(slug)) === 'review';
+  let checked: string | undefined;
+  if (typeof space === 'string' && (await canSee.space(space)) === null) {
+    if (await isReview(space)) return true;
+    checked = space;
   }
-  return out;
+  if (typeof id !== 'string') return false;
+  const { entry } = await canSee.page(id);
+  return entry !== undefined && entry.space !== checked && (await isReview(entry.space));
 }
 
 type ToolCallback = (...args: unknown[]) => unknown;
 
 /** Wraps `server.registerTool` so the refused tools answer with an error when their space is in review mode. Call right after creating the server, for an actor with write scope. */
-export function guardReviewMode(server: McpServer): void {
+export function guardReviewMode(server: McpServer, canSee: CanSee): void {
   const original = server.registerTool.bind(server) as unknown as (name: string, config: unknown, cb: ToolCallback) => unknown;
   const wrapped = (name: string, config: unknown, cb: ToolCallback): unknown => {
     if (!REVIEW_REFUSED_TOOL_NAMES.has(name)) return original(name, config, cb);
     const guarded: ToolCallback = async (...args) => {
-      for (const space of await spacesOf(args[0])) {
-        if ((await proposals.getAgentWriteMode(space)) === 'review') {
-          return { content: [{ type: 'text', text: proposals.reviewRefusal(`the tool ${name}`) }], isError: true } satisfies CallToolResult;
-        }
+      if (await inReviewSpace(args[0], canSee)) {
+        return { content: [{ type: 'text', text: proposals.reviewRefusal(`the tool ${name}`) }], isError: true } satisfies CallToolResult;
       }
       return cb(...args);
     };

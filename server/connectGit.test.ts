@@ -30,6 +30,7 @@ import { setUpTestSchema, deleteTestSpace } from './db/testSchema.js';
 import { HttpError } from './errors.js';
 import * as session from './auth/session.js';
 import * as storage from './storage.js';
+import * as proposals from './proposals.js';
 import { registerRoutes } from './routes.js';
 import { startGitHttpServer, type GitHttpServer } from './testGitHttp.js';
 
@@ -174,5 +175,19 @@ describe('POST /api/spaces/:space/connect-git — HTTP routes (real PG + real gi
     } finally {
       await fs.rm(localBare, { recursive: true, force: true }).catch(() => {});
     }
+  });
+
+  it('a space admin write token still sets the asset mode of a direct space (unlike connect-git, it is not cookie-only)', async () => {
+    const space = await newLocalSpace(`Asset Mode PAT ${Date.now()}`);
+    expect(await proposals.getAgentWriteMode(space)).toBe('direct');
+    const pat = (await authStore.createApiToken(adminId, 'asset mode', ['read', 'write'])).token;
+    const res = await app.inject({
+      method: 'PUT',
+      url: `/api/spaces/${space}/asset-mode`,
+      payload: { assetMode: 'repo' },
+      headers: { authorization: `Bearer ${pat}` },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect((await storage.getSpaceInfo(space))?.assetMode).toBe('repo');
   });
 });

@@ -9,6 +9,9 @@ import * as storage from './storage.js';
 import * as git from './git.js';
 import * as gitSync from './gitSync.js';
 import { query } from './db/pool.js';
+import * as authStore from './auth/store.js';
+import * as pageAccess from './pageAccess.js';
+import type { User } from '../shared/contracts.js';
 
 /**
  * Issue #9: a deletion/modify conflict or a binary conflict is merged and
@@ -27,10 +30,12 @@ const pdf = (tag: string) => Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.fr
 
 describe('unresolved git conflicts are not published (issue #9)', () => {
   let teardownSchema: () => Promise<void>;
+  let actor: User;
   const cleanup: string[] = [];
 
   beforeAll(async () => {
     teardownSchema = await setUpTestSchema();
+    actor = await authStore.createUser({ email: `conf-actor-${Date.now()}@example.test`, name: 'Actor', passwordHash: 'x', isAdmin: false });
   });
   afterAll(async () => {
     await teardownSchema();
@@ -58,6 +63,8 @@ describe('unresolved git conflicts are not published (issue #9)', () => {
     await git.push(seed, 'main');
     const space = await storage.createSpaceFromRepo({ name: `Conf ${tag}`, repoUrl: bare, branch: 'main', rootPath: '', createdBy: null });
     await storage.scanSpace(space.slug);
+    // The space is created without a creator: the actor resolving conflicts is an explicit editor.
+    await authStore.setMembership(space.slug, actor.id, 'editor');
     await git.clone(bare, other, 'main');
     return { slug: space.slug, dir: storage.getRepoDir(space.slug), bare, other };
   }
@@ -104,10 +111,10 @@ describe('unresolved git conflicts are not published (issue #9)', () => {
       expect(await tip(s.bare)).toBe(upstream);
 
       // Wrong choice kind is refused.
-      await expect(gitSync2.resolveConflict(s.slug, 'note.md', 'take-git')).rejects.toThrow();
+      await expect(gitSync2.resolveConflict(s.slug, 'note.md', 'take-git', undefined, actor)).rejects.toThrow();
 
       // Explicit choice, then the next Sync pushes.
-      const resolved = await gitSync2.resolveConflict(s.slug, 'note.md', choice);
+      const resolved = await gitSync2.resolveConflict(s.slug, 'note.md', choice, undefined, actor);
       expect(resolved.status).not.toBe('conflict');
       expect(await git.readConflictLedger(s.dir)).toEqual([]);
       expect((await gitSync2.performSync(s.slug)).status).toBe('clean');
@@ -129,6 +136,73 @@ describe('unresolved git conflicts are not published (issue #9)', () => {
     }
   }, 60_000);
 
+  it('a deletion conflict on the root index.md refuses "delete-page" and keeps the ledger entry', async () => {
+    const s = await setup({});
+    const upstream = await otherPush(s.other, s.bare, 'edit home', () =>
+      fs.writeFile(path.join(s.other, 'index.md'), '---\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB0\n---\n# Home\n\nedited in git\n', 'utf8'),
+    );
+    await fs.rm(path.join(s.dir, 'index.md'));
+
+    expect((await gitSync.performSync(s.slug)).status).toBe('conflict');
+    expect(await git.readConflictLedger(s.dir)).toMatchObject([{ path: 'index.md', kind: 'deleted', deletedBy: 'folio' }]);
+
+    await expect(gitSync.resolveConflict(s.slug, 'index.md', 'delete-page', undefined, actor)).rejects.toThrow(/cannot delete the space root/);
+    expect(await git.readConflictLedger(s.dir)).toMatchObject([{ path: 'index.md', kind: 'deleted', deletedBy: 'folio' }]);
+    expect(await storage.spaceExists(s.slug)).toBe(true);
+    expect(await tip(s.bare)).toBe(upstream);
+    await deleteTestSpace(s.slug);
+  }, 60_000);
+
+  it('"delete-page" is refused for a page the actor cannot edit; the page and the ledger entry stay', async () => {
+    const s = await setup({ 'note.md': note('base') });
+    const upstream = await otherPush(s.other, s.bare, 'edit note', () => fs.writeFile(path.join(s.other, 'note.md'), note('edited in git'), 'utf8'));
+    await fs.rm(path.join(s.dir, 'note.md'));
+    expect((await gitSync.performSync(s.slug)).status).toBe('conflict');
+    const owner = await authStore.createUser({ email: `conf-owner-${Date.now()}@example.test`, name: 'Owner', passwordHash: 'x', isAdmin: false });
+    await authStore.setMembership(s.slug, owner.id, 'editor');
+    await pageAccess.setAccess(owner, (await storage.getEntry(NOTE_ID))!, 'restricted', []);
+
+    await expect(gitSync.resolveConflict(s.slug, 'note.md', 'delete-page', undefined, actor)).rejects.toThrow(/you cannot delete this page/);
+    expect((await storage.getEntry(NOTE_ID))?.relPath).toBe('note.md');
+    expect(await git.readConflictLedger(s.dir)).toMatchObject([{ path: 'note.md', kind: 'deleted', deletedBy: 'folio' }]);
+    expect(await query(`SELECT 1 FROM trash_items WHERE space_slug = $1 AND page_id = $2`, [s.slug, NOTE_ID])).toEqual([]);
+    expect(await tip(s.bare)).toBe(upstream);
+    await deleteTestSpace(s.slug);
+  }, 60_000);
+
+  it('"delete-page" on a file with no index entry needs a space admin: an editor gets 403 and the file stays', async () => {
+    const s = await setup({ 'data.bin': 'seed', 'readme.md': note('base') });
+    // Not a page: a plain file the index never lists, edited upstream while Folio deleted it.
+    const upstream = await otherPush(s.other, s.bare, 'edit data', () => fs.writeFile(path.join(s.other, 'data.bin'), 'edited in git'));
+    await fs.rm(path.join(s.dir, 'data.bin'));
+    expect((await gitSync.performSync(s.slug)).status).toBe('conflict');
+    const rec = (await git.readConflictLedger(s.dir)).find((r) => r.kind === 'deleted');
+    expect(rec).toBeDefined();
+    const file = path.join(s.dir, rec!.path);
+    // Put the conflicted file back as the merge left it, unindexed.
+    await fs.writeFile(file, 'edited in git');
+    expect(await storage.getEntryIdByExactPath(s.slug, rec!.path)).toBeFalsy();
+
+    await expect(gitSync.resolveConflict(s.slug, rec!.path, 'delete-page', undefined, actor)).rejects.toThrow(/only a space admin/);
+    expect(await fs.readFile(file, 'utf8')).toBe('edited in git');
+    expect(await git.readConflictLedger(s.dir)).toMatchObject([{ path: rec!.path, kind: 'deleted' }]);
+
+    // An API token acts through its own membership only: an instance admin who is just an editor here is refused.
+    const rootAdmin = await authStore.createUser({ email: `conf-root-${Date.now()}@example.test`, name: 'Root', passwordHash: 'x', isAdmin: true });
+    await authStore.setMembership(s.slug, rootAdmin.id, 'editor');
+    await expect(gitSync.resolveConflict(s.slug, rec!.path, 'delete-page', undefined, rootAdmin, true)).rejects.toThrow(/only a space admin/);
+    expect(await fs.readFile(file, 'utf8')).toBe('edited in git');
+
+    const admin = await authStore.createUser({ email: `conf-admin-${Date.now()}@example.test`, name: 'Admin', passwordHash: 'x', isAdmin: false });
+    await authStore.setMembership(s.slug, admin.id, 'admin');
+    const resolved = await gitSync.resolveConflict(s.slug, rec!.path, 'delete-page', undefined, admin);
+    expect(resolved.status).not.toBe('conflict');
+    expect(await git.readConflictLedger(s.dir)).toEqual([]);
+    await expect(fs.access(file)).rejects.toThrow();
+    expect(await tip(s.bare)).toBe(upstream);
+    await deleteTestSpace(s.slug);
+  }, 60_000);
+
   it('Git deletes, Folio edits: stays a conflict across Syncs; "keep the page" publishes Folio\'s edit', async () => {
     const s = await setup({ 'note.md': note('base') });
     const upstream = await otherPush(s.other, s.bare, 'delete note', () => fs.rm(path.join(s.other, 'note.md')));
@@ -139,7 +213,7 @@ describe('unresolved git conflicts are not published (issue #9)', () => {
     expect(await tip(s.bare)).toBe(upstream);
     expect((await gitSync.getSpaceConflicts(s.slug))[0]).toMatchObject({ path: 'note.md', kind: 'deleted', deletedBy: 'git' });
 
-    await gitSync.resolveConflict(s.slug, 'note.md', 'keep-page');
+    await gitSync.resolveConflict(s.slug, 'note.md', 'keep-page', undefined, actor);
     expect((await gitSync.performSync(s.slug)).status).toBe('clean');
     expect((await remoteFile(s.bare, 'note.md'))!.toString()).toContain('edited in folio');
     await deleteTestSpace(s.slug);
@@ -155,9 +229,9 @@ describe('unresolved git conflicts are not published (issue #9)', () => {
       expect((await gitSync.performSync(s.slug)).status).toBe('conflict');
       expect(await tip(s.bare)).toBe(upstream);
       expect((await gitSync.getSpaceConflicts(s.slug))[0]).toMatchObject({ path: 'doc.pdf', kind: 'binary' });
-      await expect(gitSync.resolveConflict(s.slug, 'doc.pdf', 'delete-page')).rejects.toThrow();
+      await expect(gitSync.resolveConflict(s.slug, 'doc.pdf', 'delete-page', undefined, actor)).rejects.toThrow();
 
-      await gitSync.resolveConflict(s.slug, 'doc.pdf', choice);
+      await gitSync.resolveConflict(s.slug, 'doc.pdf', choice, undefined, actor);
       expect((await gitSync.performSync(s.slug)).status).toBe('clean');
       const published = await remoteFile(s.bare, 'doc.pdf');
       expect(published!.equals(pdf(choice === 'keep-mine' ? 'FOLIO' : 'GIT'))).toBe(true);

@@ -20,8 +20,9 @@ import * as tables from '../tables/service.js';
 import * as collab from '../collab.js';
 import { SUBMITTED_AT_COLUMN_ID, SUBMITTER_COLUMN_ID, buildFormChoices as buildChoicesFor, deriveFieldsFromColumns, formatSubmittedAt, systemColumns, validateSubmission } from '../../shared/forms/index.js';
 import type { FormDoc, FormField, SubmissionError } from '../../shared/forms/index.js';
-import type { FormFieldChoices, PageMeta, TableColumn } from '../../shared/contracts.js';
+import type { FormFieldChoices, PageMeta, TableColumn, User } from '../../shared/contracts.js';
 import { listMentionableUsers } from '../auth/store.js';
+import { effectivePageRole, roleAtLeast } from '../auth/session.js';
 import { checkColumnCount, checkOptionCount, withNewColumnDefaults } from '../../shared/tables/index.js';
 
 export class FormValidationError extends Error {
@@ -96,11 +97,15 @@ export async function resolvePairedTableId(formEntry: PageIndexEntry, tableRelPa
  * «Edit form» saving. Going through the shared resolver instead means a
  * rename can no longer be defeated by a move or slug rename, and it heals
  * the stored path on the way through.
+ *
+ * Security: the caller's role on the FORM says nothing about the table (it may be restricted), so `actor` must be
+ * editor on the table too, or neither the table nor the form's `table:` path is touched.
  */
-export async function renamePairedTableBestEffort(formEntry: PageIndexEntry, tableRelPath: string, title: string): Promise<void> {
+export async function renamePairedTableBestEffort(formEntry: PageIndexEntry, tableRelPath: string, title: string, actor: User): Promise<void> {
   try {
     const tableEntry = await storage.resolvePairedTableEntry(formEntry, tableRelPath);
     if (!tableEntry || tableEntry.kind !== 'table') return;
+    if (!roleAtLeast(await effectivePageRole(actor, tableEntry), 'editor')) return;
     if (tableEntry.relPath !== tableRelPath) {
       await storage.healFormTablePath(formEntry.id, tableEntry.relPath).catch(() => {
         // Healing is an optimisation for the NEXT lookup; the rename below

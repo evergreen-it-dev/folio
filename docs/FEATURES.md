@@ -162,7 +162,8 @@ accepts it in the **On review** list, which shows line-by-line differences. A
 proposal whose page has changed since is marked and can be accepted only after
 the differences against the current text are shown. Only Markdown pages are
 covered; while the mode is on, agent tools for boards, tables, forms, bases,
-properties, tags and artifacts are refused. Comments from agents are posted at
+properties, tags and artifacts are refused, and so are other REST writes with
+an API token (see [MCP.md](MCP.md) for the exceptions). Comments from agents are posted at
 once, people editing in the browser do not go through the queue, and `git push`
 is not intercepted.
 
@@ -1119,7 +1120,9 @@ See [INSTALL](INSTALL.md).
   settings, see section 7). If an export had to be cut by size, the response
   headers say so.
 - **Trash** with restore. Deleting a page that has children takes them along,
-  and restoring brings them back.
+  and restoring brings them back. It needs edit rights on every page it takes
+  along. The space's home page cannot be deleted; an instance administrator
+  deletes a whole space from the administration.
 - **Notifications** about access requests, delivered instantly. The bell also
   reports an @mention in a comment and a reply in a thread you took part in
   (only to people who can see the page; an agent's comment through MCP counts),

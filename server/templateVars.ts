@@ -25,5 +25,6 @@ export function todayDateStamp(now: Date = new Date()): string {
  * example than a typo worth silently swallowing.
  */
 export function substituteTemplate(markdown: string, vars: TemplateVars): string {
-  return markdown.replace(/\{\{\s*(date|author|title)\s*\}\}/g, (_match, key: keyof TemplateVars) => vars[key]);
+  // Values come from callers (a user's name, a title): a line break would inject body content, so each is flattened.
+  return markdown.replace(/\{\{\s*(date|author|title)\s*\}\}/g, (_match, key: keyof TemplateVars) => vars[key].replace(/[\r\n]+/g, ' '));
 }

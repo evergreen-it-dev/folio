@@ -16,7 +16,7 @@ import { userViewer } from './accessSql.js';
 import * as authStore from './auth/store.js';
 import * as collab from './collab.js';
 import { query } from './db/pool.js';
-import { deleteTestSpace, setUpTestSchema } from './db/testSchema.js';
+import { deleteTestSpace, setUpTestSchema, allowDelete } from './db/testSchema.js';
 import * as graph from './graph.js';
 import * as indexRead from './indexV2/read.js';
 import * as storage from './storage.js';
@@ -212,7 +212,7 @@ describe('index: Folio app URLs resolve to pages, across spaces (real PG)', () =
   });
 
   it('deleting a target turns its app links unresolved; rows of the old parser are re-parsed by the next scan', async () => {
-    await storage.deletePage(id.install, owner.id);
+    await storage.deletePage(id.install, owner.id, allowDelete);
     expect((await linksOf(id.guide))[1]).toMatchObject({ kind: 'unresolved', target_page_id: null, target_path: `/s/${A}/p/${id.install}` });
 
     // As prod has them: indexed by parser 2, the app link stored as 'external'.

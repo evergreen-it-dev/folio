@@ -4,7 +4,6 @@ import { useNavigate } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import { ArrowDown, ArrowUp, ClipboardList, CloudOff, Copy, CopyPlus, Files, FileText, LayoutDashboard, LayoutTemplate, Link as LinkIcon, MoreHorizontal, Move, Pencil, Plus, RefreshCw, Table2, Trash2, Upload, Database, AppWindow, Columns2, Lock } from 'lucide-react';
 import { type PageKind, type PageMeta, type TreeNode } from '@shared/contracts';
-import { isDirIndexName } from '@shared/mdx';
 import { api } from '../api';
 import { useApiErrorText } from '../errorText';
 import { Menu, MenuItem } from '../ui/Menu';
@@ -99,6 +98,8 @@ export interface TreeRowProps {
   displayTitle: string;
   /** Preserve local inputs, dialogs and pending actions when a row scrolls outside the viewport. */
   onKeepMountedChange?: (id: string, keep: boolean) => void;
+  /** Id of the page the server treats as the space root (PageTree only); undefined everywhere else. */
+  rootId?: string;
 }
 
 /** One page-tree row, recursively rendering its children when expanded. */
@@ -122,6 +123,7 @@ export function TreeRow({
   flat = false,
   displayTitle,
   onKeepMountedChange,
+  rootId,
 }: TreeRowProps) {
   const { t } = useTranslation('app');
   const errorText = useApiErrorText();
@@ -271,8 +273,8 @@ export function TreeRow({
       onClick: () => navigate(`/s/${space}/p/${template.id}`),
     });
   }
-  // The space's front door can't be a template (the server answers 400); a local page isn't on the server yet.
-  const isSpaceRoot = parentPath === '' && isDirIndexName(node.path);
+  // The space's front door can't be a template or deleted (the server answers 400); a local page isn't on the server yet.
+  const isSpaceRoot = node.id === rootId;
 
   const rename = useMutation({
     mutationFn: (title: string) => api.renamePage(node.id, { title }),
@@ -941,16 +943,18 @@ export function TreeRow({
                       {t('sidebar.tree.makeTemplate')}
                     </MenuItem>
                   )}
-                  <MenuItem
-                    icon={<Trash2 size={14} />}
-                    destructive
-                    onSelect={() => {
-                      close();
-                      setConfirmingDelete(true);
-                    }}
-                  >
-                    {t('ui.delete')}
-                  </MenuItem>
+                  {!isSpaceRoot && (
+                    <MenuItem
+                      icon={<Trash2 size={14} />}
+                      destructive
+                      onSelect={() => {
+                        close();
+                        setConfirmingDelete(true);
+                      }}
+                    >
+                      {t('ui.delete')}
+                    </MenuItem>
+                  )}
                 </>
                 )
               }

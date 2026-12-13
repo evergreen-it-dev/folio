@@ -10,7 +10,6 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs/promises';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import { setUpTestSchema, deleteTestSpace } from '../db/testSchema.js';
 import * as storage from '../storage.js';
@@ -47,7 +46,9 @@ describe('trash backfill (trash round, scratch trash root + real PG)', () => {
   beforeAll(async () => {
     teardownSchema = await setUpTestSchema();
     admin = await authStore.createUser({ email: `${RUN}-admin@t.local`, name: 'BF Admin', passwordHash: 'x', isAdmin: true });
-    scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'folio-trash-backfill-'));
+    // On the repos' filesystem: a restore renames into data/repos, and /tmp may be another one (EXDEV).
+    await fs.mkdir(path.dirname(storage.REPOS_DIR), { recursive: true });
+    scratch = await fs.mkdtemp(path.join(path.dirname(storage.REPOS_DIR), '.trash-test-'));
     __setTrashRootForTests(scratch);
 
     // A pre-round trash layout, exactly the shape deletePage has always produced:
@@ -125,7 +126,7 @@ describe('trash backfill (trash round, scratch trash root + real PG)', () => {
 
   it('a backfilled SPACE (payload null) restores end-to-end: files come home, the space is registered and indexed — memberships alone need re-granting by hand', async () => {
     const row = await rowByTrashPath(`2026-08-04T13-00-00-000Z/${RESTORE_SLUG}`);
-    const res = await restoreTrashItem(admin, row!.id);
+    const res = await restoreTrashItem(admin, row!.id, false);
     expect(res).toEqual({ restoredPath: '', pageId: RESTORE_SLUG, space: RESTORE_SLUG, renamed: false });
 
     expect(await storage.spaceExists(RESTORE_SLUG)).toBe(true);

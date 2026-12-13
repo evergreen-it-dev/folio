@@ -244,6 +244,47 @@ describe('replaceFirstH1', () => {
   it('prepends an H1 when none exists', () => {
     expect(replaceFirstH1('Just a paragraph.\n', 'Title')).toBe('# Title\n\nJust a paragraph.\n');
   });
+
+  it('keeps a title with line breaks on the heading line', () => {
+    expect(replaceFirstH1('# Old\n\nBody text.\n', 'New\n\n# Injected\r\nmore')).toBe('# New # Injected more\n\nBody text.\n');
+    expect(replaceFirstH1('Just a paragraph.\n', 'A\rB')).toBe('# A B\n\nJust a paragraph.\n');
+  });
+});
+
+describe('createPage and createSpace titles', () => {
+  let teardownSchema: () => Promise<void>;
+  beforeAll(async () => {
+    teardownSchema = await setUpTestSchema();
+  });
+  afterAll(async () => {
+    await teardownSchema();
+  });
+
+  it('write a title with line breaks as one heading line, without throwing', async () => {
+    const space = await storage.createSpace(`Multi\r\nLine ${Date.now()}\n\n# Injected`, null);
+    try {
+      expect(await storage.readFreshDocBody((await storage.getEntryIdByExactPath(space.slug, 'index.md'))!)).toMatch(/^# Multi Line \d+ # Injected\n$/);
+      const doc = await storage.createPage({ space: space.slug, parentPath: '', title: 'Ok\n\nBody', kind: 'doc' });
+      expect(doc.title).toBe('Ok Body');
+      expect(await storage.readFreshDocBody(doc.id)).toBe('# Ok Body\n');
+      const crlf = await storage.createPage({ space: space.slug, parentPath: '', title: 'Ok\r\n\r\nBody', kind: 'doc' });
+      expect(await storage.readFreshDocBody(crlf.id)).toBe('# Ok Body\n');
+      const table = await storage.createPage({ space: space.slug, parentPath: '', title: 'T\n\nRows', kind: 'table' });
+      expect(table.title).toBe('T Rows');
+
+      // {{title}} in a template body gets the flattened title: no block of its own in the new page.
+      const tpl = await storage.createPage({ space: space.slug, parentPath: '_templates', title: 'Weekly', kind: 'doc' }, { docBody: '# {{title}}\n\nNotes for {{title}}.\n' });
+      for (const [n, title] of ['Weekly\n\n## Injected', 'Weekly\r\n\r\n## Injected'].entries()) {
+        const made = await storage.createFromTemplate(tpl.id, space.slug, `from-${n}`, { author: 'Tester', title });
+        const body = await storage.readFreshDocBody(made.id);
+        expect(body).not.toMatch(/^## Injected/m);
+        expect(body).toBe('# Weekly ## Injected\n\nNotes for Weekly ## Injected.\n');
+        expect(made.title).toBe('Weekly ## Injected');
+      }
+    } finally {
+      await deleteTestSpace(space.slug);
+    }
+  });
 });
 
 describe('ensureLeadingTitle', () => {
@@ -253,6 +294,11 @@ describe('ensureLeadingTitle', () => {
 
   it('puts the title above a body that opens with a lower-level heading', () => {
     expect(ensureLeadingTitle('## Done\n\n- one\n', 'Title')).toBe('# Title\n\n## Done\n\n- one\n');
+  });
+
+  it('keeps a title with line breaks on the heading line', () => {
+    expect(ensureLeadingTitle('', 'Ok\r\n\r\nBody')).toBe('# Ok Body\n');
+    expect(ensureLeadingTitle('Text.\n', 'Ok\n- item')).toBe('# Ok - item\n\nText.\n');
   });
 
   it('drops leading blank lines instead of stacking them under the new heading', () => {
@@ -1410,7 +1456,7 @@ describe('board title/icon (doc-shaped metadata in the header, filename left alo
     }
   });
 
-  it('a hostile title (quotes, -->, angle brackets, embedded newlines, emoji, Cyrillic) round-trips exactly, without corrupting the file', async () => {
+  it('a hostile title (quotes, -->, angle brackets, embedded newlines, emoji, Cyrillic) is kept in the file without corrupting it, and indexed on one line', async () => {
     const space = await storage.createSpace(`Vitest Board Hostile ${Date.now()}`, null);
     try {
       const board = await storage.createPage({ space: space.slug, parentPath: '', title: 'Board', kind: 'board' });
@@ -1424,7 +1470,8 @@ describe('board title/icon (doc-shaped metadata in the header, filename left alo
 
       const hostile = 'Evil "quoted" <tag> --> breakout\nsecond line 😀 Ünïcödé text';
       const meta = await storage.setBoardTitle(board.id, hostile);
-      expect(meta.title).toBe(hostile);
+      expect(meta.title).toBe(hostile.replace('\n', ' '));
+      expect((await storage.requireEntry(board.id)).title).toBe(hostile.replace('\n', ' '));
 
       const raw = await readFile(space.slug, board.path);
       const lines = raw.split('\n');
@@ -1436,9 +1483,9 @@ describe('board title/icon (doc-shaped metadata in the header, filename left alo
       expect(lines.slice(2).join('\n')).toBe(scenePart); // the scene/svg itself is untouched, byte for byte
 
       // A full reindex from disk must parse the file without throwing and recover
-      // the title exactly — this is the real "never silently mangled" guarantee.
+      // the title — on one line: the index never holds a line break in a title.
       await storage.scanSpace(space.slug);
-      expect((await storage.requireEntry(board.id)).title).toBe(hostile);
+      expect((await storage.requireEntry(board.id)).title).toBe(hostile.replace('\n', ' '));
     } finally {
       await deleteTestSpace(space.slug);
     }

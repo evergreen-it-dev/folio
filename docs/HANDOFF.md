@@ -427,6 +427,77 @@ off by default) lets `request.ip` come from `X-Forwarded-For`, but only from a
 proxy on a loopback or private address; without it the sign-in rate limit is
 one bucket for all visitors behind a proxy.
 
+**Trash and space slugs** (`server/storage.ts`, `server/trash/service.ts`): a space slug stays
+reserved while `trash_items` holds any row for it, the deleted space's own row
+or only page rows. A new space (`POST /api/spaces`, Confluence import) gets
+`<slug>-2` until every such row is purged, and skips a slug whose
+`data/repos/<slug>` directory is left over; a slug the trash takes while a clone
+runs makes the creation fail with 409. A space restored as
+`<slug>-restored` skips slugs the trash holds too. Page rows left after the space row is
+purged keep the slug reserved until an instance administrator, signed in with
+a browser session, purges them or the retention period expires them. A deleted space (`kind='space'`) is shown only
+with a browser session, to an instance administrator and to the administrators
+recorded in its snapshot, never to the administrators of a live space with the
+same slug. It keeps its git token until it is purged; the purge removes the
+token, unless a live space or another deleted space still holds the slug, and
+a new space never inherits one left under its slug. At boot, a leftover
+`data/repos/<slug>` directory whose slug the trash holds is skipped: neither
+registered as a space nor scanned. A creation that cannot remove a token left
+under its new slug fails instead of keeping it.
+Instances older than this rule may already hold such collisions; they stay in
+place. After upgrading, an instance administrator runs the first query below
+and purges, with a browser session, the `kind <> 'space'` rows that belong to
+the old space. That query also returns the page rows of a space
+deleted and then restored (false positive), so check each row before purging
+it. Operator queries:
+
+```sql
+-- Trash rows older than the live space of the same slug. False positive: a
+-- space deleted and then restored has a fresh created_at.
+SELECT t.id, t.space_slug FROM trash_items t JOIN spaces s ON s.slug = t.space_slug WHERE t.deleted_at < s.created_at;
+
+-- Page rows of a deleted space whose own row is purged: they keep the slug reserved.
+SELECT t.id, t.space_slug FROM trash_items t WHERE t.kind <> 'space' AND NOT EXISTS (SELECT 1 FROM spaces s WHERE s.slug = t.space_slug) AND NOT EXISTS (SELECT 1 FROM trash_items k WHERE k.space_slug = t.space_slug AND k.kind = 'space');
+```
+
+A space restored as `<slug>-restored` keeps its remote URL but has no git
+token: the token stays under the original slug, because when that slug is held
+again the token cannot be told apart from the live space's.
+
+**Trash rows and files** (`deletePage` and `deleteSpace` in
+`server/storage.ts`, `server/trash/service.ts`). Files never sit in the trash
+without a `trash_items` row, and a row is never deleted while one of its files
+is still on disk. Otherwise the backfill (`backfillTrashFromDisk`, started
+when the trash routes register at boot) files the leftovers under their slug,
+which a newer space may hold.
+
+- Order: a deletion inserts the row, then moves the files; a failed move puts
+  back what moved, then drops the row. A purge (`purgeTrashItem`,
+  `emptyTrash`, the retention purge) removes every path the row owns
+  (`ownedTrashPaths`: the main path and a leaf page's same-named children
+  directory, the directory first), then deletes the row; a failed removal is
+  logged and the row stays. The self-heal in `requireTrashContent` drops a row
+  only when every owned path is confirmed gone (`ENOENT`).
+- Locks: a restore or a purge takes `withSpaceLock` on the row's space once
+  and re-reads the row under it; `emptyTrash` and the retention purge lock row
+  by row, so a long purge never outlives the lock's 10 s TTL.
+  `withSpaceLock` is not reentrant (a nested acquire waits 5 s, then runs
+  unlocked) and runs unlocked without Redis.
+- Backfill: a `<stamp>/<space>` directory that any row covers is skipped
+  whole; a leaf file next to a directory of its stem is one item; a directory
+  holding `.git` is a space; links are never followed.
+- Crash after the insert, before the move: the row points at nothing. For a
+  page, the self-heal drops it on the next restore attempt. For a space, the
+  trash lists a live space as deleted until a restore attempt or a purge
+  removes the row.
+- Crash between the repository move and `DELETE FROM spaces`, or any space
+  deletion (a trash row of `kind = 'space'`) logged with `keeping trash row`
+  while the space is still listed: the `spaces` row may still be live while
+  its repository sits in the trash. Recover by deleting the `spaces` row if
+  it is still there, then restoring the item from the trash; a restored
+  space comes back in direct mode, so set the agent mode again if it was
+  review.
+
 **Link previews** (`server/pageMeta.ts`): link-preview bots read the raw HTML
 and never run the app's JavaScript, so `index.html` is rewritten per request
 (`/`, `/index.html` and the SPA fallback) with `description`, `og:*`,
@@ -620,6 +691,37 @@ PostgreSQL, not in Git.
   their gates. The three writes are in `MCP_WRITE_TOOL_NAMES`, so Ask mode and the
   public demo's write limit see them; `list_templates` is not offered to a
   public-site run, and `create_page` refuses a path under `_templates/`.
+- **Review mode over REST** (`server/reviewModeGuard.ts`, the REST twin of
+  `server/mcpReviewGuard.ts`). `refuseTokenWritesInReviewSpaces`, a
+  `preHandler` that `registerProtectedRoutes` (`server/protectedRoutes.ts`)
+  adds to the protected scope, refuses an API token's non-safe call whose
+  route names a space in review mode: `:space` under `/api/spaces/:space/`,
+  `:id` under `/api/pages/:id`, `:pageId` under `/api/tables/:pageId/`. It
+  refuses only a target the caller can see (space role, `effectivePageRole`);
+  an invisible one goes on to the handler's own access check. The answer is the
+  403 of `proposals.assertTokenMayWriteDirect`, the text MCP gives. Every
+  other write route is in `REVIEW_EXEMPT_ROUTES` with its reason: `handler`
+  (the handler checks the mode itself, after its own access check:
+  `POST /api/pages`, `PUT /api/pages/:id`, version restore, copy, the trash,
+  the Confluence import, `git/resolve-conflict`), `direct-by-design`
+  (comments, from-template, make-template, sync), `not-content` (timers, an
+  artifact's saved state), `read-only` (a POST that writes nothing),
+  `cookie-only` (already refused to every token; the review message would
+  hide that answer) and `new-space` (`POST /api/spaces`).
+  `REVIEW_EXEMPT_PREFIXES` exempts `/api/me/`. `POST /api/forms/:id/submit`
+  sits outside the protected scope and checks the mode in its handler. **A new
+  write route on the protected scope must be resolvable or listed**:
+  `assertRouteClassified`, an `onRoute` hook, stops the server from starting
+  otherwise, because CI runs typecheck and build, not the tests.
+  `server/reviewModeRest.test.ts` enumerates every non-safe route of the scope
+  (none unclassified, no stale exemption) and probes each with a read token: a
+  route that answers "not available via API token" must be listed
+  `cookie-only`, and every `cookie-only` entry must answer it, in a direct and
+  in a review space. On MCP, `guardReviewMode` follows the same visibility
+  rule: an invisible space or page reaches the tool, which answers "not
+  found". Accepted: the mode is read when the request arrives, so a
+  Confluence import job already running, or a trash restore or purge already
+  past its check, still writes after the space is switched to review.
 - **Whose key pays** (`server/assistant/sharedKeys.ts`, migration 037). A run
   uses the first key that exists: the person's own (while personal keys are
   allowed), then the key of the space the question is asked in, then the key of
@@ -725,6 +827,14 @@ PostgreSQL, not in Git.
   guard.
 - A token never has more rights than its owner. Administrative and access
   operations are cookie-only.
+- Every non-safe route on the protected scope is either resolved to a space
+  by the review-mode guard or listed in `REVIEW_EXEMPT_ROUTES` with its
+  reason. The server refuses to start otherwise.
+- Files never sit in the trash without a row, and a row is never deleted
+  while its files are on disk.
+- Only `storage.deleteSpace` deletes a space. `deletePage` refuses the space
+  root, and a deletion needs an editor role on every page it takes along
+  (`requireMayDelete`).
 - Page content is data, not instructions.
 - Migrations are forward-only.
 - The link between the editor and the `Y.Text` never throws and never stays
@@ -1028,15 +1138,30 @@ Each of these was a real defect. They are here so that nobody pays twice.
   Confluence import into such a space still writes `id`s.
 - Folio runs as one server process. Real-time rooms and sockets live in that
   process, so several processes behind one address need a deliberate design.
+- A restored space comes back in direct mode: the trash snapshot
+  (`buildSpaceSnapshot`) does not record the agent mode.
+- A space restored as `<slug>-restored` from a private remote cannot sync:
+  it keeps the remote URL without a token, `connect-git` answers 409 because
+  the space is already connected, and no route gives it a token.
+- After upgrading, the boot backfill records trash leftovers of older versions
+  under their slug (`deleted_by` and `payload` NULL); the first operator query
+  under "Trash and space slugs" lists those older than the live space.
 
 **Defects**
+
+- `withTransaction` (`server/db/pool.ts`) holds a checked-out client with no
+  `error` listener: a database disconnect during a transaction is an uncaught
+  exception, and the process exits. `deleteSpace` has its own listener.
+- Many server test suites still delete into the checkout's `data/.trash`. A
+  vitest `setupFiles` pointing `__setTrashRootForTests` at a temporary
+  directory under `data/` would fix them all at once (a root on another
+  filesystem fails the move with `EXDEV`).
 
 - Dark theme: the data-table grid stays white and column headers are hard to
   read.
 - Export to PDF and DOCX does not render callouts or Mermaid diagrams.
 - The default view of a new data table is named in Ukrainian whatever the
   user's language is.
-- Emptying the trash can leave a folder with nested pages behind.
 - Nested collapsible sections may not collapse in Live edit.
 - On Android the keyboard uses `EditContext`, and composition events may not
   reach the editor, so text typed right under a table can still stick to it.

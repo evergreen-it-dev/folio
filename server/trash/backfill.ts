@@ -26,7 +26,9 @@
  * content was one file) are recorded as the deeper node — restoring it
  * recreates the identical files either way. A whole-space deletion is
  * recognized by content sitting directly under `<stamp>/<space>/` (its
- * index.md, or multiple top-level entries).
+ * index.md, a `.git` directory, or multiple top-level entries). A leaf page
+ * next to a directory of its stem is that leaf with its children, one item.
+ * A `<stamp>/<space>/` any row already owns is skipped whole.
  *
  * Best-effort by spec: any unparseable/garbage stamp directory is logged
  * and skipped, never fatal. Idempotent across restarts via the UNIQUE
@@ -36,9 +38,9 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { Dirent } from 'node:fs';
 import * as matterNS from 'gray-matter';
-import { extractBoardId, extractH1 } from '../storage.js';
+import { extractBoardId, extractH1, relPathStem } from '../storage.js';
 import { officeFormat } from '../../shared/contracts.js';
-import { isDirIndexName, stripDocExt } from '../../shared/mdx.js';
+import { isDirIndexName } from '../../shared/mdx.js';
 import { artifactStem, isArtifactDirName } from '../artifact/manifest.js';
 import { query } from '../db/pool.js';
 import { getTrashRoot } from './paths.js';
@@ -59,11 +61,14 @@ function humanizeSlug(slug: string): string {
   return slug.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
-async function listVisible(dir: string): Promise<Dirent[]> {
-  const dirents = await fs.readdir(dir, { withFileTypes: true });
+function visibleOf(dirents: Dirent[]): Dirent[] {
   // Dotfiles (.DS_Store and friends) were never pages and must not skew the
   // single-child-chain detection below.
   return dirents.filter((d) => !d.name.startsWith('.'));
+}
+
+async function listVisible(dir: string): Promise<Dirent[]> {
+  return visibleOf(await fs.readdir(dir, { withFileTypes: true }));
 }
 
 /** Counts page FILES (md incl. .table.md, .excalidraw.svg) in a subtree — same skip rules as scanSpace (assets/, dotfiles). */
@@ -92,16 +97,66 @@ interface DetectedTarget {
   /** '' when the space dir itself is the target (kind space). */
   relInside: string;
   shape: 'space' | 'folder' | 'file' | 'artifact';
+  /** A leaf pair's children directory, relative to the space dir; never a symlink (its pages are counted). */
+  childDir?: string;
+}
+
+/** The page kind of a leaf page file name, from the same extension table fieldsForFile records; null for anything else. */
+function leafKindOf(name: string): 'doc' | 'board' | 'table' | 'pdf' | 'office' | 'form' | 'canvas' | 'base' | null {
+  const lower = name.toLowerCase();
+  if (lower.endsWith('.excalidraw.svg')) return 'board';
+  if (lower.endsWith('.table.md')) return 'table';
+  if (lower.endsWith('.form.md')) return 'form';
+  if (lower.endsWith('.md') || lower.endsWith('.mdx')) return 'doc';
+  if (lower.endsWith('.pdf')) return 'pdf';
+  if (officeFormat(lower)) return 'office';
+  if (lower.endsWith('.canvas')) return 'canvas';
+  if (lower.endsWith('.base')) return 'base';
+  return null;
+}
+
+/**
+ * A leaf page plus the same-named children directory deletePage moved along
+ * with it (relPathStem): one item, not a folder. deletePage follows a symlinked
+ * children directory and moves the link, so a link pairs too (never read).
+ */
+function leafPair(rawEntries: Dirent[], relPrefix: string): DetectedTarget | null {
+  // Raw listing, dotfiles included: deletePage leaves the pair alone, so a `.obsidian/` beside it means a whole space.
+  const entries = visibleOf(rawEntries);
+  if (rawEntries.length !== 2 || entries.length !== 2) return null;
+  for (const [leaf, dir] of [entries, [...entries].reverse()]) {
+    if (!dir.isDirectory() && !dir.isSymbolicLink()) continue;
+    const childDir = dir.isDirectory() ? `${relPrefix}${dir.name}` : undefined;
+    if (leaf.isFile() && !isDirIndexName(leaf.name)) {
+      const kind = leafKindOf(leaf.name);
+      if (kind && relPathStem(leaf.name, kind) === dir.name) return { relInside: `${relPrefix}${leaf.name}`, shape: 'file', childDir };
+    } else if (leaf.isDirectory() && isArtifactDirName(leaf.name) && artifactStem(leaf.name) === dir.name) {
+      return { relInside: `${relPrefix}${leaf.name}`, shape: 'artifact', childDir };
+    }
+  }
+  return null;
+}
+
+async function isRealDirectory(p: string): Promise<boolean> {
+  return (await fs.lstat(p).catch(() => null))?.isDirectory() ?? false;
 }
 
 async function detectTarget(spaceDirAbs: string): Promise<DetectedTarget | null> {
-  const top = await listVisible(spaceDirAbs);
+  // deleteSpace moves the whole repo, .git included: a space whatever its layout (listVisible hides .git).
+  if (await isRealDirectory(path.join(spaceDirAbs, '.git'))) return { relInside: '', shape: 'space' };
+  const rawTop = await fs.readdir(spaceDirAbs, { withFileTypes: true });
+  const top = visibleOf(rawTop);
   if (top.length === 0) return null;
-  if (top.some((d) => d.isFile() && isDirIndexName(d.name)) || top.length > 1) {
+  if (top.some((d) => d.isFile() && isDirIndexName(d.name))) return { relInside: '', shape: 'space' };
+  const topPair = leafPair(rawTop, '');
+  if (topPair) return topPair;
+  if (top.length > 1) {
     return { relInside: '', shape: 'space' }; // content sits directly at the space level -> the whole content root moved here
   }
   const only = top[0];
   if (only.isFile()) return { relInside: only.name, shape: 'file' };
+  // A symlink is never a directory here: following it would read outside the trash.
+  if (!only.isDirectory()) return null;
   // An artifact bundle is one page however many files it holds.
   if (isArtifactDirName(only.name)) return { relInside: only.name, shape: 'artifact' };
 
@@ -109,13 +164,16 @@ async function detectTarget(spaceDirAbs: string): Promise<DetectedTarget | null>
   let rel = only.name;
   let cur = path.join(spaceDirAbs, only.name);
   for (;;) {
-    const entries = await listVisible(cur);
+    const rawEntries = await fs.readdir(cur, { withFileTypes: true });
+    const entries = visibleOf(rawEntries);
     if (entries.length === 0) return { relInside: rel, shape: 'folder' }; // empty dir was the target
-    if (entries.some((d) => d.isFile() && isDirIndexName(d.name)) || entries.length > 1) {
-      return { relInside: rel, shape: 'folder' };
-    }
+    if (entries.some((d) => d.isFile() && isDirIndexName(d.name))) return { relInside: rel, shape: 'folder' };
+    const pair = leafPair(rawEntries, `${rel}/`);
+    if (pair) return pair;
+    if (entries.length > 1) return { relInside: rel, shape: 'folder' };
     const child = entries[0];
     if (child.isFile()) return { relInside: `${rel}/${child.name}`, shape: 'file' };
+    if (!child.isDirectory()) return { relInside: rel, shape: 'folder' }; // a symlink: never followed
     if (isArtifactDirName(child.name)) return { relInside: `${rel}/${child.name}`, shape: 'artifact' };
     rel = `${rel}/${child.name}`;
     cur = path.join(cur, child.name);
@@ -148,50 +206,27 @@ async function readDocIdTitle(absFile: string, stem: string): Promise<{ id: stri
 
 async function fieldsForFile(absFile: string, relInside: string): Promise<BackfillFields | null> {
   const base = path.basename(relInside);
-  const lower = base.toLowerCase();
-  if (lower.endsWith('.excalidraw.svg')) {
+  const kind = leafKindOf(base);
+  if (!kind) return null; // not a page file — nothing to record
+  const stem = relPathStem(base, kind);
+  if (kind === 'board') {
     let id: string | null = null;
     try {
       id = extractBoardId(await fs.readFile(absFile, 'utf8'));
     } catch {
       id = null;
     }
-    return { pageId: id, kind: 'board', title: base.slice(0, -'.excalidraw.svg'.length), childrenCount: 0 };
+    return { pageId: id, kind, title: stem, childrenCount: 0 };
   }
-  if (lower.endsWith('.table.md')) {
-    const { id, title } = await readDocIdTitle(absFile, base.slice(0, -'.table.md'.length));
-    return { pageId: id, kind: 'table', title, childrenCount: 0 };
+  if (kind === 'table' || kind === 'form' || kind === 'doc') {
+    // A form's title lives in frontmatter `title:`, not an H1: it degrades to
+    // the filename stem, acceptable for this rare boot-recovery path (the id,
+    // the part that matters for restore, is still read correctly).
+    const { id, title } = await readDocIdTitle(absFile, stem);
+    return { pageId: id, kind, title, childrenCount: 0 };
   }
-  if (lower.endsWith('.form.md')) {
-    // readDocIdTitle's extractH1 fallback won't find a form's title (it lives
-    // in frontmatter `title:`, not an H1) — degrades to the filename stem,
-    // acceptable for this rare boot-recovery path (the id, the part that
-    // actually matters for restore, is still read correctly).
-    const { id, title } = await readDocIdTitle(absFile, base.slice(0, -'.form.md'.length));
-    return { pageId: id, kind: 'form', title, childrenCount: 0 };
-  }
-  if (lower.endsWith('.md') || lower.endsWith('.mdx')) {
-    const { id, title } = await readDocIdTitle(absFile, stripDocExt(base));
-    return { pageId: id, kind: 'doc', title, childrenCount: 0 };
-  }
-  if (lower.endsWith('.pdf')) {
-    // A PDF carries no id in its bytes (storage.ts "Binary page files") — nothing to recover from the file.
-    return { pageId: null, kind: 'pdf', title: base.slice(0, -'.pdf'.length), childrenCount: 0 };
-  }
-  const office = officeFormat(lower);
-  if (office) {
-    // Same story as a PDF — a docx/xlsx/pptx carries no id in its bytes either.
-    return { pageId: null, kind: 'office', title: base.slice(0, -(office.length + 1)), childrenCount: 0 };
-  }
-  if (lower.endsWith('.canvas')) {
-    // A canvas is never written by Folio either — no id in the file.
-    return { pageId: null, kind: 'canvas', title: base.slice(0, -'.canvas'.length), childrenCount: 0 };
-  }
-  if (lower.endsWith('.base')) {
-    // An Obsidian base carries no id in its YAML either.
-    return { pageId: null, kind: 'base', title: base.slice(0, -'.base'.length), childrenCount: 0 };
-  }
-  return null; // not a page file — nothing to record
+  // pdf, office, canvas, base: no id in the file (storage.ts "Binary page files"; never written by Folio).
+  return { pageId: null, kind, title: stem, childrenCount: 0 };
 }
 
 async function fieldsForDir(absDir: string, fallbackTitle: string, shape: 'folder' | 'space'): Promise<BackfillFields> {
@@ -199,11 +234,8 @@ async function fieldsForDir(absDir: string, fallbackTitle: string, shape: 'folde
   let title = fallbackTitle;
   let hasIndex = false;
   for (const name of ['index.md', 'index.mdx', 'README.md', 'README.mdx']) {
-    try {
-      await fs.access(path.join(absDir, name));
-    } catch {
-      continue;
-    }
+    // lstat, not access: a symlinked index would be read from outside the trash.
+    if (!(await fs.lstat(path.join(absDir, name)).catch(() => null))?.isFile()) continue;
     hasIndex = true;
     const read = await readDocIdTitle(path.join(absDir, name), fallbackTitle);
     indexId = read.id;
@@ -238,6 +270,10 @@ export async function backfillTrashFromDisk(rootDir = getTrashRoot()): Promise<{
       for (const spaceDir of spaceDirs) {
         scanned++;
         try {
+          // One deletion per <stamp>/<space>: any row under it owns it whole (starts_with, as LIKE reads `_` and `%` as wildcards).
+          const prefix = `${stampDir.name}/${spaceDir.name}`;
+          const owned = await query(`SELECT 1 FROM trash_items WHERE trash_path = $1 OR starts_with(trash_path, $1 || '/') LIMIT 1`, [prefix]);
+          if (owned.length > 0) continue;
           const spaceAbs = path.join(stampAbs, spaceDir.name);
           const target = await detectTarget(spaceAbs);
           if (!target) continue;
@@ -255,6 +291,8 @@ export async function backfillTrashFromDisk(rootDir = getTrashRoot()): Promise<{
             fields = await fieldsForDir(targetAbs, humanizeSlug(spaceDir.name), 'space');
           }
           if (!fields) continue;
+          // Same count as deletePage's for a leaf that took its children directory along.
+          if (target.childDir) fields.childrenCount = await countPageFiles(path.join(spaceAbs, target.childDir));
 
           const trashPath = target.relInside ? `${stampDir.name}/${spaceDir.name}/${target.relInside}` : `${stampDir.name}/${spaceDir.name}`;
           // For kind='space' the contract's pageId is the slug; a file/folder

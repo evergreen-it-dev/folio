@@ -37,6 +37,12 @@ export async function readablePageIds(userId: string, space: string, includeAgen
   return new Set(rows.filter((row) => includeAgent || !isAgentPath(row.path)).map((row) => row.id));
 }
 
+/** IDs of the pages of `space` a restriction keeps below `minRole` for `userId` (closedPagesSql); the space role is not checked. */
+export async function closedPageIds(userId: string, space: string, minRole?: 'editor'): Promise<Set<string>> {
+  const rows = await query<{ id: string }>(closedPagesSql({ user: '$1', space: '$2', minRole }), [userId, space]);
+  return new Set(rows.map((row) => row.id));
+}
+
 /**
  * The exact complement of `readablePageIds` within `space`: the pages page
  * access hides from `userId` (closedPagesSql: under a restriction they neither

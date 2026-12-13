@@ -34,7 +34,7 @@ export function registerTrashRoutes(app: FastifyInstance): void {
   app.get('/api/trash', async (request) => {
     const limitRaw = queryString(request.query, 'limit');
     const offsetRaw = queryString(request.query, 'offset');
-    return listTrash(request.authUser!, {
+    return listTrash(request.authUser!, request.tokenScopes !== undefined, {
       space: queryString(request.query, 'space') || undefined,
       kind: queryString(request.query, 'kind') || undefined,
       from: queryString(request.query, 'from') || undefined,
@@ -53,9 +53,10 @@ export function registerTrashRoutes(app: FastifyInstance): void {
     assertNotDemoAccount(request.authUser!, 'Changing the trash retention');
     // The one instance-ADMIN endpoint in this file (setTrashRetention rejects
     // a non-admin actor), so it falls under DEV-PLAN round 7's blanket rule:
-    // admin endpoints are unreachable via a PAT whatever its scope. The
-    // per-item routes below stay PAT-usable with write scope — those are
-    // content the caller already administers, not instance configuration.
+    // admin endpoints are unreachable via a PAT whatever its scope. The item
+    // routes below take a write-scope PAT too, but the service then limits it
+    // to the spaces the caller administers: never the instance-admin `all`
+    // scope, never a deleted space (kind='space'), which need a cookie.
     session.requireCookieAuth(request);
     session.requireWriteScope(request);
     const body = parseBody(trashSettingsBodySchema, request.body);
@@ -65,21 +66,21 @@ export function registerTrashRoutes(app: FastifyInstance): void {
   app.post('/api/trash/:id/restore', async (request) => {
     const { id } = request.params as { id: string };
     session.requireWriteScope(request);
-    return restoreTrashItem(request.authUser!, id);
+    return restoreTrashItem(request.authUser!, id, request.tokenScopes !== undefined);
   });
 
   app.delete('/api/trash/:id', async (request) => {
     assertNotDemoAccount(request.authUser!, 'Purging the trash');
     const { id } = request.params as { id: string };
     session.requireWriteScope(request);
-    return purgeTrashItem(request.authUser!, id);
+    return purgeTrashItem(request.authUser!, id, request.tokenScopes !== undefined);
   });
 
   // "Empty the trash" — everything the caller can see, optionally one space.
   app.delete('/api/trash', async (request) => {
     assertNotDemoAccount(request.authUser!, 'Emptying the trash');
     session.requireWriteScope(request);
-    return emptyTrash(request.authUser!, queryString(request.query, 'space') || undefined);
+    return emptyTrash(request.authUser!, request.tokenScopes !== undefined, queryString(request.query, 'space') || undefined);
   });
 
   void backfillTrashFromDisk().catch((err) => {
