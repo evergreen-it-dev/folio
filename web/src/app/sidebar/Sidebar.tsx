@@ -58,6 +58,7 @@ import { RowIconBox, kindIconProps } from './PageGlyph';
 import { SectionLabel } from './SectionLabel';
 import { MembersDialog } from './MembersDialog';
 import { ConnectGitDialog } from './ConnectGitDialog';
+import { GitTokenDialog } from './GitTokenDialog';
 import { ImageStorageDialog } from './ImageStorageDialog';
 import { ScanSettingsDialog } from './ScanSettingsDialog';
 import { AgentSettingsDialog } from './AgentSettingsDialog';
@@ -161,6 +162,7 @@ export function Sidebar({ space, desktopCollapsed, mobileOpen, onMobileClose, on
   // "Connect git" on a local space (owner ask, this round) — same admin gate
   // as the rest of this menu, see ConnectGitDialog's own doc comment.
   const [connectingGit, setConnectingGit] = useState(false);
+  const [replacingGitToken, setReplacingGitToken] = useState(false);
   // "Take the version from Git" — same admin gate, see ResetToRemoteDialog.
   const [resettingToRemote, setResettingToRemote] = useState(false);
   // Raw stored value, clamped on every read — guards a corrupted/out-of-range
@@ -395,6 +397,17 @@ export function Sidebar({ space, desktopCollapsed, mobileOpen, onMobileClose, on
                       }}
                     >
                       {t('sidebar.spaceMenu.connectGit')}
+                    </MenuItem>
+                  )}
+                  {spaceGit?.repoUrl && (
+                    <MenuItem
+                      icon={<GitBranch size={14} />}
+                      onSelect={() => {
+                        close();
+                        setReplacingGitToken(true);
+                      }}
+                    >
+                      {t('sidebar.spaceMenu.gitToken')}
                     </MenuItem>
                   )}
                   {/* "Take the version from Git" — owner ask: nobody is ever going to
@@ -698,6 +711,7 @@ export function Sidebar({ space, desktopCollapsed, mobileOpen, onMobileClose, on
         {editingAgentSettings && <AgentSettingsDialog space={space} onClose={() => setEditingAgentSettings(false)} />}
 
         {connectingGit && <ConnectGitDialog space={space} onClose={() => setConnectingGit(false)} />}
+        {replacingGitToken && <GitTokenDialog space={space} onClose={() => setReplacingGitToken(false)} />}
 
         {resettingToRemote && <ResetToRemoteDialog space={space} onClose={() => setResettingToRemote(false)} />}
 

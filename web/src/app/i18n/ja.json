@@ -1008,6 +1008,7 @@
       "agentSettings": "AIエージェント…",
       "openRepo": "リポジトリを開く",
       "connectGit": "Gitを接続",
+      "gitToken": "アクセストークンを置き換え…",
       "publish": "Webサイトとして公開"
     },
     "newPageMenu": {
@@ -1156,6 +1157,13 @@
         "files": "{{done}} / {{total}}ファイル",
         "waiting": "ファイルを数えています…"
       }
+    },
+    "gitToken": {
+      "title": "アクセストークンを置き換え",
+      "description": "Folioがこのスペースをリポジトリと同期するために使うトークンです。新しいトークンは保存前にリポジトリで確認されます。確認に失敗した場合、現在のトークンはそのまま残ります。",
+      "save": "置き換え",
+      "saving": "確認中…",
+      "failed": "トークンを置き換えられませんでした"
     },
     "connectGit": {
       "title": "Gitリポジトリを接続",

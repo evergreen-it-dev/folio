@@ -1008,6 +1008,7 @@
       "agentSettings": "AI 에이전트…",
       "openRepo": "저장소 열기",
       "connectGit": "Git 연결",
+      "gitToken": "액세스 토큰 교체…",
       "publish": "웹사이트로 게시"
     },
     "newPageMenu": {
@@ -1156,6 +1157,13 @@
         "files": "파일 {{total}}개 중 {{done}}개",
         "waiting": "파일 수 확인 중…"
       }
+    },
+    "gitToken": {
+      "title": "액세스 토큰 교체",
+      "description": "Folio가 이 공간을 저장소와 동기화할 때 쓰는 토큰입니다. 새 토큰은 저장하기 전에 저장소에서 확인합니다. 확인에 실패하면 현재 토큰이 그대로 유지됩니다.",
+      "save": "교체",
+      "saving": "확인 중…",
+      "failed": "토큰을 교체할 수 없습니다"
     },
     "connectGit": {
       "title": "Git 저장소 연결",

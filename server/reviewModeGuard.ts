@@ -66,6 +66,7 @@ export const REVIEW_EXEMPT_ROUTES: ReadonlyMap<string, ReviewExemptReason> = new
     'DELETE /api/admin/spaces/:space',
     'POST /api/spaces/:space/git/reset-to-remote',
     'POST /api/spaces/:space/connect-git',
+    'PUT /api/spaces/:space/git/token',
     'PATCH /api/spaces/:space/scan-settings',
     'POST /api/pages/:id/access/self-grant',
     'PUT /api/pages/:id/access',

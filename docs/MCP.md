@@ -33,6 +33,7 @@ Four access rules:
   changes to page access are cookie-only. So are these space routes:
   `PATCH /api/spaces/:space/agent-settings`,
   `POST /api/spaces/:space/connect-git`,
+  `PUT /api/spaces/:space/git/token`,
   `POST /api/spaces/:space/git/reset-to-remote`,
   `PATCH /api/spaces/:space/scan-settings` and
   `PUT /api/spaces/:space/export-settings`. A token does not reach them with

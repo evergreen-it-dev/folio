@@ -1140,9 +1140,13 @@ Each of these was a real defect. They are here so that nobody pays twice.
   process, so several processes behind one address need a deliberate design.
 - A restored space comes back in direct mode: the trash snapshot
   (`buildSpaceSnapshot`) does not record the agent mode.
-- A space restored as `<slug>-restored` from a private remote cannot sync:
-  it keeps the remote URL without a token, `connect-git` answers 409 because
-  the space is already connected, and no route gives it a token.
+- A space restored as `<slug>-restored` keeps the remote URL without a token
+  and cannot sync with a private remote until a space administrator sets one
+  ("Replace access token", `PUT /api/spaces/:space/git/token`). Once it has
+  one, it and a recreated original space can both push to the same branch.
+- The token check of `PUT /api/spaces/:space/git/token` is a `git ls-remote`:
+  on a remote that allows anonymous reads it accepts any token, and a token
+  without write access passes; the next sync reports the push failure.
 - After upgrading, the boot backfill records trash leftovers of older versions
   under their slug (`deleted_by` and `payload` NULL); the first operator query
   under "Trash and space slugs" lists those older than the live space.

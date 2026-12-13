@@ -1016,6 +1016,7 @@
       "agentSettings": "Agents IA…",
       "openRepo": "Ouvrir le dépôt",
       "connectGit": "Connecter Git",
+      "gitToken": "Remplacer le jeton d’accès…",
       "publish": "Publier comme site web"
     },
     "newPageMenu": {
@@ -1165,6 +1166,13 @@
         "files": "{{done}} fichiers sur {{total}}",
         "waiting": "Comptage des fichiers…"
       }
+    },
+    "gitToken": {
+      "title": "Remplacer le jeton d’accès",
+      "description": "Le jeton qu’utilise Folio pour synchroniser cet espace avec son dépôt. Folio teste le nouveau jeton sur le dépôt avant de l’enregistrer ; si le test échoue, le jeton actuel est conservé.",
+      "save": "Remplacer",
+      "saving": "Vérification…",
+      "failed": "Impossible de remplacer le jeton"
     },
     "connectGit": {
       "title": "Connecter un dépôt Git",

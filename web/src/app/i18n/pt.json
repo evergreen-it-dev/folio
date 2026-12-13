@@ -1016,6 +1016,7 @@
       "agentSettings": "Agentes de IA…",
       "openRepo": "Abrir repositório",
       "connectGit": "Conectar Git",
+      "gitToken": "Substituir token de acesso…",
       "publish": "Publicar como site"
     },
     "newPageMenu": {
@@ -1165,6 +1166,13 @@
         "files": "{{done}} de {{total}} arquivos",
         "waiting": "Contando arquivos…"
       }
+    },
+    "gitToken": {
+      "title": "Substituir token de acesso",
+      "description": "O token que o Folio usa para sincronizar este espaço com o repositório. O Folio testa o novo token no repositório antes de salvá-lo; se o teste falhar, o token atual é mantido.",
+      "save": "Substituir",
+      "saving": "Verificando…",
+      "failed": "Não foi possível substituir o token"
     },
     "connectGit": {
       "title": "Conectar um repositório Git",

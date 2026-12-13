@@ -316,9 +316,9 @@ export async function clone(
  * version-independent signal instead. A genuinely bad URL/auth failure
  * still throws GitError here exactly as it would from `clone`.
  */
-export async function isEmptyRemote(repoUrl: string, askpassScript?: string, spaceSlug?: string): Promise<boolean> {
+export async function isEmptyRemote(repoUrl: string, askpassScript?: string, spaceSlug?: string, oneoffToken?: string): Promise<boolean> {
   assertRemoteAllowed(repoUrl);
-  const env = remoteAuthEnv(askpassScript, spaceSlug);
+  const env = remoteAuthEnv(askpassScript, spaceSlug, oneoffToken);
   const { stdout } = await execGit('.', ['ls-remote', repoUrl], env);
   return stdout.trim() === '';
 }
@@ -450,11 +450,13 @@ export async function commitAndPushIfRemote(
  * fetching a blob from the promisor remote mid-command — builds the same
  * env instead of some getting it and others silently running unauthenticated.
  */
-function remoteAuthEnv(askpassScript?: string, spaceSlug?: string): NodeJS.ProcessEnv {
+function remoteAuthEnv(askpassScript?: string, spaceSlug?: string, oneoffToken?: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { GIT_TERMINAL_PROMPT: '0' };
   if (askpassScript) {
     env.GIT_ASKPASS = askpassScript;
     if (spaceSlug) env.FOLIO_GIT_SPACE = spaceSlug;
+    // The askpass helper answers with this one before the space's stored token: a token is tried before it is saved.
+    if (oneoffToken) env.FOLIO_ONEOFF_TOKEN = oneoffToken;
   }
   return env;
 }
@@ -463,8 +465,8 @@ export async function fetch(dir: string, askpassScript?: string, spaceSlug?: str
   await execGit(dir, ['fetch', 'origin'], remoteAuthEnv(askpassScript, spaceSlug));
 }
 
-export async function push(dir: string, branch: string, askpassScript?: string, spaceSlug?: string): Promise<void> {
-  await execGit(dir, ['push', 'origin', `HEAD:${branch}`], remoteAuthEnv(askpassScript, spaceSlug));
+export async function push(dir: string, branch: string, askpassScript?: string, spaceSlug?: string, oneoffToken?: string): Promise<void> {
+  await execGit(dir, ['push', 'origin', `HEAD:${branch}`], remoteAuthEnv(askpassScript, spaceSlug, oneoffToken));
 }
 
 /**

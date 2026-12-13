@@ -1008,6 +1008,7 @@
       "agentSettings": "AI agents…",
       "openRepo": "Open repository",
       "connectGit": "Connect git",
+      "gitToken": "Replace access token…",
       "publish": "Publish as website"
     },
     "newPageMenu": {
@@ -1156,6 +1157,13 @@
         "files": "{{done}} of {{total}} files",
         "waiting": "Counting files…"
       }
+    },
+    "gitToken": {
+      "title": "Replace access token",
+      "description": "The token Folio uses to sync this space with its repository. Folio checks the new token against the repository before saving it; if the check fails, the current token is kept.",
+      "save": "Replace",
+      "saving": "Checking…",
+      "failed": "Could not replace the token"
     },
     "connectGit": {
       "title": "Connect a git repository",

@@ -3756,78 +3756,93 @@ export async function connectSpaceToRepo(
   opts: {
     repoUrl: string;
     branch: string;
-    /** Https token, if any — stored under the space's slug BEFORE the emptiness check (the askpass helper looks it up by slug), removed again if the connect doesn't go through for ANY reason (already connected, non-empty remote, or a git failure). */
+    /** Https token, if any — handed to git for this call only, and stored under the space's slug once the space is connected: a refused connect never touches a token already stored. */
     token?: string;
   },
 ): Promise<SpaceInfo & { vaultDetected?: boolean }> {
   const repoUrl = opts.repoUrl.trim();
   if (!repoUrl) throw badRequest('repository URL is required');
   const branch = opts.branch.trim() || 'main';
+  const token = opts.token || undefined;
+  const askpassScript = token ? await ensureAskpassScript() : undefined;
 
-  let askpassScript: string | undefined;
-  if (opts.token) {
-    await setSpaceToken(space, opts.token);
-    askpassScript = await ensureAskpassScript();
-  }
+  return withSpaceLock(space, async () => {
+    const row = await queryOne<{ repo_url: string | null }>('SELECT repo_url FROM spaces WHERE slug = $1', [space]);
+    if (!row) throw notFound('space');
+    if (row.repo_url) throw conflict('space is already connected to a git repository');
 
-  let connected = false;
-  try {
-    const info = await withSpaceLock(space, async () => {
-      const row = await queryOne<{ repo_url: string | null }>('SELECT repo_url FROM spaces WHERE slug = $1', [space]);
-      if (!row) throw notFound('space');
-      if (row.repo_url) throw conflict('space is already connected to a git repository');
+    let empty: boolean;
+    try {
+      empty = await git.isEmptyRemote(repoUrl, askpassScript, space, token);
+    } catch (err) {
+      throw badRequest(`could not check the repository: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (!empty) {
+      // The core "two histories" fork (see doc comment above): refuse rather than
+      // merge/overwrite, and point at the alternative that already exists.
+      throw conflict(
+        'repository is not empty: the space already has its own content and git history, so connecting it to a non-empty repository would mean two histories that cannot be merged automatically. Create a new space from that repository instead.',
+      );
+    }
 
-      let empty: boolean;
-      try {
-        empty = await git.isEmptyRemote(repoUrl, askpassScript, space);
-      } catch (err) {
-        throw badRequest(`could not check the repository: ${err instanceof Error ? err.message : String(err)}`);
-      }
-      if (!empty) {
-        // The core "two histories" fork (see doc comment above): refuse rather than
-        // merge/overwrite, and point at the alternative that already exists.
-        throw conflict(
-          'repository is not empty: the space already has its own content and git history, so connecting it to a non-empty repository would mean two histories that cannot be merged automatically. Create a new space from that repository instead.',
-        );
-      }
+    const dir = repoDir(space);
+    try {
+      await git.addRemote(dir, repoUrl);
+      // A local space's content isn't necessarily committed yet — createPage/writeDocBody
+      // etc. write straight to disk and rely on gitSync's own debounced auto-commit (or a
+      // manual sync) to fold that into a commit; connecting must not push a HEAD that's
+      // missing whatever's currently sitting uncommitted on disk. Same Folio system
+      // identity as every other space-lifecycle commit (initWithCommit/
+      // cloneEmptyAndBootstrap/the .folio-metadata commit above) — this one isn't
+      // attributable to a single edit either. Always pushes after, regardless of whether
+      // there WAS anything new to commit: a space with nothing pending (just its original
+      // init commit) still needs that commit to actually reach the — until now genuinely
+      // empty — remote.
+      await git.commitAll(dir, `docs(${space}): connect to remote`, { name: 'Folio', email: 'folio@instance' });
+      await git.push(dir, branch, askpassScript, space, token);
+    } catch (err) {
+      await git.removeRemote(dir, 'origin').catch(() => {});
+      throw badRequest(`could not connect the repository: ${err instanceof Error ? err.message : String(err)}`);
+    }
 
-      const dir = repoDir(space);
-      try {
-        await git.addRemote(dir, repoUrl);
-        // A local space's content isn't necessarily committed yet — createPage/writeDocBody
-        // etc. write straight to disk and rely on gitSync's own debounced auto-commit (or a
-        // manual sync) to fold that into a commit; connecting must not push a HEAD that's
-        // missing whatever's currently sitting uncommitted on disk. Same Folio system
-        // identity as every other space-lifecycle commit (initWithCommit/
-        // cloneEmptyAndBootstrap/the .folio-metadata commit above) — this one isn't
-        // attributable to a single edit either. Always pushes after, regardless of whether
-        // there WAS anything new to commit: a space with nothing pending (just its original
-        // init commit) still needs that commit to actually reach the — until now genuinely
-        // empty — remote.
-        await git.commitAll(dir, `docs(${space}): connect to remote`, { name: 'Folio', email: 'folio@instance' });
-        await git.push(dir, branch, askpassScript, space);
-      } catch (err) {
-        await git.removeRemote(dir, 'origin').catch(() => {});
-        throw badRequest(`could not connect the repository: ${err instanceof Error ? err.message : String(err)}`);
-      }
+    await query(`UPDATE spaces SET repo_url = $2, branch = $3, status = 'clean', last_error = NULL WHERE slug = $1`, [
+      space,
+      repoUrl,
+      branch,
+    ]);
+    if (token) await setSpaceToken(space, token);
 
-      await query(`UPDATE spaces SET repo_url = $2, branch = $3, status = 'clean', last_error = NULL WHERE slug = $1`, [
-        space,
-        repoUrl,
-        branch,
-      ]);
+    await scanSpace(space);
+    const updated = await getSpaceInfo(space);
+    if (!updated) throw new Error('internal: space connected but not indexed');
+    // Informational only: connecting changes nothing about the footprint (a vault registered from data/repos is already light).
+    return (await isObsidianVault(spaceDir(space))) ? { ...updated, vaultDetected: true } : updated;
+  });
+}
 
-      await scanSpace(space);
-      const updated = await getSpaceInfo(space);
-      if (!updated) throw new Error('internal: space connected but not indexed');
-      // Informational only: connecting changes nothing about the footprint (a vault registered from data/repos is already light).
-      return (await isObsidianVault(spaceDir(space))) ? { ...updated, vaultDetected: true } : updated;
-    });
-    connected = true;
-    return info;
-  } finally {
-    if (!connected && opts.token) await removeSpaceToken(space).catch(() => {});
-  }
+/**
+ * Replaces (or, with an empty token, removes) the https token of a space that is already connected to a
+ * repository: the way back for a space restored as `<slug>-restored` and the way to rotate an expired token.
+ * The new token must list the remote (`git ls-remote`) before it is stored; a refused one leaves the stored
+ * token as it was. Under the space lock, so no sync runs with a half-changed credential.
+ */
+export async function setSpaceGitToken(space: string, token: string): Promise<void> {
+  await withSpaceLock(space, async () => {
+    const row = await queryOne<{ repo_url: string | null }>('SELECT repo_url FROM spaces WHERE slug = $1', [space]);
+    if (!row) throw notFound('space');
+    if (!row.repo_url) throw badRequest('space is not connected to a git repository');
+    if (!token) {
+      await removeSpaceToken(space);
+      return;
+    }
+    try {
+      await git.isEmptyRemote(row.repo_url, await ensureAskpassScript(), space, token);
+    } catch {
+      // git's stderr is not echoed: it can carry the remote URL.
+      throw badRequest('could not reach the repository with this token');
+    }
+    await setSpaceToken(space, token);
+  });
 }
 
 /**

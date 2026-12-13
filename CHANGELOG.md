@@ -4,6 +4,14 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ## [Unreleased]
 
+### Added
+
+- **Replace access token** in the space menu (space administrators): sets a new https token for a space that already has a repository, so an expired token can be rotated and a space restored as `<slug>-restored` can sync with a private remote again. `PUT /api/spaces/:space/git/token` (browser session only; an API token gets 403) tries the token with `git ls-remote` before saving it: a token the remote refuses answers 400 and the current token stays. An empty token removes it; a space without a repository answers 400.
+
+### Fixed
+
+- A refused `connect-git` (space already connected, non-empty or unreachable repository) no longer removes the git token the space already had. The token sent with the request is saved only once the space is connected.
+
 ## [0.4.9] - 2026-12-13
 
 Security release. Fixes the authorization gaps reported privately in [GHSA-q7mj-rv5j-pw2m](https://github.com/evergreen-it-dev/folio/security/advisories/GHSA-q7mj-rv5j-pw2m) by Damien Degois ([@babs](https://github.com/babs)).

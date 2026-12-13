@@ -292,6 +292,7 @@ describe('demo mode over HTTP', () => {
     { name: 'browse a remote tree', method: 'GET', url: '/api/git/tree' },
     { name: 'create a space', method: 'POST', url: '/api/spaces' },
     { name: 'connect a space to git', method: 'POST', url: '/api/spaces/any/connect-git' },
+    { name: "replace a space's git token", method: 'PUT', url: '/api/spaces/any/git/token' },
     { name: 'change what a space indexes', method: 'PATCH', url: '/api/spaces/any/scan-settings' },
     { name: 'import from Confluence', method: 'POST', url: '/api/import/confluence' },
     { name: 'save a git credential', method: 'POST', url: '/api/me/git-credentials' },

@@ -2016,6 +2016,13 @@ export const connectSpaceGitBodySchema = z.object({
 });
 export type ConnectSpaceGitBody = z.infer<typeof connectSpaceGitBodySchema>;
 
+/**
+ * PUT /api/spaces/:space/git/token — space admin, cookie-only, 204. Replaces the https token of a space that
+ * already has a repository (400 otherwise); the token must list the remote before it is stored (400 and the old
+ * token kept otherwise). An empty token removes the stored one. Never returned by the API.
+ */
+export const setSpaceGitTokenBodySchema = z.object({ token: z.string().trim().max(5000) });
+
 // ---------- API tokens and MCP (round 7) ----------
 
 export const apiTokenScopeSchema = z.enum(['read', 'write']);
