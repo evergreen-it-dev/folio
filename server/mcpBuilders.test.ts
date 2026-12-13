@@ -299,6 +299,23 @@ describe('MCP builders: forms, table columns and views, canvas -> board (real PG
       expect(ok(await call(as(editor), 'read_page', { id: ids.feedback })).etag).toBe(current);
     });
 
+    it('read_page leaves a stale table path alone and hides a table the reader may not read; update_form heals it', async () => {
+      const created = ok(await call(as(owner), 'create_form', { space: slug, title: 'Stale pair', fields: [{ label: 'Name' }] }));
+      await storage.renamePageSlug(created.tableId, 'stale-pair-answers');
+      await pageAccess.setAccess(owner, (await storage.getEntry(created.tableId))!, 'restricted', [{ userId: editor.id, role: 'editor' }]);
+      const bytes = await storage.readFreshFormRaw(created.id);
+
+      const asViewer = ok(await call(as(viewer, ['read']), 'read_page', { id: created.id }));
+      expect(asViewer.form.table.id).toBeNull();
+      const asEditor = ok(await call(as(editor), 'read_page', { id: created.id }));
+      expect(asEditor.form.table.id).toBe(created.tableId);
+      expect(await storage.readFreshFormRaw(created.id)).toBe(bytes);
+
+      const r = ok(await call(as(editor), 'update_form', { id: created.id, etag: asEditor.etag, title: 'Stale pair, renamed' }));
+      expect(r.form.table.path).toBe((await storage.getEntry(created.tableId))!.relPath);
+      expect(ok(await call(as(editor), 'read_page', { id: created.id })).etag).toBe(r.etag);
+    });
+
     it('validation, roles and the paired table\'s own access', async () => {
       fails(await call(as(editor), 'update_form', { id: ids.feedback }), 'nothing to change');
       fails(await call(as(editor), 'update_form', { id: ids.requests, title: 'T' }), 'not a form');

@@ -4,6 +4,10 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ## [Unreleased]
 
+### Fixed
+
+- Reading a form no longer writes to it. When its paired table has moved or changed slug, `read_page`, a submission and the form page shown to a viewer, a share-link guest or a public-site visitor leave the form file unchanged. An editor opening the form in the web app or `update_form` still fixes the stored `table:` path. The etag `read_page` returns is accepted by the next `update_form` instead of failing once with a conflict. `read_page` returns `form.table.id: null` when the reader may not read the paired table.
+
 ## [0.4.9] - 2026-12-13
 
 Security release. Fixes the authorization gaps reported privately in [GHSA-q7mj-rv5j-pw2m](https://github.com/evergreen-it-dev/folio/security/advisories/GHSA-q7mj-rv5j-pw2m) by Damien Degois ([@babs](https://github.com/babs)).

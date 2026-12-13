@@ -698,7 +698,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
       }
       if (entry.kind === 'form') {
         // A form's definition (settings and fields, each field a column of the paired table) and the etag update_form takes.
-        const { form, etag } = await readFormDefinition(entry);
+        const { form, etag } = await readFormDefinition(entry, actor.user);
         return structuredResult({ ...storage.toPageMeta(entry), form, etag, note: 'this page is a form: change it with update_form; its answers are rows of the paired table (form.table.id) — read them with folio_table_query' });
       }
       if (entry.kind === 'table') {

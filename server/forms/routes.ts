@@ -54,7 +54,7 @@ export function registerFormRoutes(app: FastifyInstance): void {
     const entry = await session.requirePageRole(request, id, 'editor');
     if (entry.kind !== 'form') throw badRequest('page is not a form');
     const form = await storage.readFreshFormDoc(id);
-    const tableId = await resolvePairedTableId(entry, form.table);
+    const tableId = await resolvePairedTableId(entry, form.table, { heal: true });
     return { id: tableId };
   });
 }
