@@ -4,6 +4,10 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ## [Unreleased]
 
+### Fixed
+
+- The tree no longer offers Move, Change slug or Duplicate on a space's home page, and no longer lets you drag it: the server refuses all three.
+
 ## [0.4.9] - 2026-12-13
 
 Security release. Fixes the authorization gaps reported privately in [GHSA-q7mj-rv5j-pw2m](https://github.com/evergreen-it-dev/folio/security/advisories/GHSA-q7mj-rv5j-pw2m) by Damien Degois ([@babs](https://github.com/babs)).
