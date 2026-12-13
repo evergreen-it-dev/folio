@@ -382,7 +382,7 @@ export function OutlinePanel({ markdown, pageId, title }: OutlinePanelProps) {
                 className="h-6 max-w-28 appearance-none rounded-md border-0 bg-neutral-100 px-2 pr-6 text-[12px] text-neutral-700 dark:bg-neutral-800 dark:text-neutral-300"
               >
                 {assigneeOptions.map((option) => (
-                  <option key={option} value={option} className="text-neutral-900">
+                  <option key={option} value={option}>
                     {option === 'all' ? t('todos.all') : option === NO_ASSIGNEE ? t('todos.none') : option}
                   </option>
                 ))}
