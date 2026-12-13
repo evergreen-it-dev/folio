@@ -9,6 +9,7 @@ import { useApiErrorText } from '../errorText';
 import { Menu, MenuItem } from '../ui/Menu';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { useToast } from '../ui/Toast';
+import { newPageOpenState } from '../routes/newPage';
 import { useCompare } from '../compare/compareContext';
 import { OfflineUnsupportedError, createPageOfflineAware } from '../offline/createPage';
 import { discardLocalPage, useIsLocalPage } from '../offline/localPages';
@@ -200,14 +201,14 @@ export function TreeRow({
     const fresh = await queryClient.fetchQuery({ queryKey: ['tree', space], queryFn: () => api.getTree(space) });
     const holder = findNodeByPath(fresh.tree, dirname(page.path));
     setExpanded((prev) => new Set(prev).add(holder?.id ?? node.id));
-    navigate(`/s/${space}/p/${page.id}`);
+    navigate(`/s/${space}/p/${page.id}`, { state: newPageOpenState(page.kind) });
   }
 
   /** The same, for a page that exists only on this device: there is no fresh tree to fetch, and its holder is this very row. */
   function revealAndOpenLocal(page: PageMeta) {
     showToast(t('offline.createdLocally'), 'info');
     setExpanded((prev) => new Set(prev).add(node.id));
-    navigate(`/s/${space}/p/${page.id}`);
+    navigate(`/s/${space}/p/${page.id}`, { state: newPageOpenState(page.kind) });
   }
 
   const createChild = useMutation({
@@ -342,7 +343,7 @@ export function TreeRow({
     mutationFn: () => api.duplicatePage(node.id, { title: t('sidebar.tree.duplicateTitle', { title: node.title }) }),
     onSuccess: (copied) => {
       invalidate();
-      navigate(`/s/${space}/p/${copied.id}`);
+      navigate(`/s/${space}/p/${copied.id}`, { state: newPageOpenState(copied.kind) });
     },
     onError: (err) => showToast(errorText(err, 'sidebar.tree.duplicateFailed')),
   });
@@ -1079,7 +1080,7 @@ export function TreeRow({
           onCopied={(copied) => {
             queryClient.invalidateQueries({ queryKey: ['tree', copied.space] });
             queryClient.invalidateQueries({ queryKey: ['spaces'] });
-            navigate(`/s/${copied.space}/p/${copied.id}`);
+            navigate(`/s/${copied.space}/p/${copied.id}`, { state: newPageOpenState(copied.kind) });
           }}
           onError={showToast}
         />

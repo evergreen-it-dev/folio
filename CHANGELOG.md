@@ -4,6 +4,10 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ## [Unreleased]
 
+### Fixed
+
+- A document made with «+», a template or a copy opens in **Source**, ready for its title, instead of in read-only Reading. Links, bookmarks and reloads still open a page in Reading.
+
 ## [0.4.9] - 2026-12-13
 
 Security release. Fixes the authorization gaps reported privately in [GHSA-q7mj-rv5j-pw2m](https://github.com/evergreen-it-dev/folio/security/advisories/GHSA-q7mj-rv5j-pw2m) by Damien Degois ([@babs](https://github.com/babs)).

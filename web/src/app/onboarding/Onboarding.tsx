@@ -22,6 +22,7 @@ import { canEditContent } from '../auth/roles';
 import { useApiErrorText } from '../errorText';
 import { readLastSpace } from '../lastSpace';
 import { CreateSpaceDialog } from '../sidebar/CreateSpaceDialog';
+import { newPageOpenState } from '../routes/newPage';
 import '../i18n/register';
 
 /** What the first page of the first space is — the answer to the wizard's opening question. */
@@ -118,7 +119,7 @@ export function Onboarding() {
       queryClient.invalidateQueries({ queryKey: ['tree', page.space] });
       // A fresh document opens ready to type in. Router state, not the URL: a
       // copied link to this page still opens for reading, like any other.
-      navigate(`/s/${page.space}/p/${page.id}`, { state: { startEditing: kind === 'doc' } });
+      navigate(`/s/${page.space}/p/${page.id}`, { state: newPageOpenState(page.kind) });
     },
   });
 

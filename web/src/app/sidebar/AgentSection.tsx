@@ -11,6 +11,7 @@ import { useApiErrorText } from '../errorText';
 import { useLocalStorage } from '../hooks';
 import { AgentDemoNote } from '../AgentDemoNote';
 import { useToast } from '../ui/Toast';
+import { newPageOpenState } from '../routes/newPage';
 import { Menu, MenuItem } from '../ui/Menu';
 import { TreeRow } from './TreeRow';
 import type { DraggedNode } from './TreeRow';
@@ -71,7 +72,7 @@ export function AgentSection({ space, activeId, activeFolderPath }: AgentSection
     onSuccess: (page) => {
       queryClient.invalidateQueries({ queryKey: ['tree', space] });
       setOpen(true);
-      navigate(`/s/${space}/p/${page.id}`);
+      navigate(`/s/${space}/p/${page.id}`, { state: newPageOpenState(page.kind) });
     },
     onError: (err) => showToast(errorText(err, 'sidebar.createPageFailed')),
   });
@@ -85,7 +86,7 @@ export function AgentSection({ space, activeId, activeFolderPath }: AgentSection
       queryClient.invalidateQueries({ queryKey: ['tree', space] });
       queryClient.invalidateQueries({ queryKey: ['spaces'] });
       setOpen(true);
-      navigate(`/s/${space}/p/${page.id}`);
+      navigate(`/s/${space}/p/${page.id}`, { state: newPageOpenState(page.kind) });
     },
     onError: (err) => showToast(errorText(err, 'sidebar.agent.createRulesFailed')),
   });

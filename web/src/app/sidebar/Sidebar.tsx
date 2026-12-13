@@ -40,6 +40,7 @@ import { useSpaceRole } from '../auth/AuthProvider';
 import { canEditContent, canManageMembers } from '../auth/roles';
 import { UserMenu } from '../auth/UserMenu';
 import { useToast } from '../ui/Toast';
+import { newPageOpenState } from '../routes/newPage';
 import { OfflineUnsupportedError, createPageOfflineAware, treeOfflineAware } from '../offline/createPage';
 import { listLocalPages } from '../offline/localPages';
 import { mergeLocalPages } from '../offline/treeMerge';
@@ -240,7 +241,7 @@ export function Sidebar({ space, desktopCollapsed, mobileOpen, onMobileClose, on
     onSuccess: ({ page, local }) => {
       if (local) showToast(t('offline.createdLocally'), 'info');
       else queryClient.invalidateQueries({ queryKey: ['tree', space] });
-      navigate(`/s/${space}/p/${page.id}`);
+      navigate(`/s/${space}/p/${page.id}`, { state: newPageOpenState(page.kind) });
     },
     onError: (err) =>
       showToast(err instanceof OfflineUnsupportedError ? t('offline.unsupportedKind') : errorText(err, 'sidebar.createPageFailed')),
@@ -259,7 +260,7 @@ export function Sidebar({ space, desktopCollapsed, mobileOpen, onMobileClose, on
     },
     onSuccess: (page) => {
       queryClient.invalidateQueries({ queryKey: ['tree', space] });
-      navigate(`/s/${space}/p/${page.id}`);
+      navigate(`/s/${space}/p/${page.id}`, { state: newPageOpenState(page.kind) });
     },
     onError: (err) => showToast(errorText(err, 'sidebar.uploadPdfFailed')),
   });
@@ -690,7 +691,7 @@ export function Sidebar({ space, desktopCollapsed, mobileOpen, onMobileClose, on
             space={space}
             parentPath={templatePickerDir}
             onClose={() => setTemplatePickerDir(null)}
-            onCreated={(page) => navigate(`/s/${space}/p/${page.id}`)}
+            onCreated={(page) => navigate(`/s/${space}/p/${page.id}`, { state: newPageOpenState(page.kind) })}
           />
         )}
         {editingImageStorage && <ImageStorageDialog space={space} onClose={() => setEditingImageStorage(false)} />}

@@ -275,6 +275,11 @@ the remark/micromark pipeline of Reading (`web/src/markdown/pipeline.ts`), and
 the server's export and import code (`server/export/`, `server/confluenceImport.ts`).
 Plain TypeScript with no DOM lives in `shared/` so both sides import it.
 
+- **How a page opens.** Every ordinary entry — the tree, a link, a bookmark,
+  a reload — opens in Reading. A document created with «+», a template or a
+  copy opens in Source, ready for its title: the request travels in router
+  state (`web/src/app/routes/newPage.ts`, read by `PageContent`), never in the
+  address. The welcome wizard's first document opens the same way.
 - **Status tag**, `:status[Done]{color=green}`: a remark text directive.
   `shared/status.ts` holds the palette (grey, blue, green, yellow, red,
   purple; anything else is grey), the label escaping and the parser of the

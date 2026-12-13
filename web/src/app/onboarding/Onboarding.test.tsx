@@ -148,7 +148,7 @@ describe('Onboarding — a first run (no space yet)', () => {
     click('Continue');
     click('Continue');
     click('Create my first document');
-    await waitFor(() => expect(screen.getByTestId('landed').textContent).toBe('/s/team-wiki/p/P1|{"startEditing":true}'));
+    await waitFor(() => expect(screen.getByTestId('landed').textContent).toBe('/s/team-wiki/p/P1|{"startEditing":true,"mode":"source"}'));
   });
 
   it('names the space by default when the field is left empty', async () => {

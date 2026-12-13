@@ -9,6 +9,7 @@ import { useConnectivity } from '../offline/connectivity';
 import { TreeRow } from '../sidebar/TreeRow';
 import type { DraggedNode } from '../sidebar/TreeRow';
 import { TEMPLATES_FOLDER, collectDirectories, treeNodeDisplayTitles } from '../sidebar/treeUtils';
+import { newPageOpenState } from '../routes/newPage';
 import { MakeTemplateDialog } from './MakeTemplateDialog';
 import { OPEN_TEMPLATES_SECTION_EVENT, templatesSectionOpenKey } from './templatesSectionState';
 import { useTemplates, useTemplatesTree } from './useTemplates';
@@ -144,7 +145,12 @@ export function TemplatesSection({ space, activeId, activeFolderPath }: Template
       )}
 
       {creating && (
-        <MakeTemplateDialog space={space} mode="new" onClose={() => setCreating(false)} onCreated={(page) => navigate(`/s/${space}/p/${page.id}`)} />
+        <MakeTemplateDialog
+          space={space}
+          mode="new"
+          onClose={() => setCreating(false)}
+          onCreated={(page) => navigate(`/s/${space}/p/${page.id}`, { state: newPageOpenState(page.kind) })}
+        />
       )}
     </div>
   );

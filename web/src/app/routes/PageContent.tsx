@@ -3,7 +3,7 @@ import { useLocation, useNavigate, useParams } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { AGENT_FOLDER, officeFormat, type AuthState, type PageDoc } from '@shared/contracts';
-import { PageEditor } from '../../editor';
+import { PageEditor, type EditorMode } from '../../editor';
 import { BoardEditor } from '../../diagrams';
 import { api, ApiError } from '../api';
 import { useApiErrorText } from '../errorText';
@@ -36,6 +36,7 @@ import { BasePageView } from '../../bases/BasePageView';
 import { PageGone } from './PageGone';
 import { NoAccess } from './NoAccess';
 import { EmbeddedNotice } from './EmbeddedNotice';
+import { parsePageOpenState } from './newPage';
 import '../i18n/register';
 
 /** How often an open page asks whether it still exists (see the `page-alive` query in PageContent). */
@@ -114,11 +115,15 @@ export function PageContent({ id, embedded = false, startInEditMode = false }: P
   // for this page while it stays on screen, and wiped from the history entry.
   const route = useLocation();
   const navigate = useNavigate();
-  const requested = (route.state as { startEditing?: boolean } | null)?.startEditing === true;
-  const editRequest = useRef<string | null>(null);
-  if (requested) editRequest.current = id;
-  else if (editRequest.current !== id) editRequest.current = null;
-  const startEditing = editRequest.current === id;
+  const openState = parsePageOpenState(route.state);
+  const requested = openState !== null;
+  const editRequest = useRef<{ id: string; mode?: EditorMode } | null>(null);
+  if (openState) editRequest.current = { id, mode: openState.mode };
+  else if (editRequest.current?.id !== id) editRequest.current = null;
+  // Remembered for as long as this page stays on screen: the request is taken ONCE (see above), but the editor must
+  // keep the mode it was opened in while the page re-renders.
+  const startMode = editRequest.current?.id === id ? editRequest.current.mode : undefined;
+  const startEditing = editRequest.current?.id === id;
   useEffect(() => {
     if (requested) navigate(route.pathname + route.search + route.hash, { replace: true, state: null });
   }, [requested, navigate, route.pathname, route.search, route.hash]);
@@ -476,7 +481,7 @@ export function PageContent({ id, embedded = false, startInEditMode = false }: P
               collabUrl={collabUrl}
               readOnly={!editable}
               comments={!embedded}
-              defaultMode={startEditing || startInEditMode ? 'live' : 'reading'}
+              defaultMode={startMode ?? (startEditing || startInEditMode ? 'live' : 'reading')}
               // Under the title (owner, 07.11.2026), not in the chrome row. Reading is reading (owner, 15.10.2026): in
               // reading mode the properties are shown, never added, edited or removed — even by an editor; Live and
               // Source edit them. An editor's "+ Property" in reading switches to Live edit first.
