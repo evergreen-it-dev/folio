@@ -28,7 +28,8 @@
  * recognized by content sitting directly under `<stamp>/<space>/` (its
  * index.md, a `.git` directory, or multiple top-level entries). A leaf page
  * next to a directory of its stem is that leaf with its children, one item.
- * A `<stamp>/<space>/` any row already owns is skipped whole.
+ * A `<stamp>/<space>/` any row already owns is skipped whole, and so is a
+ * page deleted before the live space of its slug was created.
  *
  * Best-effort by spec: any unparseable/garbage stamp directory is logged
  * and skipped, never fatal. Idempotent across restarts via the UNIQUE
@@ -42,7 +43,7 @@ import { extractBoardId, extractH1, relPathStem } from '../storage.js';
 import { officeFormat } from '../../shared/contracts.js';
 import { isDirIndexName } from '../../shared/mdx.js';
 import { artifactStem, isArtifactDirName } from '../artifact/manifest.js';
-import { query } from '../db/pool.js';
+import { query, queryOne } from '../db/pool.js';
 import { getTrashRoot } from './paths.js';
 
 // Same CJS interop fallback storage.ts documents for gray-matter.
@@ -291,6 +292,15 @@ export async function backfillTrashFromDisk(rootDir = getTrashRoot()): Promise<{
             fields = await fieldsForDir(targetAbs, humanizeSlug(spaceDir.name), 'space');
           }
           if (!fields) continue;
+          // A live space created after the deletion is a newer one of that slug, whose admins would see and restore the old pages; a kind 'space' row stays hidden from them and restores as -restored.
+          if (fields.kind !== 'space') {
+            const live = await queryOne<{ created_at: Date }>('SELECT created_at FROM spaces WHERE slug = $1', [spaceDir.name]);
+            if (live && live.created_at > deletedAt) {
+              // eslint-disable-next-line no-console
+              console.warn(`[trash] backfill: skipping ${prefix}: space "${spaceDir.name}" was created after this deletion, the files may belong to an earlier space of that name`);
+              continue;
+            }
+          }
           // Same count as deletePage's for a leaf that took its children directory along.
           if (target.childDir) fields.childrenCount = await countPageFiles(path.join(spaceAbs, target.childDir));
 

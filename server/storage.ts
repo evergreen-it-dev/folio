@@ -5549,6 +5549,8 @@ export interface TrashSpaceSnapshot extends TrashPagePayload {
   assetMode: string;
   /** Migration 041; absent in snapshots taken before it. */
   scanIgnore?: string[];
+  /** Migration 062; absent in snapshots taken before this field (restored in direct mode). */
+  agentWriteMode?: 'direct' | 'review';
   lightFootprint?: boolean;
   /** Public-site publish settings (migration 038; indexing/primaryHost: migration 040); absent in snapshots taken before it. */
   publicSettings?: {
@@ -5740,8 +5742,9 @@ async function buildSpaceSnapshot(space: string): Promise<TrashSpaceSnapshot | n
     public_allow_assistant: boolean;
     public_indexing: boolean;
     public_primary_host: string;
+    agent_write_mode: string;
   }>(
-    'SELECT name, repo_url, branch, root_path, visibility, asset_mode, scan_ignore, light_footprint, public_subdomain, public_domain, public_allow_download, public_allow_assistant, public_indexing, public_primary_host FROM spaces WHERE slug = $1',
+    'SELECT name, repo_url, branch, root_path, visibility, asset_mode, scan_ignore, light_footprint, agent_write_mode, public_subdomain, public_domain, public_allow_download, public_allow_assistant, public_indexing, public_primary_host FROM spaces WHERE slug = $1',
     [space],
   );
   if (!row) return null;
@@ -5762,6 +5765,7 @@ async function buildSpaceSnapshot(space: string): Promise<TrashSpaceSnapshot | n
     assetMode: row.asset_mode ?? 'store',
     scanIgnore: row.scan_ignore ?? [],
     lightFootprint: row.light_footprint === true,
+    agentWriteMode: row.agent_write_mode === 'review' ? 'review' : 'direct',
     publicSettings: {
       subdomain: row.public_subdomain,
       domain: row.public_domain,
@@ -5796,8 +5800,8 @@ async function pagePayload(space: string, pageId: string, dirPrefix: string | un
  * run under the lock on the fresh entry, so the subtree it approves is the one moved.
  *
  * Order: INSERT the row, then move, then drop the sidecars. Files never sit in
- * the trash without a row (the boot backfill would file them under the slug,
- * possibly a newer space's); a crash after the insert leaves a row whose files
+ * the trash without a row (the boot backfill would file them under the slug
+ * without their access rules); a crash after the insert leaves a row whose files
  * are all missing, which the trash self-heal drops. A failed move is undone.
  */
 export async function deletePage(id: string, deletedBy: string | null, assertMayDelete: (entry: PageIndexEntry) => Promise<void>): Promise<string> {

@@ -469,7 +469,7 @@ again the token cannot be told apart from the live space's.
 without a `trash_items` row, and a row is never deleted while one of its files
 is still on disk. Otherwise the backfill (`backfillTrashFromDisk`, started
 when the trash routes register at boot) files the leftovers under their slug,
-which a newer space may hold.
+without their access rules.
 
 - Order: a deletion inserts the row, then moves the files; a failed move puts
   back what moved, then drops the row. A purge (`purgeTrashItem`,
@@ -485,7 +485,11 @@ which a newer space may hold.
   unlocked) and runs unlocked without Redis.
 - Backfill: a `<stamp>/<space>` directory that any row covers is skipped
   whole; a leaf file next to a directory of its stem is one item; a directory
-  holding `.git` is a space; links are never followed.
+  holding `.git` is a space; links are never followed. A page deleted before
+  the live space of its slug was created stays on disk with a warning (a space
+  restored since then has a fresh `created_at`, so its older page deletions are
+  skipped too); a whole space is recorded, since its row stays hidden from the
+  live space's administrators.
 - Crash after the insert, before the move: the row points at nothing. For a
   page, the self-heal drops it on the next restore attempt. For a space, the
   trash lists a live space as deleted until a restore attempt or a purge
@@ -1138,14 +1142,16 @@ Each of these was a real defect. They are here so that nobody pays twice.
   Confluence import into such a space still writes `id`s.
 - Folio runs as one server process. Real-time rooms and sockets live in that
   process, so several processes behind one address need a deliberate design.
-- A restored space comes back in direct mode: the trash snapshot
-  (`buildSpaceSnapshot`) does not record the agent mode.
+- A space deleted before its trash snapshot recorded the agent mode comes
+  back in direct mode.
 - A space restored as `<slug>-restored` from a private remote cannot sync:
   it keeps the remote URL without a token, `connect-git` answers 409 because
   the space is already connected, and no route gives it a token.
 - After upgrading, the boot backfill records trash leftovers of older versions
-  under their slug (`deleted_by` and `payload` NULL); the first operator query
-  under "Trash and space slugs" lists those older than the live space.
+  under their slug (`deleted_by` and `payload` NULL), except pages older than
+  the live space of that slug, which stay on disk and are logged at each boot.
+  Rows recorded by earlier versions stay: the first operator query under
+  "Trash and space slugs" lists those older than the live space.
 
 **Defects**
 

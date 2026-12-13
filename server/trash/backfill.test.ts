@@ -8,7 +8,7 @@
  * calls empty/purge, so a backfilled row here can never trigger a purge of
  * files the test didn't create.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { setUpTestSchema, deleteTestSpace } from '../db/testSchema.js';
@@ -22,6 +22,7 @@ import { __setTrashRootForTests } from './paths.js';
 
 const RUN = `trash-bf-${Date.now().toString(36)}`;
 const RESTORE_SLUG = `${RUN}-space`;
+let liveSlug = '';
 
 async function write(root: string, rel: string, content: string): Promise<void> {
   const abs = path.join(root, rel);
@@ -86,6 +87,7 @@ describe('trash backfill (trash round, scratch trash root + real PG)', () => {
     __setTrashRootForTests(null);
     await fs.rm(scratch, { recursive: true, force: true }).catch(() => {});
     await deleteTestSpace(RESTORE_SLUG);
+    if (liveSlug) await deleteTestSpace(liveSlug);
     await teardownSchema();
   });
 
@@ -141,5 +143,24 @@ describe('trash backfill (trash round, scratch trash root + real PG)', () => {
     expect(entries.some((e) => e.relPath === 'index.md' && e.id === 'BFROOT')).toBe(true);
     expect(entries.some((e) => e.relPath === 'guide.md')).toBe(true);
     expect(await rowByTrashPath(`2026-08-04T13-00-00-000Z/${RESTORE_SLUG}`)).toBeUndefined();
+  });
+
+  it('a page deleted before the live space of its slug was created stays on disk with a warning; one deleted after is recorded, and so is an older space', async () => {
+    liveSlug = (await storage.createSpace(`${RUN} live`, null)).slug;
+    await query(`UPDATE spaces SET created_at = '2026-01-01T00:00:00Z' WHERE slug = $1`, [liveSlug]);
+    await write(scratch, `2025-12-01T00-00-00-000Z/${liveSlug}/old-plan.md`, `---\nid: BFOLDER1\n---\n\n# Old plan\n`);
+    await write(scratch, `2026-02-01T00-00-00-000Z/${liveSlug}/new-plan.md`, `---\nid: BFNEWER1\n---\n\n# New plan\n`);
+    await write(scratch, `2025-11-01T00-00-00-000Z/${liveSlug}/index.md`, `# Old space\n`);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect((await backfillTrashFromDisk(scratch)).recorded).toBe(2);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(`2025-12-01T00-00-00-000Z/${liveSlug}`));
+    } finally {
+      warn.mockRestore();
+    }
+    expect(await rowByTrashPath(`2025-12-01T00-00-00-000Z/${liveSlug}/old-plan.md`)).toBeUndefined();
+    expect(await rowByTrashPath(`2026-02-01T00-00-00-000Z/${liveSlug}/new-plan.md`)).toMatchObject({ kind: 'doc', space_slug: liveSlug, page_id: 'BFNEWER1' });
+    // Hidden from the live space's admins and restored as -restored, so filed as before.
+    expect(await rowByTrashPath(`2025-11-01T00-00-00-000Z/${liveSlug}`)).toMatchObject({ kind: 'space', space_slug: liveSlug });
   });
 });

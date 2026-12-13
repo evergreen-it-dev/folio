@@ -4,6 +4,11 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ## [Unreleased]
 
+### Fixed
+
+- A space restored from the trash comes back in the agent mode it had (**Send edits for review** or direct), also when it is restored as `<slug>-restored`. A space deleted before this version still comes back in direct mode.
+- At startup, trash files left by older versions without a trash record are no longer filed under a space created after they were deleted: the files stay on disk, a warning names them, and the new space's administrators neither see nor restore them. A deleted whole space is still recorded.
+
 ## [0.4.9] - 2026-12-13
 
 Security release. Fixes the authorization gaps reported privately in [GHSA-q7mj-rv5j-pw2m](https://github.com/evergreen-it-dev/folio/security/advisories/GHSA-q7mj-rv5j-pw2m) by Damien Degois ([@babs](https://github.com/babs)).
