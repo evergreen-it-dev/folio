@@ -47,7 +47,11 @@ export function Modal({ title, onClose, children, footer, size = 'md' }: ModalPr
       // Marks an app dialog as open: the editor's floating UI (selection bar, popups) hides behind it, see editor.css.
       data-app-modal=""
       data-report-exclude=""
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      // z-[80], the same layer as menus and the notification panel: the Folio AI
+      // panel is z-[70], and a dialog opened from it (its settings) was painted
+      // underneath. A second dialog portaled later — a confirm inside this one —
+      // shares the layer and stacks above it by document order.
+      className="fixed inset-0 z-[80] flex items-center justify-center bg-black/40 p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}

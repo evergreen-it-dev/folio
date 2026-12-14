@@ -65,4 +65,24 @@ describe('Modal', () => {
     fireEvent.click(dialog.parentElement!);
     expect(onClose).toHaveBeenCalledTimes(2);
   });
+
+  it('stacks above the Folio AI panel, and a dialog opened over another paints above it', () => {
+    render(
+      <>
+        <Modal title="Settings" onClose={vi.fn()}>
+          <p>Settings</p>
+        </Modal>
+        <Modal title="Confirm" onClose={vi.fn()}>
+          <p>Confirm</p>
+        </Modal>
+      </>,
+    );
+
+    const backdrops = [...document.body.querySelectorAll('[data-app-modal]')];
+    expect(backdrops).toHaveLength(2);
+    for (const backdrop of backdrops) expect(backdrop.className).toContain('z-[80]');
+    // Same layer: the one portaled second (a confirm inside settings) must follow
+    // the first in the document, which is what paints it on top.
+    expect(backdrops[0].compareDocumentPosition(backdrops[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
 });

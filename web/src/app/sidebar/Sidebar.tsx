@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router';
@@ -30,6 +30,7 @@ import {
   AppWindow,
   Search,
   GitPullRequest,
+  X,
 } from 'lucide-react';
 import type { PageKind, PageMeta } from '@shared/contracts';
 import { emptySearchQuery, formatSearchQuery } from '@shared/searchQuery';
@@ -250,6 +251,7 @@ export function Sidebar({ space, desktopCollapsed, mobileOpen, onMobileClose, on
   // Same current-context/append-last treatment as createRoot above (owner
   // ask covers every item this menu offers, upload included).
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const mobileCloseRef = useRef<HTMLButtonElement>(null);
   const uploadFileRoot = useMutation({
     mutationFn: async (file: File) => {
       const targetDir = await currentPlusTargetDir();
@@ -281,6 +283,28 @@ export function Sidebar({ space, desktopCollapsed, mobileOpen, onMobileClose, on
   // Creating from a template is a server operation, so it waits for a connection.
   const [templatePickerDir, setTemplatePickerDir] = useState<string | null>(null);
   const offline = useConnectivity() === 'offline';
+
+  // The drawer covers the button that opened it. On a narrow screen, move focus
+  // to the close control; Escape closes the drawer unless a menu or dialog is
+  // already using that key. A dialog still in the DOM but hidden (the Folio AI
+  // panel, when shut) does not count.
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const narrow = () => typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 767.98px)').matches;
+    if (narrow()) mobileCloseRef.current?.focus({ preventScroll: true });
+    function handleKey(event: KeyboardEvent) {
+      if (event.key !== 'Escape' || !narrow()) return;
+      if (document.querySelector('[data-app-modal], [role="menu"]')) return;
+      const dialog = [...document.querySelectorAll('[role="dialog"]')].find(
+        (node) => node instanceof HTMLElement && !node.hidden && getComputedStyle(node).display !== 'none',
+      );
+      if (dialog) return;
+      onMobileClose();
+      document.querySelector<HTMLButtonElement>('[data-sidebar-toggle]')?.focus({ preventScroll: true });
+    }
+    document.addEventListener('keydown', handleKey);
+    return () => document.removeEventListener('keydown', handleKey);
+  }, [mobileOpen, onMobileClose]);
 
   // Round 14 off-canvas drawer, <md only: `left` (not `transform`) drives
   // the slide below — a transform on the <aside>, including the identity
@@ -329,6 +353,27 @@ export function Sidebar({ space, desktopCollapsed, mobileOpen, onMobileClose, on
           mobileOpen ? 'max-md:left-0' : 'max-md:-left-full'
         } md:relative md:w-[var(--sidebar-w)] md:shrink-0`}
       >
+        {/* <md only, and only while the drawer is open. Same size as a dialog
+            close (Modal): 16px X and a chip no bigger than the icon. The chip
+            stays on at rest — the control sits on the dimmed backdrop, where a
+            bare gray glyph disappears. top-3 centers it on the header row. The ::before only enlarges
+            the touch target; it does not paint. Absolute, not fixed: a fixed
+            descendant of this aside would be pinned to it (see the comment
+            above). The dimmed backdrop still closes the drawer too. */}
+        {mobileOpen && (
+          <button
+            ref={mobileCloseRef}
+            type="button"
+            onClick={() => {
+              onMobileClose();
+              document.querySelector<HTMLButtonElement>('[data-sidebar-toggle]')?.focus({ preventScroll: true });
+            }}
+            aria-label={t('ui.close')}
+            className="absolute top-3 left-full z-10 ml-1 rounded bg-neutral-100 p-1 text-neutral-500 hover:bg-neutral-200 md:hidden dark:bg-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-700 before:absolute before:-inset-2.5 before:content-[''] [@media(pointer:fine)]:before:hidden"
+          >
+            <X size={16} aria-hidden="true" />
+          </button>
+        )}
         <div className="flex h-12 shrink-0 items-center gap-0.5 px-2">
           <SpaceSwitcher current={space} />
           {/* Round 8: moved here from the header — see Header.tsx's docblock for why. */}

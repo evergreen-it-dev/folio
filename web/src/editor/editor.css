@@ -427,6 +427,18 @@ html[data-width='wide'] .folio-editor[data-mode='live'] .folio-props-body {
   outline-offset: 1px;
 }
 
+/*
+ * The outline show/hide control (`data-panel-visibility`) only drives the docked
+ * panel, and that panel is not on screen below 1100px — the floating outline
+ * button is the control there. A Tailwind `hidden` on the button does not win:
+ * `display` above is unlayered. The comments button shares this class and stays.
+ */
+@media (max-width: 1099px) {
+  .folio-editor__panel-toggle[data-panel-visibility] {
+    display: none;
+  }
+}
+
 .folio-editor__modes {
   display: inline-flex;
   padding: 2px;
@@ -2634,7 +2646,7 @@ html[data-theme='dark'] .folio-tablemenu__item[data-tone='warning'] svg { color:
  * ...and that is exactly why the panel has a z-index of its own. The base
  * CodeMirror theme gives `.cm-panels { position: sticky; z-index: 300 }` —
  * meant for an editor that lives by itself. In Folio it lives inside an
- * application whose layers are counted in tens (dialogs z-50, the Folio AI
+ * application whose layers are counted in tens (dialogs z-[80], the Folio AI
  * panel z-[70]), so 300 painted over both the outline drawer and the search
  * window (the owner's report, 11.09: "the panel clearly covers everything,
  * even search"). 20 leaves the strip above the text of the document, but
