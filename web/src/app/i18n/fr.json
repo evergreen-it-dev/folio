@@ -374,6 +374,7 @@
       "fieldSubmitButton": "Texte du bouton d’envoi",
       "submitButtonPlaceholder": "Envoyer",
       "fieldPublic": "Autoriser les réponses anonymes via un lien de partage",
+      "membersOnly": "Seuls les membres connectés de cet espace peuvent répondre à ce formulaire.",
       "publicHint": "Fonctionne avec le lien « Partager » de cette page — activez les deux pour que le formulaire accepte des réponses sans connexion.",
       "fieldsHeading": "Champs",
       "fieldHelpPlaceholder": "Texte d’aide (facultatif)",
@@ -593,6 +594,9 @@
       "view": "Lecture",
       "edit": "Modification"
     },
+    "anonAnswers": "Accepter les réponses sans connexion",
+    "anonAnswersHint": "Toute personne disposant du lien peut remplir et envoyer ce formulaire.",
+    "anonAnswersOffWarning": "Les réponses anonymes sont désactivées : les invités peuvent ouvrir le lien mais pas envoyer le formulaire.",
     "linkCopied": "Lien copié",
     "linkCreatedNoCopy": "Lien créé — copiez-le depuis la liste",
     "createFailed": "Impossible de créer le lien",
@@ -2961,42 +2965,6 @@
     "revokedCount_one": "{{count}} appareil déconnecté",
     "revokedCount_other": "{{count}} appareils déconnectés",
     "revokedCount_many": "{{count}} appareils déconnectés"
-  },
-  "whatsNew": {
-    "title": "Nous avons remanié le design",
-    "banner": "Les pastilles indiquent où les éléments ont été déplacés. Elles disparaissent quand vous cliquez sur « Compris ».",
-    "introTextNoAnchors": "L’interface de l’application a été repensée. Voici où se trouvent désormais les éléments :",
-    "gotIt": "Compris",
-    "dialogLabel": "Nouveautés du design",
-    "steps": {
-      "search": {
-        "title": "La recherche est passée dans la barre latérale",
-        "text": "Ou appuyez sur {{shortcut}} depuis n’importe où."
-      },
-      "treeChevron": {
-        "title": "Pages imbriquées",
-        "text": "La flèche à droite d’une ligne développe ses pages imbriquées."
-      },
-      "pageActions": {
-        "title": "Actions de la page",
-        "text": "L’historique et le minuteur sont juste là ; l’export, l’accès et la comparaison se trouvent dans le menu « ⋯ »."
-      },
-      "properties": {
-        "title": "Les propriétés sont sous le titre",
-        "text": "Ajoutez et modifiez les propriétés d’une page juste sous son nom."
-      },
-      "rightPanel": {
-        "title": "Panneau de droite",
-        "text": "Graphe, plan et TODO. « Liens » sur le graphe permet de choisir combien de pages afficher, et un clic sur un TODO le met en évidence dans le texte."
-      }
-    },
-    "pins": {
-      "search": "la recherche est ici désormais · {{shortcut}}",
-      "treeChevron": "la flèche développe les pages imbriquées",
-      "pageActions": "export, accès, comparaison — ici",
-      "properties": "propriétés — sous le titre",
-      "rightPanel": "graphe, plan et TODO — ici"
-    }
   },
   "teams": {
     "connecting": "Connexion avec Microsoft Teams…",

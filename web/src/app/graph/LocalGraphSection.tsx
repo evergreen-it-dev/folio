@@ -194,7 +194,6 @@ export function LocalGraphSection({
       {/* Not on the canvas: what the graph shows is a quiet line under it, opening the depth menu. */}
       <div
         className="mt-1.5 flex items-center gap-1.5 text-[11.5px] text-neutral-500 dark:text-neutral-400"
-        data-tour="graph-links"
       >
         <span>{t("graph.local.showing")}</span>
         <Menu

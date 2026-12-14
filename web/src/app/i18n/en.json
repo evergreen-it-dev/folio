@@ -367,6 +367,7 @@
       "fieldSubmitButton": "Submit button text",
       "submitButtonPlaceholder": "Submit",
       "fieldPublic": "Allow anonymous responses via a share link",
+      "membersOnly": "Only signed-in members of this space can answer this form.",
       "publicHint": "Works together with this page's own \"Share\" link — turn on both for the form to accept responses without signing in.",
       "fieldsHeading": "Fields",
       "fieldHelpPlaceholder": "Help text (optional)",
@@ -586,6 +587,9 @@
       "view": "View",
       "edit": "Edit"
     },
+    "anonAnswers": "Accept answers without signing in",
+    "anonAnswersHint": "Guests with the link can fill in and submit this form.",
+    "anonAnswersOffWarning": "Anonymous answers are off: guests can open the link but cannot submit the form.",
     "linkCopied": "Link copied",
     "linkCreatedNoCopy": "Link created — copy it from the list",
     "createFailed": "Could not create the link",
@@ -2877,42 +2881,6 @@
     "confirmEverywhere": "Every browser signed in to this account will be signed out and its open pages disconnected.",
     "revokedCount_one": "{{count}} device signed out",
     "revokedCount_other": "{{count}} devices signed out"
-  },
-  "whatsNew": {
-    "title": "We've refreshed the design",
-    "banner": "The tags show where things moved. They go away when you click “Got it”.",
-    "introTextNoAnchors": "The app chrome has been redesigned. Here is where things are now:",
-    "gotIt": "Got it",
-    "dialogLabel": "What's new in the design",
-    "steps": {
-      "search": {
-        "title": "Search moved to the sidebar",
-        "text": "Or press {{shortcut}} from anywhere."
-      },
-      "treeChevron": {
-        "title": "Nested pages",
-        "text": "The arrow on the right of a row expands its nested pages."
-      },
-      "pageActions": {
-        "title": "Page actions",
-        "text": "History and the timer are right there; export, access and compare live in the “⋯” menu."
-      },
-      "properties": {
-        "title": "Properties are under the title",
-        "text": "Add and edit a page's properties right under its name."
-      },
-      "rightPanel": {
-        "title": "Right panel",
-        "text": "Graph, outline and TODO. “Links” on the graph picks how many pages to show, and a click on a TODO highlights it in the text."
-      }
-    },
-    "pins": {
-      "search": "search is here now · {{shortcut}}",
-      "treeChevron": "arrow expands nested pages",
-      "pageActions": "export, access, compare — here",
-      "properties": "properties — under the title",
-      "rightPanel": "graph, outline and TODO — here"
-    }
   },
   "teams": {
     "connecting": "Signing in with Microsoft Teams…",

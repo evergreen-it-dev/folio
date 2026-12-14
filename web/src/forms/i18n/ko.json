@@ -22,5 +22,10 @@
   "choiceRemove": "{{value}} 제거",
   "linkUrl": "링크 URL",
   "linkLabel": "레이블(선택 사항)",
-  "answersDropped": "선택지에서 사라진 다음 응답을 제외했습니다: {{fields}}."
+  "answersDropped": "선택지에서 사라진 다음 응답을 제외했습니다: {{fields}}.",
+  "error": {
+    "anonymousClosed": "이 양식은 게스트의 응답을 받지 않습니다. 스페이스 멤버로 로그인한 뒤 제출해 주세요.",
+    "shareTokenInvalid": "이 링크로는 양식을 제출할 수 없습니다(링크가 없거나, 취소되었거나, 다른 페이지의 링크입니다).",
+    "rateLimited": "이 링크에서 제출이 너무 많습니다. 1분 뒤에 다시 시도해 주세요."
+  }
 }

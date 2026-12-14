@@ -22,5 +22,10 @@
   "choiceRemove": "Retirer {{value}}",
   "linkUrl": "URL du lien",
   "linkLabel": "Libellé (facultatif)",
-  "answersDropped": "Ces réponses ne figurent plus parmi les choix et ont été omises : {{fields}}."
+  "answersDropped": "Ces réponses ne figurent plus parmi les choix et ont été omises : {{fields}}.",
+  "error": {
+    "anonymousClosed": "Ce formulaire n'accepte pas les réponses des invités. Connectez-vous en tant que membre de l'espace pour l'envoyer.",
+    "shareTokenInvalid": "Ce lien ne permet pas d'envoyer le formulaire (il est absent, révoqué ou appartient à une autre page).",
+    "rateLimited": "Trop d'envois depuis ce lien. Réessayez dans une minute."
+  }
 }

@@ -95,7 +95,7 @@ export function PageActionsMenu(props: PageActionsMenuProps) {
   // navigation to the new form happens after the request settles.
   const createForm = useCreateFormFromTable(pageId ?? '', props.space);
   return (
-    <div ref={anchorRef} className="shrink-0" data-tour="page-actions">
+    <div ref={anchorRef} className="shrink-0">
       <Menu
         triggerLabel={t('header.moreActions')}
         align="right"

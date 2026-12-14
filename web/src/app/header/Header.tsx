@@ -199,7 +199,7 @@ export function Header({ space, pageId, pagePath, title, icon, table, fileAction
           the Menu falls back to the anchor). Editor+ only, as before. */}
       {serverPageId && <span aria-hidden="true" className="mx-1 hidden h-[18px] w-px shrink-0 bg-neutral-200 md:block dark:bg-neutral-800" />}
 
-      {serverPageId && canEdit && <ShareButton key={`share-${serverPageId}`} pageId={serverPageId} variant="text" className="hidden md:block" {...surfaceProps('share')} />}
+      {serverPageId && canEdit && <ShareButton key={`share-${serverPageId}`} pageId={serverPageId} isForm={/\.form\.md$/i.test(pagePath ?? '')} variant="text" className="hidden md:block" {...surfaceProps('share')} />}
 
       {/* The page star: an icon at md+, a «⋯» row below md. */}
       {serverPageId && (

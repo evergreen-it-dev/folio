@@ -417,7 +417,6 @@ export function PageEditor({
 function makeTitleSlotHost(): HTMLElement {
   const host = document.createElement('div');
   host.className = 'folio-title-slot';
-  host.dataset.tour = 'properties'; // the «what's new» tour points here (onboarding/whatsNewSteps.ts)
   return host;
 }
 

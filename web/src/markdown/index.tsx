@@ -407,6 +407,39 @@ export function Markdown({ markdown, space, pagePath, pageId, shareLinksPageId, 
     if (containerRef.current) applyCollapseState(containerRef.current, collapsedSlugs);
   }, [collapsedSlugs, rendered]);
 
+  // Public site: a relative page link is written as `href="getting-started.md"`, which a copied address
+  // (or "open in a new window" from a menu that skips the click handler) resolves against the site URL
+  // into a 404. Give each such anchor its real page URL once the anonymous route has resolved it; the
+  // click handler keeps working off data-folio-link, so a link that does not resolve is left as it is.
+  useEffect(() => {
+    const root = containerRef.current;
+    if (!publicSite || !root) return;
+    let cancelled = false;
+    const anchors = Array.from(root.querySelectorAll<HTMLAnchorElement>('a[data-folio-link]:not([data-folio-file])'));
+    const byPath = new Map<string, HTMLAnchorElement[]>();
+    for (const anchor of anchors) {
+      if (anchor.closest('.folio-markdown') !== root) continue;
+      const path = anchor.getAttribute('data-folio-link') ?? '';
+      if (!path) continue;
+      byPath.set(path, [...(byPath.get(path) ?? []), anchor]);
+    }
+    for (const [path, list] of byPath) {
+      void publicSite.resolvePath(path).then(
+        (id) => {
+          if (cancelled) return;
+          for (const anchor of list) {
+            const hash = anchor.getAttribute('href')?.match(/#.*$/)?.[0] ?? '';
+            anchor.setAttribute('href', publicSite.pageUrl(id) + hash);
+          }
+        },
+        () => undefined,
+      );
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [rendered, publicSite]);
+
   // Hover cards for glossary terms. Re-attached whenever `rendered` produces
   // fresh DOM — the handlers are delegated on the container, so this is one
   // listener pair per render, not one per term.

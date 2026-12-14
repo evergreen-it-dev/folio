@@ -96,6 +96,32 @@ describe('Sidebar mobile drawer close', () => {
     expect(document.activeElement).toBe(toggle());
   });
 
+  it('does not pull focus back to Close when the parent re-renders with a new handler', () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const tree = (onMobileClose: () => void) => (
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <ToastProvider>
+            <button type="button" data-sidebar-toggle="">
+              Menu
+            </button>
+            <Sidebar space="docs" desktopCollapsed={false} mobileOpen onMobileClose={onMobileClose} />
+          </ToastProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(tree(vi.fn()));
+    const toggle = document.querySelector<HTMLButtonElement>('[data-sidebar-toggle]')!;
+    toggle.focus();
+
+    const latest = vi.fn();
+    rerender(tree(latest));
+    expect(document.activeElement).toBe(toggle);
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(latest).toHaveBeenCalledTimes(1);
+  });
+
   it('leaves Escape to a dialog that is already open', () => {
     const onMobileClose = renderSidebar(true);
     const dialog = document.createElement('div');

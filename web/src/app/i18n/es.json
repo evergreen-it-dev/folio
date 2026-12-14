@@ -374,6 +374,7 @@
       "fieldSubmitButton": "Texto del botón de envío",
       "submitButtonPlaceholder": "Enviar",
       "fieldPublic": "Permitir respuestas anónimas mediante un enlace para compartir",
+      "membersOnly": "Solo los miembros del espacio que hayan iniciado sesión pueden responder este formulario.",
       "publicHint": "Funciona junto con el enlace «Compartir» de esta misma página: activa ambos para que el formulario acepte respuestas sin iniciar sesión.",
       "fieldsHeading": "Campos",
       "fieldHelpPlaceholder": "Texto de ayuda (opcional)",
@@ -593,6 +594,9 @@
       "view": "Ver",
       "edit": "Editar"
     },
+    "anonAnswers": "Aceptar respuestas sin iniciar sesión",
+    "anonAnswersHint": "Quien tenga el enlace puede rellenar y enviar este formulario.",
+    "anonAnswersOffWarning": "Las respuestas anónimas están desactivadas: los invitados pueden abrir el enlace pero no enviar el formulario.",
     "linkCopied": "Enlace copiado",
     "linkCreatedNoCopy": "Enlace creado: cópialo de la lista",
     "createFailed": "No se pudo crear el enlace",
@@ -2961,42 +2965,6 @@
     "revokedCount_one": "Se cerró la sesión de {{count}} dispositivo",
     "revokedCount_other": "Se cerró la sesión de {{count}} dispositivos",
     "revokedCount_many": "Se cerró la sesión de {{count}} dispositivos"
-  },
-  "whatsNew": {
-    "title": "Hemos renovado el diseño",
-    "banner": "Las etiquetas muestran dónde se movieron las cosas. Desaparecen cuando haces clic en «Entendido».",
-    "introTextNoAnchors": "Se rediseñó el marco de la aplicación. Así quedó cada cosa:",
-    "gotIt": "Entendido",
-    "dialogLabel": "Novedades del diseño",
-    "steps": {
-      "search": {
-        "title": "La búsqueda pasó a la barra lateral",
-        "text": "O presiona {{shortcut}} desde cualquier lugar."
-      },
-      "treeChevron": {
-        "title": "Páginas anidadas",
-        "text": "La flecha a la derecha de una fila expande sus páginas anidadas."
-      },
-      "pageActions": {
-        "title": "Acciones de la página",
-        "text": "El historial y el temporizador están ahí mismo; exportar, acceso y comparar están en el menú «⋯»."
-      },
-      "properties": {
-        "title": "Las propiedades están bajo el título",
-        "text": "Añade y edita las propiedades de una página justo debajo de su nombre."
-      },
-      "rightPanel": {
-        "title": "Panel derecho",
-        "text": "Grafo, índice y TODO. «Enlaces» en el grafo elige cuántas páginas mostrar, y un clic en un TODO lo resalta en el texto."
-      }
-    },
-    "pins": {
-      "search": "la búsqueda está aquí ahora · {{shortcut}}",
-      "treeChevron": "la flecha expande las páginas anidadas",
-      "pageActions": "exportar, acceso, comparar: aquí",
-      "properties": "propiedades: bajo el título",
-      "rightPanel": "grafo, índice y TODO: aquí"
-    }
   },
   "teams": {
     "connecting": "Iniciando sesión con Microsoft Teams…",

@@ -67,6 +67,20 @@ describe('<Markdown publicSite>', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('gives a relative page link its real public URL, so a copied address opens the page (#66)', async () => {
+    vi.stubGlobal('fetch', vi.fn());
+    const resolvePath = vi.fn().mockImplementation(async (path: string) => {
+      if (path === 'guide/install.md') return 'abc';
+      throw new Error('not found');
+    });
+    const { container } = renderMarkdown('[Install](install.md#setup)\n\n[Gone](gone.md)', makeSite({ resolvePath }));
+    const [install, gone] = Array.from(container.querySelectorAll<HTMLAnchorElement>('a[data-folio-link]'));
+    expect(install.getAttribute('href')).toBe('install.md#setup');
+    await waitFor(() => expect(install.getAttribute('href')).toBe('/public/eng/p/abc#setup'));
+    // A link that does not resolve keeps its written href and still shows the hint on click.
+    expect(gone.getAttribute('href')).toBe('gone.md');
+  });
+
   it('shows the not-found hint when the link does not resolve', async () => {
     vi.stubGlobal('fetch', vi.fn());
     const { container, getByText } = renderMarkdown('[Gone](gone.md)', makeSite());

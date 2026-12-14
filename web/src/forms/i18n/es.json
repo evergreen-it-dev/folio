@@ -22,5 +22,10 @@
   "choiceRemove": "Quitar {{value}}",
   "linkUrl": "URL del enlace",
   "linkLabel": "Etiqueta (opcional)",
-  "answersDropped": "Estas respuestas ya no están entre las opciones y se omitieron: {{fields}}."
+  "answersDropped": "Estas respuestas ya no están entre las opciones y se omitieron: {{fields}}.",
+  "error": {
+    "anonymousClosed": "Este formulario no acepta respuestas de invitados. Inicia sesión como miembro del espacio para enviarlo.",
+    "shareTokenInvalid": "Este enlace no sirve para enviar el formulario (falta, fue revocado o pertenece a otra página).",
+    "rateLimited": "Demasiados envíos desde este enlace. Inténtalo de nuevo en un minuto."
+  }
 }

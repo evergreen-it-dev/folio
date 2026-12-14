@@ -6,6 +6,7 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ### Fixed
 
+- On a public site, a link to another page in the text carries the page's public address, so copying the link or opening it in a new window opens the page instead of a 404 (reported in #66).
 - Below 1100px the show/hide panel button in the editor chrome is hidden. It only toggles the docked outline, which is not on screen at that width, so the click did nothing. The floating outline button opens the outline and is hidden while that drawer is open.
 - On a phone the sidebar drawer has a close button beside its top row, the same size as a dialog's close button. The dimmed backdrop and Escape still close it.
 - Dialogs, including Folio AI settings, open above the Folio AI chat, so the settings are no longer hidden behind it on a narrow screen.

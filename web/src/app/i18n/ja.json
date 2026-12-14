@@ -367,6 +367,7 @@
       "fieldSubmitButton": "送信ボタンのテキスト",
       "submitButtonPlaceholder": "送信",
       "fieldPublic": "共有リンクからの匿名回答を許可",
+      "membersOnly": "このフォームに回答できるのは、サインインしたスペースのメンバーのみです。",
       "publicHint": "このページの「共有」リンクと併用します。サインインなしで回答を受け付けるには、両方をオンにしてください。",
       "fieldsHeading": "フィールド",
       "fieldHelpPlaceholder": "ヘルプテキスト（任意）",
@@ -586,6 +587,9 @@
       "view": "閲覧",
       "edit": "編集"
     },
+    "anonAnswers": "サインインなしで回答を受け付ける",
+    "anonAnswersHint": "リンクを知っているゲストがこのフォームに入力して送信できます。",
+    "anonAnswersOffWarning": "匿名回答はオフです。ゲストはリンクを開けますが、フォームを送信できません。",
     "linkCopied": "リンクをコピーしました",
     "linkCreatedNoCopy": "リンクを作成しました。一覧からコピーしてください",
     "createFailed": "リンクを作成できませんでした",
@@ -2942,42 +2946,6 @@
     "confirmEverywhere": "このアカウントにサインインしているすべてのブラウザーがサインアウトされ、開いているページは切断されます。",
     "revokedCount_one": "{{count}}台のデバイスをサインアウトしました",
     "revokedCount_other": "{{count}}台のデバイスをサインアウトしました"
-  },
-  "whatsNew": {
-    "title": "デザインを刷新しました",
-    "banner": "タグは移動した場所を示しています。「了解」をクリックすると消えます。",
-    "introTextNoAnchors": "アプリの画面デザインを刷新しました。各機能の新しい場所は次のとおりです。",
-    "gotIt": "了解",
-    "dialogLabel": "デザインの新機能",
-    "steps": {
-      "search": {
-        "title": "検索がサイドバーに移動しました",
-        "text": "どこからでも{{shortcut}}でも開けます。"
-      },
-      "treeChevron": {
-        "title": "入れ子のページ",
-        "text": "行の右側の矢印で、入れ子のページを展開できます。"
-      },
-      "pageActions": {
-        "title": "ページ操作",
-        "text": "履歴とタイマーはすぐそばにあります。エクスポート、アクセス、比較は「⋯」メニューにあります。"
-      },
-      "properties": {
-        "title": "プロパティはタイトルの下",
-        "text": "ページのプロパティは、名前のすぐ下で追加・編集できます。"
-      },
-      "rightPanel": {
-        "title": "右パネル",
-        "text": "グラフ、アウトライン、TODO。グラフの「リンク」で表示するページ数を選べ、TODOをクリックすると本文中で強調表示されます。"
-      }
-    },
-    "pins": {
-      "search": "検索はここに移動 · {{shortcut}}",
-      "treeChevron": "矢印で入れ子のページを展開",
-      "pageActions": "エクスポート、アクセス、比較はここ",
-      "properties": "プロパティはタイトルの下",
-      "rightPanel": "グラフ、アウトライン、TODOはここ"
-    }
   },
   "teams": {
     "connecting": "Microsoft Teamsでサインイン中…",

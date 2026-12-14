@@ -252,6 +252,10 @@ export function Sidebar({ space, desktopCollapsed, mobileOpen, onMobileClose, on
   // ask covers every item this menu offers, upload included).
   const fileInputRef = useRef<HTMLInputElement>(null);
   const mobileCloseRef = useRef<HTMLButtonElement>(null);
+  // Shell passes a fresh arrow on every render; reading it through a ref keeps
+  // the effect below from re-running (and pulling focus back to Close) each time.
+  const onMobileCloseRef = useRef(onMobileClose);
+  onMobileCloseRef.current = onMobileClose;
   const uploadFileRoot = useMutation({
     mutationFn: async (file: File) => {
       const targetDir = await currentPlusTargetDir();
@@ -299,12 +303,12 @@ export function Sidebar({ space, desktopCollapsed, mobileOpen, onMobileClose, on
         (node) => node instanceof HTMLElement && !node.hidden && getComputedStyle(node).display !== 'none',
       );
       if (dialog) return;
-      onMobileClose();
+      onMobileCloseRef.current();
       document.querySelector<HTMLButtonElement>('[data-sidebar-toggle]')?.focus({ preventScroll: true });
     }
     document.addEventListener('keydown', handleKey);
     return () => document.removeEventListener('keydown', handleKey);
-  }, [mobileOpen, onMobileClose]);
+  }, [mobileOpen]);
 
   // Round 14 off-canvas drawer, <md only: `left` (not `transform`) drives
   // the slide below — a transform on the <aside>, including the identity
@@ -650,7 +654,6 @@ export function Sidebar({ space, desktopCollapsed, mobileOpen, onMobileClose, on
         {/* Desktop search entry (the header search is hidden at md+): opens the quick switcher. */}
         <button
           type="button"
-          data-tour="search"
           onClick={() => {
             onMobileClose();
             onOpenSwitcher?.();

@@ -22,5 +22,10 @@
   "choiceRemove": "{{value}}を削除",
   "linkUrl": "リンクURL",
   "linkLabel": "ラベル（任意）",
-  "answersDropped": "次の回答は選択肢になくなったため、除外されました：{{fields}}。"
+  "answersDropped": "次の回答は選択肢になくなったため、除外されました：{{fields}}。",
+  "error": {
+    "anonymousClosed": "このフォームはゲストからの回答を受け付けていません。スペースのメンバーとしてサインインして送信してください。",
+    "shareTokenInvalid": "このリンクではフォームを送信できません（リンクがない、取り消された、または別のページのものです）。",
+    "rateLimited": "このリンクからの送信が多すぎます。1分後にもう一度お試しください。"
+  }
 }

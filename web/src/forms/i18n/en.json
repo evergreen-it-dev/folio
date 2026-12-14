@@ -22,5 +22,10 @@
   "choiceRemove": "Remove {{value}}",
   "linkUrl": "Link URL",
   "linkLabel": "Label (optional)",
-  "answersDropped": "These answers are no longer among the choices and were left out: {{fields}}."
+  "answersDropped": "These answers are no longer among the choices and were left out: {{fields}}.",
+  "error": {
+    "anonymousClosed": "This form does not accept answers from guests. Sign in as a space member to submit it.",
+    "shareTokenInvalid": "This link cannot be used to submit the form (it is missing, revoked or belongs to another page).",
+    "rateLimited": "Too many submissions from this link. Try again in a minute."
+  }
 }

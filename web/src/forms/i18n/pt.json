@@ -22,5 +22,10 @@
   "choiceRemove": "Remover {{value}}",
   "linkUrl": "URL do link",
   "linkLabel": "Rótulo (opcional)",
-  "answersDropped": "Estas respostas não estão mais entre as opções e foram omitidas: {{fields}}."
+  "answersDropped": "Estas respostas não estão mais entre as opções e foram omitidas: {{fields}}.",
+  "error": {
+    "anonymousClosed": "Este formulário não aceita respostas de convidados. Entre como membro do espaço para enviá-lo.",
+    "shareTokenInvalid": "Este link não pode ser usado para enviar o formulário (está ausente, foi revogado ou pertence a outra página).",
+    "rateLimited": "Muitos envios a partir deste link. Tente novamente em um minuto."
+  }
 }

@@ -374,6 +374,7 @@
       "fieldSubmitButton": "Texto do botão de envio",
       "submitButtonPlaceholder": "Enviar",
       "fieldPublic": "Permitir respostas anônimas por link de compartilhamento",
+      "membersOnly": "Somente membros do espaço que fizeram login podem responder a este formulário.",
       "publicHint": "Funciona em conjunto com o link \"Compartilhar\" da própria página — ative os dois para que o formulário aceite respostas sem login.",
       "fieldsHeading": "Campos",
       "fieldHelpPlaceholder": "Texto de ajuda (opcional)",
@@ -593,6 +594,9 @@
       "view": "Visualizar",
       "edit": "Editar"
     },
+    "anonAnswers": "Aceitar respostas sem login",
+    "anonAnswersHint": "Quem tiver o link pode preencher e enviar este formulário.",
+    "anonAnswersOffWarning": "As respostas anônimas estão desativadas: os convidados podem abrir o link, mas não podem enviar o formulário.",
     "linkCopied": "Link copiado",
     "linkCreatedNoCopy": "Link criado — copie-o da lista",
     "createFailed": "Não foi possível criar o link",
@@ -2961,42 +2965,6 @@
     "revokedCount_one": "{{count}} dispositivo desconectado",
     "revokedCount_other": "{{count}} dispositivos desconectados",
     "revokedCount_many": "{{count}} dispositivos desconectados"
-  },
-  "whatsNew": {
-    "title": "Atualizamos o design",
-    "banner": "As tags mostram para onde as coisas foram. Elas somem quando você clica em “Entendi”.",
-    "introTextNoAnchors": "A interface do app foi redesenhada. Veja onde as coisas estão agora:",
-    "gotIt": "Entendi",
-    "dialogLabel": "Novidades no design",
-    "steps": {
-      "search": {
-        "title": "A busca foi para a barra lateral",
-        "text": "Ou pressione {{shortcut}} de qualquer lugar."
-      },
-      "treeChevron": {
-        "title": "Páginas aninhadas",
-        "text": "A seta à direita de uma linha expande suas páginas aninhadas."
-      },
-      "pageActions": {
-        "title": "Ações da página",
-        "text": "O histórico e o cronômetro estão logo ali; exportar, acesso e comparar ficam no menu “⋯”."
-      },
-      "properties": {
-        "title": "As propriedades ficam sob o título",
-        "text": "Adicione e edite as propriedades de uma página logo abaixo do nome dela."
-      },
-      "rightPanel": {
-        "title": "Painel direito",
-        "text": "Grafo, sumário e TODO. “Links” no grafo define quantas páginas mostrar, e um clique em um TODO o destaca no texto."
-      }
-    },
-    "pins": {
-      "search": "a busca agora fica aqui · {{shortcut}}",
-      "treeChevron": "a seta expande páginas aninhadas",
-      "pageActions": "exportar, acesso, comparar — aqui",
-      "properties": "propriedades — sob o título",
-      "rightPanel": "grafo, sumário e TODO — aqui"
-    }
   },
   "teams": {
     "connecting": "Fazendo login com o Microsoft Teams…",
