@@ -543,7 +543,7 @@ export const api = {
   connectGitSpace: (space: string, body: ConnectSpaceGitBody) =>
     request<SpaceInfo>(`/api/spaces/${encodeURIComponent(space)}/connect-git`, { method: 'POST', body: JSON.stringify(body) }),
 
-  /** Replaces the https token of a connected space (GitTokenDialog); 400 when the token cannot list the remote, the old token stays. */
+  /** Replaces the https token of a connected space (GitTokenDialog); 400 when the token cannot push to the repository, the old token stays. */
   setSpaceGitToken: (space: string, token: string) =>
     request<void>(`/api/spaces/${encodeURIComponent(space)}/git/token`, { method: 'PUT', body: JSON.stringify({ token }) }),
 

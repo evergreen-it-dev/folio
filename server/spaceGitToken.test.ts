@@ -3,6 +3,10 @@
  * of connect-git, against a real smart-HTTP remote that asks for a token (server/testGitHttp.ts with `auth`).
  * Whether the stored token is the right one is read from behaviour: a sync against that remote is clean or not.
  */
+import { execFile } from 'node:child_process';
+import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
+import { promisify } from 'node:util';
 import Fastify, { type FastifyInstance } from 'fastify';
 import * as fastifyCookieModule from '@fastify/cookie';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -12,9 +16,17 @@ import { query } from './db/pool.js';
 import { HttpError } from './errors.js';
 import * as session from './auth/session.js';
 import * as storage from './storage.js';
-import { hasSpaceToken, removeSpaceToken, setSpaceToken } from './gitCredentials.js';
+import { ASKPASS_SCRIPT, hasSpaceToken, removeSpaceToken, setSpaceToken } from './gitCredentials.js';
 import { registerRoutes } from './routes.js';
 import { startGitHttpServer, type GitHttpServer } from './testGitHttp.js';
+
+const execFileAsync = promisify(execFile);
+
+/** The token stored for a space, read where the askpass helper reads it. */
+async function storedToken(space: string): Promise<string | undefined> {
+  const creds = JSON.parse(await fs.readFile(path.join(path.dirname(ASKPASS_SCRIPT), 'git-credentials.json'), 'utf8')) as Record<string, { token: string }>;
+  return creds[space]?.token;
+}
 
 async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify();
@@ -44,6 +56,8 @@ describe('PUT /api/spaces/:space/git/token (real PG + real git over http with au
   const remoteAuth = { token: 'tok-right-1' };
   let privateGit: GitHttpServer;
   let openGit: GitHttpServer;
+  const publicAuth = { token: 'tok-push-1', receiveOnly: true };
+  let publicGit: GitHttpServer;
   let repoSeq = 0;
   const createdSpaces: string[] = [];
 
@@ -62,6 +76,7 @@ describe('PUT /api/spaces/:space/git/token (real PG + real git over http with au
     teardownSchema = await setUpTestSchema();
     privateGit = await startGitHttpServer(remoteAuth);
     openGit = await startGitHttpServer();
+    publicGit = await startGitHttpServer(publicAuth);
     const admin = await authStore.createUser({ email: `gt-admin-${Date.now()}@test.local`, name: 'GT Admin', passwordHash: 'x', isAdmin: false });
     const editor = await authStore.createUser({ email: `gt-editor-${Date.now()}@test.local`, name: 'GT Editor', passwordHash: 'x', isAdmin: false });
     adminId = admin.id;
@@ -79,6 +94,7 @@ describe('PUT /api/spaces/:space/git/token (real PG + real git over http with au
     await teardownSchema();
     await privateGit?.close();
     await openGit?.close();
+    await publicGit?.close();
   });
 
   afterEach(async () => {
@@ -97,11 +113,12 @@ describe('PUT /api/spaces/:space/git/token (real PG + real git over http with au
     return created.slug;
   }
 
-  /** A local space connected through connect-git to an empty remote that asks for `remoteAuth.token`. */
-  async function connectedSpace(name: string): Promise<{ space: string; repoUrl: string }> {
+  /** A local space connected through connect-git to an empty remote that asks for `remoteAuth.token` (or, `public`, only to push). */
+  async function connectedSpace(name: string, remote: 'private' | 'public' = 'private'): Promise<{ space: string; repoUrl: string }> {
     const space = await newLocalSpace(name);
-    const repoUrl = await privateGit.createEmptyRepo(`private-${repoSeq++}`);
-    const res = await connect(space, repoUrl, remoteAuth.token);
+    const server = remote === 'private' ? privateGit : publicGit;
+    const repoUrl = await server.createEmptyRepo(`${remote}-${repoSeq++}`);
+    const res = await connect(space, repoUrl, remote === 'private' ? remoteAuth.token : publicAuth.token);
     expect(res.statusCode, res.body).toBe(200);
     return { space, repoUrl };
   }
@@ -139,11 +156,35 @@ describe('PUT /api/spaces/:space/git/token (real PG + real git over http with au
     expect(await syncStatus(space)).toBe('clean');
   });
 
+  it('checks that the token can push: on a remote anyone may read, a wrong token is refused and the dry run writes no ref', async () => {
+    const { space, repoUrl } = await connectedSpace('Token Public', 'public');
+    expect((await putToken(space, 'tok-wrong')).statusCode).toBe(400);
+    expect(await storedToken(space)).toBe('tok-push-1');
+    expect((await putToken(space, 'tok-push-1')).statusCode).toBe(204);
+    expect(await syncStatus(space)).toBe('clean');
+    const { stdout } = await execFileAsync('git', ['ls-remote', repoUrl], { env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+    expect(stdout).toContain('refs/heads/main');
+    expect(stdout).not.toContain('folio-token-check');
+  });
+
+  it('answers 400 for an SSH remote, which takes no token', async () => {
+    const space = await newLocalSpace('Token SSH');
+    await query('UPDATE spaces SET repo_url = $2 WHERE slug = $1', [space, 'git@git.example.com:acme/wiki.git']);
+    const res = await putToken(space, 'tok-any');
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toMatch(/http\(s\)/);
+    expect(await hasSpaceToken(space)).toBe(false);
+  });
+
   it('removes the stored token on an empty one', async () => {
     const { space } = await connectedSpace('Token Clear');
     expect((await putToken(space, '')).statusCode).toBe(204);
     expect(await hasSpaceToken(space)).toBe(false);
     expect(await syncStatus(space)).toBe('error');
+    await vi.waitFor(async () => {
+      const rows = await query<{ meta: unknown }>(`SELECT meta FROM audit_log WHERE target = $1 AND action = 'space.git_token_removed'`, [space]);
+      expect(rows.map((r) => r.meta)).toEqual([null]);
+    });
   });
 
   it('is for a space admin with a browser session only: 401, 403 for an editor and an instance admin who is not a member, 403 for the admin’s write token', async () => {
@@ -177,8 +218,17 @@ describe('PUT /api/spaces/:space/git/token (real PG + real git over http with au
     await setSpaceToken(local, 'tok-left');
     const seeded = await openGit.createSeededRepo(`seeded-${repoSeq++}`, { 'stranger.md': '# Stranger\n' });
     expect((await connect(local, seeded, 'tok-intruder')).statusCode).toBe(409);
-    expect(await hasSpaceToken(local)).toBe(true);
+    expect(await storedToken(local)).toBe('tok-left');
     expect((await connect(local, privateGit.url('never-created'), 'tok-intruder')).statusCode).toBe(400);
-    expect(await hasSpaceToken(local)).toBe(true);
+    expect(await storedToken(local)).toBe('tok-left');
+  });
+
+  it('a connect-git without a token removes a token left under the slug, so it never reaches the new remote', async () => {
+    const local = await newLocalSpace('Connect Orphan');
+    await setSpaceToken(local, 'tok-orphan');
+    const repoUrl = await openGit.createEmptyRepo(`open-${repoSeq++}`);
+    const res = await app.inject({ method: 'POST', url: `/api/spaces/${local}/connect-git`, payload: { repoUrl, branch: 'main' }, headers: headersFor(adminCookie) });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(await hasSpaceToken(local)).toBe(false);
   });
 });

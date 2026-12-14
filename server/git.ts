@@ -7,6 +7,7 @@
  * withSpaceLock) by the caller (server/storage.ts / server/gitSync.ts).
  */
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { stat, readFile, writeFile, rm } from 'node:fs/promises';
 import path from 'node:path';
@@ -459,6 +460,18 @@ function remoteAuthEnv(askpassScript?: string, spaceSlug?: string, oneoffToken?:
     if (oneoffToken) env.FOLIO_ONEOFF_TOKEN = oneoffToken;
   }
   return env;
+}
+
+/**
+ * Throws unless `token` may push to `dir`'s origin. A dry run of HEAD to a branch that does not exist: git
+ * authenticates receive-pack and reads the remote refs, but sends no pack and updates nothing, and a new
+ * branch is never refused as non-fast-forward when the clone is behind. `ls-remote` would not do: a remote
+ * readable without authentication accepts any token there.
+ */
+export async function checkPushToken(dir: string, askpassScript: string, token: string): Promise<void> {
+  // No space slug: askpass must not fall back to the stored token when this one is refused.
+  const env = remoteAuthEnv(askpassScript, undefined, token);
+  await execGit(dir, ['push', '--dry-run', '--no-verify', 'origin', `HEAD:refs/heads/folio-token-check-${randomUUID()}`], env, BRANCHES_TIMEOUT_MS);
 }
 
 export async function fetch(dir: string, askpassScript?: string, spaceSlug?: string): Promise<void> {

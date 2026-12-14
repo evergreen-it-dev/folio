@@ -64,7 +64,7 @@ import { ScanSettingsDialog } from './ScanSettingsDialog';
 import { AgentSettingsDialog } from './AgentSettingsDialog';
 import { ReviewQueueButton } from '../review/ReviewQueueButton';
 import { ResetToRemoteDialog } from '../git/ResetToRemoteDialog';
-import { normalizeRepoUrlForDisplay } from './gitRepos';
+import { normalizeRepoUrlForDisplay, takesGitToken } from './gitRepos';
 import { SpaceAssistantKeyDialog } from './SpaceAssistantKeyDialog';
 import { PublishSpaceDialog } from './PublishSpaceDialog';
 import { SidebarResizeHandle } from './SidebarResizeHandle';
@@ -399,7 +399,7 @@ export function Sidebar({ space, desktopCollapsed, mobileOpen, onMobileClose, on
                       {t('sidebar.spaceMenu.connectGit')}
                     </MenuItem>
                   )}
-                  {spaceGit?.repoUrl && (
+                  {takesGitToken(spaceGit?.repoUrl) && (
                     <MenuItem
                       icon={<GitBranch size={14} />}
                       onSelect={() => {

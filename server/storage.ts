@@ -3756,7 +3756,7 @@ export async function connectSpaceToRepo(
   opts: {
     repoUrl: string;
     branch: string;
-    /** Https token, if any — handed to git for this call only, and stored under the space's slug once the space is connected: a refused connect never touches a token already stored. */
+    /** Https token, if any — handed to git for this call only, and stored under the space's slug once the space is connected: a refused connect never touches a token already stored. Without one, a token left under the slug is removed once the remote is known to be empty. */
     token?: string;
   },
 ): Promise<SpaceInfo & { vaultDetected?: boolean }> {
@@ -3773,7 +3773,7 @@ export async function connectSpaceToRepo(
 
     let empty: boolean;
     try {
-      empty = await git.isEmptyRemote(repoUrl, askpassScript, space, token);
+      empty = await git.isEmptyRemote(repoUrl, askpassScript, undefined, token);
     } catch (err) {
       throw badRequest(`could not check the repository: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -3784,6 +3784,9 @@ export async function connectSpaceToRepo(
         'repository is not empty: the space already has its own content and git history, so connecting it to a non-empty repository would mean two histories that cannot be merged automatically. Create a new space from that repository instead.',
       );
     }
+
+    // Without a token of its own, a token left under this slug is an orphan the next sync would send to the new remote. Fail closed, before origin exists.
+    if (!token) await removeSpaceToken(space);
 
     const dir = repoDir(space);
     try {
@@ -3799,7 +3802,7 @@ export async function connectSpaceToRepo(
       // init commit) still needs that commit to actually reach the — until now genuinely
       // empty — remote.
       await git.commitAll(dir, `docs(${space}): connect to remote`, { name: 'Folio', email: 'folio@instance' });
-      await git.push(dir, branch, askpassScript, space, token);
+      await git.push(dir, branch, askpassScript, undefined, token);
     } catch (err) {
       await git.removeRemote(dir, 'origin').catch(() => {});
       throw badRequest(`could not connect the repository: ${err instanceof Error ? err.message : String(err)}`);
@@ -3823,23 +3826,24 @@ export async function connectSpaceToRepo(
 /**
  * Replaces (or, with an empty token, removes) the https token of a space that is already connected to a
  * repository: the way back for a space restored as `<slug>-restored` and the way to rotate an expired token.
- * The new token must list the remote (`git ls-remote`) before it is stored; a refused one leaves the stored
- * token as it was. Under the space lock, so no sync runs with a half-changed credential.
+ * The new token must pass a dry-run push (git.checkPushToken) before it is stored; a refused one leaves the
+ * stored token as it was. SSH remotes take no token (400). Under the space lock, so no sync runs with a half-changed credential.
  */
 export async function setSpaceGitToken(space: string, token: string): Promise<void> {
   await withSpaceLock(space, async () => {
     const row = await queryOne<{ repo_url: string | null }>('SELECT repo_url FROM spaces WHERE slug = $1', [space]);
     if (!row) throw notFound('space');
     if (!row.repo_url) throw badRequest('space is not connected to a git repository');
+    if (!/^https?:\/\//i.test(row.repo_url)) throw badRequest('a token is used only with an http(s) repository');
     if (!token) {
       await removeSpaceToken(space);
       return;
     }
     try {
-      await git.isEmptyRemote(row.repo_url, await ensureAskpassScript(), space, token);
+      await git.checkPushToken(repoDir(space), await ensureAskpassScript(), token);
     } catch {
       // git's stderr is not echoed: it can carry the remote URL.
-      throw badRequest('could not reach the repository with this token');
+      throw badRequest('this token cannot push to the repository');
     }
     await setSpaceToken(space, token);
   });

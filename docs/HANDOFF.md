@@ -1144,9 +1144,6 @@ Each of these was a real defect. They are here so that nobody pays twice.
   and cannot sync with a private remote until a space administrator sets one
   ("Replace access token", `PUT /api/spaces/:space/git/token`). Once it has
   one, it and a recreated original space can both push to the same branch.
-- The token check of `PUT /api/spaces/:space/git/token` is a `git ls-remote`:
-  on a remote that allows anonymous reads it accepts any token, and a token
-  without write access passes; the next sync reports the push failure.
 - After upgrading, the boot backfill records trash leftovers of older versions
   under their slug (`deleted_by` and `payload` NULL); the first operator query
   under "Trash and space slugs" lists those older than the live space.

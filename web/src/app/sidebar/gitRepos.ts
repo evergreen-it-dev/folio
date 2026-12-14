@@ -141,3 +141,8 @@ export function providerReposErrorText(t: (key: string, values?: Record<string, 
   if (code === 'git_provider_sso_required' && /https:\/\//.test(error.message)) return error.message;
   return t(key, { host });
 }
+
+/** A token authenticates only an http(s) remote; an SSH one uses a key (PUT /api/spaces/:space/git/token answers 400). */
+export function takesGitToken(repoUrl: string | null | undefined): boolean {
+  return !!repoUrl && /^https?:\/\//i.test(repoUrl);
+}
