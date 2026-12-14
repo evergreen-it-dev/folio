@@ -57,7 +57,7 @@ describe('GitTokenDialog', () => {
   });
 
   it('stays open with a localized message when the server refuses the token', async () => {
-    stubPut(400, { error: 'this token cannot push to the repository' });
+    stubPut(400, { error: 'could not push to the repository with this token: refused or unreachable' });
     const onClose = renderDialog();
 
     fireEvent.change(tokenInput(), { target: { value: 'tok-wrong' } });

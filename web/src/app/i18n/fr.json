@@ -272,7 +272,7 @@
     "gitDirsFailed": "Impossible de lister les dossiers — vérifiez la branche et votre accès.",
     "spaceAlreadyConnected": "Cet espace est déjà connecté à un dépôt Git.",
     "repoNotEmpty": "Le dépôt n’est pas vide. L’espace possède déjà son propre contenu et son propre historique Git, et deux historiques ne peuvent pas être fusionnés automatiquement. Créez plutôt un nouvel espace à partir de ce dépôt.",
-    "gitTokenRejected": "Le dépôt a refusé ce jeton : il ne peut pas y pousser. Le jeton actuel est conservé.",
+    "gitTokenRejected": "Folio n’a pas pu pousser vers le dépôt avec ce jeton : refusé ou dépôt injoignable. Le jeton actuel est conservé.",
     "spaceNotConnected": "Cet espace n’est pas connecté à un dépôt Git.",
     "gitTokenHttpsOnly": "Un jeton ne sert qu’avec un dépôt https ; cet espace utilise SSH.",
     "emptyBoardOverwrite": "Une scène vide ne peut pas remplacer un tableau blanc non vide. Rechargez le tableau blanc.",

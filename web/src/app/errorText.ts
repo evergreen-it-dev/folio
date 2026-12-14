@@ -103,7 +103,7 @@ const RULES: { test: RegExp; key: string; values?: (m: RegExpMatchArray) => Reco
   { test: /^could not list directories/i, key: 'errors.gitDirsFailed' },
   { test: /^space is already connected to a git repository$/i, key: 'errors.spaceAlreadyConnected' },
   { test: /^repository is not empty/i, key: 'errors.repoNotEmpty' },
-  { test: /^this token cannot push to the repository$/i, key: 'errors.gitTokenRejected' },
+  { test: /^could not push to the repository with this token/i, key: 'errors.gitTokenRejected' },
   { test: /^space is not connected to a git repository$/i, key: 'errors.spaceNotConnected' },
   { test: /^a token is used only with an http\(s\) repository$/i, key: 'errors.gitTokenHttpsOnly' },
 

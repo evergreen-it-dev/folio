@@ -266,7 +266,7 @@
     "gitDirsFailed": "Could not list the folders — check the branch and your access.",
     "spaceAlreadyConnected": "This space is already connected to a git repository.",
     "repoNotEmpty": "The repository is not empty. The space already has its own content and git history, and two histories cannot be merged automatically. Create a new space from that repository instead.",
-    "gitTokenRejected": "The repository refused this token: it cannot push there. The current token is kept.",
+    "gitTokenRejected": "Folio could not push to the repository with this token: refused or unreachable. The current token is kept.",
     "spaceNotConnected": "This space is not connected to a git repository.",
     "gitTokenHttpsOnly": "A token is used only with an https repository; this space uses SSH.",
     "emptyBoardOverwrite": "An empty scene cannot replace a non-empty board. Reload the board.",

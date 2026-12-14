@@ -272,7 +272,7 @@
     "gitDirsFailed": "Não foi possível listar as pastas — verifique o branch e seu acesso.",
     "spaceAlreadyConnected": "Este espaço já está conectado a um repositório Git.",
     "repoNotEmpty": "O repositório não está vazio. O espaço já tem seu próprio conteúdo e histórico do Git, e dois históricos não podem ser mesclados automaticamente. Crie um novo espaço a partir desse repositório.",
-    "gitTokenRejected": "O repositório recusou este token: ele não pode enviar alterações. O token atual é mantido.",
+    "gitTokenRejected": "O Folio não conseguiu enviar alterações ao repositório com este token: recusado ou inacessível. O token atual é mantido.",
     "spaceNotConnected": "Este espaço não está conectado a um repositório Git.",
     "gitTokenHttpsOnly": "Um token só serve para um repositório https; este espaço usa SSH.",
     "emptyBoardOverwrite": "Uma cena vazia não pode substituir um quadro não vazio. Recarregue o quadro.",

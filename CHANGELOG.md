@@ -6,7 +6,7 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ### Added
 
-- **Replace access token** in the space menu (space administrators): sets a new https token for a space that already has a repository, so an expired token can be rotated and a space restored as `<slug>-restored` can sync with a private remote again. `PUT /api/spaces/:space/git/token` (browser session only; an API token gets 403) checks with a dry-run push, which writes nothing, that the token can push to the repository before saving it: a token that cannot answers 400 and the current token stays. An empty token removes it; a space without a repository or with an SSH repository answers 400.
+- **Replace access token** in the space menu (space administrators): sets a new https token for a space that already has a repository, so an expired token can be rotated and a space restored as `<slug>-restored` can sync with a private remote again. `PUT /api/spaces/:space/git/token` (browser session only; an API token gets 403) checks with a dry-run push, which writes nothing, that the token can push to the repository before saving it: if that fails (token refused or repository unreachable), it answers 400 and the current token stays. An empty token removes it; a space without a repository or with an SSH repository answers 400.
 
 ### Fixed
 

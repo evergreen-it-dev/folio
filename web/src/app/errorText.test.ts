@@ -41,7 +41,7 @@ describe('matchApiErrorRule — public sites', () => {
 
 describe('matchApiErrorRule — space git token', () => {
   const messages = {
-    'this token cannot push to the repository': 'errors.gitTokenRejected',
+    'could not push to the repository with this token: refused or unreachable': 'errors.gitTokenRejected',
     'space is not connected to a git repository': 'errors.spaceNotConnected',
     'a token is used only with an http(s) repository': 'errors.gitTokenHttpsOnly',
   };

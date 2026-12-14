@@ -465,8 +465,8 @@ Data tables, forms, file uploads and templates need a connection.
   session only): a new https token for a space that already has an https
   repository, for an expired token or a space restored as `<slug>-restored`.
   Before saving it, Folio checks that the token can push to the repository
-  (a dry-run push that writes nothing) and keeps the current token if it
-  cannot. `PUT /api/spaces/:space/git/token` with an empty token removes it;
+  (a dry-run push that writes nothing) and keeps the current token if the
+  push is refused or the repository cannot be reached. `PUT /api/spaces/:space/git/token` with an empty token removes it;
   an SSH repository takes no token (400).
 - The synchronization state is visible in the interface: local, clean,
   syncing, ahead, behind, conflict, error — with the number of commits and who

@@ -272,7 +272,7 @@
     "gitDirsFailed": "No se pudieron listar las carpetas: revisa la rama y tu acceso.",
     "spaceAlreadyConnected": "Este espacio ya está conectado a un repositorio Git.",
     "repoNotEmpty": "El repositorio no está vacío. El espacio ya tiene su propio contenido e historial de Git, y dos historiales no se pueden combinar automáticamente. Crea un espacio nuevo a partir de ese repositorio.",
-    "gitTokenRejected": "El repositorio rechazó este token: no puede enviar cambios. Se conserva el token actual.",
+    "gitTokenRejected": "Folio no pudo enviar cambios al repositorio con este token: rechazado o inaccesible. Se conserva el token actual.",
     "spaceNotConnected": "Este espacio no está conectado a un repositorio Git.",
     "gitTokenHttpsOnly": "Un token solo sirve con un repositorio https; este espacio usa SSH.",
     "emptyBoardOverwrite": "Una escena vacía no puede reemplazar una pizarra con contenido. Recarga la pizarra.",

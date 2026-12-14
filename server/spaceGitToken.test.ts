@@ -223,6 +223,14 @@ describe('PUT /api/spaces/:space/git/token (real PG + real git over http with au
     expect(await storedToken(local)).toBe('tok-left');
   });
 
+  it('a connect-git without a token on a connected space is refused (409) before the orphan removal, and keeps the stored token', async () => {
+    const { space } = await connectedSpace('Connect No Token');
+    const other = await openGit.createEmptyRepo(`open-${repoSeq++}`);
+    const res = await app.inject({ method: 'POST', url: `/api/spaces/${space}/connect-git`, payload: { repoUrl: other, branch: 'main' }, headers: headersFor(adminCookie) });
+    expect(res.statusCode).toBe(409);
+    expect(await storedToken(space)).toBe('tok-right-1');
+  });
+
   it('a connect-git without a token removes a token left under the slug, so it never reaches the new remote', async () => {
     const local = await newLocalSpace('Connect Orphan');
     await setSpaceToken(local, 'tok-orphan');

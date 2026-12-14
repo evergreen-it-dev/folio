@@ -3843,7 +3843,7 @@ export async function setSpaceGitToken(space: string, token: string): Promise<vo
       await git.checkPushToken(repoDir(space), await ensureAskpassScript(), token);
     } catch {
       // git's stderr is not echoed: it can carry the remote URL.
-      throw badRequest('this token cannot push to the repository');
+      throw badRequest('could not push to the repository with this token: refused or unreachable');
     }
     await setSpaceToken(space, token);
   });
