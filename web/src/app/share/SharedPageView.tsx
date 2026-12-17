@@ -15,6 +15,7 @@ import { TablePageView } from '../routes/TablePageView';
 import { FormPageView } from '../routes/FormPageView';
 import { CanvasPane, spaceFileUrl } from '../../canvas';
 import { ArtifactView } from '../../artifact/ArtifactView';
+import { ReadingWithToc } from '../outline/ReadingToc';
 import { FOLIO_PRODUCT_URL } from '../public/publicSite';
 import '../i18n/register';
 
@@ -519,6 +520,25 @@ function useShareDocRole(pageId: string, staticEditable: boolean, enabled: boole
   return role === 'editor' || role === 'admin';
 }
 
+/**
+ * /share/* sits outside AuthProvider, so FormPageView has no session of its own; the optional session user
+ * (GET /api/auth/state) says whether this visitor is a signed-in member who may answer a closed form anyway.
+ */
+function SharedForm({ page, token }: { page: SharedPagePayload['page']; token: string }) {
+  const sessionUser = useOptionalSessionUser();
+  return (
+    <FormPageView
+      pageId={page.id}
+      markdown={page.markdown ?? ''}
+      choices={page.formChoices}
+      canEdit={false}
+      shareToken={token}
+      // undefined while the session is loading: not "closed" until it settles as anonymous (null).
+      sessionUserId={sessionUser === undefined ? undefined : (sessionUser?.id ?? null)}
+    />
+  );
+}
+
 function SharedPageBody({ payload, token, headerActions }: { payload: SharedPagePayload; token: string; headerActions: HTMLElement | null }) {
   const { t } = useTranslation('app');
   const { mode, page } = payload;
@@ -556,7 +576,7 @@ function SharedPageBody({ payload, token, headerActions }: { payload: SharedPage
     // would 401 for a guest anyway.
     return (
       <div className="mx-auto w-full max-w-xl">
-        <FormPageView pageId={page.id} markdown={page.markdown ?? ''} choices={page.formChoices} canEdit={false} shareToken={token} />
+        <SharedForm page={page} token={token} />
       </div>
     );
   }
@@ -671,6 +691,8 @@ function SharedPageBody({ payload, token, headerActions }: { payload: SharedPage
     // working (SERVER's /files now accepts ?share=<token>) and stops the
     // relative-page-link click handler from ever calling the session-only
     // /api/resolve — see markdown/index.tsx and relativeLinks.ts.
-    <Markdown markdown={page.markdown ?? ''} space={page.space} pagePath={page.path} shareToken={token} shareLinksPageId={page.id} />
+    <ReadingWithToc markdown={page.markdown ?? ''} title={page.title}>
+      <Markdown markdown={page.markdown ?? ''} space={page.space} pagePath={page.path} shareToken={token} shareLinksPageId={page.id} />
+    </ReadingWithToc>
   );
 }

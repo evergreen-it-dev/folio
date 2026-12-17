@@ -1,0 +1,93 @@
+{
+  "loading": "Cargando…",
+  "frameTitle": "{{title}} (artefacto)",
+  "empty": "Este artefacto no tiene ninguna página que mostrar.",
+  "emptyHint": "Reemplázalo con una nueva importación o vuelve a publicarlo desde Claude o Cursor.",
+  "source": {
+    "claude": "Desde Claude",
+    "cursor": "Desde Cursor",
+    "url": "Desde un enlace",
+    "upload": "Archivo subido",
+    "other": "Origen",
+    "openOriginal": "Abrir el original"
+  },
+  "toolbar": {
+    "fullscreen": "Pantalla completa",
+    "exitFullscreen": "Salir de pantalla completa",
+    "openInTab": "Abrir en una pestaña nueva",
+    "download": "Descargar .zip",
+    "showSource": "Mostrar origen",
+    "replace": "Reemplazar…"
+  },
+  "partial": "Funciona parcialmente: {{what}} no están disponibles en Folio.",
+  "capability": {
+    "claude": "las llamadas a Claude",
+    "network": "las solicitudes de red",
+    "connectors": "los conectores",
+    "storage": "el almacenamiento"
+  },
+  "warningsTitle": "Notas sobre este artefacto ({{count}})",
+  "sourceDialog": {
+    "title": "Origen: {{name}}",
+    "loading": "Cargando el origen…",
+    "failed": "No se pudo cargar el origen.",
+    "copy": "Copiar",
+    "copied": "Copiado"
+  },
+  "import": {
+    "title": "Artefacto",
+    "replaceTitle": "Reemplazar el artefacto",
+    "name": "Título",
+    "namePlaceholder": "Se toma de la página si se deja vacío",
+    "location": "Ubicación",
+    "rootLabel": "Raíz del espacio",
+    "tabs": {
+      "link": "Enlace",
+      "file": "Archivo",
+      "paste": "Pegar HTML"
+    },
+    "link": {
+      "label": "Enlace o código de inserción",
+      "placeholder": "https://… o <iframe src=\"…\"></iframe>",
+      "hint": "Un enlace directo a un archivo .html, .zip, .svg o .md se descarga como copia. Para un artefacto de Claude, pega su código de inserción (Compartir → Obtener código de inserción)."
+    },
+    "file": {
+      "label": "Archivo",
+      "hint": ".html, .htm, .zip, .svg o .md. Un .zip necesita index.html (o artifact.yaml) en su raíz.",
+      "choose": "Elegir un archivo…",
+      "none": "Ningún archivo elegido"
+    },
+    "paste": {
+      "label": "HTML",
+      "placeholder": "<!doctype html>…"
+    },
+    "mcpHint": "En Claude o Cursor con el MCP de Folio conectado, di «publica este artefacto en Folio».",
+    "create": "Importar",
+    "creating": "Importando…",
+    "replace": "Reemplazar",
+    "replacing": "Reemplazando…",
+    "cancel": "Cancelar",
+    "created": "Artefacto importado",
+    "replaced": "Artefacto reemplazado",
+    "nothingToImport": "Primero añade un enlace, un archivo o algo de HTML.",
+    "useMcp": {
+      "title": "Folio no descarga páginas de claude.ai ni de Cursor",
+      "body": "Los términos de Anthropic no permiten copiar artefactos compartidos. Hay dos formas de traerlo:",
+      "optionEmbed": "En Claude abre el artefacto, elige Compartir → Obtener código de inserción y pega el código en la pestaña Enlace.",
+      "optionMcp": "En Claude o Cursor con el MCP de Folio conectado, pide:",
+      "prompt": "Publica este artefacto en Folio",
+      "copy": "Copiar la solicitud",
+      "copied": "Copiado"
+    },
+    "errors": {
+      "badUrl": "No se pudo descargar ese enlace: debe ser una dirección http(s) pública que responda a tiempo.",
+      "tooLarge": "Es demasiado grande para importarlo.",
+      "tooManyFiles": "El archivo comprimido tiene demasiados archivos.",
+      "badZip": "No se pudo leer el archivo comprimido o no tiene index.html ni artifact.yaml en su raíz.",
+      "badPath": "Un archivo del paquete tiene una ruta insegura.",
+      "noEntry": "No hay ninguna página que mostrar: añade una página HTML.",
+      "unsupportedType": "Este tipo de archivo no es compatible.",
+      "generic": "No se pudo importar el artefacto."
+    }
+  }
+}

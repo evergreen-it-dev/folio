@@ -33,6 +33,7 @@ export interface RunAssistantInput {
   conversation: AssistantConversationRow;
   message: string;
   currentPath: string | null;
+  localDate?: string;
   space: string | null;
   pageId: string | null;
   runMode: AssistantRunMode;
@@ -257,6 +258,7 @@ export async function runCursorAssistant(input: RunAssistantInput): Promise<stri
       conversationId: input.conversation.id,
       runMode: input.runMode,
       currentPath: input.currentPath,
+      localDate: input.localDate,
       space: input.space,
       pageId: input.pageId,
       publicSpace: input.publicSpace ?? null,

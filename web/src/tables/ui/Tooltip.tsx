@@ -120,7 +120,7 @@ export function Tooltip({ content, children, className, wide }: TooltipProps) {
               // the wrong spot. Same trick as ui/Menu.tsx.
               visibility: coords ? 'visible' : 'hidden',
             }}
-            className={`pointer-events-none z-[70] rounded-lg border border-neutral-200 bg-white px-3 py-2 text-xs leading-relaxed whitespace-pre-line text-neutral-700 shadow-lg dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 ${
+            className={`pointer-events-none z-[80] rounded-lg border border-neutral-200 bg-white px-3 py-2 text-xs leading-relaxed whitespace-pre-line text-neutral-700 shadow-lg dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 ${
               wide ? 'max-w-sm' : 'max-w-xs'
             }`}
           >

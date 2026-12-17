@@ -27,9 +27,13 @@ import {
 import { fragmentHash } from '../markdown/wikilinks';
 import { editorServicesFacet } from './editor-services';
 import { t } from './i18n';
-import { linkTargetAt, type LinkTarget } from './link-target';
+import { linkCommand } from './format-toolbar';
+import { linksOnLine } from './link-span';
+import { findNear } from './refind';
+import { linkTargetAt, type LinkActions, type LinkTarget } from './link-target';
 import { pageContextFacet } from './live-preview';
 import { dirname, normalizeRelative } from './paths';
+import { tableCellCards } from './table/table-cell-link-card';
 
 const HOVER_DELAY_MS = 400;
 
@@ -85,8 +89,57 @@ function cardAbove(view: EditorView): boolean {
   return view.state.selection.ranges.every((range) => range.empty);
 }
 
-/** The compact card of an e-mail or external address: the address and one button. */
-function addressTooltip(view: EditorView, target: LinkTarget & { kind: 'mail' | 'web' }): Tooltip {
+/** Edit and Remove for a card of a markdown link: the buttons after the open buttons. */
+function actionButtons(view: EditorView, actions: LinkActions | undefined): HTMLButtonElement[] {
+  if (!actions) return [];
+  return [
+    cardButton(t('preview.editLink'), () => {
+      closeCards(view);
+      actions.edit();
+    }, 'pencil'),
+    cardButton(t('preview.removeLink'), () => {
+      closeCards(view);
+      actions.remove();
+    }, 'close'),
+  ];
+}
+
+/**
+ * Edit / Remove for a `[label](address)` in the text: Edit is ⇧⌘K with the
+ * caret inside the link (it retargets that link), Remove keeps the label.
+ * None for an address on its own, a wikilink or a read-only editor.
+ */
+export function textLinkActions(view: EditorView, link: LinkTarget): LinkActions | null {
+  if (link.kind === 'wikilink' || !view.state.facet(EditorView.editable) || view.state.readOnly) return null;
+  const source = view.state.doc.sliceString(link.from, link.to);
+  const span = linksOnLine(source)[0];
+  if (!span || span.from !== 0 || span.to !== source.length) return null;
+  // Where the link is when a button is pressed: a collaborator's edit may have moved it since the card opened.
+  const where = (): number | null => findNear(view.state.doc.toString(), source, link.from);
+  return {
+    edit() {
+      const from = where();
+      if (from === null) return;
+      view.focus();
+      view.dispatch({ selection: { anchor: from + 1 } });
+      linkCommand(view);
+    },
+    remove() {
+      const from = where();
+      if (from === null) return;
+      // A delete, not typing: the history keeps it apart from what was typed before.
+      view.dispatch({
+        changes: { from, to: from + source.length, insert: span.label },
+        selection: { anchor: from + span.label.length },
+        userEvent: 'delete',
+      });
+      view.focus();
+    },
+  };
+}
+
+/** The compact card of an e-mail or external address: the address and its buttons. */
+function addressTooltip(view: EditorView, target: LinkTarget & { kind: 'mail' | 'web' }, actions?: LinkActions): Tooltip {
   return {
     pos: target.from,
     end: target.to,
@@ -100,7 +153,21 @@ function addressTooltip(view: EditorView, target: LinkTarget & { kind: 'mail' | 
         else window.open(target.href, '_blank', 'noopener,noreferrer');
         closeCards(view);
       });
-      dom.appendChild(cardHeader(shorten(label), button, 'cm-folio-preview__addr'));
+      // An external address gets the same new-tab icon as a page card, beside "Open".
+      const buttons = mail
+        ? [button]
+        : [
+            button,
+            cardButton(
+              t('preview.openNewTab'),
+              () => {
+                window.open(target.href, '_blank', 'noopener,noreferrer');
+                closeCards(view);
+              },
+              'externalLink',
+            ),
+          ];
+      dom.appendChild(cardHeader(shorten(label), [...buttons, ...actionButtons(view, actions)], 'cm-folio-preview__addr'));
       return { dom };
     },
   };
@@ -113,6 +180,7 @@ function previewTooltip(
   from: number,
   to: number,
   hash = '',
+  actions?: LinkActions,
 ): Tooltip {
   return {
     pos: from,
@@ -123,6 +191,7 @@ function previewTooltip(
         load,
         space,
         hash,
+        extraButtons: () => actionButtons(view, actions),
         // Markdown uses react-router hooks and the tooltip lives outside the
         // app's router, so give it a throwaway one.
         body: (data) => (
@@ -137,6 +206,27 @@ function previewTooltip(
       });
     },
   };
+}
+
+/** The card for a link, or null when it has none (no space, no page context). Shared by the text hover and the table-cell hover. */
+export function tooltipForLink(view: EditorView, link: LinkTarget, actions?: LinkActions): Tooltip | null {
+  if (link.kind === 'mail' || link.kind === 'web') return addressTooltip(view, link, actions);
+  const { space, pageId } = view.state.facet(pageContextFacet);
+  if (!space) return null;
+  // Anchored to the link itself, so the card follows the link and not the
+  // whole line when the pointer moves on.
+  if (link.kind === 'wikilink') {
+    if (!pageId) return null;
+    return previewTooltip(
+      view,
+      space,
+      () => wikilinkPreview(space, pageId, link.path, link.fragment),
+      link.from,
+      link.to,
+      fragmentHash(link.fragment),
+    );
+  }
+  return previewTooltip(view, space, () => preview(space, link.path), link.from, link.to, '', actions);
 }
 
 /**
@@ -161,28 +251,12 @@ export function linkPreview(): Extension {
         if (!hoverPreviewsSupported()) return null;
         const link = linkTargetAt(view, pos);
         if (!link) return null;
-        if (link.kind === 'mail' || link.kind === 'web') return addressTooltip(view, link);
-        const { space, pageId } = view.state.facet(pageContextFacet);
-        if (!space) return null;
-        // Anchored to the link itself, so the card follows the link and not the
-        // whole line when the pointer moves on.
-        if (link.kind === 'wikilink') {
-          if (!pageId) return null;
-          return previewTooltip(
-            view,
-            space,
-            () => wikilinkPreview(space, pageId, link.path, link.fragment),
-            link.from,
-            link.to,
-            fragmentHash(link.fragment),
-          );
-        }
-        return previewTooltip(view, space, () => preview(space, link.path), link.from, link.to);
+        return tooltipForLink(view, link, textLinkActions(view, link) ?? undefined);
       } catch {
         return null; // a preview is never worth breaking the editor over
       }
     },
     { hoverTime: HOVER_DELAY_MS },
   );
-  return [closeOnEdit, hover];
+  return [closeOnEdit, hover, tableCellCards(tooltipForLink, HOVER_DELAY_MS)];
 }

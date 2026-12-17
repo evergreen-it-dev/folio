@@ -60,5 +60,10 @@ export async function deleteTestSpace(slug: string): Promise<void> {
   const { query } = await import('./pool.js');
   const storage = await import('../storage.js');
   await query('DELETE FROM spaces WHERE slug = $1', [slug]).catch(() => {});
+  // Trash rows keep a slug reserved (uniqueSpaceSlug); a test recreating the name expects it back.
+  await query('DELETE FROM trash_items WHERE space_slug = $1', [slug]).catch(() => {});
   await fs.rm(storage.getRepoDir(slug), { recursive: true, force: true }).catch(() => {});
 }
+
+/** The permission callback of storage.deletePage for tests that exercise the deletion itself, not who may run it. */
+export const allowDelete = async (): Promise<void> => {};

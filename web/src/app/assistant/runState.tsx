@@ -11,8 +11,10 @@ import type {
 } from '@shared/contracts';
 import { api, ApiError } from '../api';
 import { subscribeAssistantRun } from './stream';
-import { createDeltaBatcher, createRunEventHandler } from './runStream';
+import { applyApprovalEvent, createDeltaBatcher, createRunEventHandler } from './runStream';
+import type { RunApproval } from './runStream';
 import { useToast } from '../ui/Toast';
+import type { RunErrorInfo } from './runError';
 import '../i18n/register';
 
 /** Maps a terminal `error` event's code to a localized toast — see shared/contracts.ts's AssistantStreamEvent. */
@@ -63,6 +65,10 @@ export interface AssistantRunState {
   /** Accumulated response text for the active run (replay's starting text, plus every `delta` since). */
   streamText: string;
   step: AssistantRunStep | null;
+  /** Delete approvals of the active run, oldest first; pending while `decision` is null (rebuilt from the replay after a reconnect or F5). */
+  approvals: RunApproval[];
+  /** Approvals of runs that finished in this page session, by id of the answer they belong to (not stored server-side: gone after a reload). */
+  finishedApprovals: Record<string, RunApproval[]>;
   isRunning: boolean;
   /** True while a dropped connection is backing off before retrying — see stream.ts's subscribeAssistantRun. */
   reconnecting: boolean;
@@ -74,6 +80,8 @@ export interface AssistantRunState {
    * gap while that refetch is in flight.
    */
   lastMessage: AssistantMessage | null;
+  /** The last run that failed at the provider, shown as a bubble in its thread; cleared when the next run starts. */
+  runError: RunErrorInfo | null;
   start: (body: SendAssistantMessageBody) => Promise<StartAssistantRunResponse>;
   stop: () => Promise<void>;
   /** AssistantPanel calls this on mount/open-close so a `complete` toast only fires while the panel is hidden. */
@@ -116,7 +124,15 @@ export function AssistantRunProvider({ children }: { children: ReactNode }) {
   const [streamText, setStreamText] = useState('');
   const [step, setStep] = useState<AssistantRunStep | null>(null);
   const [reconnecting, setReconnecting] = useState(false);
+  const [approvals, setApprovals] = useState<RunApproval[]>([]);
+  const approvalsRef = useRef<RunApproval[]>([]);
+  const [finishedApprovals, setFinishedApprovals] = useState<Record<string, RunApproval[]>>({});
+  const resetApprovals = useCallback(() => {
+    approvalsRef.current = [];
+    setApprovals([]);
+  }, []);
   const [lastMessage, setLastMessage] = useState<AssistantMessage | null>(null);
+  const [runError, setRunError] = useState<RunErrorInfo | null>(null);
 
   // Refs, not state: read inside subscribeAssistantRun's callbacks, which
   // close over whichever render happened to start the subscription — a ref
@@ -125,12 +141,17 @@ export function AssistantRunProvider({ children }: { children: ReactNode }) {
   const panelOpenRef = useRef(false);
   const trackedRunIdRef = useRef<string | null>(null);
   const lastSeqRef = useRef(0);
+  /** Events up to this seq are already in the seeded text/step (adopting a run after F5): only approvals are taken from that part of the replay. */
+  const textFloorRef = useRef(0);
   // Batches `delta` text into at most one setStreamText per animation frame
   // (owner report, 22.09.2026: "it writes one letter at a time") — see
   // runStream.ts's createDeltaBatcher, shared with the public site's Ask panel.
   const deltaBatcher = useMemo(() => createDeltaBatcher((chunk) => setStreamText((current) => current + chunk)), []);
   // What each streamed event does to the view (status -> step line, delta -> text): also shared with the public Ask panel.
-  const handleRunEvent = useMemo(() => createRunEventHandler({ onStep: setStep, onDelta: deltaBatcher.push }), [deltaBatcher]);
+  const handleRunEvent = useMemo(() => createRunEventHandler({ onStep: setStep, onDelta: deltaBatcher.push, onApproval: (event) => {
+      approvalsRef.current = applyApprovalEvent(approvalsRef.current, event);
+      setApprovals(approvalsRef.current);
+    } }), [deltaBatcher]);
   /** conversationId of the run currently tracked — kept in a ref (not state) so resyncAfterDisconnect, a stable useCallback, always reads the current one instead of whatever was in scope when it was memoized. */
   const conversationIdRef = useRef<string | null>(null);
   /** Sidesteps a circular useCallback dependency: resyncAfterDisconnect needs to call attachSubscription, which is declared after it and itself calls resyncAfterDisconnect on failure. Kept current by the effect right after attachSubscription's declaration. */
@@ -156,6 +177,7 @@ export function AssistantRunProvider({ children }: { children: ReactNode }) {
     setActiveRun(null);
     setStreamText('');
     setStep(null);
+    resetApprovals();
     setReconnecting(false);
   }, [cancelDeltaFlush]);
 
@@ -216,6 +238,8 @@ export function AssistantRunProvider({ children }: { children: ReactNode }) {
         onEvent: (event) => {
           if (trackedRunIdRef.current !== runId) return;
           lastSeqRef.current = event.seq;
+          // Text and step of the replayed part are already seeded from the snapshot; approvals are not part of it.
+          if (event.seq <= textFloorRef.current && event.type !== 'approval_requested' && event.type !== 'approval_resolved') return;
           handleRunEvent(event);
           // complete/stopped/error are terminal — handled below once the promise resolves.
         },
@@ -224,10 +248,19 @@ export function AssistantRunProvider({ children }: { children: ReactNode }) {
           if (trackedRunIdRef.current !== runId) return;
           if (terminal.type === 'complete') {
             setLastMessage(terminal.message);
+            // The cards go away with the run; their outcomes stay under the answer until the page is reloaded.
+            const resolved = approvalsRef.current;
+            if (resolved.length > 0) setFinishedApprovals((map) => ({ ...map, [terminal.message.id]: resolved }));
             refreshAfterRun();
             if (!panelOpenRef.current) showToast(t('assistant.chat.finished'), 'info');
           } else if (terminal.type === 'error') {
-            showToast(assistantErrorMessage(t, terminal.code));
+            if (terminal.code === 'ASSISTANT_PROVIDER_FAILED') {
+              // The reason goes into the thread, under the user's message, instead of a toast over the input.
+              setRunError({ conversationId: conversationIdRef.current, detail: terminal.detail, httpStatus: terminal.httpStatus });
+              refreshAfterRun();
+            } else {
+              showToast(assistantErrorMessage(t, terminal.code));
+            }
           }
           // 'stopped' is silent — the panel already shows the partial text it captured before calling stop().
           clearRun();
@@ -275,7 +308,10 @@ export function AssistantRunProvider({ children }: { children: ReactNode }) {
           // `text` already covers every delta up to `seq` (both taken from the same
           // server snapshot), so subscribe from there — replaying from 0 on top of the
           // seeded text doubled the streamed answer after F5.
-          attachSubscription(res.run.runId, res.run.seq);
+          // ...but a pending approval is only in the event buffer, so replay from the start and keep just those.
+          textFloorRef.current = res.run.seq;
+          resetApprovals();
+          attachSubscription(res.run.runId, 0);
         })
         .catch(() => undefined);
     };
@@ -351,6 +387,9 @@ export function AssistantRunProvider({ children }: { children: ReactNode }) {
         finishedAt: null,
       };
       conversationIdRef.current = run.conversationId;
+      setRunError(null);
+      textFloorRef.current = 0;
+      resetApprovals();
       cancelDeltaFlush(); // drop any not-yet-flushed frame from whatever run preceded this one
       setActiveRun(run);
       setStreamText('');
@@ -379,9 +418,12 @@ export function AssistantRunProvider({ children }: { children: ReactNode }) {
     activeRun,
     streamText,
     step,
+    approvals,
+    finishedApprovals,
     isRunning: activeRun !== null,
     reconnecting,
     lastMessage,
+    runError,
     start,
     stop,
     setPanelOpen,

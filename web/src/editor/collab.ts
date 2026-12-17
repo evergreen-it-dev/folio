@@ -159,7 +159,7 @@ export function useCollabSession(
     });
     const user = authUser ? resolveAuthedIdentity(authUser, PALETTE) : anonUser();
     provider.awareness.setLocalStateField('user', user);
-    // Tracked origins are wired by y-codemirror.next's undo plugin.
+    // Tracked origins are wired by our own undo module (collab/undo.ts).
     const undoManager = new Y.UndoManager(ytext, { captureTimeout: 400 });
     const ack = trackServerAck(provider, doc);
 

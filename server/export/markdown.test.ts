@@ -12,7 +12,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { TableDoc } from '../../shared/contracts.js';
 import { encodeScenePayload } from '../confluenceWhiteboard.js';
-import { setUpTestSchema, deleteTestSpace } from '../db/testSchema.js';
+import { setUpTestSchema, deleteTestSpace, allowDelete } from '../db/testSchema.js';
 import * as authStore from '../auth/store.js';
 import * as storage from '../storage.js';
 import { collectForExport, collectSubtree, singlePage } from './collect.js';
@@ -176,7 +176,7 @@ describe('R23 export — markdown assembly (real PG + real files)', () => {
       expect(out.markdown).toContain('[to alpha](#alpha)');
       expect(out.markdown).toContain(`[to sibling](${BASE}/s/${space}/p/${sibling.id})`);
 
-      await storage.deletePage(linker.id);
+      await storage.deletePage(linker.id, null, allowDelete);
     });
 
     it('descends PAST storage.getSubtree\'s own depth cap by re-rooting the same function', async () => {
@@ -326,7 +326,7 @@ describe('R23 export — markdown assembly (real PG + real files)', () => {
       // ...but the board itself has to stay — we cut out the captions, not the picture.
       expect(forPrint.markdown).toContain(`![${entry.title}](${BASE}/files/${space}/${entry.relPath})`);
 
-      await storage.deletePage(board.id);
+      await storage.deletePage(board.id, null, allowDelete);
     });
 
     it('a board with an EMPTY scene exports its picture and does not crash', async () => {
@@ -338,7 +338,7 @@ describe('R23 export — markdown assembly (real PG + real files)', () => {
       expect(out.markdown).toContain(`![${entry.title}](${BASE}/files/${space}/${entry.relPath})`);
       expect(out.markdown).not.toContain('**Board structure:**');
 
-      await storage.deletePage(board.id);
+      await storage.deletePage(board.id, null, allowDelete);
     });
 
     it('a board whose SVG carries no payload at all still exports', async () => {
@@ -348,7 +348,7 @@ describe('R23 export — markdown assembly (real PG + real files)', () => {
 
       const out = await assembleMarkdown(singlePage(entry), { baseUrl: BASE });
       expect(out.markdown).toContain('![');
-      await storage.deletePage(board.id);
+      await storage.deletePage(board.id, null, allowDelete);
     });
   });
 
@@ -399,7 +399,7 @@ describe('R23 export — markdown assembly (real PG + real files)', () => {
       // a bare URL still comes out as a real markdown link
       expect(out.markdown).toContain('| Beta | 2026-02-01 | [ ] | ui | [https://plain.example](https://plain.example) |');
 
-      await storage.deletePage(page.id);
+      await storage.deletePage(page.id, null, allowDelete);
     });
 
     // QA-3 P2: three rows in a table with no user columns exported as a
@@ -427,7 +427,7 @@ describe('R23 export — markdown assembly (real PG + real files)', () => {
       const out = await assembleMarkdown(singlePage(await entryFor(page.id)), { baseUrl: BASE });
       expect(out.markdown).toContain('row-ccc');
 
-      await storage.deletePage(page.id);
+      await storage.deletePage(page.id, null, allowDelete);
     });
 
     it('a view that hides EVERY column still exports its rows rather than an empty document', async () => {
@@ -450,7 +450,7 @@ describe('R23 export — markdown assembly (real PG + real files)', () => {
       expect(result.markdown).not.toContain('| N |'); // the hidden column stays hidden
       expect(result.markdown).not.toContain('one');
 
-      await storage.deletePage(page.id);
+      await storage.deletePage(page.id, null, allowDelete);
     });
 
     it('a columnless table with NO rows still exports prose only — nothing invented', async () => {
@@ -459,7 +459,7 @@ describe('R23 export — markdown assembly (real PG + real files)', () => {
       const doc = await storage.readFreshTableDoc(page.id);
       const result = tableDocToMarkdown({ ...doc, columns: [], views: [], rows: [] }, {});
       expect(result.markdown).not.toContain(`| ${ROW_ID_COLUMN} |`);
-      await storage.deletePage(page.id);
+      await storage.deletePage(page.id, null, allowDelete);
     });
 
     it('an empty table does not crash the export', async () => {
@@ -468,7 +468,7 @@ describe('R23 export — markdown assembly (real PG + real files)', () => {
       const out = await assembleMarkdown(singlePage(entry), { baseUrl: BASE });
       expect(out.markdown).toContain(entry.title);
       expect(out.truncation).toBeNull();
-      await storage.deletePage(page.id);
+      await storage.deletePage(page.id, null, allowDelete);
     });
 
     it('a table with more rows than the cap truncates with an explicit marker', async () => {
@@ -491,7 +491,7 @@ describe('R23 export — markdown assembly (real PG + real files)', () => {
       expect(result.markdown).toContain('row-4');
       expect(result.markdown).not.toContain('row-5');
 
-      await storage.deletePage(page.id);
+      await storage.deletePage(page.id, null, allowDelete);
     });
   });
 
@@ -515,6 +515,6 @@ describe('R23 export — markdown assembly (real PG + real files)', () => {
 async function deletePageTree(root: { id: string; space: string; relPath: string }): Promise<void> {
   const collected = await collectForExport(await storage.requireEntry(root.id), true);
   for (const page of [...collected.pages].reverse()) {
-    await storage.deletePage(page.entry.id).catch(() => {});
+    await storage.deletePage(page.entry.id, null, allowDelete).catch(() => {});
   }
 }

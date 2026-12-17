@@ -29,7 +29,7 @@ import {
   type HtmlTagRef,
   type Span,
 } from './live-decorations';
-import { liveModeFacet, pageContextFacet } from './live-preview';
+import { isLive, pageContextFacet } from './live-preview';
 
 /** One inline construct: where its opening and closing markers sit in the source. */
 interface Layer {
@@ -267,7 +267,7 @@ export function markdownForRange(state: EditorState, from: number, to: number, t
 
 function copyOrCut(event: ClipboardEvent, view: EditorView, cut: boolean): boolean {
   const state = view.state;
-  if (!state.facet(liveModeFacet)) return false; // Source mode copies exactly what is selected
+  if (!isLive(state)) return false; // Source mode copies exactly what is selected
   const data = event.clipboardData;
   if (!data) return false;
   const ranges = state.selection.ranges;

@@ -1,0 +1,77 @@
+{
+  "pagetree": {
+    "loading": "Chargement de l’arborescence des pages…",
+    "empty": "Aucune sous-page",
+    "fallback": "arborescence des pages"
+  },
+  "base": {
+    "unavailable": "Une vue de base n’est affichée qu’aux lecteurs connectés dans Folio"
+  },
+  "form": {
+    "loading": "Chargement du formulaire…",
+    "notFound": "Formulaire introuvable",
+    "fallback": "formulaire",
+    "publicUnavailable": "Un formulaire ne peut être rempli que dans Folio"
+  },
+  "alerts": {
+    "note": "Note",
+    "tip": "Astuce",
+    "important": "Important",
+    "warning": "Avertissement",
+    "caution": "Attention",
+    "info": "Info",
+    "todo": "À faire",
+    "abstract": "Résumé",
+    "success": "Succès",
+    "question": "Question",
+    "failure": "Échec",
+    "danger": "Danger",
+    "bug": "Bogue",
+    "example": "Exemple",
+    "quote": "Citation",
+    "toggle": "Bloc repliable"
+  },
+  "table": {
+    "switchToScroll": "Afficher les largeurs de colonnes d’origine (défilement)",
+    "switchToFit": "Ajuster le tableau à la largeur du conteneur",
+    "pinScroll": "Épingler le tableau (défilement interne, en-tête fixe)",
+    "unpinScroll": "Désépingler le tableau (défilement de la page uniquement)"
+  },
+  "backlinks": {
+    "title": "Rétroliens"
+  },
+  "collapsible": {
+    "toggleLabel": "Replier la section",
+    "hiddenBlocks_one": "{{count}} bloc masqué",
+    "hiddenBlocks_other": "{{count}} blocs masqués",
+    "hiddenBlocks_many": "{{count}} blocs masqués"
+  },
+  "link": {
+    "shareUnavailable": "Cette page n’est pas disponible via ce lien",
+    "notFound": "Page introuvable : {{path}}"
+  },
+  "image": {
+    "viewer": "Visionneuse d’images",
+    "zoomOut": "Zoom arrière",
+    "zoomIn": "Zoom avant",
+    "resetZoom": "Réinitialiser le zoom",
+    "close": "Fermer"
+  },
+  "embed": {
+    "loading": "Chargement de « {{title}} »…",
+    "cycle": "« {{title}} » est déjà affichée plus haut, elle n’est donc pas intégrée à nouveau",
+    "depth": "Les notes intégrées sont affichées jusqu’à {{max}} niveaux de profondeur",
+    "missing": "« {{title}} » est introuvable",
+    "fragment": "La section intégrée de « {{title}} » est introuvable",
+    "forbidden": "Vous n’avez pas accès à « {{title}} »",
+    "unsupported": "« {{title}} » ne peut pas être intégrée ici",
+    "failed": "Impossible de charger « {{title}} »",
+    "open": "Ouvrir « {{title}} »"
+  },
+  "wikilink": {
+    "notFound": "La page « {{name}} » n’existe pas",
+    "create": "Créer la page « {{name}} »",
+    "creating": "Création…",
+    "createFailed": "Impossible de créer la page"
+  }
+}

@@ -8,9 +8,8 @@
  * calls empty/purge, so a backfilled row here can never trigger a purge of
  * files the test didn't create.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import { setUpTestSchema, deleteTestSpace } from '../db/testSchema.js';
 import * as storage from '../storage.js';
@@ -23,6 +22,7 @@ import { __setTrashRootForTests } from './paths.js';
 
 const RUN = `trash-bf-${Date.now().toString(36)}`;
 const RESTORE_SLUG = `${RUN}-space`;
+const liveSlugs: string[] = [];
 
 async function write(root: string, rel: string, content: string): Promise<void> {
   const abs = path.join(root, rel);
@@ -47,7 +47,9 @@ describe('trash backfill (trash round, scratch trash root + real PG)', () => {
   beforeAll(async () => {
     teardownSchema = await setUpTestSchema();
     admin = await authStore.createUser({ email: `${RUN}-admin@t.local`, name: 'BF Admin', passwordHash: 'x', isAdmin: true });
-    scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'folio-trash-backfill-'));
+    // On the repos' filesystem: a restore renames into data/repos, and /tmp may be another one (EXDEV).
+    await fs.mkdir(path.dirname(storage.REPOS_DIR), { recursive: true });
+    scratch = await fs.mkdtemp(path.join(path.dirname(storage.REPOS_DIR), '.trash-test-'));
     __setTrashRootForTests(scratch);
 
     // A pre-round trash layout, exactly the shape deletePage has always produced:
@@ -85,6 +87,7 @@ describe('trash backfill (trash round, scratch trash root + real PG)', () => {
     __setTrashRootForTests(null);
     await fs.rm(scratch, { recursive: true, force: true }).catch(() => {});
     await deleteTestSpace(RESTORE_SLUG);
+    for (const slug of liveSlugs) await deleteTestSpace(slug);
     await teardownSchema();
   });
 
@@ -125,7 +128,7 @@ describe('trash backfill (trash round, scratch trash root + real PG)', () => {
 
   it('a backfilled SPACE (payload null) restores end-to-end: files come home, the space is registered and indexed — memberships alone need re-granting by hand', async () => {
     const row = await rowByTrashPath(`2026-08-04T13-00-00-000Z/${RESTORE_SLUG}`);
-    const res = await restoreTrashItem(admin, row!.id);
+    const res = await restoreTrashItem(admin, row!.id, false);
     expect(res).toEqual({ restoredPath: '', pageId: RESTORE_SLUG, space: RESTORE_SLUG, renamed: false });
 
     expect(await storage.spaceExists(RESTORE_SLUG)).toBe(true);
@@ -140,5 +143,65 @@ describe('trash backfill (trash round, scratch trash root + real PG)', () => {
     expect(entries.some((e) => e.relPath === 'index.md' && e.id === 'BFROOT')).toBe(true);
     expect(entries.some((e) => e.relPath === 'guide.md')).toBe(true);
     expect(await rowByTrashPath(`2026-08-04T13-00-00-000Z/${RESTORE_SLUG}`)).toBeUndefined();
+  });
+
+  async function liveSpace(label: string, createdAt: string | null): Promise<string> {
+    const slug = (await storage.createSpace(`${RUN} ${label}`, null)).slug;
+    liveSlugs.push(slug);
+    if (createdAt) await query(`UPDATE spaces SET created_at = $2 WHERE slug = $1`, [slug, createdAt]);
+    return slug;
+  }
+
+  it('normal case: pages deleted before a live space was created, with no space deletion, are recorded', async () => {
+    const slug = await liveSpace('normal', '2026-01-01T00:00:00Z');
+    await write(scratch, `2025-12-01T00-00-00-000Z/${slug}/old-plan.md`, `---\nid: BFOLDER1\n---\n\n# Old plan\n`);
+    await write(scratch, `2026-02-01T00-00-00-000Z/${slug}/new-plan.md`, `---\nid: BFNEWER1\n---\n\n# New plan\n`);
+    expect((await backfillTrashFromDisk(scratch)).recorded).toBe(2);
+    expect(await rowByTrashPath(`2025-12-01T00-00-00-000Z/${slug}/old-plan.md`)).toMatchObject({ kind: 'doc', page_id: 'BFOLDER1' });
+    expect(await rowByTrashPath(`2026-02-01T00-00-00-000Z/${slug}/new-plan.md`)).toMatchObject({ kind: 'doc', page_id: 'BFNEWER1' });
+  });
+
+  it('after a database loss (spaces re-registered with created_at = now) the legacy entries come back', async () => {
+    const slug = await liveSpace('dr', null); // created_at = now(), later than every stamp
+    await write(scratch, `2026-03-01T00-00-00-000Z/${slug}/lost-a.md`, `---\nid: BFDR0001\n---\n\n# Lost A\n`);
+    await write(scratch, `2026-03-02T00-00-00-000Z/${slug}/lost-b.md`, `---\nid: BFDR0002\n---\n\n# Lost B\n`);
+    expect((await backfillTrashFromDisk(scratch)).recorded).toBe(2);
+    await query(`DELETE FROM trash_items WHERE space_slug = $1`, [slug]);
+    await query(`UPDATE spaces SET created_at = now() WHERE slug = $1`, [slug]);
+    expect((await backfillTrashFromDisk(scratch)).recorded).toBe(2);
+    expect(await rowByTrashPath(`2026-03-01T00-00-00-000Z/${slug}/lost-a.md`)).toMatchObject({ kind: 'doc', space_slug: slug });
+  });
+
+  it('a page of a space that was deleted after it, with a newer space of the slug alive, stays on disk with a warning; one deleted after that space, and the space itself, are recorded', async () => {
+    const slug = await liveSpace('recreated', '2026-05-01T00:00:00Z');
+    await write(scratch, `2026-02-01T00-00-00-000Z/${slug}/early.md`, `---\nid: BFEARLY1\n---\n\n# Early\n`);
+    await write(scratch, `2026-03-01T00-00-00-000Z/${slug}/index.md`, `# Gone space\n`);
+    await write(scratch, `2026-04-01T00-00-00-000Z/${slug}/late.md`, `---\nid: BFLATE01\n---\n\n# Late\n`);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect((await backfillTrashFromDisk(scratch)).recorded).toBe(2);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(`2026-02-01T00-00-00-000Z/${slug}`));
+    } finally {
+      warn.mockRestore();
+    }
+    expect(await rowByTrashPath(`2026-02-01T00-00-00-000Z/${slug}/early.md`)).toBeUndefined();
+    expect(await rowByTrashPath(`2026-04-01T00-00-00-000Z/${slug}/late.md`)).toMatchObject({ kind: 'doc', page_id: 'BFLATE01' });
+    expect(await rowByTrashPath(`2026-03-01T00-00-00-000Z/${slug}`)).toMatchObject({ kind: 'space', space_slug: slug });
+  });
+
+  it('a space deletion known only from its trash row (no stamp on disk) also marks earlier page entries as stale', async () => {
+    const slug = await liveSpace('rowonly', '2026-07-01T00:00:00Z');
+    await query(
+      `INSERT INTO trash_items (space_slug, page_id, kind, orig_path, title, deleted_at, trash_path, children_count) VALUES ($1,$1,'space','','Gone','2026-06-01T00:00:00Z',$2,0)`,
+      [slug, `2026-06-01T00-00-00-000Z/${slug}`],
+    );
+    await write(scratch, `2026-05-01T00-00-00-000Z/${slug}/stale.md`, `---\nid: BFSTALE1\n---\n\n# Stale\n`);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect((await backfillTrashFromDisk(scratch)).recorded).toBe(0);
+    } finally {
+      warn.mockRestore();
+    }
+    expect(await rowByTrashPath(`2026-05-01T00-00-00-000Z/${slug}/stale.md`)).toBeUndefined();
   });
 });

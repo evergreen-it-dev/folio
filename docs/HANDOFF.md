@@ -4,7 +4,7 @@ The current state of Folio, for whoever picks the work up next — a person or
 an agent. It describes what exists now. It is rewritten with every public
 update rather than appended to, so there is no history to dig through.
 
-Version: **0.4.5**.
+Version: **0.4.10**.
 
 ## What Folio is
 
@@ -158,6 +158,59 @@ Claude artifact, a Cursor canvas, any self-contained HTML. Code: `server/artifac
 - A new empty space gets three starter templates written from the server i18n
   bundles in the creator's language; a space cloned from Git gets none.
 
+### Journal (daily notes)
+
+- Per-space setting, off by default: `spaces.journal_folder` (NULL = off) and
+  `spaces.journal_template` (id of a page under `_templates/`, NULL = built-in
+  content `# YYYY-MM-DD`), migration 072. Changed by `PATCH
+  /api/spaces/:space/journal-settings` (space admin, cookie session only,
+  audited as `space.journal_settings`); `SpaceInfo.journal` carries it to every
+  member (the sidebar needs it). The folder is validated in
+  `server/journal.ts` (`normalizeJournalFolder`): relative, no `..`, no dot
+  folder (so not `.agent`), not under `_templates/`. The template must belong
+  to the space; a template that was deleted later is ignored (built-in
+  content). The trash snapshot of a space carries both columns and restore
+  writes them back (`restoreJournal`, a separate `UPDATE` after the space row
+  is inserted).
+- The day page is `<folder>/YYYY-MM-DD.md`, H1 = the date. Both the built-in
+  content and a template go through `storage.createPage` with `fileStem` = the
+  date and `exactName`: the file has exactly that name or the call fails with
+  409, never `-2` (`.mdx` in a folder of `.mdx` pages; the lookup accepts
+  both). A template contributes only its own document body (placeholders
+  filled, its H1 replaced by the date; a folder template's index page counts,
+  its subpages and properties are not copied), so a day is always one file; a
+  template the caller cannot read, or one deleted since, gives the built-in
+  content. The template must be a `doc` page of the space.
+- The folder must be one the scan indexes: no `assets` segment (the scan keeps
+  it for attachments), not under the space's `scan_ignore` entries, no dot
+  folder, at most 240 bytes per segment; `ensureDay` re-checks it (the ignore
+  list can change later) and removes a file the scan did not pick up.
+- A day whose page is in the trash answers 409 "restore it from the trash"
+  (translated by `errors.journalDayInTrash` on the client): a new page would
+  make the later restore land as `…-restored.md`, out of the journal.
+- Review mode: a proposal for a day that got a page meanwhile is accepted by
+  appending its text to that page (`proposals.applyAccepted` via
+  `journalDayAt`), never as `<date>-2.md`.
+- The built-in assistant's run body carries the user's local date
+  (`localDate`); it is written into the runtime context so the model passes
+  it as `date` to `journal_day`, whose own default stays the UTC day.
+- `ensureDay` (`server/journal.ts`) is get-or-create, serialized per
+  (space, date) inside the process; the two storage creators take the space
+  lock themselves and that lock is not re-entrant, so it cannot also wrap the
+  lookup. Two clients opening the same day get the same page and exactly one
+  `created: true`. The date comes from the client (its local day) and is only
+  checked to be a real calendar date; the MCP tool defaults to the UTC day.
+- REST: `GET /api/spaces/:space/journal?from=&to=` (viewer, at most 400 days,
+  only pages the caller may read), `POST /api/spaces/:space/journal/:date`
+  (editor, write scope). Both answer 400 while the journal is off. In a review
+  space an API token cannot POST (the review guard refuses every token write
+  that is not exempt); MCP `journal_day` proposes the page through
+  `proposals.submitProposal`, the same as `create_page`
+  (`REVIEW_QUEUED_TOOL_NAMES`).
+- Web: `web/src/app/journal/` (`JournalButton` = Today + calendar popover,
+  `JournalCalendar`, `dates.ts`), `JournalSettingsDialog` in the sidebar folder.
+  A viewer's Today opens an existing page and never creates one.
+
 ### Side-by-side comparison view
 
 - `/compare?items=<id>,<id>@<sha>,…` (`web/src/app/compare/`): up to five
@@ -275,6 +328,58 @@ the remark/micromark pipeline of Reading (`web/src/markdown/pipeline.ts`), and
 the server's export and import code (`server/export/`, `server/confluenceImport.ts`).
 Plain TypeScript with no DOM lives in `shared/` so both sides import it.
 
+- **The H1 title is edited, not refreshed.** The repair that gives a legacy
+  page its H1 back (`pageTitleRepair` in `editor/protected-title.ts`, run from
+  `editor/index.tsx`) fills an empty `# ` only when the page is opened; a later
+  `title` (a refetch) only gives back an H1 that is missing altogether. An empty
+  `# ` in an open page is somebody retyping the title, in this tab or another,
+  and the refetched title must never be written under that caret — not on
+  blur either: a tab switch mid-retype did exactly that. The repair is one
+  insertion, never delete-and-reinsert, so concurrent typing and the Yjs undo
+  stack keep their positions; it is not tracked by the UndoManager. A title that auto-renames the file
+  changes the page path, so the editor's services facet is reconfigured in a
+  compartment; the CodeMirror view, caret and focus are not rebuilt. Replacing
+  the whole document on a page that held only its title (`# Title`) is a title
+  edit: the marker comes back and the typed line becomes the title, not a
+  paragraph under the old one (`protected-title.ts`, `isTitleOnlyDocument`).
+  Typing in front of the marker only shifts it right; the guard moves that same
+  marker back to the start and deletes the shifted one, so the typed text joins
+  the title instead of the line gaining a second `#`. Erasing the blank after
+  `#` restores the blank (`protectPageTitle`'s repair). A key typed over a
+  selection of the whole page is applied from `beforeinput` rather than by the
+  browser (Chrome left an empty line behind: `# New page\n\nH\nello`), and a
+  composition (IME) over the whole page, or in front of the marker, first has
+  its selection moved by a `compositionstart` observer, because the guard
+  rewriting text around a running composition doubled its first character.
+  The properties block sits on the next line, before it, never on the H1's
+  line break: there CodeMirror read a keystroke in the title back without the
+  break, the H1 guard took it for a replacement of the rest of the page and
+  dropped it, and the title could not be typed into (`title-slot.ts`).
+- **Backspace and Delete next to a table or a rule** never glue text onto the
+  table's last row or put it above a `---`; Clear formatting turns a whole
+  heading or quote into a paragraph and unlinks links; marker runs of four or
+  more asterisks are repaired by Bold, Italic and Clear formatting. Pasted
+  ChatGPT HTML is converted to tight lists, fenced code, one bold pair and
+  minimal escapes; a block paste on an empty line keeps one blank line on each
+  side.
+- **How a page opens.** Every ordinary entry — the tree, a link, a bookmark,
+  a reload, a duplicate, a copy — opens in Reading. A document the person
+  created with «+» (sidebar, tree row) or from a template opens in the mode
+  their space asks for: `spaces.new_page_mode` (migration 071; NULL follows the
+  instance default, env `FOLIO_NEW_PAGE_MODE`, `reading` when unset or
+  invalid), reported as `SpaceInfo.newPageModeOverride` and the effective
+  `SpaceInfo.newPageMode` (`server/newPageMode.ts`; instance value also in
+  `/api/config`). With `live` or `source` the call site passes router state
+  `{startEditing, mode, selectTitle}` (`web/src/app/routes/newPage.ts`,
+  `useNewPageOpenState`, read once by `PageContent`, wiped from the history
+  entry — never the address, so a reload opens Reading), and `PageEditor`
+  focuses the view and selects the title text after `# ` once the document has
+  synced (`selectNewPageTitle` in `protected-title.ts`; never in front of the
+  marker). Must not widen: the agent section, the new-template dialog, the
+  welcome wizard (always Live edit, no selection), duplicate and copy-to pass
+  no mode (`newPage.callSites.test.ts`); pages made by agents, MCP and import
+  never go through the web client. The setting is part of a space's trash
+  snapshot and restored with it.
 - **Status tag**, `:status[Done]{color=green}`: a remark text directive.
   `shared/status.ts` holds the palette (grey, blue, green, yellow, red,
   purple; anything else is grey), the label escaping and the parser of the
@@ -327,6 +432,24 @@ fetch every three minutes and before each push; divergence is merged, and a
 conflict leaves the markers in the text and marks the space until they are
 gone. "Take the version from Git" resets a space to the remote branch after
 saving the current state into a backup branch.
+
+Git credentials (`server/git.ts` `remoteAuthEnv`, `server/gitCredentials.ts`):
+authenticated operations (clone, fetch, push, the push-token check, probes with
+a token) run with `credential.helper` reset and `http.followRedirects=false`,
+both set through `GIT_CONFIG_COUNT/KEY_n/VALUE_n` entries appended after any the
+environment already has. The generated askpass helper answers only for the host
+of the repository: `FOLIO_ASKPASS_HOST` when the URL is known up front (clone,
+probes), otherwise the host of the clone's `remote.origin.url`; a prompt naming
+another host gets an empty answer. So a remote that answers 302 to another host
+never receives the token, and a repository that moved on the same host fails
+with git's redirect error until its URL is updated. Repository URLs never carry
+credentials in what Folio shows: `redactUrlUserinfo` (`shared/redactUrl.ts`)
+strips the userinfo of http(s) URLs from `SpaceInfo.git.repoUrl` and from
+`GitError` messages (so also from `last_error` and logs). A NEW URL with a
+username or password is refused with 400 in create-from-repo, `connect-git`
+and the branch/tree probes (the token goes in the token field). A stored
+`repo_url` that already has userinfo is left as it is and keeps syncing, since
+git reads the URL from the stored value and the clone's `origin`.
 
 ### Spaces inside a product repository
 
@@ -427,6 +550,84 @@ off by default) lets `request.ip` come from `X-Forwarded-For`, but only from a
 proxy on a loopback or private address; without it the sign-in rate limit is
 one bucket for all visitors behind a proxy.
 
+**Trash and space slugs** (`server/storage.ts`, `server/trash/service.ts`): a space slug stays
+reserved while `trash_items` holds any row for it, the deleted space's own row
+or only page rows. A new space (`POST /api/spaces`, Confluence import) gets
+`<slug>-2` until every such row is purged, and skips a slug whose
+`data/repos/<slug>` directory is left over; a slug the trash takes while a clone
+runs makes the creation fail with 409. A space restored as
+`<slug>-restored` skips slugs the trash holds too. Page rows left after the space row is
+purged keep the slug reserved until an instance administrator, signed in with
+a browser session, purges them or the retention period expires them. A deleted space (`kind='space'`) is shown only
+with a browser session, to an instance administrator and to the administrators
+recorded in its snapshot, never to the administrators of a live space with the
+same slug. It keeps its git token until it is purged; the purge removes the
+token, unless a live space or another deleted space still holds the slug, and
+a new space never inherits one left under its slug. At boot, a leftover
+`data/repos/<slug>` directory whose slug the trash holds is skipped: neither
+registered as a space nor scanned. A creation that cannot remove a token left
+under its new slug fails instead of keeping it.
+Instances older than this rule may already hold such collisions; they stay in
+place. After upgrading, an instance administrator runs the first query below
+and purges, with a browser session, the `kind <> 'space'` rows that belong to
+the old space. That query also returns the page rows of a space
+deleted and then restored (false positive), so check each row before purging
+it. Operator queries:
+
+```sql
+-- Trash rows older than the live space of the same slug. False positive: a
+-- space deleted and then restored has a fresh created_at.
+SELECT t.id, t.space_slug FROM trash_items t JOIN spaces s ON s.slug = t.space_slug WHERE t.deleted_at < s.created_at;
+
+-- Page rows of a deleted space whose own row is purged: they keep the slug reserved.
+SELECT t.id, t.space_slug FROM trash_items t WHERE t.kind <> 'space' AND NOT EXISTS (SELECT 1 FROM spaces s WHERE s.slug = t.space_slug) AND NOT EXISTS (SELECT 1 FROM trash_items k WHERE k.space_slug = t.space_slug AND k.kind = 'space');
+```
+
+A space restored as `<slug>-restored` keeps its remote URL but has no git
+token: the token stays under the original slug, because when that slug is held
+again the token cannot be told apart from the live space's.
+
+**Trash rows and files** (`deletePage` and `deleteSpace` in
+`server/storage.ts`, `server/trash/service.ts`). Files never sit in the trash
+without a `trash_items` row, and a row is never deleted while one of its files
+is still on disk. Otherwise the backfill (`backfillTrashFromDisk`, started
+when the trash routes register at boot) files the leftovers under their slug,
+without their access rules.
+
+- Order: a deletion inserts the row, then moves the files; a failed move puts
+  back what moved, then drops the row. A purge (`purgeTrashItem`,
+  `emptyTrash`, the retention purge) removes every path the row owns
+  (`ownedTrashPaths`: the main path and a leaf page's same-named children
+  directory, the directory first), then deletes the row; a failed removal is
+  logged and the row stays. The self-heal in `requireTrashContent` drops a row
+  only when every owned path is confirmed gone (`ENOENT`).
+- Locks: a restore or a purge takes `withSpaceLock` on the row's space once
+  and re-reads the row under it; `emptyTrash` and the retention purge lock row
+  by row, so a long purge never outlives the lock's 10 s TTL.
+  `withSpaceLock` is not reentrant (a nested acquire waits 5 s, then runs
+  unlocked) and runs unlocked without Redis.
+- Backfill: a `<stamp>/<space>` directory that any row covers is skipped
+  whole; a leaf file next to a directory of its stem is one item; a directory
+  holding `.git` is a space; links are never followed. A page whose own space was
+  deleted after it (a kind `space` row, or a `<stamp>/<slug>` on disk laid out
+  as a whole space; the stamp is the deletion time of a legacy entry) while a
+  live space of that slug exists stays on disk with a warning. The live
+  space's `created_at` alone is no signal: a database loss or a
+  re-registration resets it to now(), and a restored space has a fresh one, so
+  those entries are recorded. A whole space is recorded, since its row stays
+  hidden from the live space's administrators.
+- Crash after the insert, before the move: the row points at nothing. For a
+  page, the self-heal drops it on the next restore attempt. For a space, the
+  trash lists a live space as deleted until a restore attempt or a purge
+  removes the row.
+- Crash between the repository move and `DELETE FROM spaces`, or any space
+  deletion (a trash row of `kind = 'space'`) logged with `keeping trash row`
+  while the space is still listed: the `spaces` row may still be live while
+  its repository sits in the trash. Recover by deleting the `spaces` row if
+  it is still there, then restoring the item from the trash; a restored
+  space comes back in direct mode, so set the agent mode again if it was
+  review.
+
 **Link previews** (`server/pageMeta.ts`): link-preview bots read the raw HTML
 and never run the app's JavaScript, so `index.html` is rewritten per request
 (`/`, `/index.html` and the SPA fallback) with `description`, `og:*`,
@@ -520,6 +721,15 @@ without an account. It is the running application in a second mode, not a
 static export: nothing is copied, and the publishing settings live in
 PostgreSQL, not in Git.
 
+- **Shared and public pages have the app's side panel.** A page opened through
+  a share link or on a public site shows a table of contents (indented by the
+  heading's real level), and its Notes and TODO sections, drawn from the page
+  text the visitor is already allowed to read; nothing extra is fetched. A form's
+  share dialog writes the form's own `public` flag (through `PUT
+  /api/pages/:id`) to accept answers without signing in, and a guest on a
+  closed form sees a notice and a disabled Submit up front. A share view is
+  rendered outside `AuthProvider`, so it passes the optional session user down;
+  a loading session is never treated as "closed".
 - **Visibility.** `public` includes `instance`: every active user stays an
   implicit viewer, so signed-in people read a public space exactly as they read
   an open one. The one predicate is `spaceOpenToInstance()` in
@@ -567,7 +777,7 @@ PostgreSQL, not in Git.
 
 ### Agents
 
-- **MCP** at `/mcp`, 52 tools, each with explicit `title` and
+- **MCP** at `/mcp`, 53 tools, each with explicit `title` and
   `readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`
   annotations, plus a short `instructions` text on `initialize`. `search` and `fetch` are read-only twins of `search_pages` and `read_page` with the same access rules; they exist because ChatGPT deep research and company knowledge only accept tools with exactly those names. Ready-made client setups live in `integrations/` (placeholders only), and `.claude-plugin/marketplace.json` makes the Claude Code plugin installable from this repository. It accepts a
   personal access token (`folio_pat_…`) or an OAuth access token
@@ -620,10 +830,41 @@ PostgreSQL, not in Git.
   their gates. The three writes are in `MCP_WRITE_TOOL_NAMES`, so Ask mode and the
   public demo's write limit see them; `list_templates` is not offered to a
   public-site run, and `create_page` refuses a path under `_templates/`.
+- **Review mode over REST** (`server/reviewModeGuard.ts`, the REST twin of
+  `server/mcpReviewGuard.ts`). `refuseTokenWritesInReviewSpaces`, a
+  `preHandler` that `registerProtectedRoutes` (`server/protectedRoutes.ts`)
+  adds to the protected scope, refuses an API token's non-safe call whose
+  route names a space in review mode: `:space` under `/api/spaces/:space/`,
+  `:id` under `/api/pages/:id`, `:pageId` under `/api/tables/:pageId/`. It
+  refuses only a target the caller can see (space role, `effectivePageRole`);
+  an invisible one goes on to the handler's own access check. The answer is the
+  403 of `proposals.assertTokenMayWriteDirect`, the text MCP gives. Every
+  other write route is in `REVIEW_EXEMPT_ROUTES` with its reason: `handler`
+  (the handler checks the mode itself, after its own access check:
+  `POST /api/pages`, `PUT /api/pages/:id`, version restore, copy, the trash,
+  the Confluence import, `git/resolve-conflict`), `direct-by-design`
+  (comments, from-template, make-template, sync), `not-content` (timers, an
+  artifact's saved state), `read-only` (a POST that writes nothing),
+  `cookie-only` (already refused to every token; the review message would
+  hide that answer) and `new-space` (`POST /api/spaces`).
+  `REVIEW_EXEMPT_PREFIXES` exempts `/api/me/`. `POST /api/forms/:id/submit`
+  sits outside the protected scope and checks the mode in its handler. **A new
+  write route on the protected scope must be resolvable or listed**:
+  `assertRouteClassified`, an `onRoute` hook, stops the server from starting
+  otherwise, because CI runs typecheck and build, not the tests.
+  `server/reviewModeRest.test.ts` enumerates every non-safe route of the scope
+  (none unclassified, no stale exemption) and probes each with a read token: a
+  route that answers "not available via API token" must be listed
+  `cookie-only`, and every `cookie-only` entry must answer it, in a direct and
+  in a review space. On MCP, `guardReviewMode` follows the same visibility
+  rule: an invisible space or page reaches the tool, which answers "not
+  found". Accepted: the mode is read when the request arrives, so a
+  Confluence import job already running, or a trash restore or purge already
+  past its check, still writes after the space is switched to review.
 - **Whose key pays** (`server/assistant/sharedKeys.ts`, migration 037). A run
   uses the first key that exists: the person's own (while personal keys are
   allowed), then the key of the space the question is asked in, then the key of
-  the instance, then `CURSOR_API_KEY`. `resolveApiKey(userId, space)` in
+  the instance, then the server environment (`CURSOR_API_KEY`, `ANTHROPIC_API_KEY`, `MINIMAX_API_KEY`, `OPENAI_COMPAT_*`). `resolveApiKey(userId, space)` in
   `server/assistant/routes.ts` is the only place that decides;
   `GET /api/assistant/settings?space=` reports `apiKeySource`
   (`personal`, `space`, `instance`, `environment` or `none`) and
@@ -686,6 +927,11 @@ PostgreSQL, not in Git.
 
 ## What must never break
 
+- A day page of the journal is `<folder>/YYYY-MM-DD.md`, titled with the ISO
+  date, and a day has one page: the same date asked twice, or by two clients at
+  once, returns the same id. Nothing may name a day page from a localized date.
+  The journal list reads `pages_index.path` with `COLLATE "C"` like the other
+  folder lookups.
 - Page writes (create, copy, duplicate, make template, from template) reindex
   only the paths they touched (a scoped scan); a full `scanSpace` remains the
   fallback and the boot/Git path. Folder-prefix lookups use byte-order range
@@ -725,6 +971,14 @@ PostgreSQL, not in Git.
   guard.
 - A token never has more rights than its owner. Administrative and access
   operations are cookie-only.
+- Every non-safe route on the protected scope is either resolved to a space
+  by the review-mode guard or listed in `REVIEW_EXEMPT_ROUTES` with its
+  reason. The server refuses to start otherwise.
+- Files never sit in the trash without a row, and a row is never deleted
+  while its files are on disk.
+- Only `storage.deleteSpace` deletes a space. `deletePage` refuses the space
+  root, and a deletion needs an editor role on every page it takes along
+  (`requireMayDelete`).
 - Page content is data, not instructions.
 - Migrations are forward-only.
 - The link between the editor and the `Y.Text` never throws and never stays
@@ -808,6 +1062,12 @@ PostgreSQL, not in Git.
   fullscreen it must fall back inside the view, because the header is outside the
   fullscreen element and the exit button would be unreachable, and switching
   between the two must not remount the iframe.
+
+- Heading anchors come from one function, `createSlugDeduper` in
+  `shared/headingSlug.ts`, used by the reading view, the outline, embeds and the
+  server's link index (`server/indexV2`). It must never hand out the same id
+  twice on a page (`Step`, `Step`, `Step 2` give `step`, `step-2`, `step-2-2`),
+  and pages without a collision must keep their anchors, or existing links break.
 
 ## Lessons that cost something
 
@@ -1022,15 +1282,35 @@ Each of these was a real defect. They are here so that nobody pays twice.
   Confluence import into such a space still writes `id`s.
 - Folio runs as one server process. Real-time rooms and sockets live in that
   process, so several processes behind one address need a deliberate design.
+- A space deleted before its trash snapshot recorded the agent mode comes
+  back in direct mode.
+- A space restored as `<slug>-restored` keeps the remote URL without a token
+  and cannot sync with a private remote until a space administrator sets one
+  ("Replace access token", `PUT /api/spaces/:space/git/token`). Once it has
+  one, it and a recreated original space can both push to the same branch.
+- After upgrading, the boot backfill records trash leftovers of older versions
+  under their slug (`deleted_by` and `payload` NULL), except pages whose space
+  was deleted after them while a newer space of that slug is alive, which stay
+  on disk and are logged at each boot.
+  Rows recorded by earlier versions stay: the first operator query under
+  "Trash and space slugs" lists those older than the live space.
+- At startup, a directory under `data/repos` without a space row becomes a
+  space unless it is empty or its name starts with a dot: a non-empty
+  directory left by an interrupted clone, or a dropped-in folder or vault
+  with a non-canonical name, is still registered.
 
 **Defects**
+
+- Many server test suites still delete into the checkout's `data/.trash`. A
+  vitest `setupFiles` pointing `__setTrashRootForTests` at a temporary
+  directory under `data/` would fix them all at once (a root on another
+  filesystem fails the move with `EXDEV`).
 
 - Dark theme: the data-table grid stays white and column headers are hard to
   read.
 - Export to PDF and DOCX does not render callouts or Mermaid diagrams.
 - The default view of a new data table is named in Ukrainian whatever the
   user's language is.
-- Emptying the trash can leave a folder with nested pages behind.
 - Nested collapsible sections may not collapse in Live edit.
 - On Android the keyboard uses `EditContext`, and composition events may not
   reach the editor, so text typed right under a table can still stick to it.
@@ -1045,16 +1325,21 @@ Each of these was a real defect. They are here so that nobody pays twice.
 
 **Languages**
 
-- The interface ships in English, Ukrainian and Korean. Which languages a build has
+- The interface ships in English, Ukrainian, Korean, Japanese, Spanish, Brazilian Portuguese and French. Which languages a build has
   is decided by the bundle files that exist (`web/src/*/i18n/<code>.json`,
   `server/i18n/<code>.json`, `web/src/emoji/keywords/<code>.ts`,
   `web/src/editor/emoji-aliases/<code>.ts`). New locales also need to be accepted
   by the shared language schema and the users.lang database constraint, and
   mapped to an Excalidraw locale when its code differs. Migration 066 adds
-  Korean without rewriting existing preferences; the Docker image includes
-  Noto CJK fonts for Korean PDF export. Existing language defaults and browser
+  Korean without rewriting existing preferences, and migration 068 does the same
+  for Japanese, and migration 069 (`069_user_lang_es_pt_fr.sql`) for Spanish (`es`), Brazilian Portuguese (`pt`; the
+  file code is `pt` because `toUiLanguage()` maps browser tags by their first two letters); the Docker image includes Noto CJK fonts for Korean, Chinese and
+  Japanese PDF export. Existing language defaults and browser
   detection remain in place.
-- Korean is also wired into starter templates, palette labels, writing-rules
+- Spanish, Portuguese and French bundles carry a `_many` twin of every `_other` plural key
+  (i18next does not fall back from the CLDR `many` category, so 1,000,000 would show
+  the raw key); the bundle test allows these extra keys.
+- Korean, Japanese, Spanish, Portuguese and French are also wired into starter templates, palette labels, writing-rules
   feedback and Excalidraw's offline locale cache.
 - Code, comments, tests and the assistant's prompts are in English. Tests run
   in English; a test that needs language-specific text lives in a file of its own.

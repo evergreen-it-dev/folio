@@ -12,6 +12,8 @@ export interface FormSubmitOutcome {
   ok: boolean;
   /** Set on failure — a generic message shown above the form. */
   message?: string;
+  /** Set on a refusal the renderer words in the reader's language (the server's own text is English): anonymous answers off, bad share link, rate limit. */
+  code?: 'anonymousClosed' | 'shareTokenInvalid' | 'rateLimited';
   /** Set on a 400 validation failure — columnId -> 'required' | 'invalid', rendered under each field. */
   fieldErrors?: Record<string, string>;
 }
@@ -115,7 +117,7 @@ export function FormRenderer({ title, description, fields: allFields, choices, s
         setRestored(null);
         setSucceeded(true);
       } else {
-        setFormError(result.message ?? t('genericError'));
+        setFormError(result.code ? t(`error.${result.code}`) : (result.message ?? t('genericError')));
         setFieldErrors(result.fieldErrors ?? {});
       }
     } catch {

@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import type { AgentWriteMode } from './proposals.js';
+import type { NewPageMode } from './newPageMode.js';
+import type { JournalSettings } from './journal.js';
 
 /** Server port. Vite dev server (4871) proxies /api, /files and /collab here. */
 export const SERVER_PORT = 4870;
@@ -270,6 +272,12 @@ export interface SpaceInfo {
   agentRules?: { used: boolean; pages: number; path?: string; writingRules?: boolean };
   /** Migration 062: 'direct' (agents write at once) or 'review' (their Markdown edits wait for an editor). Absent means direct. */
   agentWriteMode?: AgentWriteMode;
+  /** Migration 071: the space's own default mode for a page just created with «+» or from a template; null/absent = follows the instance default. Every member sees it. */
+  newPageModeOverride?: NewPageMode | null;
+  /** The mode that actually applies to this space: the override, else the instance default (env FOLIO_NEW_PAGE_MODE). The client acts on this one. */
+  newPageMode?: NewPageMode;
+  /** Migration 072: the journal / daily notes of the space; absent while it is off. */
+  journal?: JournalSettings;
 }
 
 // ---------- scan settings (Obsidian vault compatibility, wave 1a) ----------
@@ -311,7 +319,7 @@ export const scanIgnoreEntrySchema = z
   .transform((v) => normalizeScanIgnoreEntry(v) as string);
 
 /**
- * PATCH /api/spaces/:space/scan-settings (space admin). Either field may be
+ * PATCH /api/spaces/:space/scan-settings (space admin, cookie-only). Either field may be
  * sent; at least one must be. Changing `scanIgnore` rescans the space (pages
  * under a newly ignored entry leave the index, pages under a released one
  * enter it); `lightFootprint` only affects what Folio writes from then on.
@@ -1268,11 +1276,14 @@ export interface UserAccessResponse {
   groups: Array<{ id: string; slug: string; name: string; isManager: boolean; archived: boolean }>;
 }
 
+/** A page title is written as the file's `# ` line: a line break in it would put the rest into the body. */
+const SINGLE_LINE = /^[^\r\n]*$/;
+
 export const createPageBodySchema = z.object({
   space: z.string(),
   /** Parent directory path relative to space root; "" for space root. */
   parentPath: z.string(),
-  title: z.string().min(1),
+  title: z.string().min(1).regex(SINGLE_LINE, 'must be a single line'),
   kind: pageKindSchema.default('doc'),
   /**
    * Wave 2 (Obsidian): the exact file name of a new DOC, without `.md` — "Create page “Note”" on an unresolved
@@ -1361,7 +1372,10 @@ export type CopyPageBody = z.infer<typeof copyPageBodySchema>;
 export const duplicatePageBodySchema = z.object({
   /**
    * Title for the copy's root page ("X (copy)", worded by the client in the
-   * reader's language). Omitted: the copy keeps the original's title.
+   * reader's language). Omitted: the copy keeps the original's title. Line
+   * breaks are flattened when written, not refused: the client builds this
+   * from an indexed title, which rows indexed before titles were flattened may
+   * still hold on several lines.
    */
   title: z.string().trim().min(1).max(300).optional(),
 });
@@ -1378,7 +1392,7 @@ export const createFromTemplateBodySchema = z.object({
   /** Parent directory relative to the space root; "" for the root — as CreatePageBody.parentPath. */
   parentPath: z.string(),
   /** Title of the new root page. Omitted: the template's own title. */
-  title: z.string().trim().min(1).max(300).optional(),
+  title: z.string().trim().min(1).max(300).regex(SINGLE_LINE, 'must be a single line').optional(),
 });
 export type CreateFromTemplateBody = z.infer<typeof createFromTemplateBodySchema>;
 
@@ -1387,7 +1401,7 @@ export const makeTemplateBodySchema = z.object({
   /** Bring the page's subpages along (default true). */
   includeChildren: z.boolean().default(true),
   /** The template's name (the root copy is retitled). Omitted: the page's own title. */
-  title: z.string().trim().min(1).max(300).optional(),
+  title: z.string().trim().min(1).max(300).regex(SINGLE_LINE, 'must be a single line').optional(),
   /** The template's description, kept in its `template-description` property. Omitted or empty: none. */
   description: z.string().trim().max(1000).optional(),
 });
@@ -1395,7 +1409,7 @@ export type MakeTemplateBody = z.infer<typeof makeTemplateBodySchema>;
 
 /** POST /api/spaces/:space/templates: a blank document template — the "New template" dialog (name + description) in one round trip. */
 export const createBlankTemplateBodySchema = z.object({
-  title: z.string().trim().min(1).max(300),
+  title: z.string().trim().min(1).max(300).regex(SINGLE_LINE, 'must be a single line'),
   description: z.string().trim().max(1000).optional(),
 });
 export type CreateBlankTemplateBody = z.infer<typeof createBlankTemplateBodySchema>;
@@ -1406,7 +1420,7 @@ export const TEMPLATE_DESCRIPTION_KEY = 'template-description';
 /** One row of GET /api/spaces/:space/templates: the template's page plus its description, when it has one. */
 export type TemplateListItem = PageMeta & { description?: string };
 
-export const renamePageBodySchema = z.object({ title: z.string().min(1) });
+export const renamePageBodySchema = z.object({ title: z.string().min(1).regex(SINGLE_LINE, 'must be a single line') });
 export type RenamePageBody = z.infer<typeof renamePageBodySchema>;
 
 // ---------- personal history of page changes ----------
@@ -1459,7 +1473,7 @@ export interface ErrorResponse {
 // this module) before this move — the block used to sit at the bottom of
 // the file, after userSchema.
 
-export const uiLanguageSchema = z.enum(['uk', 'en', 'ko']);
+export const uiLanguageSchema = z.enum(['uk', 'en', 'ko', 'ja', 'es', 'pt', 'fr']);
 export type UiLanguage = z.infer<typeof uiLanguageSchema>;
 export const DEFAULT_UI_LANGUAGE: UiLanguage = 'uk';
 
@@ -1489,6 +1503,8 @@ export const usernameSchema = z
 
 /** GET /api/spaces/:space/mentionable — the members of the space (+ instance admins) that have a username. */
 export interface MentionableUser {
+  /** Present only on GET /api/spaces/:space/mentionable. */
+  id?: string;
   username: string;
   name: string;
 }
@@ -1911,9 +1927,10 @@ export interface ResolveGitConflictResponse {
 }
 
 /**
- * POST /api/spaces/:space/git/reset-to-remote — "Take the version from Git": owner
- * ask, nobody is ever going to resolve a git-native space's conflicts by
- * hand, so this throws away everything local and makes the space match
+ * POST /api/spaces/:space/git/reset-to-remote — space or instance admin,
+ * cookie-only. "Take the version from Git": owner ask, nobody is ever going
+ * to resolve a git-native space's conflicts by hand, so this throws away
+ * everything local and makes the space match
  * `origin/<branch>` exactly. See server/git.ts's resetToRemote and
  * server/gitSync.ts's resetSpaceToRemote.
  */
@@ -1977,6 +1994,8 @@ export interface FolioConfig {
   defaultRepoUrl: string | null;
   /** true when "Connect with GitHub" (OAuth App, github.com only) is configured on this instance — see server/auth/githubConnect.ts. */
   githubOAuth: boolean;
+  /** The instance default for how a new page opens (env FOLIO_NEW_PAGE_MODE); a space may override it. */
+  newPageMode: NewPageMode;
 }
 
 /** POST /api/git/branches — the branches of a remote repository for the create-space dialog. */
@@ -1992,9 +2011,10 @@ export interface RepoBranches {
 }
 
 /**
- * POST /api/spaces/:space/connect-git — "Connect git" on an already existing
- * LOCAL space (no repository yet, `SpaceGitInfo.repoUrl === null`). Only for
- * an EMPTY remote repository: a local space already has its own git history,
+ * POST /api/spaces/:space/connect-git — space admin, cookie-only. "Connect
+ * git" on an already existing LOCAL space (no repository yet,
+ * `SpaceGitInfo.repoUrl === null`). Only for an EMPTY remote repository: a
+ * local space already has its own git history,
  * and silently merging it with somebody else's non-empty one is a conflict of
  * two histories, which the server rejects (409) rather than tries to resolve
  * itself — see server/storage.ts's connectSpaceToRepo.
@@ -2005,6 +2025,13 @@ export const connectSpaceGitBodySchema = z.object({
   token: z.string().optional(),         // an https token; kept outside git, not logged (as for createSpaceGit)
 });
 export type ConnectSpaceGitBody = z.infer<typeof connectSpaceGitBodySchema>;
+
+/**
+ * PUT /api/spaces/:space/git/token — space admin, cookie-only, 204. Replaces the https token of a space that
+ * already has an http(s) repository (400 otherwise); the token must pass a dry-run push before it is stored (400
+ * and the old token kept otherwise). An empty token removes the stored one. Never returned by the API.
+ */
+export const setSpaceGitTokenBodySchema = z.object({ token: z.string().trim().max(5000) });
 
 // ---------- API tokens and MCP (round 7) ----------
 
@@ -2536,7 +2563,7 @@ export interface TableDoc {
 export type AssistantKeySource = 'personal' | 'space' | 'instance' | 'environment' | 'none';
 export type AssistantRunMode = 'ask' | 'agent';
 
-export const ASSISTANT_PROVIDER_IDS = ['cursor', 'anthropic', 'minimax', 'codex'] as const;
+export const ASSISTANT_PROVIDER_IDS = ['cursor', 'anthropic', 'minimax', 'codex', 'openai'] as const;
 export type AssistantProviderId = (typeof ASSISTANT_PROVIDER_IDS)[number];
 /** The providers kept in `assistant_provider_credentials`; Cursor has its own columns and routes. */
 export type AssistantCredentialProviderId = Exclude<AssistantProviderId, 'cursor'>;
@@ -2553,6 +2580,14 @@ export interface AssistantProviderStatus {
   source: AssistantKeySource;
   keyName: string | null;
   shareable: boolean;
+  /**
+   * `openai` only (OpenAI-compatible): the model ids of the credential a run would use, and its server's host. Never a secret.
+   * `baseUrl` (the full address) only for whoever manages that level: the owner of a personal connection, a space admin
+   * for a space connection, an instance admin for an instance or environment one.
+   */
+  baseUrl?: string;
+  endpointHost?: string;
+  models?: string[];
 }
 
 /**
@@ -2582,6 +2617,10 @@ export interface AssistantSettings {
   cursorRuntimeAvailable: boolean;
   /** The provider of the resolved route; null when no credential resolves. */
   routeProvider: AssistantProviderId | null;
+  /** The model id of the resolved route (without the provider prefix); null when no credential resolves. */
+  routeModel?: string | null;
+  /** `openai` routes only: the host of the server the run talks to, shown next to the model ("via openrouter.ai"). */
+  endpointHost?: string | null;
   /** One entry per provider, connected or not. */
   providers: AssistantProviderStatus[];
 }
@@ -2637,7 +2676,17 @@ export type UpdateAssistantKeyPolicyBody = z.infer<typeof updateAssistantKeyPoli
 // and it can never be shared.
 
 /** PUT .../providers/:provider/key. `label` is an optional name to recognise the key by. */
-export const saveAssistantProviderKeyBodySchema = saveAssistantKeyBodySchema.extend({ label: z.string().trim().min(1).max(200).optional() });
+export const assistantProviderModelIdSchema = z.string().trim().min(1).max(200).regex(/^\S+$/, 'A model id has no whitespace');
+/**
+ * `openai` (OpenAI-compatible) also needs `baseUrl` and `models` (enforced by the server) and its `apiKey` may be
+ * empty or absent (Ollama needs none); every other provider requires `apiKey` (enforced by the server).
+ */
+export const saveAssistantProviderKeyBodySchema = z.object({
+  apiKey: z.string().trim().max(5000).optional(),
+  label: z.string().trim().min(1).max(200).optional(),
+  baseUrl: z.string().trim().url().max(500).optional(),
+  models: z.array(assistantProviderModelIdSchema).min(1).max(20).optional(),
+});
 export type SaveAssistantProviderKeyBody = z.infer<typeof saveAssistantProviderKeyBodySchema>;
 
 /**
@@ -2663,12 +2712,29 @@ export interface AssistantProviderKeyInfo {
   updatedAt: string | null;
   updatedBy: { id: string; name: string } | null;
   encryptionAvailable: boolean;
+  /** `openai` only: the saved base URL (no query) and model ids; absent for other providers. */
+  baseUrl?: string | null;
+  models?: string[];
+}
+
+/**
+ * POST .../providers/openai/models (personal: /api/assistant/settings/providers/openai/models, space:
+ * /api/spaces/:space/assistant-providers/openai/models, instance: /api/admin/assistant/providers/openai/models).
+ * Asks `GET {baseUrl}/models` of the server. Without `apiKey` the key saved at the same level is used, but only
+ * when its base URL is the one in the request. Answers `{ models }`.
+ */
+export const listOpenAiModelsBodySchema = z.object({ baseUrl: z.string().trim().url().max(500), apiKey: z.string().trim().max(5000).optional() });
+export type ListOpenAiModelsBody = z.infer<typeof listOpenAiModelsBodySchema>;
+export interface AssistantOpenAiModelsResponse {
+  models: string[];
 }
 
 /** POST /api/assistant/settings/check (body `{apiKey?}`; without it the saved key is checked). */
 export interface AssistantConnectionCheck {
   ok: boolean;
   apiKeyName: string | null;
+  /** Why a check failed, when the server knows (OpenAI-compatible: unknown model, refused address). */
+  message?: string | null;
 }
 
 export interface AssistantModelOption {
@@ -2686,7 +2752,7 @@ export interface AssistantModelsResponse {
   error?: string | null;
 }
 /** PUT /api/assistant/settings/model */
-export const updateAssistantModelBodySchema = z.object({ model: z.string().trim().min(1).max(100) });
+export const updateAssistantModelBodySchema = z.object({ model: z.string().trim().min(1).max(250) });
 
 export interface AssistantMessage {
   id: string;
@@ -2702,6 +2768,10 @@ export interface AssistantConversation {
   conversationId: string | null;
   title: string | null;
   model: string | null;
+  /** The route a run of THIS conversation's model would take (not the model selected in settings); null when nothing resolves. */
+  routeModel?: string | null;
+  /** `openai` routes only: the host that conversation's runs talk to. */
+  endpointHost?: string | null;
   messages: AssistantMessage[];
   /** Set when the "did it solve your question?" survey should be shown after `afterMessageId`. */
   surveyDue?: AssistantSurveyDue | null;
@@ -2742,6 +2812,8 @@ export const sendAssistantMessageBodySchema = z.object({
   currentPath: z.string().trim().max(1000).nullable().optional(),
   space: z.string().trim().max(200).nullable().optional(),
   pageId: z.string().trim().max(100).nullable().optional(),
+  /** The user's local date, YYYY-MM-DD (the journal's "today"); the model is told it. Anything else is ignored. */
+  localDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().catch(undefined),
 });
 export type SendAssistantMessageBody = z.infer<typeof sendAssistantMessageBodySchema>;
 
@@ -2761,7 +2833,10 @@ export type AssistantStreamEvent =
   | { type: 'delta'; text: string }
   | { type: 'complete'; conversationId: string; message: AssistantMessage }
   | { type: 'stopped'; conversationId: string }
-  | { type: 'error'; code: 'ASSISTANT_KEY_REQUIRED' | 'ASSISTANT_RUNTIME_UNAVAILABLE' | 'ASSISTANT_BUSY' | 'ASSISTANT_PROVIDER_FAILED' | 'VALIDATION' };
+  | { type: 'error'; code: 'ASSISTANT_KEY_REQUIRED' | 'ASSISTANT_RUNTIME_UNAVAILABLE' | 'ASSISTANT_BUSY' | 'ASSISTANT_PROVIDER_FAILED' | 'VALIDATION';
+      /** ASSISTANT_PROVIDER_FAILED only: a short, redacted reason from the provider (at most 200 characters) and its HTTP status when known. */
+      detail?: string;
+      httpStatus?: number };
 
 /** POST /api/assistant/chat/:conversationId/stop → 202 `{stopped: true}`. */
 
@@ -2816,7 +2891,42 @@ export interface StartAssistantRunResponse {
  */
 export type AssistantRunEvent =
   | ({ seq: number } & Exclude<AssistantStreamEvent, { type: 'conversation' }>)
+  | ({ seq: number } & AssistantApprovalEvent)
   | { type: 'ping' };
+
+// Approval of destructive tools (hardened runs in Agent mode: models without a safety harness of their own).
+// Before a delete tool (folio_table_delete, folio_table_delete_column, folio_table_delete_view, ...) runs, the run emits
+// `approval_requested` and waits. The client shows the request and answers with
+// POST /api/assistant/runs/:runId/approvals/:approvalId  { decision: 'allow' | 'deny' }  (the run's owner only).
+// Undecided requests count as denied at `expiresAt` (10 min) and when the run is stopped; each request ends with
+// `approval_resolved` (also on replay: a request without a later `approval_resolved` is still pending).
+
+export type AssistantApprovalDecision = 'allow' | 'deny';
+
+export type AssistantApprovalEvent =
+  | {
+      type: 'approval_requested';
+      approvalId: string;
+      /** The tool the model wants to run, e.g. `folio_table_delete`. */
+      tool: string;
+      /** The tool arguments as JSON text, secrets masked, at most 2000 characters; when an argument is a list, a first line like `rowIds: 3412 items` says how long it is. */
+      argsPreview: string;
+      /** True when `argsPreview` is cut: the user is not seeing all the arguments. */
+      argsTruncated?: boolean;
+      /** ISO time after which the request counts as denied. */
+      expiresAt: string;
+    }
+  | { type: 'approval_resolved'; approvalId: string; decision: AssistantApprovalDecision };
+
+/** POST /api/assistant/runs/:runId/approvals/:approvalId → 200 `{ approvalId, decision }`; 404 not the run's owner / unknown run or approval; 409 already decided or expired. */
+export const assistantApprovalDecisionBodySchema = z.object({
+  decision: z.enum(['allow', 'deny']),
+});
+export type AssistantApprovalDecisionBody = z.infer<typeof assistantApprovalDecisionBodySchema>;
+export interface AssistantApprovalDecisionResponse {
+  approvalId: string;
+  decision: AssistantApprovalDecision;
+}
 
 /** GET /api/assistant/runs/active → `{ run: AssistantRunInfo | null }` — the user's active run (for the indicator and for reconnecting after F5). */
 export interface ActiveAssistantRunResponse {

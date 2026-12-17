@@ -49,7 +49,7 @@ describe('pickInitialLanguage', () => {
   });
 
   it('falls back to English when nothing matches', () => {
-    expect(pickInitialLanguage(null, ['de-DE', 'fr'])).toBe('en');
+    expect(pickInitialLanguage(null, ['de-DE', 'it'])).toBe('en');
     expect(pickInitialLanguage(null, [])).toBe('en');
   });
 });

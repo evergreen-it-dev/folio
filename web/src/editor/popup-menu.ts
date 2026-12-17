@@ -64,6 +64,12 @@ export interface MenuOptions {
   /** Viewport coordinates the menu should hang off. */
   x: number;
   y: number;
+  /**
+   * Where the menu's bottom edge sits when there is no room below `y` and it flips upward. Defaults to `y`, which is
+   * right for a menu hanging off a point; an anchor with height (an open cell field) passes its top edge, or the flipped
+   * menu would land on top of the anchor.
+   */
+  flipY?: number;
   ariaLabel: string;
   items: readonly MenuEntry[];
   /**
@@ -91,20 +97,21 @@ export interface MenuHandle {
 }
 
 /** Keep a fixed-position panel inside the viewport. */
-function place(dom: HTMLElement, x: number, y: number): void {
+function place(dom: HTMLElement, x: number, y: number, flipY: number = y): void {
   dom.style.left = '0px';
   dom.style.top = '0px';
   const rect = dom.getBoundingClientRect();
   const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
   const below = y + rect.height + 8 <= window.innerHeight;
   dom.style.left = `${Math.round(left)}px`;
-  dom.style.top = `${Math.round(below ? y : Math.max(8, y - rect.height - 8))}px`;
+  dom.style.top = `${Math.round(below ? y : Math.max(8, flipY - rect.height - 8))}px`;
 }
 
 /** Open the menu. Closing happens on Escape, an outside click, scroll or resize. */
 export function openMenu({
   x,
   y,
+  flipY,
   ariaLabel,
   items,
   takeFocus = true,
@@ -272,7 +279,7 @@ export function openMenu({
   window.addEventListener('scroll', dispose, true);
 
   document.body.appendChild(dom);
-  place(dom, x, y);
+  place(dom, x, y, flipY);
   highlight();
 
   return {

@@ -15,6 +15,7 @@ import {
   createSpaceGit,
   resolveGitConflictBody,
   connectSpaceGitBodySchema,
+  setSpaceGitTokenBodySchema,
   copyPageBodySchema,
   duplicatePageBodySchema,
   createBlankTemplateBodySchema,
@@ -69,6 +70,8 @@ import type {
   OrphansResponse,
 } from '../shared/contracts.js';
 import * as storage from './storage.js';
+import { effectiveNewPageMode, instanceNewPageMode } from './newPageMode.js';
+import { updateNewPageModeBodySchema } from '../shared/newPageMode.js';
 import * as collab from './collab.js';
 import { decodeScenePayload, extractScenePayload } from './confluenceWhiteboard.js';
 import * as tables from './tables/service.js';
@@ -113,13 +116,15 @@ import { ssoState } from './auth/routes.js';
 import { ssoRequired, toPublicProvider } from './auth/oidc.js';
 import * as authProviders from './auth/providers.js';
 import * as userGitCredentials from './userGitCredentials.js';
+import * as userConfluenceCredentials from './userConfluenceCredentials.js';
 import * as gitProviders from './gitProviders.js';
 import { buildSpaceZip } from './export/spaceZip.js';
 import * as importProgress from './spaceImportProgress.js';
 import * as pageAccess from './pageAccess.js';
 import { liveCopyContent, resolveCopyScope } from './copyScope.js';
+import { journalSettingsBySpace } from './journal.js';
 import { clearTemplateDescription, setTemplateDescription } from './templateMeta.js';
-import { findTrashItemId, recordPageChange, snapshotPageChange } from './pageChanges.js';
+import { recordPageChange, snapshotPageChange } from './pageChanges.js';
 import * as bootScan from './bootScan.js';
 import { isGitHubConnectEnabled } from './auth/githubConnect.js';
 import { parseBaseConfig } from '../shared/bases/parse.js';
@@ -248,7 +253,7 @@ export function registerRoutes(app: FastifyInstance): void {
 
   /** Instance-wide config the client needs before it knows which space it's in. Any authenticated user (no space role check — this is instance-level, not space-scoped). */
   app.get('/api/config', async (): Promise<FolioConfig> => {
-    return { defaultRepoUrl: process.env.FOLIO_DEFAULT_REPO_URL || null, githubOAuth: isGitHubConnectEnabled() };
+    return { defaultRepoUrl: process.env.FOLIO_DEFAULT_REPO_URL || null, githubOAuth: isGitHubConnectEnabled(), newPageMode: instanceNewPageMode() };
   });
 
   /**
@@ -300,6 +305,7 @@ export function registerRoutes(app: FastifyInstance): void {
     } catch {
       throw badRequest('invalid repository URL');
     }
+    git.assertNoRepoUrlUserinfo(body.repoUrl);
     const token = await userGitCredentials.resolveGitToken(request.authUser!.id, body.repoUrl, body.token);
     let raw: { branches: string[]; defaultBranch: string | null };
     try {
@@ -360,6 +366,7 @@ export function registerRoutes(app: FastifyInstance): void {
     } catch {
       throw badRequest('invalid repository URL');
     }
+    git.assertNoRepoUrlUserinfo(repoUrl);
 
     let token: string | undefined;
     if (credentialId) {
@@ -404,6 +411,8 @@ export function registerRoutes(app: FastifyInstance): void {
     const writingRulesSpaces = await storage.spacesWithWritingRules(memberSpaces.map((s) => s.slug));
     // Spaces whose agents propose instead of writing (migration 062): every member sees it, a banner needs it.
     const reviewSpaces = await proposals.reviewModeSpaces();
+    // Spaces with the journal on (migration 072): the sidebar shows the Today button for them.
+    const journalSpaces = await journalSettingsBySpace();
     // Same "only while actually conflicted" gate as buildAdminSpacesList —
     // this list is polled (Sidebar/ConflictBanner/SpaceSwitcher all share
     // the ['spaces'] query), so a `git grep` per space would be wasted work
@@ -419,6 +428,8 @@ export function registerRoutes(app: FastifyInstance): void {
         if (!adminSlugs.has(s.slug)) delete info.scanIgnore;
         info.agentRules = buildAgentRulesInfo(agentCounts.get(s.slug) ?? 0, adminSlugs.has(s.slug), writingRulesSpaces.has(s.slug));
         if (reviewSpaces.has(s.slug)) info.agentWriteMode = 'review';
+        const journalSettings = journalSpaces.get(s.slug);
+        if (journalSettings) info.journal = journalSettings;
         return info;
       }),
     );
@@ -511,6 +522,7 @@ export function registerRoutes(app: FastifyInstance): void {
         } catch {
           throw badRequest('invalid repository URL');
         }
+        git.assertNoRepoUrlUserinfo(body.repoUrl);
         if (body.importId) importProgress.phaseSpaceImport(body.importId, 'checking', 4);
         const token = await userGitCredentials.resolveGitToken(user.id, body.repoUrl, body.token);
         space = await storage.createSpaceFromRepo({
@@ -689,12 +701,14 @@ export function registerRoutes(app: FastifyInstance): void {
     assertNotDemoAccount(request.authUser!, 'Resolving a git conflict');
     const { space } = request.params as { space: string };
     if (!(await storage.spaceExists(space))) throw notFound('space');
-    if (!(await session.canAdministerSpace(request.authUser!, space))) await session.requireSpaceRole(request, space, 'editor');
+    // A token acts only through its own role in the space: no instance-admin bypass.
+    if (request.tokenScopes !== undefined || !(await session.canAdministerSpace(request.authUser!, space))) await session.requireSpaceRole(request, space, 'editor');
     session.requireWriteScope(request);
+    if (request.tokenScopes !== undefined) await proposals.assertTokenMayWriteDirect(space, 'resolving a git conflict');
     const user = request.authUser!;
     const body = parseBody(resolveGitConflictBody, request.body);
     gitSync.recordEditor(space, { name: user.name, email: user.email });
-    await gitSync.resolveConflict(space, body.path, body.choice, { name: user.name, email: user.email }, user.id);
+    await gitSync.resolveConflict(space, body.path, body.choice, { name: user.name, email: user.email }, user, request.tokenScopes !== undefined);
     const info = await storage.getSpaceInfo(space);
     if (!info || !info.git) throw badRequest('space not found');
     const git: SpaceGitInfo = info.git.status === 'conflict' ? { ...info.git, conflicts: await gitSync.getSpaceConflicts(space) } : info.git;
@@ -715,6 +729,7 @@ export function registerRoutes(app: FastifyInstance): void {
    */
   app.post('/api/spaces/:space/git/reset-to-remote', async (request): Promise<ResetToRemoteResponse> => {
     assertNotDemoAccount(request.authUser!, 'Resetting a space to the remote');
+    session.requireCookieAuth(request);
     const { space } = request.params as { space: string };
     if (!(await storage.spaceExists(space))) throw notFound('space');
     if (!(await session.canAdministerSpace(request.authUser!, space))) throw forbidden('requires space admin or instance admin');
@@ -741,6 +756,7 @@ export function registerRoutes(app: FastifyInstance): void {
    */
   app.post('/api/spaces/:space/connect-git', async (request) => {
     assertNotDemo('Connecting a space to a git repository');
+    session.requireCookieAuth(request);
     const { space } = request.params as { space: string };
     await session.requireSpaceRole(request, space, 'admin');
     session.requireWriteScope(request);
@@ -755,18 +771,33 @@ export function registerRoutes(app: FastifyInstance): void {
     } catch {
       throw badRequest('invalid repository URL');
     }
+    git.assertNoRepoUrlUserinfo(body.repoUrl);
     const token = await userGitCredentials.resolveGitToken(user.id, body.repoUrl, body.token);
     const info = await storage.connectSpaceToRepo(space, { repoUrl: body.repoUrl, branch: body.branch ?? 'main', token });
     await startPeriodicFetchForSpace(space);
     return info;
   });
 
+  /** Replaces or removes the https token of a connected space (contract: setSpaceGitTokenBodySchema). Same gate as connect-git. */
+  app.put('/api/spaces/:space/git/token', async (request, reply) => {
+    assertNotDemo("Changing a space's git token");
+    session.requireCookieAuth(request);
+    const { space } = request.params as { space: string };
+    await session.requireSpaceRole(request, space, 'admin');
+    session.requireWriteScope(request);
+    const body = parseBody(setSpaceGitTokenBodySchema, request.body);
+    await storage.setSpaceGitToken(space, body.token);
+    recordAudit(request.authUser!.id, body.token ? 'space.git_token_set' : 'space.git_token_removed', space);
+    reply.status(204);
+    return null;
+  });
+
   /**
-   * "Store images in the repository" (space setting, store | repo). Admin of the
-   * SPACE ITSELF, same gate as export-settings: switching to 'repo' makes every
-   * later image upload write into the space's repository (a content decision),
-   * so it is not instance-admin-only. Existing images stay where they are — the
-   * mode only decides where NEW uploads go.
+   * "Store images in the repository" (space setting, store | repo). Admin of
+   * the SPACE ITSELF, same role as export-settings but token-usable: switching
+   * to 'repo' makes every later image upload write into the space's repository
+   * (a content decision), so it is not instance-admin-only. Existing images
+   * stay where they are — the mode only decides where NEW uploads go.
    */
   app.put('/api/spaces/:space/asset-mode', async (request) => {
     assertNotDemo('Changing where images are stored');
@@ -780,13 +811,31 @@ export function registerRoutes(app: FastifyInstance): void {
   });
 
   /**
+   * "Default mode for new pages": how a page the space's members create with «+» or from a template opens
+   * (reading | live | source), or null to follow the instance default (FOLIO_NEW_PAGE_MODE). Space admin; the mode
+   * only changes what the web app asks the editor to do, so it is token-usable like asset-mode.
+   */
+  app.patch('/api/spaces/:space/new-page-mode', async (request) => {
+    assertNotDemo('Changing the default mode for new pages');
+    const { space } = request.params as { space: string };
+    await session.requireSpaceRole(request, space, 'admin');
+    session.requireWriteScope(request);
+    const body = parseBody(updateNewPageModeBodySchema, request.body);
+    const previous = await storage.setSpaceNewPageMode(space, body.newPageMode);
+    recordAudit(request.authUser!.id, 'space.new_page_mode', space, { newPageMode: body.newPageMode, previous });
+    return { slug: space, newPageModeOverride: body.newPageMode, newPageMode: effectiveNewPageMode(body.newPageMode) };
+  });
+
+  /**
    * Scan settings (Obsidian vault compatibility): the space's extra ignore
-   * list and its light-footprint flag. Space admin, like asset-mode — both
-   * decide what Folio indexes / writes in the repository. A changed ignore
-   * list rescans the space before this answers (storage.setSpaceScanSettings).
+   * list and its light-footprint flag. Space admin like asset-mode, but
+   * cookie-only — both decide what Folio indexes / writes in the repository.
+   * A changed ignore list rescans the space before this answers
+   * (storage.setSpaceScanSettings).
    */
   app.patch('/api/spaces/:space/scan-settings', async (request) => {
     assertNotDemo('Changing which files a space indexes');
+    session.requireCookieAuth(request);
     const { space } = request.params as { space: string };
     await session.requireSpaceRole(request, space, 'admin');
     session.requireWriteScope(request);
@@ -893,9 +942,17 @@ export function registerRoutes(app: FastifyInstance): void {
     await session.requireSpaceRole(request, body.space, 'editor');
     session.requireWriteScope(request);
     await session.requireAgentWriteAllowed(request.authUser!, body.space, storage.normalizeDirParam(body.parentPath));
-    // A page created with content (a Y.Doc state or a base) by an agent in a review space would skip the queue.
-    if (request.tokenScopes !== undefined && (body.ydocState !== undefined || body.base !== undefined)) {
-      await proposals.assertTokenMayWriteDirect(body.space, 'creating a page with content over the REST API');
+    // In a review space an agent may create only an empty doc outside `_templates`: content (a Y.Doc state, a base,
+    // columns), another kind or a blank template would skip the queue (MCP create_page refuses the same).
+    if (
+      request.tokenScopes !== undefined &&
+      (body.ydocState !== undefined ||
+        body.base !== undefined ||
+        body.columns !== undefined ||
+        body.kind !== 'doc' ||
+        storage.isUnderTemplates(storage.normalizeDirParam(body.parentPath)))
+    ) {
+      await proposals.assertTokenMayWriteDirect(body.space, 'creating this page over the REST API');
     }
 
     if (body.id !== undefined) {
@@ -1169,6 +1226,10 @@ export function registerRoutes(app: FastifyInstance): void {
     // A browser session (no token) is a person typing and is never queued.
     if (request.tokenScopes !== undefined && (await proposals.getAgentWriteMode(entry.space)) === 'review') {
       if (entry.kind !== 'doc') throw forbidden(proposals.reviewRefusal('changing this kind of page'));
+      // A proposal carries the text only: icon, cover and order would apply directly (alone) or be lost (with markdown).
+      if (body.icon !== undefined || body.cover !== undefined || body.order !== undefined) {
+        throw forbidden(proposals.reviewRefusal("changing a page's icon, cover or order"));
+      }
       if (body.markdown !== undefined) {
         const { body: proposedBody } = storage.splitLeadingFrontmatter(body.markdown);
         let sent;
@@ -1337,6 +1398,7 @@ export function registerRoutes(app: FastifyInstance): void {
     await session.requireSpaceRole(request, body.toSpace, 'editor');
     session.requireWriteScope(request);
     await session.requireAgentWriteAllowed(request.authUser!, body.toSpace, storage.normalizeDirParam(body.toParentPath));
+    if (request.tokenScopes !== undefined) await proposals.assertTokenMayWriteDirect(body.toSpace, 'copying a page into this space');
 
     gitSync.recordEditor(body.toSpace, { name: request.authUser!.name, email: request.authUser!.email });
     // What this caller may not take along (pages page access hides from them, their private files, .agent) and whose the restricted copies become.
@@ -1471,7 +1533,7 @@ export function registerRoutes(app: FastifyInstance): void {
       // Owner ask (22.09.2026): the paired table's title follows the form's
       // — best-effort, see forms.renamePairedTableBestEffort's doc comment.
       const formDoc = await storage.readFreshFormDoc(id);
-      await forms.renamePairedTableBestEffort(entry, formDoc.table, body.title.trim());
+      await forms.renamePairedTableBestEffort(entry, formDoc.table, body.title.trim(), request.authUser!);
     } else {
       // Title only — the file itself (a board's slug) never moves; see
       // setBoardTitle's doc comment for the link-breaking bug this replaced.
@@ -1521,16 +1583,10 @@ export function registerRoutes(app: FastifyInstance): void {
     const before = snapshotPageChange(entry);
     gitSync.recordEditor(entry.space, { name: request.authUser!.name, email: request.authUser!.email });
     // Trash round: the session user's id becomes trash_items.deleted_by ("who deleted it").
-    await storage.deletePage(id, request.authUser!.id);
+    const trashItemId = await storage.deletePage(id, request.authUser!.id, (e) => session.requireMayDelete(request.authUser!, e));
     gitSync.noteActivity(entry.space);
-    // Personal history (undo): attach the trash record that deletePage has
-    // just created above, so that undoPageChange can restore the page through
-    // trash.restoreTrashItem. A missing id (the INSERT into trash_items did
-    // not fail but has not been committed yet) must not break the response itself.
-    const trashItemId = await findTrashItemId(id);
-    if (trashItemId) {
-      await recordPageChange(request.authUser!.id, 'page.delete', id, entry.space, before, { ...before, trashItemId });
-    }
+    // Personal history (undo): the trash record restores the page through trash.restoreTrashItem.
+    await recordPageChange(request.authUser!.id, 'page.delete', id, entry.space, before, { ...before, trashItemId });
     return { ok: true };
   });
 
@@ -1819,17 +1875,21 @@ export function registerRoutes(app: FastifyInstance): void {
     session.requireWriteScope(request);
     const user = request.authUser!;
     const body = parseBody(confluenceImport.confluenceImportBodySchema, request.body);
+    // Every refusal (403 on the target, 400 on the URL or the credential) comes before anything is created or saved.
+    const mayImportInto = async (slug: string) => {
+      await session.requireSpaceRole(request, slug, 'editor');
+      if (request.tokenScopes !== undefined) await proposals.assertTokenMayWriteDirect(slug, 'importing from Confluence');
+    };
 
-    // Round 22b: credentialId (a saved Confluence credential) instead of a
-    // raw token, with the raw `auth` + save=true path kept for one-off
-    // imports — resolveImportAuth turns either shape into a concrete auth
-    // object and (save=true only) persists it for next time. Same
-    // "resolve before the async job starts" shape as targetSpace below.
-    const auth = await confluenceImport.resolveImportAuth(user.id, body.pageUrl, {
-      credentialId: body.credentialId,
-      auth: body.auth,
-      save: body.save,
-    });
+    // targetSpace is EITHER an existing space's slug ("existing space" mode) OR the desired NAME of a space that
+    // doesn't exist yet ("new space" mode, created below with the caller as its admin, same as POST /api/spaces).
+    // Only an EXISTING target needs the editor+ and review checks; anyone may create a new space.
+    const existing = body.targetSpace ? await confluenceImport.findTargetSpace(body.targetSpace) : undefined;
+    if (existing) await mayImportInto(existing);
+
+    // Round 22b: credentialId (a saved Confluence credential) or a raw `auth`, which `save` persists for next time,
+    // only once every check below has passed.
+    const auth = await confluenceImport.resolveImportAuth(user.id, { credentialId: body.credentialId, auth: body.auth });
 
     // Round 24: a /whiteboard/<id> URL imports as a BOARD, not a markdown
     // page. The branch itself lives in runImportJob; this call is only here
@@ -1839,19 +1899,16 @@ export function registerRoutes(app: FastifyInstance): void {
     // spins and then fails. Ordinary page URLs are unaffected — they never
     // match, and this returns { kind: 'page' } for them.
     confluenceImport.resolveImportTarget(body.pageUrl, auth);
+    const toSave = body.save && body.auth ? confluenceImport.credentialToSave(body.pageUrl, body.auth) : undefined;
 
-    // Bug fix: targetSpace is EITHER an existing space's slug ("existing
-    // space" mode) OR the desired NAME of a space that doesn't exist yet
-    // ("new space" mode) — resolveOrCreateTargetSpace tells them apart (by
-    // slug or by translit(name)) and creates the latter on the spot, with
-    // the caller as its admin, same as POST /api/spaces. Only an EXISTING
-    // target needs the editor+ check; anyone may create a new space.
     let targetSpace = body.targetSpace;
     if (targetSpace) {
       const resolved = await confluenceImport.resolveOrCreateTargetSpace(targetSpace, user.id);
-      if (!resolved.isNew) await session.requireSpaceRole(request, resolved.slug, 'editor');
+      // A space created by someone else since the lookup above.
+      if (!resolved.isNew && resolved.slug !== existing) await mayImportInto(resolved.slug);
       targetSpace = resolved.slug;
     }
+    if (toSave) await userConfluenceCredentials.saveCredential(user.id, toSave.host, toSave.kind, toSave.token, { email: toSave.email });
 
     const job = confluenceImport.startImportJob(
       { pageUrl: body.pageUrl, auth, targetSpace, targetPath: body.targetPath, includeChildren: body.includeChildren },

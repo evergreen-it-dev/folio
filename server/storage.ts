@@ -20,15 +20,18 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { PoolClient } from 'pg';
+import { DatabaseError, type PoolClient } from 'pg';
 import * as matterNS from 'gray-matter';
 import { ulid } from 'ulidx';
 import type { CanvasDocument, CreatePageBody, FormDoc, PageKind, PageMeta, PageStatus, SpaceAssetMode, SpaceGitStatus, SpaceInfo, SpaceVisibility, TableColumn, TableDoc, TableView, TemplateListItem, TreeNode } from '../shared/contracts.js';
+import { effectiveNewPageMode } from './newPageMode.js';
+import { parseNewPageMode, type NewPageMode } from '../shared/newPageMode.js';
 import { INDEX_META_VERSION, officeFormat, TEMPLATE_DESCRIPTION_KEY, WRITING_RULES_PATH } from '../shared/contracts.js';
 import { compileScanIgnore } from './scanIgnore.js';
 import { badRequest, conflict, forbidden, notFound } from './errors.js';
+import { redactUrlUserinfo } from '../shared/redactUrl.js';
 import { translitSlug } from './translit.js';
-import { query, queryOne, withTransaction } from './db/pool.js';
+import { getPool, query, queryOne, withTransaction } from './db/pool.js';
 import { restrictionChainSql } from './access/roleSql.js';
 import { withSpaceLock } from './db/redis.js';
 import * as links from './links.js';
@@ -52,7 +55,10 @@ import * as spaceFiles from './spaceFiles.js';
 import { ARTIFACT_DIR_SUFFIX, artifactStem, isArtifactDirName, parseArtifactManifest } from './artifact/manifest.js';
 import * as artifactBundle from './artifact/bundle.js';
 import { starterTemplates, type StarterLanguage } from './starterTemplates.js';
+import { cleanupEmptyTrashDirs, getTrashRoot } from './trash/paths.js';
 import { substituteTemplate, todayDateStamp } from './templateVars.js';
+
+export { TRASH_DIR } from './trash/paths.js';
 
 // gray-matter is CJS (`export =`). `import * as matterNS` typechecks and runs fine
 // under tsx/Node, but under Vite/Vitest's esbuild-based CJS interop the callable
@@ -64,8 +70,6 @@ const SERVER_DIR = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(SERVER_DIR, '..');
 export const REPOS_DIR = path.join(APP_ROOT, 'data', 'repos');
 const LEGACY_SPACES_DIR = path.join(APP_ROOT, 'data', 'spaces');
-/** Exported for the trash round (server/trash/*): list/restore/purge/backfill resolve trash_items.trash_path against this root. */
-export const TRASH_DIR = path.join(APP_ROOT, 'data', '.trash');
 const TEMPLATES_DIR_NAME = '_templates';
 
 /** Sentinel for pages with no explicit `order`: sorts after every explicitly-ordered sibling. */
@@ -300,9 +304,14 @@ export function extractH1(body: string): string | null {
   return idx === -1 ? null : inlineMarkdownToPlainText(H1_RE.exec(lines[idx])![1].trim());
 }
 
+/** A title as one heading line: a line break would turn the rest of it into body content. */
+function singleLine(title: string): string {
+  return title.replace(/[\r\n]+/g, ' ');
+}
+
 /** Rewrites the first H1 in place; prepends one if the body has none. Pure — reused by collab.ts. */
 export function replaceFirstH1(body: string, newTitle: string): string {
-  const clean = newTitle.trim();
+  const clean = singleLine(newTitle).trim();
   const lines = body.split('\n');
   const idx = findH1LineIndex(lines);
   if (idx === -1) return `# ${clean}\n\n${body}`;
@@ -335,7 +344,7 @@ export function ensureLeadingTitle(body: string, title: string): string {
   const firstLine = rest.split('\n', 1)[0];
   const m = H1_RE.exec(firstLine);
   if (m && m[1].trim()) return body;
-  const heading = `# ${title.trim()}`;
+  const heading = `# ${singleLine(title).trim()}`;
   return rest.trim() === '' ? `${heading}\n` : `${heading}\n\n${rest}`;
 }
 
@@ -373,7 +382,6 @@ function validStringField(v: unknown): string | undefined {
   return typeof v === 'string' && v.trim() ? v.trim() : undefined;
 }
 
-
 /**
  * A doc body in the form two bodies are compared in: a trailing newline
  * guaranteed. A collab room's Y.Text has no such guarantee (a user who typed at
@@ -405,6 +413,18 @@ function sameDocText(a: string, b: string): boolean {
 async function persistDocFrontmatter(abs: string, data: FolioFrontmatter, body: string, base?: { raw: string | undefined }): Promise<void> {
   const baseRaw = base ? base.raw : await fs.readFile(abs, 'utf8').catch(() => undefined);
   await writeFileAtomic(abs, mergeFrontmatter(baseRaw, data, body));
+}
+
+/**
+ * Throws a 409 when the file of a page that is IN the index is gone from the
+ * indexed path: a move or delete whose rescan has not run yet. A writer that
+ * took the path from the row must not re-create the file there — the page lives
+ * elsewhere now, and a second file with its id would be indexed as a duplicate.
+ */
+async function requireFileAtIndexedPath(abs: string): Promise<void> {
+  await fs.access(abs).catch((err: NodeJS.ErrnoException) => {
+    if (err.code === 'ENOENT') throw conflict('the page was moved or deleted meanwhile, reload and try again');
+  });
 }
 
 /** The name writeFileAtomic gives its temp files: `.<file>.<pid>.<random>.tmp`. */
@@ -751,8 +771,8 @@ async function upsertPagesIndexRow(entry: PageIndexEntry, fileMtime: Date, fileS
   // (adoptAcrossSpaces below) — a file carried from one space to the other.
   const sql = `INSERT INTO pages_index (id, space_slug, path, kind, title, sort_order, status, icon, cover, updated_at, plain_text, is_index, file_mtime, file_size, tsv)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,
-       setweight(to_tsvector('simple', unaccent($5)), 'A') ||
-       setweight(to_tsvector('simple', unaccent(coalesce($15, ''))), 'B'))
+       setweight(to_tsvector('simple', unaccent(folio_cjk_split($5))), 'A') ||
+       setweight(to_tsvector('simple', unaccent(folio_cjk_split(coalesce($15, '')))), 'B'))
      ON CONFLICT (id) DO UPDATE SET
        space_slug = EXCLUDED.space_slug, path = EXCLUDED.path, kind = EXCLUDED.kind,
        title = EXCLUDED.title, sort_order = EXCLUDED.sort_order, status = EXCLUDED.status,
@@ -878,24 +898,51 @@ async function peekTitleFromRoot(dir: string): Promise<string | null> {
   return null;
 }
 
-/** For every dir under data/repos not yet in the `spaces` registry, insert a row (rootPath '', no remote -> status 'local'). Visibility stays membership-based — an auto-registered space is invisible to non-admins until someone adds members, by design. */
-async function registerReposOnBoot(): Promise<void> {
+/** For every non-empty dir under data/repos not yet in the `spaces` registry, insert a row (rootPath '', no remote -> status 'local'). Visibility stays membership-based — an auto-registered space is invisible to non-admins until someone adds members, by design. Returns the dirs that are spaces afterwards; `onlySlugs` narrows the dirs considered (tests). */
+export async function registerReposOnBoot(onlySlugs?: readonly string[]): Promise<string[]> {
   await fs.mkdir(REPOS_DIR, { recursive: true });
-  const slugs = await listDirs(REPOS_DIR);
+  const dirs = await listDirs(REPOS_DIR);
+  const slugs = onlySlugs ? dirs.filter((slug) => onlySlugs.includes(slug)) : dirs;
+  const registered: string[] = [];
   for (const slug of slugs) {
-    const exists = await queryOne<{ exists: boolean }>('SELECT EXISTS(SELECT 1 FROM spaces WHERE slug = $1) AS exists', [slug]);
-    if (exists?.exists) continue;
+    if (await spaceExists(slug)) {
+      registered.push(slug);
+      continue;
+    }
+    // Dot-prefixed names (listDirs drops them) are hidden or temp dirs. An empty directory is a leftover reservation (uniqueSpaceSlug), not a space. Any other name registers as it is: a dropped-in folder or Obsidian vault keeps its name.
+    if (slug.startsWith('.')) continue;
     const dir = path.join(REPOS_DIR, slug);
+    if ((await fs.readdir(dir).catch(() => [])).length === 0) {
+      // eslint-disable-next-line no-console
+      console.warn(`[boot] skipped repo "${slug}": the directory is empty or unreadable`);
+      continue;
+    }
+    // A directory the trash holds the slug of (e.g. left by a refused creation) is not adopted: the new space would inherit that trash.
+    if (await isSpaceSlugTaken(slug)) {
+      // eslint-disable-next-line no-console
+      console.warn(`[boot] skipped repo "${slug}": the trash still holds its slug`);
+      continue;
+    }
     const name = (await peekTitleFromRoot(dir)) ?? humanize(slug);
     // A folder dropped in with an `.obsidian/` inside is a vault: register it light, so the first scan writes nothing into it.
     const vault = await isObsidianVault(dir);
+    // Nobody holds this slug, so a token stored under it is an orphan (a refused creation, an older purge): fail closed.
+    try {
+      await removeSpaceToken(slug);
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error(`[boot] skipped repo "${slug}": could not remove the orphan git token under its slug:`, err);
+      continue;
+    }
     await query(
       `INSERT INTO spaces (slug, name, repo_url, branch, root_path, status, light_footprint) VALUES ($1, $2, NULL, 'main', '', 'local', $3) ON CONFLICT (slug) DO NOTHING`,
       [slug, name, vault],
     );
+    registered.push(slug);
     // eslint-disable-next-line no-console
     console.log(`[boot] registered pre-existing repo as space "${slug}"${vault ? ' (Obsidian vault: light footprint)' : ''}`);
   }
+  return registered;
 }
 
 async function refreshRootPathCache(): Promise<void> {
@@ -1036,7 +1083,7 @@ async function indexDocFile(space: string, relPath: string, abs: string, mtime: 
     kind: 'doc',
     isIndex,
     dirPath: posixParent(relPath),
-    title: extractH1(body) ?? validStringField(parsed.data.title) ?? titleFallback(relPath, 'doc'),
+    title: extractH1(body) ?? (singleLine(validStringField(parsed.data.title) ?? '') || undefined) ?? titleFallback(relPath, 'doc'),
     order: explicitOrder ?? ORDER_SENTINEL,
     explicitOrder,
     status: explicitStatus ?? 'published',
@@ -1076,7 +1123,7 @@ async function indexBoardFile(space: string, relPath: string, abs: string, mtime
     // A header-less board (every pre-existing one, until someone renames it)
     // keeps showing its filename exactly as before — non-destructive,
     // backward-compatible migration, not a gap.
-    title: header.title ?? titleFallback(relPath, 'board'),
+    title: (header.title && singleLine(header.title)) || titleFallback(relPath, 'board'),
     // No order comment -> the sentinel, i.e. "sorts after every explicitly
     // ordered sibling, then by title" — the pre-existing behaviour, never a
     // random slot.
@@ -1473,7 +1520,7 @@ async function indexArtifactDir(space: string, relPath: string, abs: string, fin
     kind: 'artifact',
     isIndex: false,
     dirPath: posixParent(relPath),
-    title: info.manifest.title ?? titleFallback(relPath, 'artifact'),
+    title: (info.manifest.title && singleLine(info.manifest.title)) || titleFallback(relPath, 'artifact'),
     order: existing?.sort_order ?? ORDER_SENTINEL,
     explicitOrder: existing?.sort_order ?? undefined,
     status: 'published',
@@ -1737,7 +1784,7 @@ async function indexFormFile(space: string, relPath: string, abs: string, mtime:
     kind: 'form',
     isIndex: false,
     dirPath: posixParent(relPath),
-    title: parsed.title || titleFallback(relPath, 'form'),
+    title: (parsed.title && singleLine(parsed.title)) || titleFallback(relPath, 'form'),
     order: explicitOrder ?? ORDER_SENTINEL,
     explicitOrder,
     icon: explicitIcon,
@@ -2307,9 +2354,9 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
  */
 export async function prepareSpacesRegistry(): Promise<string[]> {
   await migrateLegacySpaces();
-  await registerReposOnBoot();
+  const slugs = await registerReposOnBoot();
   await refreshRootPathCache();
-  return listDirs(REPOS_DIR);
+  return slugs;
 }
 
 /**
@@ -2492,6 +2539,8 @@ interface SpaceRow {
   /** Migration 041: the space's own extra scan-ignore entries, and the explicit light-footprint flag. */
   scan_ignore: string[] | null;
   light_footprint: boolean;
+  /** Migration 071: NULL = the instance default. */
+  new_page_mode?: string | null;
 }
 
 function rowToSpaceInfo(r: SpaceRow): SpaceInfo {
@@ -2506,8 +2555,11 @@ function rowToSpaceInfo(r: SpaceRow): SpaceInfo {
     visibility: r.visibility,
     ...(r.light_footprint || r.root_path !== '' ? { lightFootprint: true as const } : {}),
     scanIgnore: r.scan_ignore ?? [],
+    newPageModeOverride: parseNewPageMode(r.new_page_mode),
+    newPageMode: effectiveNewPageMode(r.new_page_mode),
     git: {
-      repoUrl: r.repo_url,
+      // The stored URL may hold credentials (spaces connected before userinfo was refused): members never see them.
+      repoUrl: redactUrlUserinfo(r.repo_url),
       branch: r.branch,
       rootPath: r.root_path,
       status: r.status as SpaceGitStatus,
@@ -2521,12 +2573,12 @@ function rowToSpaceInfo(r: SpaceRow): SpaceInfo {
   };
 }
 
-const SPACE_SELECT_BASE = `SELECT s.slug, s.name, s.repo_url, s.branch, s.root_path, s.status, s.last_sync_at, s.last_sync_by_name, s.last_sync_by_email, s.last_error, s.asset_mode, s.visibility, s.scan_ignore, s.light_footprint,
+const SPACE_SELECT_BASE = `SELECT s.slug, s.name, s.repo_url, s.branch, s.root_path, s.status, s.last_sync_at, s.last_sync_by_name, s.last_sync_by_email, s.last_error, s.asset_mode, s.visibility, s.scan_ignore, s.light_footprint, s.new_page_mode,
           (SELECT p.title FROM pages_index p WHERE p.space_slug = s.slug AND p.is_index AND p.path NOT LIKE '%/%') AS root_title,
           COUNT(p2.id) AS page_count
      FROM spaces s
      LEFT JOIN pages_index p2 ON p2.space_slug = s.slug`;
-const SPACE_GROUP_BY = `GROUP BY s.slug, s.name, s.repo_url, s.branch, s.root_path, s.status, s.last_sync_at, s.last_sync_by_name, s.last_sync_by_email, s.last_error, s.asset_mode, s.visibility, s.scan_ignore, s.light_footprint`;
+const SPACE_GROUP_BY = `GROUP BY s.slug, s.name, s.repo_url, s.branch, s.root_path, s.status, s.last_sync_at, s.last_sync_by_name, s.last_sync_by_email, s.last_error, s.asset_mode, s.visibility, s.scan_ignore, s.light_footprint, s.new_page_mode`;
 
 export async function listSpaces(): Promise<SpaceInfo[]> {
   const rows = await query<SpaceRow>(`${SPACE_SELECT_BASE} ${SPACE_GROUP_BY} ORDER BY s.name`);
@@ -2982,6 +3034,8 @@ export interface CreatePageInitial {
   boardSvg?: string;
   /** kind 'base': the `.base` YAML (already validated by the caller) instead of the starter view. */
   baseSource?: string;
+  /** kind 'doc' with `fileStem`: the file gets exactly that name or the call fails with 409 (the default is the next free `-2`, `-3`, ...). The journal's day pages. */
+  exactName?: boolean;
 }
 
 /** A new base's file name: the title as Obsidian would name it (letters of any script kept), else its slug. */
@@ -2996,7 +3050,7 @@ function baseFileStem(title: string): string {
 
 /** `language` decides the language of the default names written INTO a new file (the first view of a data table, the first field of a form's table). */
 export async function createPage(body: CreatePageBody, initial?: CreatePageInitial, language?: string): Promise<PageMeta> {
-  let title = body.title.trim();
+  let title = singleLine(body.title).trim();
   if (!title) throw badRequest('title is required');
   // An OFFLINE-created doc names itself the way any doc does — by its H1 — and the
   // slug below follows that name, so a title the user retyped in the editor before
@@ -3151,7 +3205,13 @@ export async function createPage(body: CreatePageBody, initial?: CreatePageIniti
         'views:\n  - type: table\n    name: Table\n    order:\n      - file.name\n      - file.folder\n      - file.tags\n      - file.mtime\n    sort:\n      - property: file.mtime\n        direction: DESC\n';
       await fs.writeFile(abs, initial?.baseSource ?? starter, 'utf8');
     } else {
-      relPath = await uniqueRelPath(body.space, parentPath, fileStem ?? translitSlug(title), await defaultDocExt(body.space, parentPath));
+      const docExt = await defaultDocExt(body.space, parentPath);
+      if (initial?.exactName && fileStem) {
+        for (const e of ['.md', '.mdx']) {
+          if (await pathExists(path.join(spaceDir(body.space), parentPath ? `${parentPath}/${fileStem}${e}` : `${fileStem}${e}`))) throw conflict('a page with this file name already exists');
+        }
+      }
+      relPath = await uniqueRelPath(body.space, parentPath, fileStem ?? translitSlug(title), docExt);
       const abs = path.join(spaceDir(body.space), relPath);
       await idAtPath(relPath);
       if (isLightFootprintSpace(body.space)) {
@@ -3293,20 +3353,29 @@ export async function changeFilePageExtension(id: string, newExt: string): Promi
   });
 }
 
+/** Errors of insertSpaceRow that do not say whether the row was written (no SQLSTATE: a lost connection; it may still commit). */
+const undecidedInserts = new WeakSet<object>();
+
 async function insertSpaceRow(
   slug: string,
   name: string,
   opts: { repoUrl?: string | null; branch?: string; rootPath?: string; status: string; createdBy: string | null; lightFootprint?: boolean },
 ): Promise<void> {
+  let inserted: { slug: string }[];
   try {
-    await query(
-      `INSERT INTO spaces (slug, name, repo_url, branch, root_path, status, created_by, light_footprint) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+    // The slug was picked before a clone that can take minutes: refuse it if the trash took it meanwhile.
+    inserted = await query<{ slug: string }>(
+      `INSERT INTO spaces (slug, name, repo_url, branch, root_path, status, created_by, light_footprint)
+       SELECT $1::text, $2::text, $3::text, $4::text, $5::text, $6::text, $7::uuid, $8::boolean
+       WHERE NOT EXISTS (SELECT 1 FROM trash_items WHERE space_slug = $1) RETURNING slug`,
       [slug, name, opts.repoUrl ?? null, opts.branch ?? 'main', opts.rootPath ?? '', opts.status, opts.createdBy, opts.lightFootprint === true],
     );
   } catch (err) {
     if (isUniqueViolation(err)) throw conflict('a space with this slug already exists (try again)');
+    if (!isServerReported(err) && typeof err === 'object' && err !== null) undecidedInserts.add(err);
     throw err;
   }
+  if (inserted.length === 0) throw conflict('a space with this slug already exists (try again)');
   rememberSpaceCaches(slug, opts.rootPath ?? '', opts.lightFootprint === true);
   // The personal "Undo" history (page_change_history) is keyed by slug and has no
   // foreign key, on purpose. Deleting a space leaves its rows alone — the space sits
@@ -3332,12 +3401,62 @@ async function insertSpaceRow(
   });
 }
 
+/** A slug stays reserved while the trash holds rows for it: a new space taking it would inherit those rows' visibility. One statement, so a concurrent restore cannot make it look free between two reads. */
+export async function isSpaceSlugTaken(slug: string): Promise<boolean> {
+  const row = await queryOne<{ taken: boolean }>(
+    'SELECT EXISTS(SELECT 1 FROM spaces WHERE slug = $1) OR EXISTS(SELECT 1 FROM trash_items WHERE space_slug = $1) AS taken',
+    [slug],
+  );
+  return row?.taken ?? false;
+}
+
+/** Picks a free slug and reserves it by creating its empty repository directory, which the caller then owns (discardSpaceReservation on failure). */
 async function uniqueSpaceSlug(name: string): Promise<string> {
   const base = translitSlug(name);
-  let slug = base;
-  let n = 2;
-  while (await spaceExists(slug)) slug = `${base}-${n++}`;
-  return slug;
+  await fs.mkdir(REPOS_DIR, { recursive: true });
+  for (let slug = base, n = 2; ; slug = `${base}-${n++}`) {
+    if (await isSpaceSlugTaken(slug)) continue;
+    try {
+      // Non-recursive on purpose: EEXIST means a leftover directory (whose files the new space would adopt) or a concurrent creation of the same name.
+      await fs.mkdir(repoDir(slug));
+      return slug;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    }
+  }
+}
+
+/**
+ * Undoes a failed creation: the reserved directory is the caller's own, and a token under a slug nobody holds is an orphan.
+ * A row that is or may be written keeps both: an undecided insert error (`cause`), a live row on re-read, a re-read that fails.
+ */
+async function discardSpaceReservation(slug: string, cause?: unknown): Promise<void> {
+  if (typeof cause === 'object' && cause !== null && undecidedInserts.has(cause)) {
+    // A re-read could run before a late COMMIT: nothing tells this row will not exist.
+    // eslint-disable-next-line no-console
+    console.error(`[spaces] the row of failed creation "${slug}" may still be written: keeping its directory and git token`);
+    return;
+  }
+  try {
+    if (await spaceExists(slug)) {
+      // eslint-disable-next-line no-console
+      console.error(`[spaces] failed creation "${slug}" has a live row: keeping its directory and git token`);
+      return;
+    }
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.error(`[spaces] could not check failed creation "${slug}": keeping its directory and git token:`, err);
+    return;
+  }
+  // Token first, while the directory still reserves the slug: once it is gone, another creation can take the slug and store its own token.
+  await removeSpaceToken(slug).catch((err) => {
+    // eslint-disable-next-line no-console
+    console.error(`[spaces] could not remove the git token of failed creation "${slug}":`, err);
+  });
+  await fs.rm(repoDir(slug), { recursive: true, force: true }).catch((err) => {
+    // eslint-disable-next-line no-console
+    console.error(`[spaces] could not remove the directory of failed creation "${slug}":`, err);
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -3446,27 +3565,34 @@ export async function renameSpace(space: string, name: string): Promise<SpaceInf
 
 /** Empty space (round 1/2 behavior, now git-initialized instead of a plain directory). */
 export async function createSpace(name: string, createdBy: string | null, opts: { starterTemplates?: boolean; language?: StarterLanguage } = {}): Promise<SpaceInfo> {
-  const trimmed = name.trim();
+  const trimmed = singleLine(name).trim();
   if (!trimmed) throw badRequest('space name is required');
   const slug = await uniqueSpaceSlug(trimmed);
-
   const dir = repoDir(slug);
-  await fs.mkdir(dir, { recursive: true });
-  await persistDocFrontmatter(path.join(dir, 'index.md'), { id: await newPageIdAt(slug, 'index.md') }, `# ${trimmed}\n`);
-  if (opts.starterTemplates) {
-    // Written before the initial commit, so they ride `init: create space`.
-    const templatesDir = path.join(dir, TEMPLATES_DIR_NAME);
-    await fs.mkdir(templatesDir, { recursive: true });
-    for (const t of starterTemplates(opts.language)) {
-      // The description rides as a key of its own (template-description), merged in next to Folio's.
-      const described = `---\n${TEMPLATE_DESCRIPTION_KEY}: ${JSON.stringify(t.description)}\n---\n`;
-      await persistDocFrontmatter(path.join(templatesDir, `${t.stem}.md`), { id: await newPageIdAt(slug, `${TEMPLATES_DIR_NAME}/${t.stem}.md`), icon: t.icon }, t.markdown, { raw: described });
-    }
-  }
-  await writeFolioMeta(path.join(dir, `${slug}${FOLIO_META_EXT}`), trimmed); // rides the SAME initial commit as index.md, right below
-  await git.initWithCommit(dir, 'init: create space');
+  // Until the row exists, any failure (a 409 included) gives back the reserved directory and the token.
+  try {
+    // No live space or trash row holds this slug and its directory is ours: a token stored under it is an orphan. Fail closed.
+    await removeSpaceToken(slug);
 
-  await insertSpaceRow(slug, trimmed, { status: 'local', createdBy });
+    await persistDocFrontmatter(path.join(dir, 'index.md'), { id: await newPageIdAt(slug, 'index.md') }, `# ${trimmed}\n`);
+    if (opts.starterTemplates) {
+      // Written before the initial commit, so they ride `init: create space`.
+      const templatesDir = path.join(dir, TEMPLATES_DIR_NAME);
+      await fs.mkdir(templatesDir, { recursive: true });
+      for (const t of starterTemplates(opts.language)) {
+        // The description rides as a key of its own (template-description), merged in next to Folio's.
+        const described = `---\n${TEMPLATE_DESCRIPTION_KEY}: ${JSON.stringify(t.description)}\n---\n`;
+        await persistDocFrontmatter(path.join(templatesDir, `${t.stem}.md`), { id: await newPageIdAt(slug, `${TEMPLATES_DIR_NAME}/${t.stem}.md`), icon: t.icon }, t.markdown, { raw: described });
+      }
+    }
+    await writeFolioMeta(path.join(dir, `${slug}${FOLIO_META_EXT}`), trimmed); // rides the SAME initial commit as index.md, right below
+    await git.initWithCommit(dir, 'init: create space');
+
+    await insertSpaceRow(slug, trimmed, { status: 'local', createdBy });
+  } catch (err) {
+    await discardSpaceReservation(slug, err);
+    throw err;
+  }
   await scanSpace(slug);
   const info = await getSpaceInfo(slug);
   if (!info) throw new Error('internal: space created but not indexed');
@@ -3486,76 +3612,81 @@ export async function createSpaceFromRepo(opts: {
   lightFootprint?: boolean;
   onProgress?: (progress: { phase?: 'cloning' | 'scanning' | 'finalizing'; percent?: number; processedFiles?: number; totalFiles?: number }) => void;
 }): Promise<SpaceInfo & { vaultDetected?: boolean }> {
-  const trimmed = opts.name.trim();
+  const trimmed = singleLine(opts.name).trim();
   if (!trimmed) throw badRequest('space name is required');
   const rootPath = normalizeDirParam(opts.rootPath ?? '');
   const slug = await uniqueSpaceSlug(trimmed);
   const dir = repoDir(slug);
 
   let askpassScript: string | undefined;
-  if (opts.token) {
-    await setSpaceToken(slug, opts.token);
-    askpassScript = await ensureAskpassScript();
-  }
-
-  let emptyRemote = false;
-  try {
-    // A brand-new instance repo (e.g. this instance's default content repo before
-    // its first space) clones fine but has no branches at all — a --branch-scoped
-    // clone fails outright against that. Detect it first via ls-remote (cheap,
-    // version-independent) and bootstrap main + a root README instead of failing.
-    emptyRemote = await git.isEmptyRemote(opts.repoUrl, askpassScript, slug);
-    if (emptyRemote) {
-      opts.onProgress?.({ phase: 'cloning', percent: 10 });
-      await git.cloneEmptyAndBootstrap(opts.repoUrl, dir, opts.branch, '# Folio content repo\n', askpassScript, slug);
-    } else {
-      opts.onProgress?.({ phase: 'cloning', percent: 8 });
-      await git.clone(opts.repoUrl, dir, opts.branch, askpassScript, slug, (percent) => {
-        opts.onProgress?.({ phase: 'cloning', percent: 8 + Math.round(percent * 0.47) });
-      });
-    }
-  } catch (err) {
-    await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
-    if (opts.token) await removeSpaceToken(slug).catch(() => {});
-    throw badRequest(`could not clone repository: ${err instanceof Error ? err.message : String(err)}`);
-  }
-
-  const contentRoot = rootPath ? path.join(dir, rootPath) : dir;
-  const rootPathExists = (await pathExists(contentRoot)) && (await fs.stat(contentRoot)).isDirectory();
-  if (!rootPathExists) {
-    // The folder doesn't exist yet in this repo (e.g. a fresh top-level folder
-    // for a new space in the shared default content repo) — create it with a
-    // starter index.md, commit, and push, rather than failing the whole create.
-    try {
-      await fs.mkdir(contentRoot, { recursive: true });
-      // Only reachable with a non-empty rootPath (the repo root always exists),
-      // i.e. a light-footprint space: no id in the file, the scan gives it one.
-      await persistDocFrontmatter(path.join(contentRoot, 'index.md'), {}, `# ${trimmed}\n`);
-      await git.commitAndPushIfRemote(dir, opts.branch, `docs(${slug}): init space`, askpassScript, slug);
-    } catch (err) {
-      await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
-      if (opts.token) await removeSpaceToken(slug).catch(() => {});
-      throw badRequest(`could not initialize rootPath "${rootPath}" in the repository: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-
+  let vaultDetected: boolean;
   // The value submitted in the create dialog is authoritative. A shared
   // repository can contain several `*.folio` files for several root paths;
   // picking the first one made a newly-created space inherit an unrelated
   // previous space's name (for example `healthcheck` appeared as "BO Space").
   const effectiveName = trimmed;
+  // Until the row exists, any failure (a 409 included) gives back the reserved directory and the token: left behind, the next boot would adopt the clone and its token.
+  try {
+    if (opts.token) {
+      await setSpaceToken(slug, opts.token);
+      askpassScript = await ensureAskpassScript();
+    } else {
+      // No live space or trash row holds this slug and its directory is ours: a token stored under it is an orphan. Fail closed.
+      await removeSpaceToken(slug);
+    }
 
-  // An Obsidian vault is recognised by its `.obsidian/` folder — at the content root, or at the repository root when the space is a folder inside it.
-  const vaultDetected = (await isObsidianVault(contentRoot)) || (rootPath !== '' && (await isObsidianVault(dir)));
-  // Light by default whenever the repository brings files Folio did not create: a vault, but just as well a
-  // vault whose `.obsidian/` is gitignored, a plain notes repo or a GitHub Wiki — the scan below must not add
-  // an `id` to any of them (the ids live in pages_index, see "Index-only page ids"). Native footprint stays
-  // for a repository that was empty (Folio bootstraps it and creates every page) and for one that already is
-  // a Folio space (a `<slug>.folio` at its root: its files carry Folio's ids already).
-  const lightFootprint = opts.lightFootprint ?? (vaultDetected || (!emptyRemote && !(await holdsNativeFolioMeta(contentRoot))));
+    let emptyRemote = false;
+    try {
+      // A brand-new instance repo (e.g. this instance's default content repo before
+      // its first space) clones fine but has no branches at all — a --branch-scoped
+      // clone fails outright against that. Detect it first via ls-remote (cheap,
+      // version-independent) and bootstrap main + a root README instead of failing.
+      emptyRemote = await git.isEmptyRemote(opts.repoUrl, askpassScript, slug);
+      if (emptyRemote) {
+        opts.onProgress?.({ phase: 'cloning', percent: 10 });
+        await git.cloneEmptyAndBootstrap(opts.repoUrl, dir, opts.branch, '# Folio content repo\n', askpassScript, slug);
+      } else {
+        opts.onProgress?.({ phase: 'cloning', percent: 8 });
+        await git.clone(opts.repoUrl, dir, opts.branch, askpassScript, slug, (percent) => {
+          opts.onProgress?.({ phase: 'cloning', percent: 8 + Math.round(percent * 0.47) });
+        });
+      }
+    } catch (err) {
+      throw badRequest(`could not clone repository: ${err instanceof Error ? err.message : String(err)}`);
+    }
 
-  opts.onProgress?.({ phase: 'finalizing', percent: 56 });
-  await insertSpaceRow(slug, effectiveName, { repoUrl: opts.repoUrl, branch: opts.branch, rootPath, status: 'clean', createdBy: opts.createdBy, lightFootprint });
+    const contentRoot = rootPath ? path.join(dir, rootPath) : dir;
+    const rootPathExists = (await pathExists(contentRoot)) && (await fs.stat(contentRoot)).isDirectory();
+    if (!rootPathExists) {
+      // The folder doesn't exist yet in this repo (e.g. a fresh top-level folder
+      // for a new space in the shared default content repo) — create it with a
+      // starter index.md, commit, and push, rather than failing the whole create.
+      try {
+        await fs.mkdir(contentRoot, { recursive: true });
+        // Only reachable with a non-empty rootPath (the repo root always exists),
+        // i.e. a light-footprint space: no id in the file, the scan gives it one.
+        await persistDocFrontmatter(path.join(contentRoot, 'index.md'), {}, `# ${trimmed}\n`);
+        await git.commitAndPushIfRemote(dir, opts.branch, `docs(${slug}): init space`, askpassScript, slug);
+      } catch (err) {
+        throw badRequest(`could not initialize rootPath "${rootPath}" in the repository: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+
+    // An Obsidian vault is recognised by its `.obsidian/` folder — at the content root, or at the repository root when the space is a folder inside it.
+    vaultDetected = (await isObsidianVault(contentRoot)) || (rootPath !== '' && (await isObsidianVault(dir)));
+    // Light by default whenever the repository brings files Folio did not create: a vault, but just as well a
+    // vault whose `.obsidian/` is gitignored, a plain notes repo or a GitHub Wiki — the scan below must not add
+    // an `id` to any of them (the ids live in pages_index, see "Index-only page ids"). Native footprint stays
+    // for a repository that was empty (Folio bootstraps it and creates every page) and for one that already is
+    // a Folio space (a `<slug>.folio` at its root: its files carry Folio's ids already).
+    const lightFootprint = opts.lightFootprint ?? (vaultDetected || (!emptyRemote && !(await holdsNativeFolioMeta(contentRoot))));
+
+    opts.onProgress?.({ phase: 'finalizing', percent: 56 });
+    await insertSpaceRow(slug, effectiveName, { repoUrl: opts.repoUrl, branch: opts.branch, rootPath, status: 'clean', createdBy: opts.createdBy, lightFootprint });
+  } catch (err) {
+    await discardSpaceReservation(slug, err);
+    throw err;
+  }
   try {
     const info = await finishSpaceFromRepo(slug, dir, effectiveName, opts, askpassScript);
     return vaultDetected ? { ...info, vaultDetected: true } : info;
@@ -3566,10 +3697,21 @@ export async function createSpaceFromRepo(opts: {
     // minted another one under `-2`, `-3` (exactly what prod showed, 15.09).
     // Undo the whole attempt instead: the row (pages_index/ydoc rows go with it
     // by ON DELETE CASCADE), the clone, the stored token.
-    await query('DELETE FROM spaces WHERE slug = $1', [slug]).catch(() => {});
-    forgetSpaceCaches(slug);
-    await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
-    if (opts.token) await removeSpaceToken(slug).catch(() => {});
+    // No row deleted (the space went to the trash meanwhile, its token kept for a restore) or the delete failed: leave the directory and the token alone.
+    let deleted: boolean | undefined;
+    try {
+      deleted = (await query('DELETE FROM spaces WHERE slug = $1 RETURNING slug', [slug])).length > 0;
+    } catch (deleteErr) {
+      // eslint-disable-next-line no-console
+      console.error(`[spaces] could not remove the row of failed creation "${slug}": keeping its directory and git token:`, deleteErr);
+    }
+    if (deleted) {
+      forgetSpaceCaches(slug);
+      await discardSpaceReservation(slug);
+    } else if (deleted === false) {
+      // eslint-disable-next-line no-console
+      console.error(`[spaces] failed creation "${slug}" left no row of its own to remove: keeping its directory and git token`);
+    }
     throw err;
   }
 }
@@ -3637,78 +3779,101 @@ export async function connectSpaceToRepo(
   opts: {
     repoUrl: string;
     branch: string;
-    /** Https token, if any — stored under the space's slug BEFORE the emptiness check (the askpass helper looks it up by slug), removed again if the connect doesn't go through for ANY reason (already connected, non-empty remote, or a git failure). */
+    /** Https token, if any — handed to git for this call only, and stored under the space's slug once the space is connected: a refused connect never touches a token already stored. Without one, a token left under the slug is removed once the remote is known to be empty. */
     token?: string;
   },
 ): Promise<SpaceInfo & { vaultDetected?: boolean }> {
   const repoUrl = opts.repoUrl.trim();
   if (!repoUrl) throw badRequest('repository URL is required');
+  git.assertNoRepoUrlUserinfo(repoUrl);
   const branch = opts.branch.trim() || 'main';
+  const token = opts.token || undefined;
+  const askpassScript = token ? await ensureAskpassScript() : undefined;
 
-  let askpassScript: string | undefined;
-  if (opts.token) {
-    await setSpaceToken(space, opts.token);
-    askpassScript = await ensureAskpassScript();
-  }
+  return withSpaceLock(space, async () => {
+    const row = await queryOne<{ repo_url: string | null }>('SELECT repo_url FROM spaces WHERE slug = $1', [space]);
+    if (!row) throw notFound('space');
+    if (row.repo_url) throw conflict('space is already connected to a git repository');
 
-  let connected = false;
-  try {
-    const info = await withSpaceLock(space, async () => {
-      const row = await queryOne<{ repo_url: string | null }>('SELECT repo_url FROM spaces WHERE slug = $1', [space]);
-      if (!row) throw notFound('space');
-      if (row.repo_url) throw conflict('space is already connected to a git repository');
+    let empty: boolean;
+    try {
+      empty = await git.isEmptyRemote(repoUrl, askpassScript, undefined, token);
+    } catch (err) {
+      throw badRequest(`could not check the repository: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (!empty) {
+      // The core "two histories" fork (see doc comment above): refuse rather than
+      // merge/overwrite, and point at the alternative that already exists.
+      throw conflict(
+        'repository is not empty: the space already has its own content and git history, so connecting it to a non-empty repository would mean two histories that cannot be merged automatically. Create a new space from that repository instead.',
+      );
+    }
 
-      let empty: boolean;
-      try {
-        empty = await git.isEmptyRemote(repoUrl, askpassScript, space);
-      } catch (err) {
-        throw badRequest(`could not check the repository: ${err instanceof Error ? err.message : String(err)}`);
-      }
-      if (!empty) {
-        // The core "two histories" fork (see doc comment above): refuse rather than
-        // merge/overwrite, and point at the alternative that already exists.
-        throw conflict(
-          'repository is not empty: the space already has its own content and git history, so connecting it to a non-empty repository would mean two histories that cannot be merged automatically. Create a new space from that repository instead.',
-        );
-      }
+    // Without a token of its own, a token left under this slug is an orphan the next sync would send to the new remote. Fail closed, before origin exists.
+    if (!token) await removeSpaceToken(space);
 
-      const dir = repoDir(space);
-      try {
-        await git.addRemote(dir, repoUrl);
-        // A local space's content isn't necessarily committed yet — createPage/writeDocBody
-        // etc. write straight to disk and rely on gitSync's own debounced auto-commit (or a
-        // manual sync) to fold that into a commit; connecting must not push a HEAD that's
-        // missing whatever's currently sitting uncommitted on disk. Same Folio system
-        // identity as every other space-lifecycle commit (initWithCommit/
-        // cloneEmptyAndBootstrap/the .folio-metadata commit above) — this one isn't
-        // attributable to a single edit either. Always pushes after, regardless of whether
-        // there WAS anything new to commit: a space with nothing pending (just its original
-        // init commit) still needs that commit to actually reach the — until now genuinely
-        // empty — remote.
-        await git.commitAll(dir, `docs(${space}): connect to remote`, { name: 'Folio', email: 'folio@instance' });
-        await git.push(dir, branch, askpassScript, space);
-      } catch (err) {
-        await git.removeRemote(dir, 'origin').catch(() => {});
-        throw badRequest(`could not connect the repository: ${err instanceof Error ? err.message : String(err)}`);
-      }
+    const dir = repoDir(space);
+    try {
+      await git.addRemote(dir, repoUrl);
+      // A local space's content isn't necessarily committed yet — createPage/writeDocBody
+      // etc. write straight to disk and rely on gitSync's own debounced auto-commit (or a
+      // manual sync) to fold that into a commit; connecting must not push a HEAD that's
+      // missing whatever's currently sitting uncommitted on disk. Same Folio system
+      // identity as every other space-lifecycle commit (initWithCommit/
+      // cloneEmptyAndBootstrap/the .folio-metadata commit above) — this one isn't
+      // attributable to a single edit either. Always pushes after, regardless of whether
+      // there WAS anything new to commit: a space with nothing pending (just its original
+      // init commit) still needs that commit to actually reach the — until now genuinely
+      // empty — remote.
+      await git.commitAll(dir, `docs(${space}): connect to remote`, { name: 'Folio', email: 'folio@instance' });
+      await git.push(dir, branch, askpassScript, undefined, token);
+    } catch (err) {
+      await git.removeRemote(dir, 'origin').catch(() => {});
+      throw badRequest(`could not connect the repository: ${err instanceof Error ? err.message : String(err)}`);
+    }
 
-      await query(`UPDATE spaces SET repo_url = $2, branch = $3, status = 'clean', last_error = NULL WHERE slug = $1`, [
-        space,
-        repoUrl,
-        branch,
-      ]);
+    await query(`UPDATE spaces SET repo_url = $2, branch = $3, status = 'clean', last_error = NULL WHERE slug = $1`, [
+      space,
+      repoUrl,
+      branch,
+    ]);
+    if (token) await setSpaceToken(space, token);
 
-      await scanSpace(space);
-      const updated = await getSpaceInfo(space);
-      if (!updated) throw new Error('internal: space connected but not indexed');
-      // Informational only: connecting changes nothing about the footprint (a vault registered from data/repos is already light).
-      return (await isObsidianVault(spaceDir(space))) ? { ...updated, vaultDetected: true } : updated;
-    });
-    connected = true;
-    return info;
-  } finally {
-    if (!connected && opts.token) await removeSpaceToken(space).catch(() => {});
-  }
+    await scanSpace(space);
+    const updated = await getSpaceInfo(space);
+    if (!updated) throw new Error('internal: space connected but not indexed');
+    // Informational only: connecting changes nothing about the footprint (a vault registered from data/repos is already light).
+    return (await isObsidianVault(spaceDir(space))) ? { ...updated, vaultDetected: true } : updated;
+  });
+}
+
+/**
+ * Replaces (or, with an empty token, removes) the https token of a space that is already connected to a
+ * repository: the way back for a space restored as `<slug>-restored` and the way to rotate an expired token.
+ * The new token must pass a dry-run push (git.checkPushToken) before it is stored; a refused one leaves the
+ * stored token as it was. SSH remotes take no token (400). Under the space lock, so no sync runs with a half-changed credential.
+ */
+export async function setSpaceGitToken(space: string, token: string): Promise<void> {
+  await withSpaceLock(space, async () => {
+    const row = await queryOne<{ repo_url: string | null }>('SELECT repo_url FROM spaces WHERE slug = $1', [space]);
+    if (!row) throw notFound('space');
+    if (!row.repo_url) throw badRequest('space is not connected to a git repository');
+    if (!/^https?:\/\//i.test(row.repo_url)) throw badRequest('a token is used only with an http(s) repository');
+    if (!token) {
+      await removeSpaceToken(space);
+      return;
+    }
+    try {
+      await git.checkPushToken(repoDir(space), await ensureAskpassScript(), token);
+    } catch (err) {
+      // The HTTP message stays generic (git's stderr can carry the remote URL); the admin gets the detail in the server log.
+      // userinfo is stripped from every URL in it, and the token is only ever in the env, never in argv or stderr.
+      const detail = (err instanceof Error ? err.message : String(err)).replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@'"]*@/gi, '$1').split(token).join('***');
+      console.warn(`[git] token check for space "${space}" failed: ${detail}`);
+      throw badRequest('could not push to the repository with this token: refused or unreachable');
+    }
+    await setSpaceToken(space, token);
+  });
 }
 
 /**
@@ -3732,7 +3897,7 @@ export async function patchEntryContent(entry: PageIndexEntry, newBody: string):
   await query(
     `UPDATE pages_index SET
        title = $2, updated_at = $3, plain_text = $4,
-       tsv = setweight(to_tsvector('simple', unaccent($2)), 'A') || setweight(to_tsvector('simple', unaccent(coalesce($4, ''))), 'B')
+       tsv = setweight(to_tsvector('simple', unaccent(folio_cjk_split($2))), 'A') || setweight(to_tsvector('simple', unaccent(folio_cjk_split(coalesce($4, '')))), 'B')
      WHERE id = $1`,
     [entry.id, title, updatedAt, entry.kind === 'doc' ? docIndexText(newBody) : newBody],
   );
@@ -3901,7 +4066,11 @@ export async function writeDocBodyIfChanged(
     if (entry.kind !== 'doc') throw badRequest('page is not a document');
     const icon = resolveIconCoverOverride(overrideIcon, entry.icon);
     const cover = resolveIconCoverOverride(overrideCover, entry.cover);
-    const raw = await fs.readFile(entry.absPath, 'utf8').catch(() => undefined);
+    // A missing file is a page moved or deleted since the row was read — never re-created here (see requireFileAtIndexedPath). Any other read error keeps the old fallback.
+    const raw = await fs.readFile(entry.absPath, 'utf8').catch((err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT') throw conflict('the page was moved or deleted meanwhile, reload and try again');
+      return undefined;
+    });
     const next = mergeFrontmatter(raw, { id: docFileId(entry.space, entry.id), order: entry.explicitOrder, status: entry.explicitStatus, icon, cover }, markdown);
     if (raw !== undefined && sameDocText(next, raw)) return { meta: toPageMeta(entry), written: false };
     await writeFileAtomic(entry.absPath, next);
@@ -3935,6 +4104,7 @@ export async function setDocIconCover(
     // Order/status as the row says NOW (a properties save may have changed them since the caller read `entry`).
     const fresh = (await getEntry(entry.id)) ?? entry;
     if (icon === fresh.icon && cover === fresh.cover) return;
+    await requireFileAtIndexedPath(fresh.absPath);
     await persistDocFrontmatter(fresh.absPath, { id: docFileId(fresh.space, fresh.id), order: fresh.explicitOrder, status: fresh.explicitStatus, icon, cover }, currentBody);
     await query('UPDATE pages_index SET icon = $2, cover = $3 WHERE id = $1', [entry.id, icon ?? null, cover ?? null]);
   });
@@ -3957,6 +4127,7 @@ export async function setDocOrder(entry: PageIndexEntry, order: number, currentB
     // Status/icon/cover as the row says NOW (see setDocIconCover).
     const fresh = (await getEntry(entry.id)) ?? entry;
     if (order === fresh.explicitOrder) return;
+    await requireFileAtIndexedPath(fresh.absPath);
     await persistDocFrontmatter(fresh.absPath, { id: docFileId(fresh.space, fresh.id), order, status: fresh.explicitStatus, icon: fresh.icon, cover: fresh.cover }, currentBody);
     await query('UPDATE pages_index SET sort_order = $2 WHERE id = $1', [entry.id, order]);
   });
@@ -4206,7 +4377,7 @@ export async function writeTableDoc(id: string, doc: TableDoc): Promise<PageMeta
   await query(
     `UPDATE pages_index SET
        title = $2, updated_at = $3, plain_text = $4,
-       tsv = setweight(to_tsvector('simple', unaccent($2)), 'A') || setweight(to_tsvector('simple', unaccent(coalesce($4, ''))), 'B')
+       tsv = setweight(to_tsvector('simple', unaccent(folio_cjk_split($2))), 'A') || setweight(to_tsvector('simple', unaccent(folio_cjk_split(coalesce($4, '')))), 'B')
      WHERE id = $1`,
     [id, title, updatedAt, plainText],
   );
@@ -4222,6 +4393,7 @@ export async function renameDocDirect(id: string, title: string): Promise<PageMe
     if (entry.kind !== 'doc') throw badRequest('page is not a document');
     const current = entry.body ?? (await readFreshDocBody(id));
     const updated = replaceFirstH1(current, title);
+    await requireFileAtIndexedPath(entry.absPath);
     await persistDocFrontmatter(entry.absPath, { id: docFileId(entry.space, entry.id), order: entry.explicitOrder, status: entry.explicitStatus, icon: entry.icon, cover: entry.cover }, updated);
     return { entry, updated };
   });
@@ -4253,8 +4425,10 @@ export async function setBoardTitle(id: string, title: string): Promise<PageMeta
   const { icon } = splitBoardHeader(raw);
   await fs.writeFile(entry.absPath, withBoardHeader(raw, entry.id, entry.explicitOrder, clean, icon), 'utf8');
   const updatedAt = new Date().toISOString();
-  await query('UPDATE pages_index SET title = $2, updated_at = $3 WHERE id = $1', [id, clean, updatedAt]);
-  entry.title = clean;
+  // The file keeps the title as given; the index holds it on one line, as a scan would.
+  const indexed = singleLine(clean);
+  await query('UPDATE pages_index SET title = $2, updated_at = $3 WHERE id = $1', [id, indexed, updatedAt]);
+  entry.title = indexed;
   entry.updatedAt = updatedAt;
   return toPageMeta(entry);
 }
@@ -4333,13 +4507,13 @@ export async function writeFormDoc(
     return merged;
   });
 
-  const title = next.title || titleFallback(entry.relPath, 'form');
+  const title = (next.title && singleLine(next.title)) || titleFallback(entry.relPath, 'form');
   const updatedAt = new Date().toISOString();
   const plainText = formDocToPlainText(next);
   await query(
     `UPDATE pages_index SET
        title = $2, updated_at = $3, plain_text = $4,
-       tsv = setweight(to_tsvector('simple', unaccent($2)), 'A') || setweight(to_tsvector('simple', unaccent(coalesce($4, ''))), 'B')
+       tsv = setweight(to_tsvector('simple', unaccent(folio_cjk_split($2))), 'A') || setweight(to_tsvector('simple', unaccent(folio_cjk_split(coalesce($4, '')))), 'B')
      WHERE id = $1`,
     [id, title, updatedAt, plainText],
   );
@@ -4431,10 +4605,15 @@ export async function movePage(id: string, toParentPathRaw: string): Promise<Pag
 
 /** movePage plus the bookkeeping collab.movePage needs to fix links (see PageMoveResult); `moved` is empty when the page is already at the destination. */
 export async function movePageTracked(id: string, toParentPathRaw: string): Promise<PageMoveResult> {
-  const entry = await requireEntry(id);
-  if (entry.isIndex && entry.dirPath === '') throw badRequest('cannot move the space root');
+  // Read before the lock only to learn the space (and refuse the root early): a move can wait many seconds for the lock while an earlier
+  // one relocates this very page, so the entry is re-read inside the lock and this stale copy is never used for paths.
+  const stale = await requireEntry(id);
+  if (stale.isIndex && stale.dirPath === '') throw badRequest('cannot move the space root');
 
-  return withSpaceLock(entry.space, async () => {
+  return withSpaceLock(stale.space, async () => {
+    const entry = await requireEntry(id);
+    // A move never changes a page's space; if the id somehow lives elsewhere now, it is not the page this request was about.
+    if (entry.space !== stale.space) throw notFound('page');
     const toParentPath = normalizePageParentDir(toParentPathRaw);
     const space = entry.space;
     const srcAbs = entry.isIndex ? path.dirname(entry.absPath) : entry.absPath;
@@ -4495,7 +4674,11 @@ export async function movePageTracked(id: string, toParentPathRaw: string): Prom
     await mkdirParents(destDirAbs);
     await claimIdsForMove(space, srcAbs, destAbs);
     if (childDirSrcAbs && childDirDestAbs) await claimIdsForMove(space, childDirSrcAbs, childDirDestAbs);
-    await fs.rename(srcAbs, destAbs);
+    // The index row can outlive the file (a delete or move that has not been rescanned yet): a conflict, not a server fault.
+    await fs.rename(srcAbs, destAbs).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT') throw conflict('the page was moved or deleted meanwhile, reload and try again');
+      throw err;
+    });
     if (childDirSrcAbs && childDirDestAbs) {
       try {
         await fs.rename(childDirSrcAbs, childDirDestAbs);
@@ -5064,7 +5247,8 @@ export async function createFromTemplate(
   const template = await requireEntry(templateId);
   if (template.space !== space || !isUnderTemplates(template.relPath)) throw badRequest('not a template of this space');
   if (isUnderTemplates(normalizeDirParam(parentPath))) throw badRequest('a page cannot be created inside the templates folder');
-  const finalTitle = opts.title?.trim() || template.title;
+  // Flattened before {{title}} substitution: a line break would put the rest of the title in the body.
+  const finalTitle = singleLine(opts.title ?? '').trim() || template.title;
   const { meta, copiedIds } = await copyPageInternal(templateId, space, parentPath, opts.liveContent, true, opts.scope, finalTitle);
 
   const vars = { date: todayDateStamp(), author: opts.author, title: finalTitle };
@@ -5181,12 +5365,15 @@ export function normalizeFreeFileName(raw: string, ext: string): string {
 }
 
 export async function renamePageSlug(id: string, rawSlug: string): Promise<SlugRenameResult> {
-  const entry = await requireEntry(id);
-  const free = isFreeNameKind(entry.kind);
-  const slug = free ? normalizeFreeFileName(rawSlug, entry.kind === 'canvas' ? '.canvas' : '.base') : validateSlug(rawSlug);
-  if (entry.isIndex && entry.dirPath === '') throw badRequest('cannot change the slug of the space root');
+  // Pre-lock read only for the space and input checks; the entry is re-read inside the lock (see movePageTracked).
+  const stale = await requireEntry(id);
+  const free = isFreeNameKind(stale.kind);
+  const slug = free ? normalizeFreeFileName(rawSlug, stale.kind === 'canvas' ? '.canvas' : '.base') : validateSlug(rawSlug);
+  if (stale.isIndex && stale.dirPath === '') throw badRequest('cannot change the slug of the space root');
 
-  return withSpaceLock(entry.space, async () => {
+  return withSpaceLock(stale.space, async () => {
+    const entry = await requireEntry(id);
+    if (entry.space !== stale.space) throw notFound('page');
     const space = entry.space;
     let srcAbs: string;
     let destAbs: string;
@@ -5276,7 +5463,10 @@ export async function renamePageSlug(id: string, rawSlug: string): Promise<SlugR
     await fs.mkdir(path.dirname(destAbs), { recursive: true });
     await claimIdsForMove(space, srcAbs, destAbs);
     if (childDirSrcAbs && childDirDestAbs) await claimIdsForMove(space, childDirSrcAbs, childDirDestAbs);
-    await fs.rename(srcAbs, destAbs);
+    await fs.rename(srcAbs, destAbs).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT') throw conflict('the page was moved or deleted meanwhile, reload and try again');
+      throw err;
+    });
     if (childDirSrcAbs && childDirDestAbs) {
       try {
         await fs.rename(childDirSrcAbs, childDirDestAbs);
@@ -5405,7 +5595,13 @@ export interface TrashSpaceSnapshot extends TrashPagePayload {
   assetMode: string;
   /** Migration 041; absent in snapshots taken before it. */
   scanIgnore?: string[];
+  /** Migration 062; absent in snapshots taken before this field (restored in direct mode). */
+  agentWriteMode?: 'direct' | 'review';
+  /** Migration 071; absent (or null) in snapshots taken before it and for a space without an override. */
+  newPageMode?: 'reading' | 'live' | 'source' | null;
   lightFootprint?: boolean;
+  /** Migration 072: the space's journal (null folder = off); absent in snapshots taken before it. */
+  journal?: { folder: string | null; template: string | null };
   /** Public-site publish settings (migration 038; indexing/primaryHost: migration 040); absent in snapshots taken before it. */
   publicSettings?: {
     subdomain: string | null;
@@ -5549,16 +5745,16 @@ interface TrashRecord {
 /**
  * How many OTHER pages ride along when `target` is moved to trash —
  * pages_index rows under the subtree. `dirPath` is a directory: for an index
- * entry (or the whole space, dirPath=null/'') that directory's own row
+ * entry that directory's own row
  * (`dirPath/index.md`) is among the matched rows and must be excluded
  * (`selfIncluded` true, the default). For a shape-(2) page's sibling
  * children directory the leaf page itself (`X.md`) never matches the
  * `dirPath/`-prefix filter in the first place — nothing to exclude, so the
  * caller passes `selfIncluded: false`.
  */
-async function countTrashChildren(space: string, dirPath: string | null, selfIncluded = true): Promise<number> {
+async function countTrashChildren(space: string, dirPath: string, selfIncluded = true): Promise<number> {
   const rows = await query<{ path: string }>('SELECT path FROM pages_index WHERE space_slug = $1', [space]);
-  const inSubtree = dirPath === null || dirPath === '' ? rows.length : rows.filter((r) => r.path.startsWith(`${dirPath}/`)).length;
+  const inSubtree = rows.filter((r) => r.path.startsWith(`${dirPath}/`)).length;
   return selfIncluded ? Math.max(0, inSubtree - 1) : inSubtree;
 }
 
@@ -5596,11 +5792,14 @@ async function buildSpaceSnapshot(space: string): Promise<TrashSpaceSnapshot | n
     public_allow_assistant: boolean;
     public_indexing: boolean;
     public_primary_host: string;
+    agent_write_mode: string;
+    new_page_mode: string | null;
   }>(
-    'SELECT name, repo_url, branch, root_path, visibility, asset_mode, scan_ignore, light_footprint, public_subdomain, public_domain, public_allow_download, public_allow_assistant, public_indexing, public_primary_host FROM spaces WHERE slug = $1',
+    'SELECT name, repo_url, branch, root_path, visibility, asset_mode, scan_ignore, light_footprint, agent_write_mode, new_page_mode, public_subdomain, public_domain, public_allow_download, public_allow_assistant, public_indexing, public_primary_host FROM spaces WHERE slug = $1',
     [space],
   );
   if (!row) return null;
+  const journalRow = await queryOne<{ journal_folder: string | null; journal_template: string | null }>('SELECT journal_folder, journal_template FROM spaces WHERE slug = $1', [space]);
   const members = await query<{ user_id: string; role: string }>('SELECT user_id, role FROM space_members WHERE space_slug = $1', [space]);
   const groupRoles = await query<{ group_id: string; role: string }>('SELECT group_id, role FROM space_group_roles WHERE space_slug = $1', [space]);
   // The `DELETE FROM spaces` below cascades to pages_index and, through it, to every page-access rule of the space.
@@ -5618,6 +5817,9 @@ async function buildSpaceSnapshot(space: string): Promise<TrashSpaceSnapshot | n
     assetMode: row.asset_mode ?? 'store',
     scanIgnore: row.scan_ignore ?? [],
     lightFootprint: row.light_footprint === true,
+    agentWriteMode: row.agent_write_mode === 'review' ? 'review' : 'direct',
+    newPageMode: parseNewPageMode(row.new_page_mode),
+    journal: { folder: journalRow?.journal_folder ?? null, template: journalRow?.journal_template ?? null },
     publicSettings: {
       subdomain: row.public_subdomain,
       domain: row.public_domain,
@@ -5640,37 +5842,37 @@ async function pagePayload(space: string, pageId: string, dirPrefix: string | un
 }
 
 /**
- * Moves the page (or, for an index page, its whole directory; for the space
- * root, the whole content root) into data/.trash and records a `trash_items`
+ * Moves the page (or, for an index page, its whole directory; never the space
+ * root, which only deleteSpace removes) into data/.trash and records a `trash_items`
  * row — under the SAME space lock, so nothing else can mutate the space
  * between the move and the record.
  *
  * `deletedBy` (trash round) is the session user's id for the "who deleted it"
- * column; null (the default) matches the backfill's "unknown" and keeps
- * every pre-existing caller/test compiling unchanged.
+ * column; null matches the backfill's "unknown".
  *
- * Crash-ordering decision, deliberate: RENAME FIRST, INSERT SECOND. A crash
- * between the two leaves files safely in data/.trash with no DB row — the
- * exact state every pre-round deletion left behind, and the boot-time
- * backfill (server/trash/backfill.ts) records it on the next start, so the
- * gap self-heals. The opposite order (insert, then rename) would, on a
- * crash in between, leave a trash row pointing at files that never moved —
- * the trash UI would list a "deleted" page that is still alive, restore
- * would fail, and permanent-delete would delete a lie. A missing row heals;
- * a lying row misleads. For the same reason an INSERT failure is tolerated
- * (logged, deletion proceeds): the rename already happened, and failing the
- * request now would strand the operation half-done with LESS recorded than
- * the backfill can reconstruct anyway.
+ * `assertMayDelete` is the caller's permission check (session.requireMayDelete),
+ * run under the lock on the fresh entry, so the subtree it approves is the one moved.
+ *
+ * Order: INSERT the row, then move, then drop the sidecars. Files never sit in
+ * the trash without a row (the boot backfill would file them under the slug
+ * without their access rules); a crash after the insert leaves a row whose files
+ * are all missing, which the trash self-heal drops. A failed move is undone.
  */
-export async function deletePage(id: string, deletedBy: string | null = null): Promise<void> {
-  const entry = await requireEntry(id);
-  const space = entry.space;
+export async function deletePage(id: string, deletedBy: string | null, assertMayDelete: (entry: PageIndexEntry) => Promise<void>): Promise<string> {
+  // Pre-lock read only for the space; the entry is re-read inside the lock (see movePageTracked).
+  const stale = await requireEntry(id);
+  const space = stale.space;
 
-  await withSpaceLock(space, async () => {
+  return withSpaceLock(space, async () => {
+    const entry = await requireEntry(id);
+    if (entry.space !== space) throw notFound('page');
+    // On the fresh entry only: a root README.md becomes the index once a sync removes index.md.
+    if (entry.isIndex && entry.dirPath === '') throw badRequest('cannot delete the space root');
+    await assertMayDelete(entry);
     const srcAbs = entry.isIndex ? path.dirname(entry.absPath) : entry.absPath;
     const relFromSpace = path.relative(spaceDir(space), srcAbs).split(path.sep).join('/');
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const destAbs = relFromSpace === '' ? path.join(TRASH_DIR, stamp, space) : path.join(TRASH_DIR, stamp, space, relFromSpace);
+    const destAbs = path.join(getTrashRoot(), stamp, space, relFromSpace);
 
     // Shape (2): a leaf page (`X.md`) plus a same-named sibling children
     // directory (`X/`, see getSubtree's own doc comment) — same stem rule
@@ -5690,75 +5892,61 @@ export async function deletePage(id: string, deletedBy: string | null = null): P
     }
 
     // Snapshot everything the deletion is about to destroy BEFORE touching
-    // disk or DB — the space snapshot in particular reads the very rows the
-    // cascade below removes.
-    const isSpaceDelete = relFromSpace === '';
+    // disk or DB.
+    const root = spaceDir(space);
+    const props = [
+      ...(await propsSidecar.sidecarsUnder(root, relFromSpace, entry.isIndex).catch(() => new Map<string, string>())),
+      ...(childDirRelPath ? await propsSidecar.sidecarsUnder(root, childDirRelPath, true).catch(() => new Map<string, string>()) : []),
+    ].map(([p, content]) => ({ path: p, content }));
     const record: TrashRecord = {
       spaceSlug: space,
-      // Contract (shared/contracts.ts TrashItemInfo): for kind='space' the
-      // page_id is the slug — the restore recreates the space under it.
-      pageId: isSpaceDelete ? space : entry.id,
-      kind: isSpaceDelete ? 'space' : entry.isIndex ? 'folder' : entry.kind,
-      origPath: isSpaceDelete ? '' : entry.isIndex ? posixParent(entry.relPath) : entry.relPath,
+      pageId: entry.id,
+      kind: entry.isIndex ? 'folder' : entry.kind,
+      origPath: entry.isIndex ? posixParent(entry.relPath) : entry.relPath,
       title: entry.title,
-      trashPath: relFromSpace === '' ? `${stamp}/${space}` : `${stamp}/${space}/${relFromSpace}`,
-      childrenCount: isSpaceDelete
-        ? await countTrashChildren(space, null)
-        : entry.isIndex
-          ? await countTrashChildren(space, posixParent(entry.relPath))
-          : childDirRelPath
-            ? await countTrashChildren(space, childDirRelPath, false)
-            : 0,
-      payload: isSpaceDelete
-        ? await buildSpaceSnapshot(space)
-        : await pagePayload(space, entry.id, entry.isIndex ? `${posixParent(entry.relPath)}/` : childDirRelPath ? `${childDirRelPath}/` : undefined),
+      trashPath: `${stamp}/${space}/${relFromSpace}`,
+      childrenCount: entry.isIndex
+        ? await countTrashChildren(space, posixParent(entry.relPath))
+        : childDirRelPath
+          ? await countTrashChildren(space, childDirRelPath, false)
+          : 0,
+      payload: await pagePayload(space, entry.id, entry.isIndex ? `${posixParent(entry.relPath)}/` : childDirRelPath ? `${childDirRelPath}/` : undefined),
     };
 
-    await fs.mkdir(path.dirname(destAbs), { recursive: true });
-    await fs.rename(srcAbs, destAbs);
-    if (childDirSrcAbs && childDirDestAbs) {
-      try {
+    // The property sidecars of what goes to the trash: kept in the trash item (a restore brings them back),
+    // removed from `.folio/` only once the files moved (the same commit as the deletion).
+    if (props.length > 0) record.payload = { ...((record.payload as TrashPagePayload | null) ?? { v: 1 }), props };
+
+    const trashId = await insertTrashRow(record, deletedBy);
+    const moved: Array<[from: string, to: string]> = [];
+    try {
+      await fs.mkdir(path.dirname(destAbs), { recursive: true });
+      await fs.rename(srcAbs, destAbs);
+      moved.push([srcAbs, destAbs]);
+      if (childDirSrcAbs && childDirDestAbs) {
         await fs.rename(childDirSrcAbs, childDirDestAbs);
-      } catch (err) {
-        // Two renames are not atomic — restore the file before rethrowing so
-        // a partial delete never lands on disk (same rollback shape as
-        // movePage/renamePageSlug in 33cb9c3).
-        await fs.rename(destAbs, srcAbs);
-        throw err;
+        moved.push([childDirSrcAbs, childDirDestAbs]);
       }
+    } catch (err) {
+      // Two renames are not atomic: put back what moved; the row goes only when nothing it owns is left in the trash.
+      for (const [from, to] of moved.reverse()) {
+        try {
+          await fs.rename(to, from);
+        } catch (backErr) {
+          // eslint-disable-next-line no-console
+          console.error(`[trash] could not move ${to} back to ${from}; keeping trash row ${trashId}:`, backErr);
+          throw err;
+        }
+      }
+      await dropTrashRow(trashId, record.trashPath);
+      await cleanupEmptyTrashDirs(path.dirname(destAbs));
+      throw err;
     }
 
-    // The property sidecars of what went to the trash: removed from `.folio/` (the same commit as the deletion)
-    // and kept in the trash item, so a restore brings them back.
-    if (!isSpaceDelete) {
-      const root = spaceDir(space);
-      const removed = [
-        ...(await propsSidecar.removeSidecars(root, relFromSpace, entry.isIndex).catch(() => [])),
-        ...(childDirRelPath ? await propsSidecar.removeSidecars(root, childDirRelPath, true).catch(() => []) : []),
-      ];
-      if (removed.length > 0) record.payload = { ...((record.payload as TrashPagePayload | null) ?? { v: 1 }), props: removed };
-    }
+    await propsSidecar.removeSidecars(root, props);
 
-    // rename -> insert (see the doc comment above for why this order); a
-    // failed insert must not fail the deletion — the backfill records the
-    // moved files on the next boot instead.
-    await query(
-      `INSERT INTO trash_items (space_slug, page_id, kind, orig_path, title, deleted_by, trash_path, children_count, payload)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-      [record.spaceSlug, record.pageId, record.kind, record.origPath, record.title, deletedBy, record.trashPath, record.childrenCount, record.payload],
-    ).catch((err) => {
-      // eslint-disable-next-line no-console
-      console.error(`[trash] failed to record ${record.trashPath} in trash_items (files are in data/.trash; the boot backfill will pick them up):`, err);
-    });
-
-    if (isSpaceDelete) {
-      // Whole space deleted (its root index.md was targeted): dropping the spaces row
-      // cascades to space_members, pages_index, and links (all FK ON DELETE CASCADE).
-      await query('DELETE FROM spaces WHERE slug = $1', [space]);
-      forgetSpaceCaches(space);
-    } else {
-      await scanSpace(space);
-    }
+    await scanSpace(space);
+    return trashId;
   });
 }
 
@@ -5776,7 +5964,7 @@ export async function deleteSpace(space: string, deletedBy: string | null = null
     const pages = await query<{ count: string }>('SELECT COUNT(*)::text AS count FROM pages_index WHERE space_slug = $1', [space]);
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const trashPath = `${stamp}/${space}`;
-    const destAbs = path.join(TRASH_DIR, trashPath);
+    const destAbs = path.join(getTrashRoot(), trashPath);
     const record: TrashRecord = {
       spaceSlug: space,
       pageId: space,
@@ -5788,18 +5976,111 @@ export async function deleteSpace(space: string, deletedBy: string | null = null
       payload: snapshot,
     };
 
-    await fs.mkdir(path.dirname(destAbs), { recursive: true });
-    await fs.rename(repoDir(space), destAbs);
-    await query(
-      `INSERT INTO trash_items (space_slug, page_id, kind, orig_path, title, deleted_by, trash_path, children_count, payload)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-      [record.spaceSlug, record.pageId, record.kind, record.origPath, record.title, deletedBy, record.trashPath, record.childrenCount, record.payload],
-    ).catch((err) => {
-      // eslint-disable-next-line no-console
-      console.error(`[trash] failed to record ${record.trashPath} in trash_items (files are in data/.trash; the boot backfill will pick them up):`, err);
-    });
-    await query('DELETE FROM spaces WHERE slug = $1', [space]);
+    // Row first, as deletePage: files never sit in the trash without a row.
+    const trashId = await insertTrashRow(record, deletedBy);
+    const repoAbs = repoDir(space);
+    // The connection is taken before the repo moves: a database out of reach then undoes cleanly instead of leaving an unknown state.
+    let client: PoolClient | undefined;
+    // A checked-out client has no 'error' listener: a dropped connection would otherwise be an uncaught exception.
+    let lost: Error | undefined;
+    const onLost = (e: Error) => {
+      lost ??= e;
+    };
+    const freeClient = (c: PoolClient, err?: Error) => {
+      c.off('error', onLost);
+      c.release(err);
+    };
+    try {
+      client = await getPool().connect();
+      client.on('error', onLost);
+      await fs.mkdir(path.dirname(destAbs), { recursive: true });
+      await fs.rename(repoAbs, destAbs);
+    } catch (err) {
+      if (client) freeClient(client, lost);
+      await dropTrashRow(trashId, record.trashPath);
+      await cleanupEmptyTrashDirs(path.dirname(destAbs));
+      throw err;
+    }
+    if (lost) {
+      // Lost before the DELETE was sent: nothing ran, so the move is undone.
+      const err = lost;
+      freeClient(client, err);
+      try {
+        await fs.rename(destAbs, repoAbs);
+      } catch (backErr) {
+        // eslint-disable-next-line no-console
+        console.error(`[trash] could not move ${destAbs} back to ${repoAbs} after losing the database connection; keeping trash row ${trashId}:`, backErr);
+        throw err;
+      }
+      await dropTrashRow(trashId, record.trashPath);
+      await cleanupEmptyTrashDirs(path.dirname(destAbs));
+      throw err;
+    }
+    let gone: Array<{ slug: string }> = [];
+    let deleteErr: unknown;
+    try {
+      gone = (await client.query<{ slug: string }>('DELETE FROM spaces WHERE slug = $1 RETURNING slug', [space])).rows;
+    } catch (err) {
+      deleteErr = err;
+    } finally {
+      // Anything but a server-reported error may leave the connection unusable: destroy it rather than pool it.
+      freeClient(client, lost ?? (deleteErr !== undefined && !isServerReported(deleteErr) ? (deleteErr as Error) : undefined));
+    }
+    if (deleteErr !== undefined) {
+      const err = deleteErr;
+      // The error may have reached us after the commit: a space row already gone is handled as "vanished meanwhile".
+      const stillThere = await queryOne('SELECT 1 FROM spaces WHERE slug = $1', [space]).then(
+        (row) => row !== undefined,
+        () => undefined,
+      );
+      if (stillThere === false) {
+        // eslint-disable-next-line no-console
+        console.error(`[trash] deleting space "${space}" failed after its row was gone; keeping trash row ${trashId}:`, err);
+      } else if (stillThere === undefined || !isServerReported(err)) {
+        // Only a server-reported error (with its SQLSTATE) guarantees the autocommit DELETE rolled back; a lost connection
+        // or an unparsed message may still commit (and the re-read, on another connection, may not see it yet).
+        // Compensating could drop the only snapshot.
+        // eslint-disable-next-line no-console
+        console.error(`[trash] deleting space "${space}" ended in an unknown state; keeping trash row ${trashId} and ${destAbs}:`, err);
+        throw err;
+      } else {
+        try {
+          await fs.rename(destAbs, repoAbs);
+        } catch (backErr) {
+          // eslint-disable-next-line no-console
+          console.error(`[trash] could not move ${destAbs} back to ${repoAbs} after a failed space deletion; keeping trash row ${trashId}:`, backErr);
+          throw err;
+        }
+        await dropTrashRow(trashId, record.trashPath);
+        await cleanupEmptyTrashDirs(path.dirname(destAbs));
+        throw err;
+      }
+    }
     forgetSpaceCaches(space);
+    // Vanished meanwhile: the row and the moved repo are a consistent trash item, kept.
+    if (gone.length === 0) throw notFound('space');
+  });
+}
+
+/** An error the PostgreSQL server reported with its SQLSTATE: the autocommit statement rolled back. */
+function isServerReported(err: unknown): boolean {
+  return err instanceof DatabaseError && typeof err.code === 'string';
+}
+
+async function insertTrashRow(record: TrashRecord, deletedBy: string | null): Promise<string> {
+  const rows = await query<{ id: string }>(
+    `INSERT INTO trash_items (space_slug, page_id, kind, orig_path, title, deleted_by, trash_path, children_count, payload)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
+    [record.spaceSlug, record.pageId, record.kind, record.origPath, record.title, deletedBy, record.trashPath, record.childrenCount, record.payload],
+  );
+  return rows[0]!.id;
+}
+
+/** Undoes insertTrashRow after a failed deletion; a failure is logged (the self-heal drops a row whose files are gone), never masking the original error. */
+async function dropTrashRow(id: string, trashPath: string): Promise<void> {
+  await query('DELETE FROM trash_items WHERE id = $1', [id]).catch((err) => {
+    // eslint-disable-next-line no-console
+    console.error(`[trash] could not drop trash row ${id} (${trashPath}) after a failed deletion:`, err);
   });
 }
 
@@ -5893,6 +6174,16 @@ export async function saveAssetIntoRepo(space: string, originalName: string, dat
 export async function setSpaceAssetMode(space: string, assetMode: SpaceAssetMode): Promise<void> {
   const rows = await query<{ slug: string }>('UPDATE spaces SET asset_mode = $2 WHERE slug = $1 RETURNING slug', [space, assetMode]);
   if (rows.length === 0) throw notFound('space');
+}
+
+/** Space-admin setting "default mode for new pages" (`spaces.new_page_mode`, migration 071); null removes the override. Returns the previous override. */
+export async function setSpaceNewPageMode(space: string, mode: NewPageMode | null): Promise<NewPageMode | null> {
+  const row = await queryOne<{ previous: string | null }>(
+    'UPDATE spaces s SET new_page_mode = $2 FROM (SELECT slug, new_page_mode AS previous FROM spaces WHERE slug = $1 FOR UPDATE) old WHERE s.slug = old.slug RETURNING old.previous',
+    [space, mode],
+  );
+  if (!row) throw notFound('space');
+  return parseNewPageMode(row.previous);
 }
 
 /**

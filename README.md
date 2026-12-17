@@ -1,8 +1,12 @@
 # Folio
 
-**The open-source alternative to Notion and Confluence.**
+[English](README.md) · [Українська](README.uk.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Français](README.fr.md)
+
+**An AI wiki and a shared second brain for people and AI agents: the
+open-source alternative to Notion and Confluence.**
 Your team's wiki lives in Git. People write in the browser, together, in real
-time. AI agents read and write the same pages. One command to run it yourself.
+time. AI agents read and write the same pages over MCP. One command to run it
+yourself.
 
 Website: <https://foliowiki.online> · Featured in [Self-Host Weekly (9 Oct 2026)](https://selfh.st/weekly/2026-10-09/)
 
@@ -131,6 +135,9 @@ What that gives you:
   behind, conflict — and conflicts are listed for the whole space. "Take the
   version from Git" resets a space to the remote branch and saves what was
   there into a backup branch first.
+  When an access token expires, a space administrator replaces it from the
+  space menu ("Replace access token"); Folio checks the new token with a
+  dry-run push before saving it, and sends it only to the repository's own host.
 - **Readable formats.** A whiteboard is an SVG that opens in any browser and
   still carries the editable scene. A data table is one Markdown file — the
   column types and saved views in the front matter, the rows as a table you
@@ -301,6 +308,7 @@ both at home.
 - Custom templates: any page in `_templates/`, even with subpages, becomes a
   template, with a name and description ("Make template", "From template…"); a
   new space starts with three.
+- A daily journal per space: a **Today** button and a month calendar open or create the day's page (`journal/YYYY-MM-DD.md`, from a template if you like), and AI agents add to it over MCP.
 - Light and dark themes, following the system or chosen by hand.
 
 ![The same page in the dark theme](docs/images/document-dark.png)
@@ -632,21 +640,36 @@ or for the whole instance. Whoever owns the key pays.
 |---|---|
 | Cursor | a Cursor key: personal, of a space or of the instance |
 | Claude | an Anthropic API key billed by usage (`claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`): personal, of a space or of the instance; a Claude subscription cannot be used |
+| MiniMax | an API key; on by default, `FOLIO_MINIMAX_ENABLED=0` switches it off |
+| OpenAI-compatible | a base URL, an optional key and a list of models, for OpenRouter, Ollama, vLLM, LM Studio, the OpenAI API or any server with a `/chat/completions` endpoint: personal, of a space or of the instance |
 
 The model picker groups models by provider. Claude remembers only the text of
 earlier messages in a conversation, not earlier tool results. A reply is
-produced by the selected provider, so the pages the assistant reads go to it.
+produced by the selected provider, so the pages the assistant reads go to it;
+for an OpenAI-compatible connection that is the address you set. Instance
+administrators may use any http or https address, local ones included (a model
+on your own machine); space administrators and members only public https
+addresses, and cloud metadata addresses are refused for everyone. A run that
+uses a space's connection can see only that space, and the panel shows
+"model · via host" next to the reply.
+
+**Models without their own safety harness** (MiniMax and OpenAI-compatible
+models) run in a hardened mode: tool results reach the model as marked data,
+text that looks like an injected instruction is flagged, a run that repeats
+the same call is stopped, and keys in tool results are masked. In Agent mode
+they also ask for your approval before a delete tool runs.
 
 **Who pays.** A run uses the first key that exists: the person's own key, then
 the key of the space, then the key of the instance, then `CURSOR_API_KEY` from
-the server environment (`CURSOR_API_KEY` or `ANTHROPIC_API_KEY`, per provider). A space administrator sets a space's key (space menu,
+the server environment (`CURSOR_API_KEY`, `ANTHROPIC_API_KEY`, `MINIMAX_API_KEY` or
+`OPENAI_COMPAT_BASE_URL` with `OPENAI_COMPAT_MODELS`, per provider). A space administrator sets a space's key (space menu,
 "Folio AI key"); an instance administrator sets the instance key and can turn
 personal keys off, so everyone uses the shared one. Shared keys are stored
 encrypted and are never shown again after saving; every change is in the audit
 log. Visitors of a [public site](#publish-a-space-as-a-website) have no key of
 their own, so their questions run on the key of the space, of the instance or
 of the server environment, in that order: Cursor when it resolves, else a
-shared Claude key. A personal key is never used there.
+shared Claude, MiniMax or OpenAI-compatible connection. A personal key is never used there.
 
 Without a key everything else in Folio works as usual.
 
@@ -654,9 +677,16 @@ Without a key everything else in Folio works as usual.
 
 ## Built for agents
 
+Folio is an LLM wiki for a team: the pattern where an agent keeps a wiki of
+Markdown pages, except here the wiki is shared, lives in Git, and comes with
+access rights, history and an MCP server. It becomes the team's shared second
+brain: what people write and what agents learn end up on the same pages. More:
+[people and AI agents](https://foliowiki.online/people-and-ai-agents/) and
+[an LLM wiki in Markdown, Git and MCP](https://foliowiki.online/blog/llm-wiki-markdown-git-mcp-for-teams/).
+
 [![evergreen-it-dev/folio MCP server](https://glama.ai/mcp/servers/evergreen-it-dev/folio/badges/score.svg)](https://glama.ai/mcp/servers/evergreen-it-dev/folio)
 
-**MCP server.** 52 tools over `/mcp`: list and search spaces, read, write and move
+**MCP server.** 53 tools over `/mcp`: list and search spaces, read, write and move
 pages, build forms, edit data table columns and views, convert a canvas to a board, read a page's outline, tags, properties and links, list a space's tags and
 property keys, rename a tag, set page properties, find unresolved links
 and orphan pages, read the link graph, query, create and edit Obsidian bases, create and edit whiteboards, publish interactive artifacts, list templates and create pages from them, query and update data tables,
@@ -774,8 +804,10 @@ restricted pages with a lock.
   whole subtree (pages with their own access restrictions are left out),
   revocable at any time. A signed-in reader who can already open the page is
   sent to the normal page in their own account (`?as=guest` keeps the guest
-  view).
-- Forms that accept answers without an account.
+  view). A shared page has a table of contents and the page's Notes and TODO
+  beside the text, like in the app.
+- Forms that accept answers without an account, with a switch in the form's
+  share dialog.
 
 **For agents and scripts**
 
@@ -789,7 +821,9 @@ restricted pages with a lock.
 
 - A pasted Folio link unfurls into a card with the page's title, place, opening
   text and headings, built with the access of the person who shared it; a page
-  they cannot open shows no title at all. [Setup](docs/CHAT-PREVIEWS.md).
+  they cannot open shows no title at all. Share links and public-site links
+  unfurl in Teams as a compact card with the page's preview image.
+  [Setup](docs/CHAT-PREVIEWS.md).
 
 ---
 
@@ -923,7 +957,7 @@ is one link away on the same screen.
 |---|---|
 | Your computer | `docker compose up -d` |
 | A server or VPS | one command from the published image: [`deploy/vps`](deploy/vps/), or the compose file above plus `--profile https` for automatic HTTPS |
-| Coolify, Railway, Render, DigitalOcean, Dokploy, CapRover, Easypanel, Portainer, Fly.io, Unraid, Umbrel, CasaOS | ready-made kits in [`deploy/`](deploy/), see [One-click and PaaS](docs/INSTALL.md#one-click-and-paas) |
+| Coolify, Railway, Render, DigitalOcean, Dokploy, CapRover, Easypanel, Portainer, Fly.io, Unraid, Umbrel, CasaOS | ready-made kits in [`deploy/`](deploy/), see [One-click and PaaS](docs/INSTALL.md#one-click-and-paas); Folio is also in the official [Dokploy template catalog](https://github.com/Dokploy/templates/tree/main/blueprints/foliowiki) (Dokploy > Create Service > Template > Folio) |
 | Any other container platform | from the `Dockerfile`, with PostgreSQL, Redis and a persistent volume — see [requirements](docs/INSTALL.md#other-platforms) |
 | Vercel, Netlify and other serverless hosting | not supported — Folio is a long-running server that keeps Git repositories on disk and holds live connections |
 

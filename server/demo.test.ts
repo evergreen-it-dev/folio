@@ -200,7 +200,9 @@ describe('demo mode over HTTP', () => {
   beforeAll(async () => {
     teardownSchema = await setUpTestSchema();
     // The trash routes scan the trash root on registration: point it at an empty scratch dir, never the real data/.trash.
-    trashScratch = fs.mkdtempSync(path.join(os.tmpdir(), 'folio-demo-trash-'));
+    // On the repos' filesystem: deleteSpace renames data/repos/<slug> into it, and /tmp may be another one (EXDEV).
+    fs.mkdirSync(path.dirname(storage.REPOS_DIR), { recursive: true });
+    trashScratch = fs.mkdtempSync(path.join(path.dirname(storage.REPOS_DIR), '.trash-test-'));
     __setTrashRootForTests(trashScratch);
     const hash = await hashPassword('demo-secret-1');
     const demoEditor = await authStore.createUser({ email: 'editor@demo.test', name: 'Dana Editor', passwordHash: hash, isAdmin: false });
@@ -290,6 +292,7 @@ describe('demo mode over HTTP', () => {
     { name: 'browse a remote tree', method: 'GET', url: '/api/git/tree' },
     { name: 'create a space', method: 'POST', url: '/api/spaces' },
     { name: 'connect a space to git', method: 'POST', url: '/api/spaces/any/connect-git' },
+    { name: "replace a space's git token", method: 'PUT', url: '/api/spaces/any/git/token' },
     { name: 'change what a space indexes', method: 'PATCH', url: '/api/spaces/any/scan-settings' },
     { name: 'import from Confluence', method: 'POST', url: '/api/import/confluence' },
     { name: 'save a git credential', method: 'POST', url: '/api/me/git-credentials' },
@@ -462,6 +465,7 @@ describe('demo mode over HTTP', () => {
       const cookie = c.instanceAdmin ? realAdminCookie : realSpaceAdminCookie;
       const res = await call(c, f, cookie);
       expect(res.body).not.toMatch(DEMO_MSG);
+      if (c.name === 'delete a space') expect(res.statusCode).toBe(200);
     });
 
     it.each(CASES)('demo mode off: $name is not refused for the demo account either', async (c) => {
@@ -469,6 +473,7 @@ describe('demo mode over HTTP', () => {
       const f = await freshSpace();
       const res = await call(c, f, c.instanceAdmin ? demoAdminCookie : demoSpaceAdminCookie);
       expect(res.body).not.toMatch(DEMO_MSG);
+      if (c.name === 'delete a space') expect(res.statusCode).toBe(200);
     });
 
     it('the destructive actions really go through for an ordinary admin (the guard is the only difference)', async () => {

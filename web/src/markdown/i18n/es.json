@@ -1,0 +1,77 @@
+{
+  "pagetree": {
+    "loading": "Cargando árbol de páginas…",
+    "empty": "No hay páginas secundarias",
+    "fallback": "árbol de páginas"
+  },
+  "base": {
+    "unavailable": "La vista de una base solo se muestra en Folio a los lectores que han iniciado sesión"
+  },
+  "form": {
+    "loading": "Cargando formulario…",
+    "notFound": "Formulario no encontrado",
+    "fallback": "formulario",
+    "publicUnavailable": "Un formulario solo se puede completar dentro de Folio"
+  },
+  "alerts": {
+    "note": "Nota",
+    "tip": "Consejo",
+    "important": "Importante",
+    "warning": "Advertencia",
+    "caution": "Precaución",
+    "info": "Información",
+    "todo": "Pendiente",
+    "abstract": "Resumen",
+    "success": "Éxito",
+    "question": "Pregunta",
+    "failure": "Fallo",
+    "danger": "Peligro",
+    "bug": "Error",
+    "example": "Ejemplo",
+    "quote": "Cita",
+    "toggle": "Desplegable"
+  },
+  "table": {
+    "switchToScroll": "Mostrar el ancho original de las columnas (desplazamiento)",
+    "switchToFit": "Ajustar la tabla al ancho del contenedor",
+    "pinScroll": "Fijar tabla (desplazamiento interno, encabezado fijo)",
+    "unpinScroll": "Desfijar tabla (solo desplazamiento de la página)"
+  },
+  "backlinks": {
+    "title": "Enlaces entrantes"
+  },
+  "collapsible": {
+    "toggleLabel": "Contraer sección",
+    "hiddenBlocks_one": "{{count}} bloque oculto",
+    "hiddenBlocks_other": "{{count}} bloques ocultos",
+    "hiddenBlocks_many": "{{count}} bloques ocultos"
+  },
+  "link": {
+    "shareUnavailable": "Esta página no está disponible mediante este enlace",
+    "notFound": "Página no encontrada: {{path}}"
+  },
+  "image": {
+    "viewer": "Visor de imágenes",
+    "zoomOut": "Alejar",
+    "zoomIn": "Acercar",
+    "resetZoom": "Restablecer zoom",
+    "close": "Cerrar"
+  },
+  "embed": {
+    "loading": "Cargando «{{title}}»…",
+    "cycle": "«{{title}}» ya se muestra arriba, por lo que no se inserta de nuevo",
+    "depth": "Las notas insertadas se muestran hasta {{max}} niveles de profundidad",
+    "missing": "No se encontró «{{title}}»",
+    "fragment": "No se encontró la sección insertada de «{{title}}»",
+    "forbidden": "No tienes acceso a «{{title}}»",
+    "unsupported": "«{{title}}» no se puede insertar aquí",
+    "failed": "No se pudo cargar «{{title}}»",
+    "open": "Abrir «{{title}}»"
+  },
+  "wikilink": {
+    "notFound": "La página «{{name}}» no existe",
+    "create": "Crear la página «{{name}}»",
+    "creating": "Creando…",
+    "createFailed": "No se pudo crear la página"
+  }
+}

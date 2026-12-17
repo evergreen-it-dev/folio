@@ -17,6 +17,6 @@ export function registerPageChangeRoutes(app: FastifyInstance): void {
     const { space, id } = request.params as { space: string; id: string };
     await session.requireSpaceRole(request, space, 'editor');
     session.requireWriteScope(request);
-    return undoPageChange(request.authUser!, space, id);
+    return undoPageChange(request.authUser!, space, id, request.tokenScopes !== undefined);
   });
 }

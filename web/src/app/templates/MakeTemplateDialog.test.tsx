@@ -24,7 +24,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 const created = { id: 'tpl1', space: 'docs', path: '_templates/runbook.md', title: 'Runbook template', kind: 'doc', order: 0, status: 'draft', updatedAt: '' };
 
-function renderDialog(props: { mode?: 'make' | 'new'; hasChildren?: boolean } = {}) {
+function renderDialog(props: { mode?: 'make' | 'new'; hasChildren?: boolean; title?: string } = {}) {
   let release: () => void = () => undefined;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
@@ -38,7 +38,7 @@ function renderDialog(props: { mode?: 'make' | 'new'; hasChildren?: boolean } = 
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   render(
     <QueryClientProvider client={queryClient}>
-      <MakeTemplateDialog space="docs" mode={props.mode ?? 'make'} page={{ id: 'p1', title: 'Runbook' }} hasChildren={props.hasChildren} {...handlers} />
+      <MakeTemplateDialog space="docs" mode={props.mode ?? 'make'} page={{ id: 'p1', title: props.title ?? 'Runbook' }} hasChildren={props.hasChildren} {...handlers} />
     </QueryClientProvider>,
   );
   return { fetchMock, release, ...handlers };
@@ -71,6 +71,16 @@ describe('MakeTemplateDialog', () => {
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe('/api/pages/p1/make-template');
     expect(JSON.parse(String(init.body))).toEqual({ includeChildren: false, title: 'Runbook template', description: 'For on-call.' });
+  });
+
+  it('prefills a title indexed with line breaks on one line, so the default name is accepted by the server', async () => {
+    const { fetchMock, release, onCreated } = renderDialog({ title: 'a\r\nb\nc' });
+    expect((screen.getByLabelText('Template name') as HTMLInputElement).value).toBe('a b c');
+    fireEvent.click(screen.getByRole('button', { name: 'Create template' }));
+    release();
+    await waitFor(() => expect(onCreated).toHaveBeenCalled());
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toMatchObject({ title: 'a b c' });
   });
 
   it('hides the subpages box for a page without children and submits on Enter; an empty name cannot be submitted', async () => {

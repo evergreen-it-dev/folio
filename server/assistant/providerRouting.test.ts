@@ -7,9 +7,11 @@ const state = vi.hoisted(() => ({
   cursorSpace: false,
   cursorInstance: false,
   runtime: true,
-  rows: [] as Array<{ scope: 'user' | 'space' | 'instance'; provider: string; label: string | null }>,
+  spaceAdmin: false,
+  rows: [] as Array<{ scope: 'user' | 'space' | 'instance'; provider: string; label: string | null; config?: { baseUrl: string; models: string[] } }>,
 }));
 
+vi.mock('../auth/session.js', () => ({ canAdministerSpace: vi.fn(async () => state.spaceAdmin) }));
 vi.mock('./cursorRuntime.js', () => ({ cursorRuntimeAvailable: () => state.runtime }));
 vi.mock('./store.js', () => ({
   getSettings: vi.fn(async (userId: string) => ({ userId, cursorKeyName: 'cursor-personal', cursorEmail: null, modelId: 'auto', hasKey: state.cursorPersonal })),
@@ -27,13 +29,14 @@ vi.mock('./providerCredentials.js', () => ({
   getDecryptedProviderSecret: vi.fn(async (provider: string, target: { scope: string }) => `${provider}-${target.scope}-secret`),
 }));
 
-const { resolveAssistantRoute, resolvePublicAssistantRoute } = await import('./providerRouting.js');
+const { planAssistantRoute, resolveAssistantRoute, resolvePublicAssistantRoute, describeAssistantProviders } = await import('./providerRouting.js');
+const { providerHarnessTier } = await import('./runtime/tier.js');
 
 const user = { id: 'user-1' };
 const ANTHROPIC = 'anthropic:claude-sonnet-5-5';
 
 beforeEach(() => {
-  Object.assign(state, { personalKeysAllowed: true, cursorPersonal: false, cursorSpace: false, cursorInstance: false, runtime: true, rows: [] });
+  Object.assign(state, { personalKeysAllowed: true, cursorPersonal: false, cursorSpace: false, cursorInstance: false, runtime: true, spaceAdmin: false, rows: [] });
   vi.stubEnv('CURSOR_API_KEY', '');
   vi.stubEnv('ANTHROPIC_API_KEY', '');
   vi.stubEnv('MINIMAX_API_KEY', '');
@@ -105,6 +108,108 @@ describe('resolveAssistantRoute', () => {
   });
 });
 
+describe('openai (OpenAI-compatible)', () => {
+  const config = { baseUrl: 'https://llm.example.com/v1', models: ['llama3:8b', 'qwen2.5'] };
+
+  beforeEach(() => {
+    vi.stubEnv('OPENAI_COMPAT_BASE_URL', '');
+    vi.stubEnv('OPENAI_COMPAT_MODELS', '');
+    vi.stubEnv('OPENAI_COMPAT_API_KEY', '');
+  });
+
+  it('routes a model of the credential and carries its base URL and scope', async () => {
+    state.rows.push({ scope: 'space', provider: 'openai', label: 'srv', config });
+    expect(await resolveAssistantRoute(user, 's1', 'openai:llama3:8b')).toMatchObject({
+      provider: 'openai', modelId: 'llama3:8b', baseUrl: 'https://llm.example.com/v1', scope: 'space', source: 'space', secret: 'openai-space-secret',
+    });
+  });
+
+  it('a model that is not on the credential list is no route and falls back like auto', async () => {
+    state.rows.push({ scope: 'instance', provider: 'openai', label: null, config });
+    expect(await resolveAssistantRoute(user, null, 'openai:unknown')).toMatchObject({ provider: 'openai', modelId: 'llama3:8b' });
+    expect((await planAssistantRoute(user.id, null, 'openai:unknown', { strict: true }))).toBeNull();
+  });
+
+  it('auto reaches it after Anthropic and MiniMax with the first listed model, and a public site too', async () => {
+    state.rows.push({ scope: 'instance', provider: 'openai', label: null, config });
+    expect(await resolveAssistantRoute(user, null, 'auto')).toMatchObject({ provider: 'openai', modelId: 'llama3:8b' });
+    expect(await resolvePublicAssistantRoute(user, 's1', 'auto')).toMatchObject({ provider: 'openai', scope: 'instance' });
+    state.rows.push({ scope: 'instance', provider: 'minimax', label: null });
+    expect(await resolveAssistantRoute(user, null, 'auto')).toMatchObject({ provider: 'minimax' });
+  });
+
+  it('a row without a config is not a credential', async () => {
+    state.rows.push({ scope: 'instance', provider: 'openai', label: null });
+    expect(await resolveAssistantRoute(user, null, 'auto')).toBeNull();
+  });
+
+  it('the environment credential works with an empty key and is operator-trusted', async () => {
+    vi.stubEnv('OPENAI_COMPAT_BASE_URL', 'http://localhost:11434/v1/');
+    vi.stubEnv('OPENAI_COMPAT_MODELS', 'llama3.1:8b, qwen2.5');
+    expect(await resolveAssistantRoute(user, null, 'openai:qwen2.5')).toMatchObject({
+      provider: 'openai', modelId: 'qwen2.5', secret: '', source: 'environment', scope: 'environment', baseUrl: 'http://localhost:11434/v1',
+    });
+  });
+});
+
+describe('openai connection URL exposure and env validation', () => {
+  const config = { baseUrl: 'https://llm.example.com/acct-123/v1', models: ['m1'] };
+  const cursor = { source: 'none' as const, apiKeyName: null, personalKeysAllowed: true };
+  const member = { id: 'user-1', isAdmin: false } as never;
+  const instanceAdmin = { id: 'root', isAdmin: true } as never;
+  const openaiStatus = async (viewer: never, space: string | null = 's1') =>
+    (await describeAssistantProviders('user-1', space, cursor, viewer)).find((p) => p.id === 'openai')!;
+
+  beforeEach(() => {
+    vi.stubEnv('OPENAI_COMPAT_BASE_URL', '');
+    vi.stubEnv('OPENAI_COMPAT_MODELS', '');
+  });
+
+  it('a plain member sees only the host of a space or instance connection, a space admin the full URL of the space one', async () => {
+    state.rows.push({ scope: 'space', provider: 'openai', label: null, config });
+    const asMember = await openaiStatus(member);
+    expect(asMember).toMatchObject({ connected: true, source: 'space', endpointHost: 'llm.example.com', models: ['m1'] });
+    expect(asMember.baseUrl).toBeUndefined();
+    state.spaceAdmin = true;
+    expect((await openaiStatus(member)).baseUrl).toBe(config.baseUrl);
+    state.spaceAdmin = false;
+  });
+
+  it('an instance connection: host for everyone, the full URL for an instance admin only; a personal one is always the owner\'s', async () => {
+    state.rows.push({ scope: 'instance', provider: 'openai', label: null, config });
+    expect((await openaiStatus(member)).baseUrl).toBeUndefined();
+    expect((await openaiStatus(instanceAdmin)).baseUrl).toBe(config.baseUrl);
+    state.rows.length = 0;
+    state.rows.push({ scope: 'user', provider: 'openai', label: null, config });
+    expect((await openaiStatus(member)).baseUrl).toBe(config.baseUrl);
+  });
+
+  it('the route plan carries the host for the panel', async () => {
+    state.rows.push({ scope: 'space', provider: 'openai', label: null, config });
+    expect(await planAssistantRoute('user-1', 's1', 'openai:m1')).toMatchObject({ endpointHost: 'llm.example.com' });
+  });
+
+  it('the environment base URL is normalised: query and hash stripped, user info or a bad value ignored with a warning', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.stubEnv('OPENAI_COMPAT_MODELS', 'm1');
+    vi.stubEnv('OPENAI_COMPAT_BASE_URL', 'https://llm.example.com/v1/?token=abc#frag');
+    expect(await planAssistantRoute('user-1', null, 'openai:m1')).toMatchObject({ provider: 'openai', baseUrl: 'https://llm.example.com/v1', source: 'environment' });
+    vi.stubEnv('OPENAI_COMPAT_BASE_URL', 'https://user:hunter2@llm.example.com/v1');
+    expect(await planAssistantRoute('user-1', null, 'openai:m1')).toBeNull();
+    vi.stubEnv('OPENAI_COMPAT_BASE_URL', 'not a url');
+    expect(await planAssistantRoute('user-1', null, 'openai:m1')).toBeNull();
+    expect(warn).toHaveBeenCalled();
+    expect(warn.mock.calls.flat().join(' ')).not.toContain('hunter2');
+    warn.mockRestore();
+  });
+});
+
+describe('providerHarnessTier', () => {
+  it('marks open-model providers hardened and the rest native', () => {
+    expect(['anthropic', 'minimax', 'openai', 'cursor', 'codex'].map((id) => providerHarnessTier(id as never))).toEqual(['native', 'hardened', 'hardened', 'native', 'native']);
+  });
+});
+
 describe('resolvePublicAssistantRoute', () => {
   it('prefers Cursor when it resolves', async () => {
     state.cursorSpace = true;
@@ -130,9 +235,9 @@ describe('resolvePublicAssistantRoute', () => {
   });
 });
 
-describe('providers switched off (the default)', () => {
+describe('providers switched off', () => {
   beforeEach(() => {
-    vi.stubEnv('FOLIO_MINIMAX_ENABLED', '');
+    vi.stubEnv('FOLIO_MINIMAX_ENABLED', '0');
     vi.stubEnv('FOLIO_CODEX_ENABLED', '');
   });
 

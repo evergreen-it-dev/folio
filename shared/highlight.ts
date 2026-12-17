@@ -31,6 +31,7 @@
  *   vs bare-tag legacy `<mark>`) to quietly drift apart.
  */
 
+import { HIGHLIGHT_ATTR_RE, HIGHLIGHT_ATTR_SOURCE } from './highlightAttr.js';
 import { PALETTE_TOKENS, resolvePaletteToken, type PaletteToken } from './palette.js';
 
 /* ------------------------------------------------------------------ palette */
@@ -95,7 +96,7 @@ export const HIGHLIGHT_MARKER_SPLIT_RE = /((?<!=)==(?!=))/;
  * place that decides validity, only the place that decides *what a valid
  * colour renders as*.
  */
-export const HIGHLIGHT_TOKEN_ANNOTATION_RE = /^\{\.([a-zA-Z][a-zA-Z0-9_-]*)\}/;
+export const HIGHLIGHT_TOKEN_ANNOTATION_RE = HIGHLIGHT_ATTR_RE;
 
 /**
  * A fully self-contained `==content==` or `==content=={.token}` span
@@ -108,7 +109,7 @@ export const HIGHLIGHT_TOKEN_ANNOTATION_RE = /^\{\.([a-zA-Z][a-zA-Z0-9_-]*)\}/;
  * Content must be non-empty and not start/end with whitespace — the same
  * flanking spirit as GFM `~~strike~~`.
  */
-export const HIGHLIGHT_RE = /(?<!=)==(?!=)(\S(?:[^\n]*?\S)?|\S)(?<!=)==(?!=)(?:\{\.([a-zA-Z][a-zA-Z0-9_-]*)\})?/g;
+export const HIGHLIGHT_RE = new RegExp(`(?<!=)==(?!=)(\\S(?:[^\\n]*?\\S)?|\\S)(?<!=)==(?!=)(?:${HIGHLIGHT_ATTR_SOURCE})?`, 'g');
 
 /* ------------------------------------------------------------- generic core */
 

@@ -1,7 +1,7 @@
 /**
- * Providers the operator of a self-hosted server switches on. Both are off unless their variable is 1 (or true):
- *   FOLIO_CODEX_ENABLED=1    Codex through a ChatGPT sign-in (OpenAI has not confirmed this use on a shared server)
- *   FOLIO_MINIMAX_ENABLED=1  MiniMax with an API key
+ * Providers the operator of a self-hosted server can switch:
+ *   FOLIO_CODEX_ENABLED=1     Codex through a ChatGPT sign-in (OpenAI has not confirmed this use on a shared server); off unless 1 or true
+ *   FOLIO_MINIMAX_ENABLED=0   MiniMax with an API key; ON by default, only an explicit 0 or false switches it off
  * Off means not listed, not routed, no routes, no credential used (even an existing row or environment key) and,
  * for Codex, no child process. Read at call time, so a test can flip it.
  */
@@ -17,6 +17,7 @@ export function providerEnabled(provider: AssistantCredentialProviderId): boolea
   const name = FLAG_VARIABLES[provider];
   if (!name) return true;
   const raw = process.env[name]?.trim().toLowerCase();
+  if (provider === 'minimax') return raw !== '0' && raw !== 'false';
   return raw === '1' || raw === 'true';
 }
 

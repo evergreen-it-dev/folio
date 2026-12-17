@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { useNewPageOpenState, type PageOpenState } from '../routes/newPage';
 import type { KeyboardEvent, ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router';
@@ -178,14 +179,17 @@ export function QuickSwitcher({ space, initialQuery = '', onClose }: QuickSwitch
     [],
   );
 
-  function go(to: string) {
+  function go(to: string, state?: PageOpenState) {
     onClose();
-    navigate(to);
+    if (state) navigate(to, { state });
+    else navigate(to);
   }
 
   // Round 26 (DATA TABLES): `PageKind` rather than the old hardcoded
   // `'doc' | 'board'` — a third creatable kind now exists, and the union was
   // the only thing keeping it out of Cmd+K.
+  // A blank page made by hand opens the way the space asks for (the same setting as «+»).
+  const openStateFor = useNewPageOpenState(space);
   const createPage = useMutation({
     // React Query pauses a mutation while the browser says it is offline
     // (networkMode 'online', the default) — which is exactly when this one
@@ -201,7 +205,7 @@ export function QuickSwitcher({ space, initialQuery = '', onClose }: QuickSwitch
     onSuccess: ({ page, local }) => {
       if (local) showToast(t('offline.createdLocally'), 'info');
       else queryClient.invalidateQueries({ queryKey: ['tree', space] });
-      go(`/s/${space}/p/${page.id}`);
+      go(`/s/${space}/p/${page.id}`, openStateFor(page.kind));
     },
     onError: (err) =>
       showToast(err instanceof OfflineUnsupportedError ? t('offline.unsupportedKind') : errorText(err, 'sidebar.createPageFailed')),

@@ -1,11 +1,10 @@
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { UNSAFE_NavigationContext } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
 import { Compartment, EditorState } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
-import { yUndoManagerKeymap } from 'y-codemirror.next';
 import { trackEdit } from '../analytics';
 import { api } from '../app/api';
 import { PanelVisibilityToggle } from '../app/outline/panelVisibility';
@@ -23,6 +22,7 @@ import {
   type CollabSession,
   type ConnectionStatus,
 } from './collab';
+import { undoKeymap } from './collab/undo';
 import { folioCollab } from './collab-sync';
 import { commentHighlights } from './comment-highlights';
 import { useCommentsInView, type EditorComments } from './comment-host';
@@ -50,7 +50,7 @@ import { childPageDir } from './paths';
 import { clearMountedEditorView, setMountedEditorView } from './scroll-to-heading';
 import { assetUploads } from './uploads';
 import { attachRemotePresenceExpiry } from './remote-presence';
-import { ensureProtectedPageTitle, protectPageTitle, selectTitleOnDoubleClick } from './protected-title';
+import { pageTitleRepair, protectPageTitle, selectNewPageTitle, selectTitleOnDoubleClick } from './protected-title';
 import { keepTitleSlot, titleSlot } from './title-slot';
 import './editor.css';
 import '../markdown/status.css';
@@ -124,6 +124,12 @@ export interface PageEditorProps {
    */
   defaultMode?: EditorMode;
   /**
+   * The page was just created by the person looking at it (a new page, or one made from a template): focus the editor
+   * with the title text selected, once the document has arrived, so typing replaces the placeholder title. Ignored
+   * while the page is read-only. Never from a link or a reload (PageContent).
+   */
+  selectTitle?: boolean;
+  /**
    * Optional left-aligned content for the chrome row (page icon / add-cover
    * controls when the page has no cover — see PageContent.tsx). Keeps the
    * meta strip and the mode toggle on one compact line.
@@ -173,6 +179,7 @@ export function PageEditor({
   readOnly,
   comments: commentsOffered = false,
   defaultMode = 'reading',
+  selectTitle = false,
   chromeStart,
   underTitle,
   lightFootprint = false,
@@ -188,6 +195,11 @@ export function PageEditor({
   useEffect(() => {
     setChosenMode(defaultMode);
   }, [pageId, defaultMode]);
+  // The title is selected once per page: a later remount of the view (Reading → Live edit) must not select it again.
+  const titleSelectedFor = useRef<string | null>(null);
+  const markTitleSelected = useCallback(() => {
+    titleSelectedFor.current = pageId;
+  }, [pageId]);
   const rootRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<ViewportSnapshot | null>(null);
 
@@ -387,6 +399,8 @@ export function PageEditor({
           title={title}
           canRepairTitle={synced && !lightFootprint}
           guardTitle={!lightFootprint}
+          selectTitle={selectTitle && !readOnly && synced && titleSelectedFor.current !== pageId}
+          onTitleSelected={markTitleSelected}
           shareToken={shareToken}
           services={services}
           emojiFavourites={favorites}
@@ -417,7 +431,6 @@ export function PageEditor({
 function makeTitleSlotHost(): HTMLElement {
   const host = document.createElement('div');
   host.className = 'folio-title-slot';
-  host.dataset.tour = 'properties'; // the «what's new» tour points here (onboarding/whatsNewSteps.ts)
   return host;
 }
 
@@ -705,6 +718,10 @@ interface HostProps {
   canRepairTitle: boolean;
   /** Include the H1 guard (protectPageTitle); off in a light-footprint space. */
   guardTitle: boolean;
+  /** Select the title text and focus the view, once (see PageEditorProps.selectTitle); true only after the document has synced. */
+  selectTitle: boolean;
+  /** Called once the title has been selected, so a remount of the view (Reading → Live) does not select it again. */
+  onTitleSelected?: () => void;
   shareToken?: string;
   services: EditorServices;
   emojiFavourites: readonly string[];
@@ -718,11 +735,16 @@ interface HostProps {
  * and page-context changes are applied by reconfiguring a compartment so the
  * caret and scroll position survive a source/live switch.
  */
-function CodeMirrorHost({ session, live, space, pagePath, pageId, title, canRepairTitle, guardTitle, shareToken, services, emojiFavourites, comments, underTitle }: HostProps) {
+function CodeMirrorHost({ session, live, space, pagePath, pageId, title, canRepairTitle, guardTitle, selectTitle, onTitleSelected, shareToken, services, emojiFavourites, comments, underTitle }: HostProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const modeCompartment = useMemo(() => new Compartment(), []);
   const emojiCompartment = useMemo(() => new Compartment(), []);
+  // `services` follows the page (its path changes when the title auto-renames the file). Reconfiguring the facet keeps
+  // the view — and with it the caret, the selection and the focus — instead of rebuilding the editor on every rename.
+  const servicesCompartment = useMemo(() => new Compartment(), []);
+  /** The session the on-open title repair has run for: see the title-repair effect below. */
+  const titleOpenRepairFor = useRef<CollabSession | null>(null);
 
   useEffect(() => {
     const parent = hostRef.current;
@@ -733,6 +755,23 @@ function CodeMirrorHost({ session, live, space, pagePath, pageId, title, canRepa
         // The Yjs binding takes over from here; seed with what the doc holds now.
         doc: session.ytext.toString(),
         extensions: [
+          // Order matters for transaction filters. CodeMirror's filterTransaction calls them
+          // from the LAST one in the flattened extension list to the first, each seeing the
+          // transaction the one before it returned (no filter here is wrapped in Prec; only
+          // keymaps are). Later in this list therefore means earlier in time. All of them,
+          // in the order they run:
+          //   protectPageTitle's repair (protected-title.ts, when guardTitle; after livePreview)
+          //   -- livePreview, last entry first --
+          //   tableTypingGuard, tablePointerGuard   (block-nav.ts, blockWidgetNav)
+          //   edgeSpaceGuard, emptyConstructCleanup (link-guard.ts, linkEditingGuard)
+          //   spaceForInsertAfterMarker, caretOffHiddenPrefix (callout-title.ts)
+          //   -- markdownEditorExtensions(), last entry first --
+          //   keepRunMarkersPaired (run-guard.ts), wholeTableEdits (table-pointer.ts)
+          //   insertOnGap, keepBlankAboveBlocks, pointerOffGap (list-gap.ts; keepBlankAboveBlocks sees the
+          //     transaction after insertOnGap, so a separator it re-opens is never counted twice)
+          //   indentOnInput's filter (@codemirror/language)
+          // So a caret sent off a table by tablePointerGuard is then stepped past a hidden
+          // prefix by caretOffHiddenPrefix, and last off a list gap by pointerOffGap.
           markdownEditorExtensions(),
           livePreview,
           // Must run before assetUploads(): domEventHandlers tries `paste`
@@ -748,12 +787,12 @@ function CodeMirrorHost({ session, live, space, pagePath, pageId, title, canRepa
           guardTitle ? protectPageTitle() : [],
           selectTitleOnDoubleClick(),
           underTitle ? titleSlot(underTitle) : [],
-          editorServicesFacet.of(services),
+          servicesCompartment.of(editorServicesFacet.of(services)),
           // Reconfigured below whenever mode or page context changes.
           modeCompartment.of(livePreviewConfig(false, { space: '', pagePath: '', pageId: '' })),
           emojiCompartment.of(emojiFavouritesFacet.of(emojiFavourites)),
           commentHighlights,
-          keymap.of(yUndoManagerKeymap),
+          keymap.of(undoKeymap),
           // Not y-codemirror's own yCollab: its sync plugin is switched off for
           // good by the first exception, and the editor then keeps taking text
           // that never reaches the document (collab-sync.ts).
@@ -774,7 +813,40 @@ function CodeMirrorHost({ session, live, space, pagePath, pageId, title, canRepa
       clearMountedEditorView(view);
       view.destroy();
     };
-  }, [session, services, modeCompartment, emojiCompartment, guardTitle, underTitle]);
+  }, [session, modeCompartment, emojiCompartment, servicesCompartment, guardTitle, underTitle]);
+
+  // A page just created by this person: the title text selected and the focus in the view, once per page. After the
+  // view effect above, so the view exists; `selectTitle` turns true when the document has synced.
+  // Tried now and again whenever the text changes (the document may arrive, or the title repair below may add its
+  // `# `, after this effect ran), until it succeeds, the person has started to write or work somewhere else, or a few
+  // seconds have passed. It never takes focus from a field the person is typing in.
+  useEffect(() => {
+    if (!selectTitle) return;
+    let finished = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stop = () => {
+      finished = true;
+      session.ytext.unobserve(onText);
+      if (timer) clearTimeout(timer);
+    };
+    const attempt = () => {
+      if (finished) return;
+      const view = viewRef.current;
+      if (!view) return;
+      const active = document.activeElement;
+      const typingElsewhere = active instanceof HTMLElement && !view.dom.contains(active) && (active.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName));
+      if (typingElsewhere || session.undoManager.undoStack.length > 0) return stop();
+      if (selectNewPageTitle(view)) {
+        stop();
+        onTitleSelected?.();
+      }
+    };
+    const onText = () => setTimeout(attempt, 0);
+    session.ytext.observe(onText);
+    timer = setTimeout(stop, 5000);
+    attempt();
+    return stop;
+  }, [selectTitle, session, underTitle, onTitleSelected]);
 
   // After the view effect above: a fresh view is given its comment ranges once it exists.
   useCommentsInView(viewRef, session, comments);
@@ -807,15 +879,21 @@ function CodeMirrorHost({ session, live, space, pagePath, pageId, title, canRepa
     };
   }, [session, pageId, space, queryClient]);
 
+  // The repair is for a legacy page whose H1 is missing — never for a title being retyped. When the page opens it
+  // gives back a missing H1 and fills an empty `# ` (a page stored with its title erased). After that a new `title`
+  // (the page refetched, e.g. after this very person's rename) only gives back a MISSING H1. An empty `# ` in an open
+  // page is somebody typing a new title, here or in another tab, and filling it in put the server's old title under
+  // their caret; leaving the editor does not change that, as a tab switch in the middle of retyping proved. A title
+  // left empty is not lost: the server names the page after its file. The repair only inserts (pageTitleRepair), so
+  // concurrent typing and this person's undo history keep their positions. It is not an undo step of its own: Undo
+  // never takes the page's H1 away again.
   useEffect(() => {
     if (!canRepairTitle || !title) return;
-    const current = session.ytext.toString();
-    const repaired = ensureProtectedPageTitle(current, title);
-    if (repaired === current) return;
-    session.doc.transact(() => {
-      session.ytext.delete(0, session.ytext.length);
-      session.ytext.insert(0, repaired);
-    }, 'folio-title-repair');
+    const onOpen = titleOpenRepairFor.current !== session;
+    titleOpenRepairFor.current = session;
+    const repair = pageTitleRepair(session.ytext.toString(), title, { fillEmpty: onOpen });
+    if (!repair) return;
+    session.doc.transact(() => session.ytext.insert(repair.from, repair.insert), 'folio-title-repair');
   }, [session, title, canRepairTitle]);
 
   useEffect(() => {
@@ -823,6 +901,12 @@ function CodeMirrorHost({ session, live, space, pagePath, pageId, title, canRepa
       effects: emojiCompartment.reconfigure(emojiFavouritesFacet.of(emojiFavourites)),
     });
   }, [emojiFavourites, emojiCompartment]);
+
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: servicesCompartment.reconfigure(editorServicesFacet.of(services)),
+    });
+  }, [services, servicesCompartment]);
 
   // Images the index resolved by name (`![](x.png)` -> `Attachments/x.png`): the page's typed links, asked once per page
   // (a share link asks its own route, which answers with file links only).

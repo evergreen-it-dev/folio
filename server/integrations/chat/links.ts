@@ -124,6 +124,23 @@ export async function setPendingIdentity(nonce: string, identity: PendingIdentit
   );
 }
 
+/** Switches an attempt to a new Microsoft sign-in request (a fresh nonce and PKCE verifier). */
+export async function setPendingOidc(nonce: string, oidcNonce: string, codeVerifier: string): Promise<void> {
+  await query(`UPDATE chat_connect_pending SET oidc_nonce = $2, code_verifier_enc = $3 WHERE nonce_hash = $1 AND expires_at > now()`, [sha256(nonce), oidcNonce, encryptSecret(codeVerifier)]);
+}
+
+/** Marks a Teams sign-in ticket as used. True the first time, false when it was already used (or `jti` is missing). */
+export async function consumeTicket(jti: string | undefined): Promise<boolean> {
+  if (!jti) return false;
+  await prunePending();
+  const rows = await query<{ nonce_hash: string }>(
+    `INSERT INTO chat_connect_pending (nonce_hash, platform, expires_at) VALUES ($1, 'teams', now() + make_interval(secs => $2))
+     ON CONFLICT (nonce_hash) DO NOTHING RETURNING nonce_hash`,
+    [sha256(`ticket:${jti}`), PENDING_TTL_SECONDS + 60],
+  );
+  return rows.length > 0;
+}
+
 export async function deletePending(nonce: string): Promise<void> {
   await query(`DELETE FROM chat_connect_pending WHERE nonce_hash = $1`, [sha256(nonce)]);
 }
@@ -318,6 +335,8 @@ async function removeLink(where: string, params: unknown[]): Promise<{ userId: s
   const row = await queryOne<{ user_id: string; grant_id: string; platform: ChatPlatform }>(`DELETE FROM chat_links WHERE ${where} RETURNING user_id, grant_id, platform`, params);
   if (!row) return undefined;
   await oauthStore.revokeGrant(row.grant_id);
+  // A Teams link is what lets the tab sign in: without it the person's Teams-tab sessions end too.
+  if (row.platform === 'teams') await authStore.revokeTeamsSessionsForUser(row.user_id);
   return { userId: row.user_id, platform: row.platform };
 }
 

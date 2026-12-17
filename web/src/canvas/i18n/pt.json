@@ -1,0 +1,64 @@
+{
+  "loading": "Carregando canvas…",
+  "readOnlyNote": "Canvas do Obsidian — exibido como está, somente leitura. O arquivo nunca é alterado pelo Folio.",
+  "errorTitle": "Não foi possível abrir este canvas",
+  "errorHint": "O arquivo permanece como está. Abra-o no Obsidian (ou corrija-o no Git) para repará-lo.",
+  "warningsTitle": "Algumas partes deste canvas foram ignoradas ({{count}})",
+  "empty": "Este canvas está vazio.",
+  "toolbar": {
+    "fit": "Ajustar à tela",
+    "zoomIn": "Aumentar zoom",
+    "zoomOut": "Diminuir zoom",
+    "zoomReset": "Zoom em 100%",
+    "convert": "Converter em quadro do Folio"
+  },
+  "card": {
+    "noAccess": "Sem acesso",
+    "missing": "Arquivo não encontrado",
+    "open": "Abrir",
+    "openFile": "Abrir arquivo",
+    "subpathMissing": "Seção não encontrada — exibindo o início da nota",
+    "emptyNote": "Nota vazia",
+    "openLink": "Abrir link",
+    "kind": {
+      "doc": "Nota",
+      "board": "Quadro",
+      "table": "Tabela",
+      "form": "Formulário",
+      "pdf": "PDF",
+      "office": "Arquivo do Office",
+      "canvas": "Canvas",
+      "folder": "Pasta"
+    }
+  },
+  "convert": {
+    "title": "Converter em quadro do Folio",
+    "intro": "Um novo quadro é criado a partir deste canvas. O canvas em si permanece exatamente como está.",
+    "name": "Nome do quadro",
+    "location": "Pasta",
+    "locationRoot": "Raiz do espaço",
+    "keep": "Manter o canvas",
+    "keepHint": "Sempre: o arquivo do canvas não é alterado nem removido.",
+    "lossesTitle": "O que muda no quadro",
+    "lossesLoading": "Verificando o que muda…",
+    "noLosses": "Nada se perde.",
+    "submit": "Criar quadro",
+    "creating": "Criando…",
+    "failed": "Não foi possível criar o quadro",
+    "created": "Quadro criado",
+    "loss": {
+      "markdownFlattened": "O Markdown em cartões de texto vira texto simples (títulos, ênfase, links): {{count}}",
+      "textCut": "Textos maiores que o cartão são cortados com “…”: {{count}}",
+      "noteContentNotEmbedded": "Cartões de nota mostram o título da nota e um link para ela, não o conteúdo: {{count}}",
+      "imageAsCard": "Imagens grandes demais para ficar dentro do quadro viram cartões com link: {{count}}",
+      "mediaAsCard": "Áudio, vídeo e outros arquivos viram cartões com link: {{count}}",
+      "linkPreview": "Cartões de páginas da web viram links: {{count}}",
+      "groupBackground": "Imagens de fundo de grupos são descartadas: {{count}}",
+      "nestedGroups": "Grupos dentro de grupos viram molduras separadas: {{count}}",
+      "edgeRouting": "Conexões curvas viram setas em ângulo reto: {{count}}",
+      "noAccessCards": "Cartões aos quais você não tem acesso viram marcadores “Sem acesso”: {{count}}",
+      "missingCards": "Cartões cujo arquivo não existe mantêm apenas o caminho ausente: {{count}}",
+      "skippedInvalid": "Partes do arquivo que não puderam ser lidas são deixadas de fora: {{count}}"
+    }
+  }
+}

@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearFolioLinkIndex } from '../markdown/folioLinkIndex';
 import { linkAround } from './link-span';
 import { linkCommand } from './format-toolbar';
+import { t } from './i18n';
 import { linkMarkdown, looksLikeAddress, normalizeAddress } from './link-popover';
 import { livePreview, livePreviewConfig } from './live-preview';
 import { markdownEditorExtensions } from './markdown-setup';
@@ -298,7 +299,7 @@ describe('the link popover in a table cell', () => {
     field.dispatchEvent(new InputEvent('input', { bubbles: true, data: '/' }));
     const items = Array.from(document.querySelectorAll<HTMLButtonElement>('.folio-tablemenu__item'));
     expect(items.length).toBeGreaterThan(0);
-    items[items.length - 1].click(); // "Link" is the last entry
+    Array.from(items).find((item) => item.textContent?.includes(t('cellSlash.link')))!.click();
     expect(popover()).not.toBeNull();
     type(`${ORIGIN}/s/eng/p/P2`);
     await flush();

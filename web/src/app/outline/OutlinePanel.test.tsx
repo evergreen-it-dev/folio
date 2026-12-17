@@ -129,6 +129,18 @@ describe('OutlinePanel — <1100px floating trigger + overlay drawer (Round 22)'
     fireEvent.click(dialog.firstChild as Element);
     expect(screen.queryByRole('dialog')).toBeNull();
   });
+
+  it('hides the floating trigger while the drawer is open, and returns focus to it on close', () => {
+    render(<OutlinePanel markdown={MARKDOWN} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Show outline' }));
+
+    expect(screen.queryByRole('button', { name: 'Show outline' })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Close' }));
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Show outline' }));
+  });
 });
 
 /**
@@ -295,6 +307,9 @@ describe('OutlinePanel — TODO section', () => {
 
     expect(screen.getByTitle('ship it TODO: @Ann')).toBeTruthy();
     expect(screen.getByTitle('TODO nobody')).toBeTruthy();
+
+    // An option with its own text colour stays dark on the dark select in Chromium: it must inherit the select's.
+    for (const option of screen.getByLabelText('Filter by assignee').querySelectorAll('option')) expect(option.className).toBe('');
 
     fireEvent.change(screen.getByLabelText('Filter by assignee'), { target: { value: '@bob' } });
     expect(screen.queryByTitle('ship it TODO: @Ann')).toBeNull();

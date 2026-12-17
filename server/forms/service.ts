@@ -20,8 +20,9 @@ import * as tables from '../tables/service.js';
 import * as collab from '../collab.js';
 import { SUBMITTED_AT_COLUMN_ID, SUBMITTER_COLUMN_ID, buildFormChoices as buildChoicesFor, deriveFieldsFromColumns, formatSubmittedAt, systemColumns, validateSubmission } from '../../shared/forms/index.js';
 import type { FormDoc, FormField, SubmissionError } from '../../shared/forms/index.js';
-import type { FormFieldChoices, PageMeta, TableColumn } from '../../shared/contracts.js';
+import type { FormFieldChoices, PageMeta, TableColumn, User } from '../../shared/contracts.js';
 import { listMentionableUsers } from '../auth/store.js';
+import { effectivePageRole, roleAtLeast } from '../auth/session.js';
 import { checkColumnCount, checkOptionCount, withNewColumnDefaults } from '../../shared/tables/index.js';
 
 export class FormValidationError extends Error {
@@ -40,11 +41,14 @@ export class FormValidationError extends Error {
  * trusts instead). Only throws 404 when the table is genuinely gone —
  * neither at the stored path nor findable by tree position — which really
  * is a dangling reference, not a "try again" case.
+ *
+ * `heal` rewrites the form file, so only an editor's actions pass it: update_form, and GET /api/forms/:id/table
+ * from a web session. Any other read (read_page, the page doc, a submit) leaves the file and its etag alone.
  */
-export async function resolvePairedTableId(formEntry: PageIndexEntry, tableRelPath: string): Promise<string> {
+export async function resolvePairedTableId(formEntry: PageIndexEntry, tableRelPath: string, { heal = false } = {}): Promise<string> {
   const tableEntry = await storage.resolvePairedTableEntry(formEntry, tableRelPath);
   if (!tableEntry) throw notFound(`the table paired with this form was not found (looked for "${tableRelPath}")`);
-  if (tableEntry.relPath !== tableRelPath) {
+  if (heal && tableEntry.relPath !== tableRelPath) {
     // Found by tree position, not by the stored path: heal it so the next
     // resolution is the cheap exact-path lookup again. Best-effort — see
     // healFormTablePath's own doc comment for why a failure here must never
@@ -96,11 +100,15 @@ export async function resolvePairedTableId(formEntry: PageIndexEntry, tableRelPa
  * «Edit form» saving. Going through the shared resolver instead means a
  * rename can no longer be defeated by a move or slug rename, and it heals
  * the stored path on the way through.
+ *
+ * Security: the caller's role on the FORM says nothing about the table (it may be restricted), so `actor` must be
+ * editor on the table too, or neither the table nor the form's `table:` path is touched.
  */
-export async function renamePairedTableBestEffort(formEntry: PageIndexEntry, tableRelPath: string, title: string): Promise<void> {
+export async function renamePairedTableBestEffort(formEntry: PageIndexEntry, tableRelPath: string, title: string, actor: User): Promise<void> {
   try {
     const tableEntry = await storage.resolvePairedTableEntry(formEntry, tableRelPath);
     if (!tableEntry || tableEntry.kind !== 'table') return;
+    if (!roleAtLeast(await effectivePageRole(actor, tableEntry), 'editor')) return;
     if (tableEntry.relPath !== tableRelPath) {
       await storage.healFormTablePath(formEntry.id, tableEntry.relPath).catch(() => {
         // Healing is an optimisation for the NEXT lookup; the rename below
@@ -439,11 +447,17 @@ export async function updateFormDefinition(
       if (formEtag(current) !== expected) throw new FormConflictError(formEtag(current));
     },
   });
+  // Healed after the write: healing before it changes the file under `expected` and refuses this write with a 409.
+  // Best-effort, like the heal itself: the write already succeeded.
+  await resolvePairedTableId(formEntry, doc.table, { heal: true }).catch(() => {});
   return { meta, etag: formEtag(await storage.readFreshFormRaw(formEntry.id)), columnsAdded, tableId };
 }
 
-/** A form's definition as the agent reads it (read_page): settings, fields, the paired table (id null when it cannot be found) and the etag. */
-export async function readFormDefinition(formEntry: PageIndexEntry): Promise<{
+/**
+ * A form's definition as the agent reads it (read_page): settings, fields, the paired table and the etag. The table
+ * id is null when the table cannot be found, or when `reader` is given and may not read it.
+ */
+export async function readFormDefinition(formEntry: PageIndexEntry, reader?: User): Promise<{
   form: Omit<FormDoc, 'meta' | 'body' | 'table'> & { table: { id: string | null; path: string } };
   etag: string;
 }> {
@@ -452,6 +466,7 @@ export async function readFormDefinition(formEntry: PageIndexEntry): Promise<{
   let tableId: string | null = null;
   try {
     tableId = await resolvePairedTableId(formEntry, doc.table);
+    if (reader && !roleAtLeast(await effectivePageRole(reader, await storage.requireEntry(tableId)), 'viewer')) tableId = null;
   } catch {
     tableId = null;
   }

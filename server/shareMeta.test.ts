@@ -1,9 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import Fastify from 'fastify';
 import { setUpTestSchema, deleteTestSpace } from './db/testSchema.js';
 import * as storage from './storage.js';
 import * as authStore from './auth/store.js';
 import * as shares from './shares.js';
 import { renderShareIndexHtml } from './shareMeta.js';
+import { registerLinkPreviewImageRoute } from './linkPreviewImage.js';
 
 /**
  * OWNER ASK 22.09.2026 (SEO extension screenshots): per-page Open Graph meta
@@ -45,7 +47,7 @@ describe('shareMeta.ts — per-share-link Open Graph injection (real PG)', () =>
     const user = await authStore.createUser({ email: 'meta-happy@share-test.local', name: 'Meta', passwordHash: 'x', isAdmin: false });
     const space = await storage.createSpace(`Share Meta Happy ${Date.now()}`, user.id);
     const page = await storage.createPage({ space: space.slug, parentPath: '', title: 'Q3 Roadmap', kind: 'doc' });
-    await storage.writeDocBody(page.id, '# Q3 Roadmap\n\nWe are shipping **per-page previews** for share links this quarter, see [the plan](https://example.com).');
+    await storage.writeDocBody(page.id, '# Q3 Roadmap\n\n| | |\n|---|---|\n| **Status** | In review |\n| **Owner** | Product team |\n\nWe are shipping **per-page previews** for share links this quarter, see [the plan](https://example.com).');
 
     const link = await shares.createShareLink(page.id, user.id, 'view', 'http://fallback.test');
     const token = link.url.split('/share/')[1];
@@ -54,9 +56,40 @@ describe('shareMeta.ts — per-share-link Open Graph injection (real PG)', () =>
 
     expect(html).toContain('<title>Q3 Roadmap · Folio</title>');
     expect(html).toContain('<meta property="og:title" content="Q3 Roadmap" />');
+    expect(html).toContain('content="Status: In review · Owner: Product team We are shipping');
+    expect(html).not.toContain('|---|---|');
     expect(html).toContain('We are shipping per-page previews for share links this quarter, see the plan.');
     expect(html).toContain(`<meta property="og:url" content="http://fallback.test/share/${token}" />`);
-    expect(html).toContain('<meta name="twitter:card" content="summary" />');
+    expect(html).toContain('<meta name="twitter:card" content="summary_large_image" />');
+    expect(html).toContain('/api/link-preview/image.png?');
+
+    const app = Fastify();
+    registerLinkPreviewImageRoute(app);
+    try {
+      const image = `/api/link-preview/image.png?page=${page.id}`;
+      expect((await app.inject(image)).statusCode).toBe(404);
+      const accessible = await app.inject(`${image}&share=${token}`);
+      expect(accessible.statusCode).toBe(200);
+      expect(accessible.headers['content-type']).toBe('image/png');
+      expect(accessible.rawPayload.readUInt32BE(16)).toBe(720);
+      expect((await app.inject(`${image}&share=wrong-token`)).statusCode).toBe(404);
+      const board = await storage.createPage({ space: space.slug, parentPath: '', title: 'Diagram', kind: 'board' });
+      await storage.writeBoardSvg(board.id, '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="100" viewBox="-10 0 400 100"><rect width="150" height="95" fill="blue"/></svg>');
+      const boardLink = await shares.createShareLink(board.id, user.id, 'view', 'http://fallback.test');
+      const boardToken = boardLink.url.split('/share/')[1];
+      const diagram = await app.inject(`/api/link-preview/image.png?page=${board.id}&share=${boardToken}`);
+      expect(diagram.statusCode).toBe(200);
+      expect(diagram.rawPayload.readUInt32BE(20)).toBe(405);
+      expect((await app.inject(`/api/link-preview/image.png?page=${board.id}&share=${token}`)).statusCode).toBe(404);
+    } finally {
+      await app.close();
+    }
+
+    const entry = await storage.requireEntry(page.id);
+    await storage.setDocIconCover(entry, undefined, 'https://cdn.example.test/roadmap.png', entry.body ?? '');
+    const withCover = await renderShareIndexHtml(STUB_INDEX_HTML, `/share/${token}`, link.url);
+    expect(withCover).toContain('<meta property="og:image" content="https://cdn.example.test/roadmap.png" />');
+    expect(withCover).not.toContain('/api/link-preview/image.png?');
 
     await deleteTestSpace(space.slug);
   });

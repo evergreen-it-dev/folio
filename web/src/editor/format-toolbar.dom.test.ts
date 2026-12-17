@@ -6,6 +6,7 @@
  */
 import { EditorSelection, EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
+import { ySyncAnnotation } from 'y-codemirror.next';
 import { afterEach, describe, expect, it } from 'vitest';
 import { statusEdit, LINK_KEY, formatCommand, isFormatActive, linkCommand, quoteCommand, highlightColorCommand } from './format-toolbar';
 import { livePreview, livePreviewConfig } from './live-preview';
@@ -133,6 +134,153 @@ describe('commands', () => {
     expect(view.state.doc.toString()).toBe('> one\n> two');
     quoteCommand(view);
     expect(view.state.doc.toString()).toBe('one\ntwo');
+  });
+});
+
+describe('a format button with a caret and nothing selected', () => {
+  const caretAt = (doc: string, at: number) => mount(doc, at, at);
+  const text = (view: EditorView) => view.state.doc.toString();
+  const buttons = [
+    ['bold', '****', (v: EditorView) => formatCommand('bold')(v)],
+    ['strike', '~~~~', (v: EditorView) => formatCommand('strike')(v)],
+    ['highlight', '====', (v: EditorView) => formatCommand('highlight')(v)],
+    ['colour', '===={.green}', (v: EditorView) => highlightColorCommand('green')(v)],
+  ] as const;
+
+  it.each(buttons)('%s: writes the pair, and typing into it keeps it', (_name, pair, press) => {
+    const view = caretAt('a b', 1);
+    press(view);
+    expect(text(view)).toBe(`a${pair} b`);
+    const at = view.state.selection.main.from;
+    view.dispatch({ changes: { from: at, insert: 'x' }, selection: EditorSelection.cursor(at + 1), userEvent: 'input.type' });
+    view.dispatch({ selection: EditorSelection.cursor(0) });
+    expect(text(view)).toMatch(/^a(\*\*x\*\*|~~x~~|==x==(\{\.green\})?) b$/);
+  });
+
+  it.each(buttons)('%s: takes the empty pair out when the caret leaves it', (_name, _pair, press) => {
+    const view = caretAt('one two', 3);
+    press(view);
+    expect(text(view)).not.toBe('one two');
+    view.dispatch({ selection: EditorSelection.cursor(0) });
+    expect(text(view)).toBe('one two');
+    expect(view.state.selection.main.head).toBe(0);
+  });
+
+  it('two formats at one caret: both pairs go together, or both stay when something is typed', () => {
+    const view = caretAt('one two', 3);
+    formatCommand('bold')(view);
+    formatCommand('italic')(view);
+    expect(text(view)).toBe('one****** two');
+    view.dispatch({ selection: EditorSelection.cursor(0) });
+    expect(text(view)).toBe('one two');
+
+    const typed = caretAt('one two', 3);
+    formatCommand('bold')(typed);
+    formatCommand('strike')(typed);
+    expect(text(typed)).toBe('one**~~~~** two');
+    const at = typed.state.selection.main.from;
+    typed.dispatch({ changes: { from: at, insert: 'x' }, selection: EditorSelection.cursor(at + 1), userEvent: 'input.type' });
+    typed.dispatch({ selection: EditorSelection.cursor(0) });
+    expect(text(typed)).toBe('one**~~x~~** two');
+  });
+
+  it('three formats go on Escape and blur, and the same button twice takes its own pair out', () => {
+    const view = caretAt('one two', 3);
+    formatCommand('bold')(view);
+    formatCommand('highlight')(view);
+    formatCommand('strike')(view);
+    expect(text(view)).toBe('one**==~~~~==** two');
+    formatCommand('strike')(view);
+    expect(text(view)).toBe('one**====** two');
+    view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true, cancelable: true }));
+    expect(text(view)).toBe('one two');
+  });
+
+  it('does not treat a blank line inside a fence or an HTML block as prose', () => {
+    for (const [doc, at] of [['```\ncode\n\nmore\n```', 10], ['<pre>\na\n\nb\n</pre>', 7]] as const) {
+      for (const [, , press] of buttons) {
+        const view = caretAt(doc, at);
+        press(view);
+        expect(text(view)).toBe(doc);
+      }
+    }
+  });
+
+  it('keeps the author\'s selection on the same text when it is extended out of an open pair', () => {
+    const right = caretAt('one two', 3);
+    formatCommand('bold')(right);
+    right.dispatch({ selection: EditorSelection.single(5, 11) });
+    expect(text(right)).toBe('one two');
+    const sel = right.state.selection.main;
+    expect(right.state.sliceDoc(sel.from, sel.to)).toBe(' two');
+
+    const left = caretAt('one two', 3);
+    formatCommand('bold')(left);
+    left.dispatch({ selection: EditorSelection.single(5, 0) });
+    const l = left.state.selection.main;
+    expect(text(left)).toBe('one two');
+    expect(left.state.sliceDoc(l.from, l.to)).toBe('one');
+  });
+
+  it('never acts on a transaction that came from a collaborator or an undo', () => {
+    const view = caretAt('one two', 3);
+    formatCommand('bold')(view);
+    view.dispatch({ selection: EditorSelection.cursor(0), annotations: ySyncAnnotation.of({} as never) });
+    expect(text(view)).toBe('one**** two');
+    view.dispatch({ selection: EditorSelection.cursor(1), userEvent: 'undo' });
+    expect(text(view)).toBe('one**** two');
+    view.dispatch({ selection: EditorSelection.cursor(0) });
+    expect(text(view)).toBe('one two');
+  });
+
+  it('takes the empty pair out on Escape, and on blur', () => {
+    const view = caretAt('one two', 3);
+    formatCommand('bold')(view);
+    expect(text(view)).toBe('one**** two');
+    view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true, cancelable: true }));
+    expect(text(view)).toBe('one two');
+    formatCommand('strike')(view);
+    expect(text(view)).toBe('one~~~~ two');
+    view.contentDOM.dispatchEvent(new FocusEvent('blur'));
+    expect(text(view)).toBe('one two');
+  });
+
+  it('keeps the caret where it moved to when the pair goes', () => {
+    const view = caretAt('one two', 3);
+    formatCommand('bold')(view);
+    view.dispatch({ selection: EditorSelection.cursor(view.state.doc.length) });
+    expect(text(view)).toBe('one two');
+    expect(view.state.selection.main.head).toBe(7);
+  });
+
+  it('writes nothing in raw HTML, in a heading or list lead, or in inline code', () => {
+    for (const [doc, at] of [['one\n\n<details>\n\ntwo', 8], ['# h', 1], ['- a', 1], ['> one\n>\n> two', 6], ['a `done` b', 5]] as const) {
+      for (const [, , press] of buttons) {
+        const view = caretAt(doc, at);
+        press(view);
+        expect(text(view)).toBe(doc);
+      }
+    }
+  });
+
+  it('still opens a pair on an empty quote line, which is removed again if nothing is typed', () => {
+    const view = caretAt('> one\n>\n> two', 7);
+    formatCommand('highlight')(view);
+    expect(text(view)).toBe('> one\n>====\n> two');
+    view.dispatch({ selection: EditorSelection.cursor(0) });
+    expect(text(view)).toBe('> one\n>\n> two');
+  });
+
+  it('skips blank quote lines and raw HTML lines in a range', () => {
+    expect(
+      (() => {
+        const doc = '> one\n>\n> two\n\n<details>\n\nthree';
+        const view = mount(doc, 0, doc.length);
+        formatCommand('highlight')(view);
+        highlightColorCommand('green')(view);
+        return text(view);
+      })(),
+    ).toBe('> ==one=={.green}\n>\n> ==two=={.green}\n\n<details>\n\n==three=={.green}');
   });
 });
 

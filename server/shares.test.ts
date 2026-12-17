@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { setUpTestSchema, deleteTestSpace } from './db/testSchema.js';
+import { setUpTestSchema, deleteTestSpace, allowDelete } from './db/testSchema.js';
 import * as storage from './storage.js';
 import * as authStore from './auth/store.js';
 import * as shares from './shares.js';
@@ -105,7 +105,7 @@ describe('shares.ts (round 8, real PG)', () => {
     const created = await shares.createShareLink(page.id, user.id, 'edit', 'http://fallback.test');
     expect(await shares.resolveShareToken(created.url.split('/share/')[1])).toBeDefined();
 
-    await storage.deletePage(page.id);
+    await storage.deletePage(page.id, null, allowDelete);
 
     const rows = await query('SELECT 1 FROM share_links WHERE id = $1', [created.id]);
     expect(rows.length).toBe(0);

@@ -8,7 +8,7 @@
  */
 import { EditorState } from '@codemirror/state';
 import { describe, expect, it } from 'vitest';
-import { HEADER_ROW } from './gfm-table';
+import { HEADER_ROW } from './table/model/gfm-table';
 import type { BlockSpec } from './live-decorations';
 import { horizontalTarget, tableEscape, verticalTarget } from './block-nav';
 

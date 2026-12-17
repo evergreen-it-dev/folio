@@ -187,6 +187,8 @@ describe('public sites — SEO (real PG)', () => {
     const viaPath = await head('folio.example.com', `/public/${acme}/p/${guide.id}`);
     expect(viaPath.html).toContain(`<link rel="canonical" href="https://${SITE_HOST}/p/${guide.id}" />`);
     expect(viaPath.html).not.toContain('folio-public-site');
+    const docWithoutCover = await head(SITE_HOST, `/p/${draft.id}`);
+    expect(docWithoutCover.html).toContain(`og:image" content="https://${SITE_HOST}/api/link-preview/image.png?page=${draft.id}`);
   });
 
   it('noindex for an unlisted page and an unindexed site; 404 for an unknown, restricted or private page', async () => {

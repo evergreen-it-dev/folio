@@ -6,10 +6,10 @@
  * mermaid/image blocks live in a StateField while the cheap, viewport-bound
  * inline decorations live in a ViewPlugin.
  */
-import { tableCellHighlights } from './table-cell-highlights';
+import { tableCellHighlights } from './table/table-cell-highlights';
 import { syntaxTree } from '@codemirror/language';
 import { Facet, StateField, type EditorState, type Extension, type Range } from '@codemirror/state';
-import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate, type WidgetType } from '@codemirror/view';
+import { Decoration, EditorView, ViewPlugin, type Command, type DecorationSet, type ViewUpdate, type WidgetType } from '@codemirror/view';
 import {
   computeBlockSpecs,
   computeInlineSpecs,
@@ -30,7 +30,8 @@ import { PagetreeWidget } from './pagetree-widget';
 import { BaseFenceWidget } from './base-widget';
 import { MermaidWidget } from './mermaid-widgets';
 import { resolveAssetSrc } from './paths';
-import { TableWidget, tableCellRescue, tableRangeClipboard } from './table-widget';
+import { tablePositions } from './table/cm/table-position';
+import { TableWidget, tableCellRescue, tableRangeClipboard } from './table/cm/table-widget';
 import { StatusWidget } from './status-widget';
 import { calloutTitleEditing } from './callout-title';
 import { ToggleLabelWidget, toggleField, toggleSignature, isToggleCollapsed } from './toggle-fold';
@@ -62,6 +63,16 @@ const EMPTY_CONTEXT: PageContext = { space: '', pagePath: '', pageId: '' };
 export const liveModeFacet = Facet.define<boolean, boolean>({
   combine: (values) => values.length > 0 && values[values.length - 1],
 });
+
+/** Live mode (true) or source mode (false) of an editor state. */
+export function isLive(state: EditorState): boolean {
+  return state.facet(liveModeFacet);
+}
+
+/** A command that does nothing (returns false, so the next one runs) in source mode. */
+export function liveOnly(command: Command): Command {
+  return (view) => isLive(view.state) && command(view);
+}
 
 export const pageContextFacet = Facet.define<PageContext, PageContext>({
   combine: (values) => values[values.length - 1] ?? EMPTY_CONTEXT,
@@ -108,7 +119,7 @@ function blockDecoration(spec: BlockSpec, ctx: PageContext, lang: string): Range
     case 'mermaid':
       return block(new MermaidWidget(spec.code), spec.frame).range(spec.from, spec.to);
     case 'table':
-      return block(new TableWidget(spec.source, lang), spec.frame).range(spec.from, spec.to);
+      return block(new TableWidget(spec.source, lang, spec.from, spec.to), spec.frame).range(spec.from, spec.to);
     case 'html': {
       const widget = new HtmlBlockWidget(spec.html, ctx.space, ctx.pagePath, lang);
       return block(widget).range(spec.from, spec.to);
@@ -149,7 +160,7 @@ function blockDecoration(spec: BlockSpec, ctx: PageContext, lang: string): Range
 }
 
 function buildBlockDecorations(state: EditorState): DecorationSet {
-  if (!state.facet(liveModeFacet)) return Decoration.none;
+  if (!isLive(state)) return Decoration.none;
   const ctx = state.facet(pageContextFacet);
   const specs = computeBlockSpecs({
     doc: state.doc,
@@ -201,21 +212,34 @@ interface InlineDecorations {
    * position but split the raw markdown if the user typed or hit Enter.
    */
   atomic: DecorationSet;
+  /** Some folded range was left as source because the caret sits strictly inside it. */
+  revealed: boolean;
 }
 
-function buildInlineDecorations(view: EditorView): InlineDecorations {
+function buildInlineDecorations(view: EditorView, allowReveal: boolean): InlineDecorations {
   const state = view.state;
   const specs = computeInlineSpecs({
     doc: state.doc,
     tree: syntaxTree(state),
     selection: state.selection.ranges,
-    ranges: view.visibleRanges,
-    live: state.facet(liveModeFacet),
+    ranges: scanRanges(view, allowReveal),
+    live: isLive(state),
   });
   const lang = currentLanguage();
   const ranges: Range<Decoration>[] = [];
   const atomicRanges: Range<Decoration>[] = [];
+  let revealed = false;
   for (const spec of specs) {
+    // While typing (`allowReveal`), a caret strictly inside a range that would fold away (`{.g|}` the moment
+    // the half-typed attribute parses, `[label](|)`, `:status[D|one]{…}`) was
+    // put there by typing: such a range is never reachable by navigation (it is
+    // atomic), so folding it now makes the browser push the caret out past its
+    // end and the rest of the keystrokes land behind it. Leave it as source
+    // until the caret leaves; the plugin rebuilds then (see `revealed`).
+    if (allowReveal && (spec.kind === 'hide' || spec.kind === 'status') && caretStrictlyInside(state, spec.from, spec.to)) {
+      revealed = true;
+      continue;
+    }
     const deco = inlineDecoration(spec, lang, state);
     if (!deco) continue;
     ranges.push(deco);
@@ -232,21 +256,56 @@ function buildInlineDecorations(view: EditorView): InlineDecorations {
     // itself, not off the whole line it sits on).
     if (spec.kind === 'hide' || spec.kind === 'callout' || spec.kind === 'bullet' || spec.kind === 'status') atomicRanges.push(deco);
   }
-  return { decorations: Decoration.set(ranges, true), atomic: Decoration.set(atomicRanges, true) };
+  return { decorations: Decoration.set(ranges, true), atomic: Decoration.set(atomicRanges, true), revealed };
+}
+
+/** The marker line of an empty-titled callout (`> [!NOTE] `) the caret is in, or -1: its label is not drawn then (hidesLabel). */
+function emptyTitleCaret(state: EditorState): number {
+  for (const range of state.selection.ranges) {
+    if (!range.empty) continue;
+    const line = state.doc.lineAt(range.head);
+    const marker = /^(>[ \t]*\[![^\]]*\][+-]?)[ \t]+$/.exec(line.text);
+    if (marker && range.head > line.from + marker[1].length) return line.from;
+  }
+  return -1;
+}
+
+/** Head or anchor of any selection range strictly inside (from, to), whether the range is empty or not. */
+function caretStrictlyInside(state: EditorState, from: number, to: number): boolean {
+  return state.selection.ranges.some((r) => (r.head > from && r.head < to) || (r.anchor > from && r.anchor < to));
+}
+
+/**
+ * The visible ranges, plus the line of every selection end that lies outside them while a reveal may apply:
+ * a caret scrolled off-screen must not lose its revealed range (the rebuild would fold around it).
+ */
+function scanRanges(view: EditorView, allowReveal: boolean): readonly { from: number; to: number }[] {
+  if (!allowReveal) return view.visibleRanges;
+  const extra: { from: number; to: number }[] = [];
+  for (const r of view.state.selection.ranges) {
+    for (const pos of [r.head, r.anchor]) {
+      if (view.visibleRanges.some((v) => pos >= v.from && pos <= v.to)) continue;
+      const line = view.state.doc.lineAt(pos);
+      extra.push({ from: line.from, to: line.to });
+    }
+  }
+  return extra.length ? [...view.visibleRanges, ...extra] : view.visibleRanges;
 }
 
 const inlineDecorations = ViewPlugin.fromClass(
   class {
     decorations: DecorationSet;
     atomic: DecorationSet;
+    revealed: boolean;
 
     constructor(view: EditorView) {
-      ({ decorations: this.decorations, atomic: this.atomic } = buildInlineDecorations(view));
+      ({ decorations: this.decorations, atomic: this.atomic, revealed: this.revealed } = buildInlineDecorations(view, false));
     }
 
     update(update: ViewUpdate) {
       if (
         update.docChanged ||
+        (update.selectionSet && (this.revealed || emptyTitleCaret(update.state) !== emptyTitleCaret(update.startState))) ||
         update.viewportChanged ||
         toggleSignature(update.state) !== toggleSignature(update.startState) ||
         update.transactions.some(
@@ -254,7 +313,11 @@ const inlineDecorations = ViewPlugin.fromClass(
         ) ||
         syntaxTree(update.state) !== syntaxTree(update.startState)
       ) {
-        ({ decorations: this.decorations, atomic: this.atomic } = buildInlineDecorations(update.view));
+        const typing = update.transactions.some((tr) => tr.isUserEvent('input'));
+        ({ decorations: this.decorations, atomic: this.atomic, revealed: this.revealed } = buildInlineDecorations(
+          update.view,
+          typing || this.revealed,
+        ));
       }
     }
   },
@@ -287,6 +350,8 @@ export const livePreview: Extension = [
   // the document when the widget is torn down mid-edit (source mode, a
   // language switch, a remote edit) — see table-widget.ts, "draft rescue".
   tableCellRescue,
+  // Carries each table widget's recorded position through document changes (table/cm/table-position.ts).
+  tablePositions,
   // Copy / cut of a shift-click range of cells, and a pasted Markdown table
   // or image going in as a block. Ahead of the paste chooser and copyMarkdown in
   // index.tsx, which would otherwise take those events first.

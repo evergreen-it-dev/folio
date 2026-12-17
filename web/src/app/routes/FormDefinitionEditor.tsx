@@ -1,9 +1,9 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react';
 import type { FormDoc, FormField, TableColumn } from '@shared/contracts';
-import { serializeFormFile } from '@shared/forms/codec';
+import { isFormParseError, parseFormFile, serializeFormFile } from '@shared/forms/codec';
 import { api } from '../api';
 import { useApiErrorText } from '../errorText';
 import { Modal } from '../ui/Modal';
@@ -89,6 +89,21 @@ export function FormDefinitionEditor({ pageId, form, tableId, tableError, onClos
   const [title, setTitle] = useState(form.title);
   const [description, setDescription] = useState(form.description ?? '');
   const [isPublic, setIsPublic] = useState(form.public);
+  // The share dialog writes this flag too: unless the owner touches the box here, show (and later save) the stored value.
+  const publicTouched = useRef(false);
+  useEffect(() => {
+    let alive = true;
+    api
+      .getPage(pageId)
+      .then((page) => {
+        const fresh = parseFormFile(page.markdown ?? '');
+        if (alive && !publicTouched.current && !isFormParseError(fresh)) setIsPublic(fresh.public);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [pageId]);
   const [submitButton, setSubmitButton] = useState(form.submitButton ?? '');
   const [fields, setFields] = useState<FormField[]>(form.fields);
   const [addingField, setAddingField] = useState(false);
@@ -256,7 +271,10 @@ export function FormDefinitionEditor({ pageId, form, tableId, tableError, onClos
           <input value={submitButton} onChange={(e) => setSubmitButton(e.target.value)} className={inputClassName} placeholder={t('routes.form.submitButtonPlaceholder')} />
         </label>
         <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={isPublic} onChange={(e) => setIsPublic(e.target.checked)} />
+          <input type="checkbox" checked={isPublic} onChange={(e) => {
+              publicTouched.current = true;
+              setIsPublic(e.target.checked);
+            }} />
           <span className="text-neutral-700 dark:text-neutral-300">{t('routes.form.fieldPublic')}</span>
         </label>
         <p className="text-xs text-neutral-400 dark:text-neutral-500">{t('routes.form.publicHint')}</p>

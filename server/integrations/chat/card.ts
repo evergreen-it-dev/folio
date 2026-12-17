@@ -44,6 +44,7 @@ import {
   type PublicSpace,
 } from '../../publicSites.js';
 import { publicUrlOrOrigin } from '../../publicUrl.js';
+import { replaceWikilinks, type WikilinkToken } from '../../../shared/ofm/scan.js';
 import { excerptFromMarkdown } from '../../shareMeta.js';
 import * as storage from '../../storage.js';
 import type { PageIndexEntry } from '../../storage.js';
@@ -70,6 +71,8 @@ export interface ChatCard {
   /** The page's emoji icon, or a default per kind. */
   icon: string;
   kind: ChatCardKind;
+  /** The page the card is about (not set for a space card): lets an adapter fetch its preview image. */
+  pageId?: string;
   /** Space name, then parent pages; the page's own title is not repeated. */
   breadcrumb: string[];
   excerpt?: string;
@@ -193,6 +196,13 @@ export function isAnonymousTarget(target: FolioTarget): boolean {
 // Content pieces
 // ---------------------------------------------------------------------------
 
+/** An embed is dropped; `[[Target#Heading|label]]` reads as its label, else its target (the text before `#` and `|`). */
+function excerptWikilink(token: WikilinkToken, inner: string): string {
+  if (token.embed) return ' ';
+  const bar = inner.indexOf('|');
+  return bar === -1 ? inner.split('#')[0] : inner.slice(bar + 1);
+}
+
 /** Plain text for a preview: no front matter, no headings (the card shows the title and lists headings), no markup. */
 export function plainExcerpt(body: string, title: string, maxLen = EXCERPT_MAX_CHARS): string {
   let text = (body || '').replace(/^---[\s\S]*?\n---\s*\n/, '');
@@ -201,9 +211,9 @@ export function plainExcerpt(body: string, title: string, maxLen = EXCERPT_MAX_C
   text = text
     .replace(/^#{1,6}\s+.*$/gm, ' ') // headings
     .replace(/^(?:\s*:{2,}.*)$/gm, ' ') // directive lines (::pagetree, :::callout, :::)
-    .replace(/<[^>]+>/g, ' ') // inline HTML
-    .replace(/!\[\[[^\]]*]]/g, ' ') // embeds
-    .replace(/\[\[([^\]|#]*)(?:#[^\]|]*)?(?:\|([^\]]*))?]]/g, (_m, target: string, label?: string) => label ?? target) // wikilinks
+    .replace(/<[^>]+>/g, ' '); // inline HTML
+  text = replaceWikilinks(text, excerptWikilink); // embeds go, a link keeps its alias or its target
+  text = text
     .replace(/\$\$[\s\S]*?\$\$/g, ' ') // display math
     .replace(/^\s*\|?\s*:?-{3,}.*$/gm, ' ') // table separator rows
     .replace(/\|/g, ' ')
@@ -238,7 +248,7 @@ async function tagsOf(pageId: string): Promise<string[]> {
   return rows.map((r) => r.tag);
 }
 
-async function isRestricted(entry: Pick<PageIndexEntry, 'id' | 'relPath'>): Promise<boolean> {
+export async function isRestricted(entry: Pick<PageIndexEntry, 'id' | 'relPath'>): Promise<boolean> {
   if (isAgentPath(entry.relPath)) return true;
   // Its own rule or an inherited one (a restricted ancestor): either way not open to the whole space.
   return (await queryOne<{ page_id: string }>(`SELECT page_id FROM (${restrictionChainSql('$1')}) c LIMIT 1`, [entry.id])) !== undefined;
@@ -309,6 +319,7 @@ async function pageContent(entry: PageIndexEntry, opts: ContentOptions): Promise
     title: entry.title?.trim() || 'Untitled',
     icon: defaultIcon(entry.kind, entry.icon),
     kind: entry.kind as ChatCardKind,
+    pageId: entry.id,
     updatedAt: entry.updatedAt,
   };
   if (opts.limited) return { ...base, limited: true };

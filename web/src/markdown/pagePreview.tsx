@@ -212,7 +212,7 @@ export function card(modifier: string): HTMLElement {
 }
 
 /** A small button for a card. It never takes focus, so the host keeps its caret. */
-export function cardButton(label: string, onClick: () => void, icon?: 'externalLink'): HTMLButtonElement {
+export function cardButton(label: string, onClick: () => void, icon?: 'externalLink' | 'pencil' | 'close'): HTMLButtonElement {
   const button = document.createElement('button');
   button.type = 'button';
   button.className = 'cm-folio-preview__btn';
@@ -255,6 +255,8 @@ export interface PreviewCardOptions {
   onOpen: (data: LinkPreview) => void;
   /** The card's content changed size (loaded, or not found). */
   onSettled?: () => void;
+  /** More buttons after the open buttons (edit / remove the link). */
+  extraButtons?: () => HTMLButtonElement[];
 }
 
 /**
@@ -279,7 +281,7 @@ export function createPreviewCard(options: PreviewCardOptions): { dom: HTMLEleme
         () => window.open(pageUrl(options.space, data.id, options.hash ?? ''), '_blank', 'noopener'),
         'externalLink',
       );
-      dom.appendChild(cardHeader(data.title, [open, newTab]));
+      dom.appendChild(cardHeader(data.title, [open, newTab, ...(options.extraButtons?.() ?? [])]));
       const body = document.createElement('div');
       body.className = 'cm-folio-preview__body';
       dom.appendChild(body);
@@ -287,6 +289,9 @@ export function createPreviewCard(options: PreviewCardOptions): { dom: HTMLEleme
     } else {
       dom.className = 'cm-folio-preview cm-folio-preview--missing';
       dom.textContent = t('preview.missing');
+      // A link to a page that is not there is the one most in need of Edit and Remove.
+      const extra = options.extraButtons?.() ?? [];
+      if (extra.length > 0) dom.replaceChildren(cardHeader(t('preview.missing'), extra));
     }
     options.onSettled?.();
   });

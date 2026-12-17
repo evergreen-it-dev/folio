@@ -1,0 +1,12 @@
+{
+  "offline": "O Folio está offline",
+  "library": "Documentos salvos",
+  "empty": "Para ler um documento aqui, abra-o online e escolha Salvar para leitura offline no menu dele.",
+  "missing": "Este documento não foi salvo neste dispositivo.",
+  "saved": "Cópia somente leitura salva",
+  "retry": "Tentar online novamente",
+  "unavailable": "Não foi possível abrir os documentos salvos neste dispositivo.",
+  "open": "Abrir o Folio",
+  "pill": "Offline",
+  "hint": "Cópias somente leitura salvas neste dispositivo."
+}

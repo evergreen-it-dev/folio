@@ -5,23 +5,49 @@ const LEADING_H1 = /^#\s+\S/;
 /** A heading marker with its text erased: `#`, `# ` (not `## Sub`). */
 const EMPTY_H1 = /^#[ \t]*$/;
 
+/** Text to insert to give a page its H1 back: never a deletion, see pageTitleRepair. */
+export interface TitleRepair {
+  from: number;
+  insert: string;
+}
+
 /**
- * Gives the document its structural H1 back without touching the rest of the
- * markdown. The H1 counts when it is the first NON-BLANK line — the server's
- * own title rule (storage.ts findH1LineIndex): front matter often leaves a
- * blank line above the heading, and putting another `# Title` on top of such a
- * page duplicated it (Docusaurus pages, docs-as-code test 14.10.2026).
+ * What gives the document its structural H1 back, as ONE insertion that
+ * touches nothing already there. The H1 counts when it is the first NON-BLANK
+ * line — the server's own title rule (storage.ts findH1LineIndex): front
+ * matter often leaves a blank line above the heading, and putting another
+ * `# Title` on top of such a page duplicated it (Docusaurus pages,
+ * docs-as-code test 14.10.2026).
+ *
+ * - No H1 at all: `# <title>` and a blank line go in front of the page.
+ * - An empty heading (`#`, `# `): the title text goes after the marker, but
+ *   only with `fillEmpty`. An empty heading in an open page means somebody is
+ *   typing a new title; the caller fills it only when the page is opened.
+ *
+ * Only inserting matters for collaboration and undo. The repair used to delete
+ * the whole text and insert the repaired copy: typing that met it from another
+ * tab merged into the deleted copy (`New# old-title`, the H1 lost), and Undo of
+ * the person's own edit had nothing left to undo into (`Old title# Old title`).
+ * An insertion leaves every existing character, and every position anchored to
+ * one, where it was.
  */
-export function ensureProtectedPageTitle(markdown: string, title: string): string {
+export function pageTitleRepair(markdown: string, title: string, { fillEmpty = true }: { fillEmpty?: boolean } = {}): TitleRepair | null {
   const safe = title.trim() || 'Untitled';
   const lead = /^(?:[ \t]*\n)*/.exec(markdown)![0].length;
   const firstEnd = markdown.indexOf('\n', lead);
   const first = firstEnd === -1 ? markdown.slice(lead) : markdown.slice(lead, firstEnd);
-  if (LEADING_H1.test(first)) return markdown;
+  if (LEADING_H1.test(first)) return null;
   if (EMPTY_H1.test(first)) {
-    return `${markdown.slice(0, lead)}# ${safe}${firstEnd === -1 ? '' : markdown.slice(firstEnd)}`;
+    if (!fillEmpty) return null;
+    return { from: lead + first.length, insert: first === '#' ? ` ${safe}` : safe };
   }
-  return `# ${safe}\n\n${markdown}`;
+  return { from: 0, insert: `# ${safe}\n\n` };
+}
+
+/** The document with pageTitleRepair applied (filling an empty heading too). */
+export function ensureProtectedPageTitle(markdown: string, title: string): string {
+  const repair = pageTitleRepair(markdown, title);
+  return repair ? markdown.slice(0, repair.from) + repair.insert + markdown.slice(repair.from) : markdown;
 }
 
 /**
@@ -54,6 +80,14 @@ function replacesWholeDocument(tr: Transaction): boolean {
     if (fromA === 0 && toA === tr.startState.doc.length) whole = true;
   });
   return whole && count === 1;
+}
+
+/** A page whose whole content is its own title: `# Title`, `# ` or an empty document. */
+function isTitleOnlyDocument(doc: { lines: number; line(n: number): { text: string } }): boolean {
+  const first = doc.line(1).text;
+  if (!LEADING_H1.test(first) && !EMPTY_H1.test(first)) return false;
+  for (let n = 2; n <= doc.lines; n++) if (doc.line(n).text.trim() !== '') return false;
+  return true;
 }
 
 /** All changes lie inside the OLD first line (an edit/erase of the heading itself). */
@@ -108,9 +142,40 @@ export function protectPageTitle(): Extension {
       // The user selected the whole title INCLUDING the hidden `# ` marker and
       // typed over it: keep what they typed, put the marker back.
       if (!confinedToFirstLine(tr)) return tr;
-      return [tr, { changes: { from: 0, insert: '# ' }, sequential: true }];
+      const marker = /^#[ \t]*/.exec(tr.startState.doc.line(1).text)![0];
+      // Typing in FRONT of the marker only shifts it right (`X# Title`), it does
+      // not erase it. Put the same marker back at the start and drop the shifted
+      // one; prepending a second marker instead left the first in the title
+      // ("# X# Title", owner in Source view, 13.12.2026).
+      const shiftedFrom = tr.changes.mapPos(0, 1);
+      const shiftedTo = tr.changes.mapPos(marker.length, -1);
+      if (shiftedFrom > 0 && tr.newDoc.sliceString(shiftedFrom, shiftedTo) === marker) {
+        return [
+          tr,
+          { changes: { from: shiftedFrom, to: shiftedTo }, sequential: true },
+          { changes: { from: 0, insert: marker }, sequential: true },
+        ];
+      }
+      return [
+        tr,
+        // Only the blank after `#` was erased (Backspace on `# Title`, or a
+        // keystroke typed over it): keep the `#` and give it its blank back. A
+        // line that no longer starts with `#` at all had the marker typed over.
+        {
+          changes: first.startsWith('#') ? { from: 1, insert: ' ' } : { from: 0, insert: '# ' },
+          sequential: true,
+        },
+      ];
     }
     const oldFirst = tr.startState.doc.line(1).text;
+    // A new page whose only content is its title: Ctrl+A then typing is a title
+    // edit, not a replacement of the whole page. Keep the marker and use what
+    // was typed as the title (owner, 13.12.2026: the title "could not be
+    // changed at all" on a fresh page, because Ctrl+A made the old title stay
+    // and the new one became the first paragraph).
+    if (!tr.newDoc.line(1).text.startsWith('#') && isTitleOnlyDocument(tr.startState.doc) && tr.newDoc.lines === 1 && tr.newDoc.line(1).text.trim() !== '') {
+      return [tr, { changes: { from: 0, insert: '# ' }, sequential: true }];
+    }
     const title = LEADING_H1.test(oldFirst) ? oldFirst : '# Untitled';
     const prefix = `${title}\n\n`;
     const body = tr.newDoc.toString();
@@ -118,7 +183,64 @@ export function protectPageTitle(): Extension {
     return [tr, { changes: { from: 0, insert: prefix }, selection: { anchor: caret }, sequential: true }];
   });
 
-  return [reject, repair];
+  // Typing over a selection of the WHOLE page (Ctrl/Cmd+A, then a key) is applied here instead of by the browser.
+  // Chrome removes such a selection across the line blocks itself and leaves an empty line behind, which CodeMirror
+  // then reads back as the typed character plus a line break: Cmd+A and "Hello" on `# New page\n\nBody` gave
+  // `# New page\n\nH\nello`, with the properties panel under the title or without it. Taken from the event, the
+  // keystroke is a plain replacement of the whole document, which `repair` above turns into the intended result:
+  // the title stays and the typed text becomes the body, or, on a page that is only its title, the new title.
+  // A composition (IME, dead keys) cannot be cancelled: see composeOverAll below.
+  const typeOverAll = EditorView.domEventHandlers({
+    beforeinput(event, view) {
+      if (event.inputType !== 'insertText' || event.isComposing || !event.data) return false;
+      const { state } = view;
+      const { main } = state.selection;
+      if (state.selection.ranges.length !== 1 || main.from !== 0 || main.to !== state.doc.length || main.empty) return false;
+      const first = state.doc.line(1).text;
+      if (!LEADING_H1.test(first) && !EMPTY_H1.test(first)) return false;
+      event.preventDefault();
+      view.dispatch({
+        changes: { from: 0, to: state.doc.length, insert: event.data },
+        selection: { anchor: event.data.length },
+        userEvent: 'input.type',
+        scrollIntoView: true,
+      });
+      return true;
+    },
+  });
+  // A composition cannot be cancelled, and the guard rewriting the text around one that has started confuses
+  // CodeMirror's composition tracking: the first composed character came out twice. So the selection is moved first,
+  // before CodeMirror's own compositionstart observer (an extension's observers run before the built-in ones):
+  // - over the whole page: left whole, CodeMirror deletes it itself and the guard puts the title back under the
+  //   composition (`# New page\n\nにほんに`). Narrowed, the composition replaces the title text on a page that is
+  //   only its title, otherwise the body, like a typed key does. A body of several lines is still a selection across
+  //   lines that CodeMirror clears as the composition starts, and Chrome still doubles the first character there
+  //   (as it did before; the guard lets that deletion through untouched, and deleting the body here instead did not help);
+  // - a caret in front of the marker (Source view): the marker is moved back in front of the text
+  //   (`# ににほんTitle`, a dead key `# ¨äTitle`). The caret goes after the marker, where the text ends up anyway.
+  const composeOverAll = EditorView.domEventObservers({
+    compositionstart(_event, view) {
+      const { state } = view;
+      const { main } = state.selection;
+      if (view.composing || state.selection.ranges.length !== 1) return;
+      const title = state.doc.line(1);
+      if (!LEADING_H1.test(title.text) && !EMPTY_H1.test(title.text)) return;
+      const markerEnd = title.from + /^#[ \t]*/.exec(title.text)![0].length;
+      if (main.empty) {
+        if (main.head < markerEnd) view.dispatch({ selection: { anchor: markerEnd } });
+        return;
+      }
+      if (main.from !== 0 || main.to !== state.doc.length) return;
+      if (isTitleOnlyDocument(state.doc)) {
+        view.dispatch({ selection: { anchor: markerEnd, head: title.to } });
+        return;
+      }
+      const blank = state.doc.lines > 2 && state.doc.line(2).text.trim() === '';
+      view.dispatch({ selection: { anchor: state.doc.line(blank ? 3 : 2).from, head: state.doc.length } });
+    },
+  });
+
+  return [reject, repair, typeOverAll, composeOverAll];
 }
 
 /**
@@ -172,4 +294,28 @@ export function selectTitleOnDoubleClick(): Extension {
       return true;
     },
   });
+}
+
+/**
+ * The selection a freshly created page opens with: the title's TEXT (after `# `, never in front of the marker, so
+ * Source view too keeps one marker). The title is the first non-empty line, as everywhere else. Null while that line
+ * is not an H1 (the document has not arrived, or it has no title yet).
+ */
+export function newPageTitleSelection(state: EditorState): { anchor: number; head: number } | null {
+  for (let n = 1; n <= state.doc.lines; n++) {
+    const line = state.doc.line(n);
+    if (line.text.trim() === '') continue;
+    const marker = /^#(?!#)[ \t]*/.exec(line.text);
+    return marker ? { anchor: line.from + marker[0].length, head: line.to } : null;
+  }
+  return null;
+}
+
+/** Selects the new page's title text and focuses the view (see newPageTitleSelection). False while there is no title to select. */
+export function selectNewPageTitle(view: EditorView): boolean {
+  const selection = newPageTitleSelection(view.state);
+  if (!selection) return false;
+  view.dispatch({ selection, scrollIntoView: true });
+  view.focus();
+  return true;
 }

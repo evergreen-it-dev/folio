@@ -29,7 +29,7 @@ import { serverText } from '../serverText.js';
 import { effectiveRolesSql } from '../access/roleSql.js';
 import { SPACE_ADMINS_COUNT_SQL } from '../groups/store.js';
 
-import { sessionTtlMs } from './sessionTtl.js';
+import { sessionTtlMs, TEAMS_SESSION_TTL_MS, TEAMS_TOKEN_PREFIX } from './sessionTtl.js';
 export { sessionTtlMs };
 
 /**
@@ -156,16 +156,20 @@ export async function listUsers(): Promise<User[]> {
  * access/roleSql.ts's (22.10.2026: one resolver), so a disabled user — who has
  * no role anywhere — is no longer offered.
  */
-export async function listMentionableUsers(space: string): Promise<MentionableUser[]> {
-  return query<MentionableUser>(
-    `SELECT u.username, u.name
+export async function listMentionableUsers(space: string, withIds = false): Promise<MentionableUser[]> {
+  // withIds (board history, resolves ids to names): every space user, username or not; the name falls back
+  // to the email's local part, never the full address. The mention list keeps requiring a username.
+  const rows = await query<MentionableUser & { id: string }>(
+    `SELECT u.id::text AS id, COALESCE(u.username, '') AS username,
+            COALESCE(NULLIF(u.name, ''), split_part(u.email, '@', 1)) AS name
        FROM users u
        JOIN (${effectiveRolesSql({ space: '$1' })}) r ON r.user_id = u.id
-      WHERE u.username IS NOT NULL
-        AND NOT u.is_system
+      WHERE ${withIds ? '' : 'u.username IS NOT NULL AND'} NOT u.is_system
       ORDER BY u.name`,
     [space],
   );
+  // Ids only for the viewer+ route; forms and other callers keep the id-less shape.
+  return withIds ? rows : rows.map(({ username, name }) => ({ username, name }));
 }
 
 export interface CreateUserInput {
@@ -331,15 +335,15 @@ function cleanClientText(value: string | null | undefined, max: number): string 
 }
 
 /** Refuses (403) a system account: whatever path asked for it (login, Google, invite), a system user never gets a session. `client` (user agent, ip) is optional bookkeeping; the first authenticated request fills it in if the creator did not know it. */
-export async function createSession(userId: string, client: SessionClientInfo = {}): Promise<CreatedSession> {
-  const token = randomBytes(32).toString('hex');
-  const expiresAt = new Date(Date.now() + sessionTtlMs());
+export async function createSession(userId: string, client: SessionClientInfo = {}, opts: { teams?: boolean } = {}): Promise<CreatedSession> {
+  const token = (opts.teams ? TEAMS_TOKEN_PREFIX : '') + randomBytes(32).toString('hex');
+  const expiresAt = new Date(Date.now() + (opts.teams ? TEAMS_SESSION_TTL_MS : sessionTtlMs()));
   const rows = await query<{ token_hash: string }>(
-    `INSERT INTO sessions (token_hash, user_id, expires_at, user_agent, ip, last_seen_at)
-     SELECT $1::text, $2::uuid, $3::timestamptz, $4::text, $5::text, now()
+    `INSERT INTO sessions (token_hash, user_id, expires_at, user_agent, ip, last_seen_at, is_teams)
+     SELECT $1::text, $2::uuid, $3::timestamptz, $4::text, $5::text, now(), $6::boolean
       WHERE NOT EXISTS (SELECT 1 FROM users WHERE id = $2::uuid AND is_system)
      RETURNING token_hash`,
-    [hashToken(token), userId, expiresAt, cleanClientText(client.userAgent, MAX_USER_AGENT_LENGTH), cleanClientText(client.ip, MAX_IP_LENGTH)],
+    [hashToken(token), userId, expiresAt, cleanClientText(client.userAgent, MAX_USER_AGENT_LENGTH), cleanClientText(client.ip, MAX_IP_LENGTH), Boolean(opts.teams)],
   );
   if (rows.length === 0) throw forbidden('a system account cannot sign in');
   return { token, expiresAt: expiresAt.toISOString() };
@@ -415,6 +419,13 @@ export async function revokeSessionsForUser(userId: string, exceptToken?: string
     userId,
     exceptToken ? hashToken(exceptToken) : null,
   ]);
+  disconnectSessions(new Set(rows.map((r) => r.token_hash)));
+  return rows.length;
+}
+
+/** Ends the Teams-tab sessions of the user (their Teams link was removed) and closes their live sockets. Ordinary sessions stay. */
+export async function revokeTeamsSessionsForUser(userId: string): Promise<number> {
+  const rows = await query<{ token_hash: string }>('DELETE FROM sessions WHERE user_id = $1 AND is_teams RETURNING token_hash', [userId]);
   disconnectSessions(new Set(rows.map((r) => r.token_hash)));
   return rows.length;
 }

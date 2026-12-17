@@ -209,6 +209,7 @@
     "admin": "Admin"
   },
   "errors": {
+    "journalDayInTrash": "This day's journal page is in the trash. Restore it from the trash first.",
     "invalidCredentials": "Wrong email or password.",
     "authRequired": "Please sign in — your session has ended.",
     "tooManyAttempts": "Too many attempts. Try again in a minute.",
@@ -243,6 +244,7 @@
     "undoUnsafe": "The page changed after this action. Automatic undo could erase newer changes.",
     "undoUnavailable": "This change can no longer be safely undone.",
     "invalidRepoUrl": "Invalid repository URL.",
+    "repoUrlUserinfo": "Put only the repository address in the URL field; enter the access token in the token field.",
     "repoUrlRequired": "Enter a repository URL.",
     "titleRequired": "Enter a title.",
     "spaceNameRequired": "Enter a space name.",
@@ -266,6 +268,9 @@
     "gitDirsFailed": "Could not list the folders — check the branch and your access.",
     "spaceAlreadyConnected": "This space is already connected to a git repository.",
     "repoNotEmpty": "The repository is not empty. The space already has its own content and git history, and two histories cannot be merged automatically. Create a new space from that repository instead.",
+    "gitTokenRejected": "Folio could not push to the repository with this token: refused or unreachable. The current token is kept.",
+    "spaceNotConnected": "This space is not connected to a git repository.",
+    "gitTokenHttpsOnly": "A token is used only with an https repository; this space uses SSH.",
     "emptyBoardOverwrite": "An empty scene cannot replace a non-empty board. Reload the board.",
     "subdomainTaken": "This subdomain is already taken — pick another one.",
     "domainInUse": "This domain is already used by another space.",
@@ -367,6 +372,7 @@
       "fieldSubmitButton": "Submit button text",
       "submitButtonPlaceholder": "Submit",
       "fieldPublic": "Allow anonymous responses via a share link",
+      "membersOnly": "Only signed-in members of this space can answer this form.",
       "publicHint": "Works together with this page's own \"Share\" link — turn on both for the form to accept responses without signing in.",
       "fieldsHeading": "Fields",
       "fieldHelpPlaceholder": "Help text (optional)",
@@ -586,6 +592,9 @@
       "view": "View",
       "edit": "Edit"
     },
+    "anonAnswers": "Accept answers without signing in",
+    "anonAnswersHint": "Guests with the link can fill in and submit this form.",
+    "anonAnswersOffWarning": "Anonymous answers are off: guests can open the link but cannot submit the form.",
     "linkCopied": "Link copied",
     "linkCreatedNoCopy": "Link created — copy it from the list",
     "createFailed": "Could not create the link",
@@ -1006,8 +1015,11 @@
       "imageStorage": "Image storage",
       "scanSettings": "Indexing & files…",
       "agentSettings": "AI agents…",
+      "newPageMode": "Default mode for new pages…",
+      "journal": "Journal…",
       "openRepo": "Open repository",
       "connectGit": "Connect git",
+      "gitToken": "Replace access token…",
       "publish": "Publish as website"
     },
     "newPageMenu": {
@@ -1156,6 +1168,13 @@
         "files": "{{done}} of {{total}} files",
         "waiting": "Counting files…"
       }
+    },
+    "gitToken": {
+      "title": "Replace access token",
+      "description": "The token Folio uses to sync this space with its repository. Folio checks the new token against the repository before saving it; if the check fails, the current token is kept.",
+      "save": "Replace",
+      "saving": "Checking…",
+      "failed": "Could not replace the token"
     },
     "connectGit": {
       "title": "Connect a git repository",
@@ -1549,12 +1568,38 @@
       "checkOk": "{{provider}} confirmed the key.",
       "checkFailed": "{{provider}} didn't confirm the key. Check it or create a new one.",
       "checkError": "Couldn't check the key.",
-      "names": { "cursor": "Cursor", "anthropic": "Claude (API key)", "minimax": "MiniMax", "codex": "Codex (ChatGPT)" },
+      "names": { "cursor": "Cursor", "anthropic": "Claude (API key)", "minimax": "MiniMax", "codex": "Codex (ChatGPT)", "openai": "OpenAI-compatible" },
       "minimax": {
         "name": "MiniMax",
         "keyLabel": "MiniMax API key",
         "keyPlaceholder": "Paste a MiniMax API key",
         "hint": "The key is checked with MiniMax and stored encrypted."
+      },
+      "openai": {
+        "name": "OpenAI-compatible",
+        "notice": "Page content and your messages are sent to this server when you use these models.",
+        "baseUrlLabel": "Base URL",
+        "baseUrlPlaceholder": "https://openrouter.ai/api/v1",
+        "baseUrlHintInstance": "e.g. http://localhost:11434/v1 for Ollama. As an administrator you may use a local or private network address.",
+        "baseUrlHintPublic": "Public https address only.",
+        "keyLabel": "API key (optional)",
+        "keyPlaceholder": "Paste an API key if the server needs one",
+        "keyPlaceholderSaved": "Leave empty to keep the saved key",
+        "keyHint": "Stored encrypted. Servers such as Ollama need no key.",
+        "keyHintSaved": "A key you type here replaces the saved one. Saving with this field empty keeps the saved key while the base URL is unchanged; if you change the base URL, the key is dropped and you must type it again.",
+        "modelsLabel": "Models",
+        "modelsPlaceholder": "One model id per line",
+        "modelsHint": "One model id per line, at most {{max}}.",
+        "tooMany": "Too many models: at most {{max}}.",
+        "loadModels": "Load models",
+        "loadedLegend": "Models the server offers ({{count}})",
+        "noModels": "The server did not list any models. Type the ids by hand.",
+        "unreachable": "Could not reach the server. Check the address.",
+        "loadFailed": "Couldn't load the models.",
+        "saveRefused": "The server didn't accept this connection. Check the address, the key and the model ids.",
+        "checkFailed": "The server didn't confirm the connection.",
+        "savedBaseUrl": "Address: {{url}}",
+        "savedModels": "Models: {{models}}"
       },
       "anthropic": {
         "name": "Claude (API key)",
@@ -1588,6 +1633,27 @@
       "sharedNotConfigured": "No shared {{provider}} key yet.",
       "sharedReplace": "Replace with a new {{provider}} key",
       "sharedSaved": "Shared {{provider}} key connected."
+    },
+    "approval": {
+      "title": "Allow the assistant to delete?",
+      "tool": "Action: {{tool}}",
+      "details": "Details",
+      "allow": "Allow",
+      "deny": "Deny",
+      "timeLeft": "Time left: {{time}}",
+      "allowed": "Allowed",
+      "denied": "Denied",
+      "expired": "Expired",
+      "answered": "Already answered",
+      "failed": "Couldn't send your answer. Try again.",
+      "truncated": "Preview truncated: the full arguments are longer than shown.",
+      "outcome": {
+        "allowed": "Deletion allowed: {{tool}}",
+        "denied": "Deletion denied: {{tool}}",
+        "expired": "Request expired: {{tool}}"
+      },
+      "outcomeRows": "rows: {{n}}",
+      "outcomeItems": "items: {{n}}"
     },
     "sharedKey": {
       "titleInstance": "Shared Folio AI key",
@@ -1623,7 +1689,7 @@
       "noHistory": "No conversations yet.",
       "untitled": "Untitled conversation",
       "notConfiguredTitle": "Connect a model first",
-      "notConfiguredDescription": "The assistant needs a connected model provider, such as a Cursor or Claude API key, and a compatible server runtime.",
+      "notConfiguredDescription": "The assistant needs a connected model provider, such as Cursor, Claude, MiniMax or an OpenAI-compatible endpoint, and a compatible server runtime.",
       "openSettings": "Open settings",
       "emptyTitle": "How can I help?",
       "status": {
@@ -1648,6 +1714,9 @@
       "send": "Send",
       "modes": { "ask": "Ask", "agent": "Agent" },
       "modeHints": { "ask": "Read-only", "agent": "Can make allowed changes" },
+      "routeVia": "{{model}} · via {{host}}",
+      "modelDiffers": "This chat uses {{current}}. Start a new chat to use {{selected}}.",
+      "routeViaHint": "This server receives your messages and the page content the assistant reads",
       "agentRules": ".agent rules ({{count}})",
       "agentRulesHint": "Rules for the AI assistant in this space — admins maintain them.",
       "privacyNote": "Administrators can review conversations with the assistant.",
@@ -1672,7 +1741,13 @@
       "errors": {
         "keyRequired": "Connect a model provider in settings first.",
         "busy": "Please wait, the previous request is still running.",
-        "generic": "Couldn't get a reply. Please try again."
+        "generic": "Couldn't get a reply. Please try again.",
+        "keyRejected": "The model provider rejected the API key.",
+        "modelNotFound": "Model not found on the server.",
+        "rateLimited": "Rate limited by the provider — try again in a moment.",
+        "unavailable": "The model provider is unavailable ({{status}}). Try again in a moment.",
+        "rejected": "The model provider rejected the request ({{status}}): {{detail}}",
+        "failedWithDetail": "The model provider returned an error: {{detail}}"
       }
     }
   },
@@ -1835,6 +1910,58 @@
     "saving": "Saving…",
     "saveFailed": "Could not save the setting"
   },
+  "newPageMode": {
+    "title": "Default mode for new pages",
+    "intro": "How a page opens right after someone creates it with “+” or from a template. Links, bookmarks and reloads always open a page in Reading.",
+    "instance": "Instance default ({{mode}})",
+    "reading": "Reading",
+    "live": "Live edit",
+    "source": "Source",
+    "note": "In Live edit and Source the new page opens with its title selected, so typing replaces it.",
+    "save": "Save",
+    "saving": "Saving…",
+    "saveFailed": "Could not save the setting"
+  },
+  "journal": {
+    "today": "Today",
+    "todayHint": "Open today's journal page",
+    "calendar": "Journal calendar",
+    "calendarOpen": "Open the calendar",
+    "calendarClose": "Close the calendar",
+    "prev": "Previous month",
+    "next": "Next month",
+    "goToday": "Go to today",
+    "noEntryToday": "There is no journal page for today yet",
+    "noEntry": "No entry",
+    "hasEntry": "Has an entry",
+    "openFailed": "Could not open the journal page",
+    "loadFailed": "Could not load the calendar",
+    "offlineHint": "Needs a connection to the server",
+    "menu": {
+      "more": "More journal actions",
+      "openToday": "Open today",
+      "calendar": "Calendar",
+      "settings": "Journal settings…",
+      "turnOff": "Turn off journal",
+      "turnOffTitle": "Turn off the journal?",
+      "turnOffBody": "Turn off the journal in this space? Day pages stay in the {{folder}} folder as ordinary pages; you can turn the journal back on in the space menu.",
+      "turnOffFailed": "Could not turn the journal off"
+    },
+    "settings": {
+      "title": "Journal",
+      "intro": "A daily page for each day, kept in one folder of this space as YYYY-MM-DD. People open it from the Today button or the calendar; AI agents get it with the journal_day tool and add to it with the ordinary edit tools.",
+      "enable": "Keep a journal in this space",
+      "folder": "Folder",
+      "folderHint": "A path inside the space. Day pages are named {{folder}}/YYYY-MM-DD.md. Turning the journal off keeps the pages.",
+      "folderInvalid": "Use a path inside the space, without a leading slash, “..”, or a folder starting with a dot.",
+      "template": "Template",
+      "templateNone": "Built-in: the date as a heading",
+      "templateHint": "A page template of this space. {{date}}, {{author}} and {{title}} are filled in for each day.",
+      "save": "Save",
+      "saving": "Saving…",
+      "saveFailed": "Could not save the setting"
+    }
+  },
   "verification": {"assign": "Owner and review", "owner": "Owner", "noOwner": "No owner", "unknownOwner": "@{{name}} (no such person)", "verifiedOn": "Verified", "reviewBy": "Next review", "mark": "Mark as verified", "saveFailed": "Could not save", "invalid": "Ignored, not a valid date: {{keys}}", "treeOverdue": "Review overdue", "state": {"unverified": "Not verified"}, "badge": {"verified": "Verified {{date}} {{owner}}", "changed": "Changed after verification", "overdue": "Review overdue ({{days}} d)"}},
   "notifications": {
     "untitledPage": "Untitled page",
@@ -1963,7 +2090,7 @@
         "answer": "On the “Release process” page: seven steps, the last one is the rollback plan.",
         "source": "Release process"
       },
-      "byos": "Bring your own key: the assistant runs on your own Cursor or Claude API key. Connect one whenever you like — the account menu, “Folio AI”."
+      "byos": "Bring your own model: the assistant runs on your own Cursor, Claude, MiniMax or OpenAI-compatible connection. Connect one whenever you like — the account menu, “Folio AI”."
     },
     "finish": {
       "doc": "Create my first document",
@@ -2707,7 +2834,10 @@
       "space_visibility": "Space visibility changed",
       "space_public_settings": "Public site settings changed",
       "space_asset_mode": "File storage mode changed",
+      "space_new_page_mode": "Default mode for new pages changed",
       "space_scan_settings": "Scan settings changed",
+      "space_git_token_set": "Git token replaced",
+      "space_git_token_removed": "Git token removed",
       "space_tag_rename": "Tag renamed",
       "space_property_types": "Property types changed",
       "space_appearance": "Space appearance changed",
@@ -2822,40 +2952,38 @@
     "revokedCount_one": "{{count}} device signed out",
     "revokedCount_other": "{{count}} devices signed out"
   },
-  "whatsNew": {
-    "title": "We've refreshed the design",
-    "banner": "The tags show where things moved. They go away when you click “Got it”.",
-    "introTextNoAnchors": "The app chrome has been redesigned. Here is where things are now:",
-    "gotIt": "Got it",
-    "dialogLabel": "What's new in the design",
-    "steps": {
-      "search": {
-        "title": "Search moved to the sidebar",
-        "text": "Or press {{shortcut}} from anywhere."
-      },
-      "treeChevron": {
-        "title": "Nested pages",
-        "text": "The arrow on the right of a row expands its nested pages."
-      },
-      "pageActions": {
-        "title": "Page actions",
-        "text": "History and the timer are right there; export, access and compare live in the “⋯” menu."
-      },
-      "properties": {
-        "title": "Properties are under the title",
-        "text": "Add and edit a page's properties right under its name."
-      },
-      "rightPanel": {
-        "title": "Right panel",
-        "text": "Graph, outline and TODO. “Links” on the graph picks how many pages to show, and a click on a TODO highlights it in the text."
-      }
-    },
-    "pins": {
-      "search": "search is here now · {{shortcut}}",
-      "treeChevron": "arrow expands nested pages",
-      "pageActions": "export, access, compare — here",
-      "properties": "properties — under the title",
-      "rightPanel": "graph, outline and TODO — here"
-    }
+  "teams": {
+    "connecting": "Signing in with Microsoft Teams…",
+    "outsideTitle": "Open this in Microsoft Teams",
+    "outsideBody": "This page is the Folio tab for Microsoft Teams and only works inside Teams.",
+    "openFolio": "Open Folio in the browser",
+    "connectTitle": "Connect your Folio account",
+    "connectBody": "Your Teams account is not linked to a Folio account yet. Connect it once and this tab will sign you in automatically.",
+    "connectButton": "Connect Folio account",
+    "connectFailed": "The connection was cancelled or failed.",
+    "retry": "Try again",
+    "error": "Could not sign in with Microsoft Teams.",
+    "errorConsent": "Teams could not issue a sign-in token. Ask an administrator to check the Entra app setup (Expose an API, access_as_user).",
+    "space": "Space",
+    "pickTitle": "Choose a Folio page for this tab",
+    "searchLabel": "Search pages",
+    "searchPlaceholder": "Type a title…",
+    "recentPages": "Recently changed",
+    "noResults": "Nothing found.",
+    "selected": "Selected: {{title}}",
+    "invalidCompose": "This Folio action is not available here.",
+    "newDocument": "New Folio document",
+    "newBoard": "New Folio board",
+    "pageTitle": "Title",
+    "loadingSpaces": "Loading spaces…",
+    "spacesFailed": "Could not load spaces.",
+    "noWritableSpaces": "You need edit access to a Folio space to create a page.",
+    "create": "Create",
+    "creating": "Creating…",
+    "createFailed": "Could not create the page.",
+    "insertInMessage": "Insert in message",
+    "insertFailed": "Could not insert the link into the message.",
+    "openInBrowser": "Open in browser",
+    "noPage": "This tab has no Folio page set."
   }
 }

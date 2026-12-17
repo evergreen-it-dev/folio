@@ -16,8 +16,9 @@
  * loopback, no fixtures checked in, and unlike the dumb-http static-file
  * server in gitNative.test.ts it supports receive-pack, so `connect-git`'s
  * "add origin and push" path is exercised for real. `http.receivepack` is
- * set per repo; anonymous access is fine (GIT_HTTP_EXPORT_ALL) — there is no
- * auth story to test here, only the URL shape and the transport.
+ * set per repo; access is anonymous (GIT_HTTP_EXPORT_ALL) unless the server is
+ * started with `auth`, which then asks for that token as an https password —
+ * on every request, or only on pushes with `receiveOnly` (a public repository).
  *
  * NOT a production module: nothing under server/ imports it outside tests.
  */
@@ -99,11 +100,22 @@ function handle(execPath: string, projectRoot: string, req: http.IncomingMessage
   });
 }
 
-export async function startGitHttpServer(): Promise<GitHttpServer> {
+/** `auth.token` is read on every request, so a test can rotate it. */
+export async function startGitHttpServer(auth?: { token: string; receiveOnly?: boolean }): Promise<GitHttpServer> {
   const execPath = (await execFileAsync('git', ['--exec-path'])).stdout.trim();
   const projectRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'folio-test-githttp-'));
 
-  const server = http.createServer((req, res) => handle(execPath, projectRoot, req, res));
+  const server = http.createServer((req, res) => {
+    if (auth && (!auth.receiveOnly || (req.url ?? '').includes('git-receive-pack'))) {
+      const [, password] = Buffer.from((req.headers.authorization ?? '').replace(/^Basic /, ''), 'base64').toString('utf8').split(':');
+      if (password !== auth.token) {
+        res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="test"' });
+        res.end();
+        return;
+      }
+    }
+    handle(execPath, projectRoot, req, res);
+  });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   const port = typeof address === 'object' && address ? address.port : 0;

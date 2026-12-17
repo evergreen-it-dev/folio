@@ -1,0 +1,89 @@
+{
+  "mermaid": {
+    "rendering": "Renderizando diagrama…",
+    "errorTitle": "No se pudo renderizar el diagrama",
+    "staleVersion": "Hay una nueva versión de Folio disponible: recarga la página (⌘R)",
+    "copySource": "Copiar el código del diagrama",
+    "copied": "Copiado"
+  },
+  "board": {
+    "loading": "Cargando pizarra…",
+    "loadingEditor": "Cargando el editor de pizarras…",
+    "unavailableOffline": "Esta pizarra no está disponible sin conexión: todavía no se ha abierto en este dispositivo. Se cargará sola en cuanto vuelva la conexión.",
+    "editorUnavailableOffline": "El editor de pizarras aún no se ha descargado en este dispositivo y no hay conexión para obtenerlo. La pizarra en sí está guardada aquí y se abrirá en cuanto vuelva la conexión.",
+    "editorFailed": "No se pudo cargar el editor de pizarras.",
+    "retry": "Intentar de nuevo",
+    "mode": {
+      "view": "Ver",
+      "edit": "Editar",
+      "aria": "Modo de la pizarra"
+    },
+    "menu": {
+      "aria": "Menú de la pizarra"
+    },
+    "newBoardHint": "Pizarra nueva: empieza a dibujar",
+    "fitToScreen": "Ajustar a la pantalla",
+    "stickyNotes": {
+      "aria": "Notas adhesivas",
+      "colors": {
+        "yellow": "Nota adhesiva amarilla",
+        "pink": "Nota adhesiva rosa",
+        "blue": "Nota adhesiva azul",
+        "green": "Nota adhesiva verde",
+        "violet": "Nota adhesiva violeta",
+        "orange": "Nota adhesiva naranja"
+      }
+    },
+    "heading": {
+      "make": "Convertir en encabezado"
+    },
+    "reactions": {
+      "add": "Añadir reacción",
+      "pick": "Elige una reacción",
+      "you": "Tú",
+      "labels": {
+        "yes": "Sí",
+        "no": "No",
+        "inProgress": "En curso",
+        "thumbsUp": "Me gusta",
+        "heart": "Me encanta",
+        "laugh": "Divertido",
+        "party": "Celebrar",
+        "thinking": "Pensando",
+        "eyes": "Mirando",
+        "fire": "Genial",
+        "clap": "Aplauso"
+      }
+    },
+    "history": {
+      "title": "Historial",
+      "added": "Añadido por",
+      "edited": "Última edición de",
+      "unknown": "Autor desconocido",
+      "reactions": "Reacciones"
+    },
+    "reload": "Reintentar",
+    "loadFailed": "No se pudo cargar la pizarra: el guardado está desactivado",
+    "sessionExpired": "La sesión ha caducado: inicia sesión de nuevo",
+    "invalidLink": "Este enlace ya no es válido",
+    "save": {
+      "saving": "Guardando…",
+      "saved": "Guardado",
+      "savedAt": "Guardado {{time}}",
+      "failed": "Error al guardar",
+      "retry": "Reintentar",
+      "connecting": "Conectando…",
+      "connected": "En directo",
+      "offline": "Sin conexión"
+    },
+    "export": {
+      "button": "Exportar",
+      "aria": "Menú de exportación",
+      "png": "PNG",
+      "svg": "SVG",
+      "copyToClipboard": "Copiar al portapapeles",
+      "copied": "Copiado",
+      "failed": "Error al exportar"
+    }
+  }
+}

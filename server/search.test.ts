@@ -10,7 +10,7 @@ import * as session from './auth/session.js';
 import { HttpError } from './errors.js';
 import { buildFolioMcpServer, type McpActor } from './mcp.js';
 import { registerRoutes } from './routes.js';
-import { deleteTestSpace, setUpTestSchema } from './db/testSchema.js';
+import { deleteTestSpace, setUpTestSchema, allowDelete } from './db/testSchema.js';
 import { query } from './db/pool.js';
 import * as storage from './storage.js';
 import * as pageAccess from './pageAccess.js';
@@ -42,8 +42,7 @@ describe('search (real PG: tsvector/simple + unaccent + pg_trgm)', () => {
   });
 
   afterAll(async () => {
-    const root = (await storage.listEntries(spaceASlug)).find((e) => e.dirPath === '' && e.isIndex);
-    if (root) await storage.deletePage(root.id).catch(() => {});
+    await deleteTestSpace(spaceASlug);
     await teardownSchema();
   });
 
@@ -199,7 +198,7 @@ describe('search v2 grammar (real PG): phrases, exclusions, tag:, kind:, status:
       expect(await search('kind:doc,board in:notes/')).toEqual(expect.arrayContaining(['notes/gamma.md', 'notes/epsilon.md']));
       expect(await search('kind:table')).toEqual([]);
     } finally {
-      await storage.deletePage(board.id, owner.id);
+      await storage.deletePage(board.id, owner.id, allowDelete);
     }
     expect(await search('status:draft')).toEqual(['docs/alpha.md']);
     expect(await search('status:archived cluster')).toEqual(['docs/beta.md']);

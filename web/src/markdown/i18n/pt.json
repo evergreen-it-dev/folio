@@ -1,0 +1,77 @@
+{
+  "pagetree": {
+    "loading": "Carregando árvore de páginas…",
+    "empty": "Nenhuma página filha",
+    "fallback": "árvore de páginas"
+  },
+  "base": {
+    "unavailable": "Uma visualização de base é exibida apenas para leitores conectados no Folio"
+  },
+  "form": {
+    "loading": "Carregando formulário…",
+    "notFound": "Formulário não encontrado",
+    "fallback": "formulário",
+    "publicUnavailable": "Um formulário só pode ser preenchido dentro do Folio"
+  },
+  "alerts": {
+    "note": "Nota",
+    "tip": "Dica",
+    "important": "Importante",
+    "warning": "Aviso",
+    "caution": "Cuidado",
+    "info": "Informação",
+    "todo": "Tarefa",
+    "abstract": "Resumo",
+    "success": "Sucesso",
+    "question": "Pergunta",
+    "failure": "Falha",
+    "danger": "Perigo",
+    "bug": "Bug",
+    "example": "Exemplo",
+    "quote": "Citação",
+    "toggle": "Alternar"
+  },
+  "table": {
+    "switchToScroll": "Mostrar as larguras originais das colunas (rolagem)",
+    "switchToFit": "Ajustar a tabela à largura do contêiner",
+    "pinScroll": "Fixar tabela (rolagem interna, cabeçalho fixo)",
+    "unpinScroll": "Desafixar tabela (rolagem apenas da página)"
+  },
+  "backlinks": {
+    "title": "Backlinks"
+  },
+  "collapsible": {
+    "toggleLabel": "Recolher seção",
+    "hiddenBlocks_one": "{{count}} bloco oculto",
+    "hiddenBlocks_other": "{{count}} blocos ocultos",
+    "hiddenBlocks_many": "{{count}} blocos ocultos"
+  },
+  "link": {
+    "shareUnavailable": "Esta página não está disponível por este link",
+    "notFound": "Página não encontrada: {{path}}"
+  },
+  "image": {
+    "viewer": "Visualizador de imagens",
+    "zoomOut": "Diminuir zoom",
+    "zoomIn": "Aumentar zoom",
+    "resetZoom": "Redefinir zoom",
+    "close": "Fechar"
+  },
+  "embed": {
+    "loading": "Carregando “{{title}}”…",
+    "cycle": "“{{title}}” já é exibida acima, por isso não é incorporada novamente",
+    "depth": "As notas incorporadas são exibidas até {{max}} níveis de profundidade",
+    "missing": "“{{title}}” não foi encontrada",
+    "fragment": "A seção incorporada de “{{title}}” não foi encontrada",
+    "forbidden": "Você não tem acesso a “{{title}}”",
+    "unsupported": "“{{title}}” não pode ser incorporada aqui",
+    "failed": "Não foi possível carregar “{{title}}”",
+    "open": "Abrir “{{title}}”"
+  },
+  "wikilink": {
+    "notFound": "A página “{{name}}” não existe",
+    "create": "Criar página “{{name}}”",
+    "creating": "Criando…",
+    "createFailed": "Não foi possível criar a página"
+  }
+}

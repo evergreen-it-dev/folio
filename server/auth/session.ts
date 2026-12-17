@@ -19,6 +19,7 @@ import { roleAtLeast } from '../access/roles.js';
 import { isAgentPath } from '../agentPath.js';
 import { normalizePublicUrl } from '../publicUrl.js';
 import { setSentryUser } from '../sentry.js';
+import { TEAMS_SESSION_TTL_MS, TEAMS_TOKEN_PREFIX } from './sessionTtl.js';
 import { isPublicPage, publicReadablePageIds } from '../publicSites.js';
 
 export const SESSION_COOKIE_NAME = 'folio_session';
@@ -162,6 +163,26 @@ export async function effectivePageRole(user: User, entry: PageIndexEntry): Prom
 }
 
 /**
+ * Throws (403) unless `user` may edit `entry` AND every page its deletion takes along: an index page moves its
+ * directory, a leaf its same-named children directory (storage.deletePage). storage.deletePage runs it under the
+ * space lock on the fresh entry. No separate `.agent` check below the target: `.agent` is anchored at the space
+ * root, which is refused, so a `.agent/**` descendant implies a `.agent/**` target, which effectivePageRole denies.
+ */
+export async function requireMayDelete(user: User, entry: PageIndexEntry): Promise<void> {
+  const denied = forbidden('you cannot delete this page');
+  // The root is refused in storage too; never scan '' as a subtree here.
+  if (entry.isIndex && entry.dirPath === '') throw denied;
+  if (isSystemUser(user)) throw denied;
+  if (!roleAtLeast(await effectivePageRole(user, entry), 'editor')) throw denied;
+  const dir = entry.isIndex ? entry.dirPath : (entry.dirPath ? `${entry.dirPath}/` : '') + storage.relPathStem(entry.relPath, entry.kind);
+  const closed = await pageAccess.closedPageIds(user.id, entry.space, 'editor');
+  if (closed.size === 0) return;
+  for (const e of await storage.listEntryMetadata(entry.space)) {
+    if (closed.has(e.id) && e.relPath.startsWith(`${dir}/`)) throw denied;
+  }
+}
+
+/**
  * `knownRole` is the caller's effectiveRole in `space` when the route already resolved it (requireSpaceRole returns
  * it) — saves repeating the membership lookup. Space-admin-ness is derived from that one role: 'admin' only ever comes
  * from an explicit membership (the implicit grant is 'viewer'), so this equals canAdministerSpace without its own query.
@@ -232,6 +253,65 @@ export function setSessionCookie(reply: FastifyReply, token: string): void {
   });
 }
 
+/**
+ * The cookie of a Teams-tab session. The tab runs in a third-party iframe, so it needs
+ * `SameSite=None; Secure; Partitioned` (CHIPS: the browser keeps it in a jar of its own for this
+ * embedding site). Without Secure (plain-http development) SameSite=None is refused by browsers,
+ * so it stays Lax there. Same cookie name as an ordinary session: collab and /events read it by name.
+ */
+export function setTeamsSessionCookie(reply: FastifyReply, token: string): void {
+  const secure = cookiesSecure(reply.request);
+  reply.setCookie(SESSION_COOKIE_NAME, token, {
+    httpOnly: true,
+    sameSite: secure ? 'none' : 'lax',
+    secure,
+    partitioned: secure,
+    maxAge: Math.floor(TEAMS_SESSION_TTL_MS / 1000),
+    path: '/',
+  });
+}
+
+/** True for a token made by createSession(…, { teams: true }). */
+export function isTeamsSessionToken(token: string | undefined | null): boolean {
+  return typeof token === 'string' && token.startsWith(TEAMS_TOKEN_PREFIX);
+}
+
+/**
+ * CSRF rule for Teams sessions: their cookie is SameSite=None, so any site could make the browser
+ * send it. A state-changing request (or WebSocket upgrade) with such a cookie must come from this
+ * instance's own origin; a missing Origin counts as foreign. Ordinary (SameSite=Lax) sessions are
+ * untouched. `host` must be the RAW Host header (`request.headers.host`), never `request.host`, which
+ * honours a client-sent X-Forwarded-Host; it is used only when PUBLIC_URL is unset.
+ */
+export function teamsOriginAllowed(origin: string | undefined, host: string | undefined): boolean {
+  if (!origin) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    return false;
+  }
+  const raw = process.env.PUBLIC_URL?.trim();
+  if (raw) {
+    // The operator named the instance: that exact origin is the only one, no Host fallback.
+    try {
+      return new URL(normalizePublicUrl(raw)).origin === parsed.origin;
+    } catch {
+      return false;
+    }
+  }
+  return Boolean(host) && parsed.host.toLowerCase() === host!.toLowerCase();
+}
+
+/** The session token of a raw WebSocket upgrade, or undefined when none: a Teams session from a foreign Origin is ignored (cross-site WebSocket hijacking). */
+export function upgradeSessionToken(req: { headers: { cookie?: string; origin?: string; host?: string } }): string | undefined {
+  const token = parseCookieHeader(req.headers.cookie)[SESSION_COOKIE_NAME];
+  if (isTeamsSessionToken(token) && !teamsOriginAllowed(req.headers.origin, req.headers.host)) return undefined;
+  return token;
+}
+
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
 export function clearSessionCookie(reply: FastifyReply): void {
   reply.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
 }
@@ -288,6 +368,8 @@ function extractBearerPat(request: FastifyRequest): string | undefined {
 
 export interface ResolvedAuth {
   user: User;
+  /** The cookie that authenticated this request is a Teams-tab session (CSRF rule above applies). */
+  teamsSession?: boolean;
   /** Set only for a PAT-authenticated request. Cookie sessions never carry a scope restriction. */
   tokenScopes?: ApiTokenScope[];
   tokenId?: string;
@@ -317,7 +399,7 @@ export async function resolveAuth(request: FastifyRequest): Promise<ResolvedAuth
   if (cookieUser) {
     // Throttled bookkeeping for the session list ("last active", device, address); request.ip is the real client address only with TRUST_PROXY.
     if (cookieToken) store.touchSession(cookieToken, { userAgent: request.headers['user-agent'], ip: request.ip });
-    return { user: cookieUser };
+    return { user: cookieUser, ...(isTeamsSessionToken(cookieToken) ? { teamsSession: true } : {}) };
   }
   return resolvePat(request);
 }
@@ -345,6 +427,10 @@ export async function requireSession(request: FastifyRequest, reply: FastifyRepl
   const resolved = await resolveAuth(request);
   if (!resolved) {
     reply.status(401).send({ error: 'authentication required' });
+    return;
+  }
+  if (resolved.teamsSession && !SAFE_METHODS.has(request.method) && !teamsOriginAllowed(request.headers.origin, request.headers.host)) {
+    reply.status(403).send({ error: 'cross-origin request refused' });
     return;
   }
   request.authUser = resolved.user;

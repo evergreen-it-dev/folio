@@ -146,7 +146,7 @@ x-casaos:
       - Pages are files in Git: every version has an author and a commit, and can be restored
       - Data tables, forms, Excalidraw whiteboards and Mermaid diagrams inside pages
       - Access rights per space and per page, groups, Google sign-in
-      - Built-in AI assistant (bring your own Claude API key) and an MCP server for agents
+      - Built-in AI assistant (bring your own model: Cursor, Claude, MiniMax or an OpenAI-compatible endpoint) and an MCP server for agents
       - Share a page as a link, or as raw Markdown for an AI agent
 
       The first account you create becomes the administrator.

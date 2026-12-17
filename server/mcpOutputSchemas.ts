@@ -23,6 +23,17 @@ export const pageMetaOutput = z.looseObject({
   updatedAt: z.string().describe('Last change, ISO timestamp'),
   icon: z.string().optional().describe('Emoji icon, if the page has one'),
   cover: z.string().optional().describe('Cover image URL, if the page has one'),
+  verification: z
+    .looseObject({
+      state: z.string().describe('unverified, verified, changed or overdue'),
+      owner: z.string().optional(),
+      verified: z.string().optional().describe('Verification date, YYYY-MM-DD'),
+      reviewBy: z.string().optional().describe('Review deadline, YYYY-MM-DD'),
+      daysOverdue: z.number().optional(),
+      invalid: z.array(z.string()).optional().describe('Properties whose dates could not be read'),
+    })
+    .optional()
+    .describe('Owner, verification date and review deadline with the computed state; present only on a page with owner, verified or review_by'),
 });
 
 const commentPersonOutput = z.looseObject({ name: z.string(), username: z.string().nullable().describe('Handle used in @mentions') }).nullable().describe('null when the account was deleted');
@@ -165,11 +176,27 @@ export const outputSchemas = {
       .describe('Artifact pages (kind "artifact"): an interactive HTML page; replace it with publish_artifact'),
     entryHtml: z.string().optional().describe('Artifact pages: the HTML of the entry page'),
   },
-  page: pageMetaOutput.shape,
+  page: {
+    ...pageMetaOutput.shape,
+    url: z.string().optional().describe('Link to the page in Folio; returned by the template tools'),
+  },
   /** update_page / create_page: the page, or in a review space (status 'proposed') the proposal that waits for an editor. */
   page_or_proposal: {
     ...pageMetaOutput.partial().shape,
     proposalId: z.string().optional().describe('Review mode only: id of the proposal that was queued instead of writing the page'),
+    message: z.string().optional().describe('Review mode only: what happened and what to do next'),
+  },
+  journal_day: {
+    found: z.boolean().describe('true when the day page exists (it was found or has just been created)'),
+    created: z.boolean().describe('true when this call created the page'),
+    date: z.string().describe('The day, YYYY-MM-DD'),
+    space: z.string().describe('Space slug'),
+    id: z.string().optional().describe('Page id; absent when there is no page'),
+    path: z.string().describe('Path of the day page relative to the space root (where it is or will be)'),
+    title: z.string().optional().describe('Page title (the date)'),
+    url: z.string().optional().describe('Link to the page in Folio'),
+    status: z.string().optional().describe('Review mode only: "proposed" when the page was queued instead of created'),
+    proposalId: z.string().optional().describe('Review mode only: id of the queued proposal'),
     message: z.string().optional().describe('Review mode only: what happened and what to do next'),
   },
   list_templates: {
@@ -435,7 +462,7 @@ export const outputSchemas = {
     ...pageMetaOutput.shape,
     form: formOutput,
     etag: z.string().describe('Etag of the form now — pass it to the next update_form'),
-    tableId: z.string().describe('Page id of the paired table (its rows are the answers)'),
+    tableId: z.string().nullable().describe('Page id of the paired table (its rows are the answers); null when the caller cannot read that table'),
     columnsAdded: z.array(z.string()).describe('Ids of the columns this call added to the paired table'),
   },
   convert_canvas_to_board: {

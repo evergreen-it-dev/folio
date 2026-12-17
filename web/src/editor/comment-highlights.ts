@@ -13,6 +13,7 @@
  * comment is installed.
  */
 import { Compartment, Facet, StateEffect, StateField, type EditorState, type Extension } from '@codemirror/state';
+import { isCommentShortcut } from './comment-shortcut';
 import { Decoration, EditorView, type DecorationSet } from '@codemirror/view';
 
 export interface CommentsBridge {
@@ -112,10 +113,7 @@ export function commentOnSelection(view: EditorView): boolean {
   return true;
 }
 
-/** ⌘⌥M / Ctrl+Alt+M, read from the physical key: Alt+M types «µ» on a Mac and is dead under AltGr layouts. */
-export function isCommentShortcut(event: KeyboardEvent): boolean {
-  return event.code === 'KeyM' && (event.metaKey || event.ctrlKey) && event.altKey && !event.shiftKey;
-}
+export { isCommentShortcut } from './comment-shortcut';
 
 const handlers = EditorView.domEventHandlers({
   keydown(event, view) {

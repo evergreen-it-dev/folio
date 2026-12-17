@@ -11,7 +11,7 @@ import JSZip from 'jszip';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { encodeScenePayload } from '../confluenceWhiteboard.js';
 import * as authStore from '../auth/store.js';
-import { setUpTestSchema, deleteTestSpace } from '../db/testSchema.js';
+import { setUpTestSchema, deleteTestSpace, allowDelete } from '../db/testSchema.js';
 import * as storage from '../storage.js';
 import { singlePage } from './collect.js';
 import { renderDocx } from './docx.js';
@@ -69,7 +69,7 @@ describe('R23 export — DOCX', () => {
     expect(documentXml).toContain('quoted');
     expect(documentXml).toContain('code line');
 
-    await storage.deletePage(meta.id);
+    await storage.deletePage(meta.id, null, allowDelete);
   }, 60_000);
 
   it('a status tag becomes a shaded, capitalised run — never the raw :status[…] syntax', async () => {
@@ -85,7 +85,7 @@ describe('R23 export — DOCX', () => {
     expect(documentXml).toContain('w:fill="dfe1e6"'); // grey default
     expect(documentXml).toContain('<w:caps/>');
 
-    await storage.deletePage(meta.id);
+    await storage.deletePage(meta.id, null, allowDelete);
   }, 60_000);
 
   it('a data table becomes a NATIVE Word table with the header row marked repeating', async () => {
@@ -101,7 +101,7 @@ describe('R23 export — DOCX', () => {
     expect(documentXml).toContain('Alpha');
     expect(documentXml).toContain('2026-02-01');
 
-    await storage.deletePage(meta.id);
+    await storage.deletePage(meta.id, null, allowDelete);
   }, 60_000);
 
   it('a page separator becomes a real page break', async () => {
@@ -109,7 +109,7 @@ describe('R23 export — DOCX', () => {
     const entry = await storage.requireEntry(meta.id);
     const { documentXml } = await openDocx(await renderDocx({ markdown: '# A\n\ntext\n\n---\n\n# B\n\nmore\n', entry, baseUrl: BASE }));
     expect(documentXml).toContain('w:type="page"');
-    await storage.deletePage(meta.id);
+    await storage.deletePage(meta.id, null, allowDelete);
   }, 60_000);
 
   it('an empty document does not crash the packer', async () => {
@@ -117,7 +117,7 @@ describe('R23 export — DOCX', () => {
     const entry = await storage.requireEntry(meta.id);
     const buf = await renderDocx({ markdown: '', entry, baseUrl: BASE });
     expect(buf.subarray(0, 2).toString('latin1')).toBe('PK');
-    await storage.deletePage(meta.id);
+    await storage.deletePage(meta.id, null, allowDelete);
   }, 60_000);
 
   it('a board is embedded as a rasterized PNG with the page title as its caption', async (ctx) => {
@@ -153,6 +153,6 @@ describe('R23 export — DOCX', () => {
     // The extracted scene text rides along too, so the DOCX is readable as content.
     expect(documentXml).toContain('boxed');
 
-    await storage.deletePage(board.id);
+    await storage.deletePage(board.id, null, allowDelete);
   }, 120_000);
 });

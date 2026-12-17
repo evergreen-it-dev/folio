@@ -55,6 +55,13 @@
         "clap": "Applause"
       }
     },
+    "history": {
+      "title": "History",
+      "added": "Added by",
+      "edited": "Last edited by",
+      "unknown": "Author unknown",
+      "reactions": "Reactions"
+    },
     "reload": "Retry",
     "loadFailed": "Couldn't load the board — saving is disabled",
     "sessionExpired": "Session expired — please log in again",

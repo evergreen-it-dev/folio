@@ -324,7 +324,7 @@ function SegmentedControl<T extends string>({
   options: Array<{ value: T; label: string }>;
 }) {
   return (
-    <div className="flex gap-0.5 rounded-md bg-neutral-100 p-0.5 dark:bg-neutral-800">
+    <div className="flex flex-wrap gap-0.5 rounded-md bg-neutral-100 p-0.5 dark:bg-neutral-800">
       {options.map((option) => (
         <button
           key={option.value}
@@ -334,7 +334,7 @@ function SegmentedControl<T extends string>({
             e.stopPropagation();
             onChange(option.value);
           }}
-          className={`flex-1 rounded px-1.5 py-1 text-xs font-medium transition-colors ${
+          className={`flex-1 whitespace-nowrap rounded px-1.5 py-1 text-xs font-medium transition-colors ${
             value === option.value
               ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-600 dark:text-neutral-50'
               : 'text-neutral-500 hover:text-neutral-700 dark:text-neutral-400 dark:hover:text-neutral-200'

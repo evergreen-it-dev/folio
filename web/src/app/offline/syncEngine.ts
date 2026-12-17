@@ -148,8 +148,34 @@ function collabUrl(): string {
   return `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/collab`;
 }
 
+/**
+ * True when the server says this page does not exist any more (404/410 — the
+ * page was deleted or moved to another space after the offline edit). Any
+ * other answer, a failed request included, is "not known": flush as usual.
+ */
+async function isPageGone(pageId: string): Promise<boolean> {
+  try {
+    await api.getPage(pageId);
+    return false;
+  } catch (error) {
+    return error instanceof ApiError && (error.status === 404 || error.status === 410);
+  }
+}
+
 /** Load the local copy, connect, wait for the merge, delete the local copy. `false` = not this time. */
 async function flushDirtyDoc(pageId: string): Promise<boolean> {
+  // The server refuses a socket for a page it does not have (404 on the
+  // upgrade), and y-websocket answers a refused socket by reconnecting — so a
+  // dirty mark of a deleted page used to open a failing /collab socket every
+  // few seconds for 15 s out of every 30, on every page, forever. There is
+  // nothing to merge the copy into: drop the mark (the IndexedDB copy is left
+  // alone — it is not deleted, just no longer retried).
+  if (await isPageGone(pageId)) {
+    // eslint-disable-next-line no-console
+    console.warn(`[offline] page ${pageId} no longer exists on the server; its unsynced copy is no longer retried`);
+    markDocClean(pageId);
+    return false;
+  }
   const doc = new Y.Doc();
   const persistence = persistYDoc(pageId, doc);
   await persistence.whenLoaded;

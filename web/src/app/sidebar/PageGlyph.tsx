@@ -67,7 +67,6 @@ export function DisclosureChevron({ open, label, onToggle }: { open: boolean; la
   return (
     <button
       type="button"
-      data-tour="tree-chevron"
       aria-label={label}
       aria-expanded={open}
       onClick={(e) => {

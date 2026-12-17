@@ -6,8 +6,16 @@
 import type { EditorView } from '@codemirror/view';
 
 const TIMEOUT_MS = 4000;
+/** A toast with a button stays longer: there is something to do about it. */
+const ACTION_TIMEOUT_MS = 15000;
 
-export function showToast(view: EditorView, message: string): void {
+/** A button on a toast, e.g. "Copy text" for a draft that has nowhere to go. */
+export interface ToastAction {
+  label: string;
+  run: () => void;
+}
+
+export function showToast(view: EditorView, message: string, action?: ToastAction): void {
   const host = view.dom.closest('.folio-editor') ?? view.dom;
   const existing = host.querySelector('.folio-editor__toast');
   if (existing) existing.remove();
@@ -16,7 +24,18 @@ export function showToast(view: EditorView, message: string): void {
   toast.className = 'folio-editor__toast';
   toast.setAttribute('role', 'status');
   toast.textContent = message;
+  if (action) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'folio-editor__toast-action';
+    button.textContent = action.label;
+    button.addEventListener('click', () => {
+      action.run();
+      toast.remove();
+    });
+    toast.append(' ', button);
+  }
   host.appendChild(toast);
 
-  setTimeout(() => toast.remove(), TIMEOUT_MS);
+  setTimeout(() => toast.remove(), action ? ACTION_TIMEOUT_MS : TIMEOUT_MS);
 }

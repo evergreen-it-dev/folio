@@ -20,6 +20,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router';
 import i18next from 'i18next';
 import { ToastProvider } from '../ui/Toast';
+import { memoryStore } from '../offline/db';
+import { createLocalPage, resetLocalPagesForTests, type LocalPage } from '../offline/localPages';
 import { PageTree } from './PageTree';
 import '../i18n/register';
 
@@ -587,5 +589,65 @@ describe('PageTree — refetches on window focus (picks up changes made elsewher
     fireEvent(window, new Event('focus'));
 
     await waitFor(() => expect(screen.getAllByText('Restored').length).toBeGreaterThan(0));
+  });
+});
+
+// The server refuses to move, re-slug, duplicate, template or delete the space root (400): the row the server picked as the root index offers none of these.
+describe('PageTree — the space root has no Delete', () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    window.localStorage.clear();
+  });
+
+  function serveTree(tree: unknown[]) {
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ tree }) })));
+  }
+
+  async function menuOf(title: string) {
+    await waitFor(() => expect(screen.getByText(title)).toBeTruthy());
+    fireEvent.click(rowFor(title).querySelector('[aria-label="More actions"]') as HTMLElement);
+    await screen.findByRole('menuitem', { name: 'Rename' });
+  }
+
+  it('a root README.md alone is the root: no Delete, Make template, Move, Change slug or Duplicate, and not draggable', async () => {
+    serveTree([node({ id: 'readme', path: 'README.md', title: 'Readme' })]);
+    renderTree();
+    await menuOf('Readme');
+    for (const name of ['Delete', 'Make template', 'Move', 'Change slug', 'Duplicate']) {
+      expect(screen.queryByRole('menuitem', { name }), name).toBeNull();
+    }
+    expect(rowFor('Readme').getAttribute('draggable')).toBe('false');
+  });
+
+  it('a root README.md alone keeps no Delete when an offline page sits beside it at the top level', async () => {
+    resetLocalPagesForTests(memoryStore<LocalPage>((page) => page.id));
+    await createLocalPage({ space: 'sp', parentPath: '', title: 'Offline', kind: 'doc' });
+    try {
+      serveTree([node({ id: 'readme', path: 'README.md', title: 'Readme' })]);
+      renderTree();
+      await waitFor(() => expect(screen.getByText('Offline')).toBeTruthy());
+      await menuOf('Readme');
+      expect(screen.queryByRole('menuitem', { name: 'Delete' })).toBeNull();
+    } finally {
+      resetLocalPagesForTests(memoryStore<LocalPage>((page) => page.id));
+    }
+  });
+
+  it('a root README.md nested under the index.md root keeps every action and stays draggable', async () => {
+    serveTree([
+      node({
+        id: 'root',
+        path: 'index.md',
+        title: 'Root',
+        children: [node({ id: 'readme', path: 'README.md', title: 'Readme' }), node({ id: 'a', path: 'alpha.md', title: 'Alpha' })],
+      }),
+    ]);
+    renderTree();
+    await menuOf('Readme');
+    for (const name of ['Delete', 'Make template', 'Move', 'Change slug', 'Duplicate']) {
+      expect(screen.getByRole('menuitem', { name }), name).toBeTruthy();
+    }
+    expect(rowFor('Readme').getAttribute('draggable')).toBe('true');
   });
 });

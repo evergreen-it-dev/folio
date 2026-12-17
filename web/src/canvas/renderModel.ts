@@ -16,6 +16,7 @@ import {
   type Point,
   type Rect,
 } from '@shared/canvas/index';
+import { replaceWikilinks } from '@shared/ofm/scan';
 
 export type { CanvasView, Point, Rect };
 
@@ -151,11 +152,15 @@ export function spaceFileUrl(space: string, relPath: string, shareToken?: string
 /** The first line of a text card, Markdown markers stripped — the lite preview. */
 export function previewLine(text: string): string {
   const line = text.split('\n').find((l) => l.trim()) ?? '';
-  return line
+  const plain = line
     .replace(/^\s{0,3}(#{1,6}\s+|[-*+]\s+(\[[ xX]\]\s+)?|\d+[.)]\s+|>\s*)/, '')
     .replace(/^\[![^\]]*\][+-]?\s*/, '')
-    .replace(/[*_`~=]+/g, '')
-    .replace(/!?\[\[([^\]|]*)\|?([^\]]*)\]\]/g, (_m, target: string, alias: string) => alias || target)
+    .replace(/[*_`~=]+/g, '');
+  // A wikilink or an embed shows its alias (the text after the first `|`), else what stands before it.
+  return replaceWikilinks(plain, (_token, inner) => {
+    const bar = inner.indexOf('|');
+    return (bar === -1 ? '' : inner.slice(bar + 1)) || (bar === -1 ? inner : inner.slice(0, bar));
+  })
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
     .trim();
 }

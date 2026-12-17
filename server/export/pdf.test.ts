@@ -10,7 +10,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { encodeScenePayload } from '../confluenceWhiteboard.js';
 import * as authStore from '../auth/store.js';
-import { setUpTestSchema, deleteTestSpace } from '../db/testSchema.js';
+import { setUpTestSchema, deleteTestSpace, allowDelete } from '../db/testSchema.js';
 import * as storage from '../storage.js';
 import { singlePage } from './collect.js';
 import { assembleMarkdown } from './markdown.js';
@@ -54,7 +54,7 @@ describe('R23 export — print document + PDF', () => {
     expect(doc.html).toContain('<thead>');
     // R23 addendum 4's explicit requirement.
     expect(doc.html).toContain('thead { display: table-header-group; }');
-    await storage.deletePage(meta.id);
+    await storage.deletePage(meta.id, null, allowDelete);
   });
 
   it('prints a status tag as a coloured badge span, not as raw :status[…] text', async () => {
@@ -67,7 +67,7 @@ describe('R23 export — print document + PDF', () => {
     const entry = await storage.requireEntry(meta.id);
     const doc = await buildPrintDocument({ markdown: '# T\n\n:status[x]{color=blue}\n', entry, baseUrl: BASE });
     expect(doc.html).toContain('.folio-status--blue { background-color: #deebff; color: #0747a6; }');
-    await storage.deletePage(meta.id);
+    await storage.deletePage(meta.id, null, allowDelete);
   });
 
   it('tags a wide table so the stylesheet can shrink it (the documented wide-table strategy)', async () => {
@@ -81,7 +81,7 @@ describe('R23 export — print document + PDF', () => {
     const entry = await storage.requireEntry(meta.id);
     const doc = await buildPrintDocument({ markdown: (await assembleMarkdown(singlePage(entry), { baseUrl: BASE })).markdown, entry, baseUrl: BASE });
     expect(doc.html).toContain('<table class="folio-wide">');
-    await storage.deletePage(meta.id);
+    await storage.deletePage(meta.id, null, allowDelete);
   });
 
   it("inlines a board's SVG into the flow (vector, break-inside: avoid) rather than linking it", async () => {
@@ -108,7 +108,7 @@ describe('R23 export — print document + PDF', () => {
     expect(doc.html).toContain('<svg'); // real vector markup, not a data: URI or a remote <img>
     expect(doc.html).not.toContain(`<img src="${BASE}/files/`);
     expect(doc.html).toContain('figure.folio-board { margin: 1em 0; text-align: center; break-inside: avoid;');
-    await storage.deletePage(board.id);
+    await storage.deletePage(board.id, null, allowDelete);
   });
 
   it('always emits running headers/footers, with page numbers by default', async () => {
@@ -117,7 +117,7 @@ describe('R23 export — print document + PDF', () => {
     const doc = await buildPrintDocument({ markdown: '# Footer\n\nbody\n', entry, baseUrl: BASE });
     expect(doc.footerTemplate).toContain('<span class="pageNumber"></span>');
     expect(doc.footerTemplate).toContain('<span class="totalPages"></span>');
-    await storage.deletePage(meta.id);
+    await storage.deletePage(meta.id, null, allowDelete);
   });
 
   it('strips anything executable out of the print body', async () => {
@@ -128,7 +128,7 @@ describe('R23 export — print document + PDF', () => {
     expect(doc.html).not.toContain('evil.example');
     expect(doc.html).not.toContain('onload');
     expect(doc.html).toContain('hi');
-    await storage.deletePage(meta.id);
+    await storage.deletePage(meta.id, null, allowDelete);
   });
 
   // -------------------------------------------------------------------------
@@ -162,7 +162,7 @@ describe('R23 export — print document + PDF', () => {
       expect(pdf.length).toBeGreaterThan(1000);
       expect(pdf.subarray(-1024).toString('latin1')).toContain('%%EOF');
 
-      await storage.deletePage(meta.id);
+      await storage.deletePage(meta.id, null, allowDelete);
     }, 120_000);
 
     it('keeps the print document off the network by default; EXPORT_ALLOW_REMOTE_ASSETS lifts that for it alone (F-06)', async (ctx) => {
@@ -208,7 +208,7 @@ describe('R23 export — print document + PDF', () => {
         delete process.env.EXPORT_ALLOW_REMOTE_ASSETS;
         server.closeAllConnections(); // the browser keeps sockets open after the opt-in render
         await new Promise<void>((resolve) => server.close(() => resolve()));
-        await storage.deletePage(meta.id);
+        await storage.deletePage(meta.id, null, allowDelete);
       }
     }, 120_000);
 

@@ -20,6 +20,7 @@ async function call(actor: McpActor, name: string, args: Record<string, unknown>
   const client = new Client({ name: 'test-client', version: '1.0.0' });
   await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
   try {
+    await client.listTools();
     const result = await client.callTool({ name, arguments: args });
     expect(result.isError).toBeFalsy();
     return result.structuredContent as Record<string, any>;

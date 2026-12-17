@@ -156,7 +156,7 @@ const KIND_SUFFIX_LENGTH: ReadonlyArray<[string, number]> = [
  *  - a directory index (index.md, or README.md without one): its own folder;
  *  - any other page `X.<ext>`: the same-named folder `X/` next to it.
  * NULL for the space's root index page: it stands for the space itself (the
- * sidebar unwraps it, deleting it deletes the space), so its restriction covers
+ * sidebar unwraps it; only deleteSpace removes it), so its restriction covers
  * that one page only — the space as a whole is closed by membership.
  * Path-derived on purpose (no stored closure to keep in sync): a move, rename,
  * git sync or trash restore changes the path, and the inheritance follows.

@@ -8,6 +8,7 @@ import { useApiErrorText } from '../errorText';
 import { useToast } from '../ui/Toast';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { LabeledInput } from '../ui/LabeledInput';
+import { OpenAiCompatibleCard } from './OpenAiCompatibleCard';
 import '../i18n/register';
 
 export const SETTINGS_PREFIX_KEY = ['assistant', 'settings'] as const;
@@ -37,7 +38,7 @@ function useRefreshAssistant() {
 }
 
 interface ProviderKeyCardProps {
-  provider: Exclude<AssistantCredentialProviderId, 'codex'>;
+  provider: Exclude<AssistantCredentialProviderId, 'codex' | 'openai'>;
   status: AssistantProviderStatus | undefined;
   space: string | null;
   personalDisabled: boolean;
@@ -335,6 +336,30 @@ function CodexCard({ status, personalDisabled }: CodexCardProps) {
   );
 }
 
+/** OpenAI-compatible, personal level: only a connection of the user's own is shown for editing; a shared one is only mentioned. */
+function OpenAiPersonalCard({ status, space, personalDisabled, encryptionAvailable }: { status: AssistantProviderStatus | undefined; space: string | null; personalDisabled: boolean; encryptionAvailable: boolean }) {
+  const { t } = useTranslation('app');
+  const refresh = useRefreshAssistant();
+  const personal = status?.source === 'personal';
+  const shared = status?.source === 'space' || status?.source === 'instance';
+  return (
+    <OpenAiCompatibleCard
+      // A different saved connection (or its removal) starts the form over with the new values.
+      key={`${personal ? status?.baseUrl : ''}|${personal ? status?.models?.join(',') : ''}`}
+      level="personal"
+      saved={personal ? { configured: true, baseUrl: status?.baseUrl, models: status?.models } : { configured: false, detail: null }}
+      encryptionAvailable={encryptionAvailable}
+      personalDisabled={personalDisabled}
+      sourceNote={personal ? t('assistant.settings.sources.personal') : shared ? t('assistant.settings.sharedInUse') : null}
+      onLoadModels={(body) => api.listOpenAiModelsPersonal(body)}
+      onSave={(body) => api.saveOpenAiPersonal(body)}
+      onCheck={(body) => api.checkOpenAiPersonal(body, space)}
+      onRemove={() => api.deleteAssistantProviderKey('openai')}
+      onChanged={refresh}
+    />
+  );
+}
+
 export interface ProviderConnectionsProps {
   providers: AssistantProviderStatus[] | undefined;
   space: string | null;
@@ -343,8 +368,8 @@ export interface ProviderConnectionsProps {
 }
 
 /**
- * The "Models and connections" section. Claude is always there; the optional providers (MiniMax, Codex) have a card
- * only when the server lists them, which it does only when the operator switched them on. Cursor keeps its own block above.
+ * The "Models and connections" section. Claude is always there; the optional providers (MiniMax, OpenAI-compatible, Codex) have a card
+ * only when the server lists them (MiniMax is on by default, Codex needs the operator's flag). Cursor keeps its own block above.
  */
 export function ProviderConnections({ providers, space, personalDisabled, encryptionAvailable }: ProviderConnectionsProps) {
   const { t } = useTranslation('app');
@@ -356,6 +381,7 @@ export function ProviderConnections({ providers, space, personalDisabled, encryp
       </div>
       {statusOf(providers, 'minimax') && <ProviderKeyCard provider="minimax" status={statusOf(providers, 'minimax')} space={space} personalDisabled={personalDisabled} encryptionAvailable={encryptionAvailable} />}
       <ProviderKeyCard provider="anthropic" status={statusOf(providers, 'anthropic')} space={space} personalDisabled={personalDisabled} encryptionAvailable={encryptionAvailable} />
+      {statusOf(providers, 'openai') && <OpenAiPersonalCard status={statusOf(providers, 'openai')} space={space} personalDisabled={personalDisabled} encryptionAvailable={encryptionAvailable} />}
       {statusOf(providers, 'codex') && <CodexCard status={statusOf(providers, 'codex')} personalDisabled={personalDisabled} />}
     </div>
   );

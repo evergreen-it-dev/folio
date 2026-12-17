@@ -135,8 +135,7 @@ export function attachToServer(httpServer: HttpServer): void {
       // listener would cut /collab connections, which the neighbor serves.
       if (url.pathname !== '/events') return;
 
-      const cookies = session.parseCookieHeader(req.headers.cookie);
-      const token = cookies[session.SESSION_COOKIE_NAME];
+      const token = session.upgradeSessionToken(req);
       const user = await session.userForToken(token);
       if (!user || user.disabled || !token) {
         rejectUpgrade(socket, 401, 'Unauthorized');

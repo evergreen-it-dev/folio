@@ -23,7 +23,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
 import * as fastifyCookieModule from '@fastify/cookie';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { SpaceRole, User } from '../../shared/contracts.js';
 import * as authStore from '../auth/store.js';
 import * as session from '../auth/session.js';
@@ -36,11 +36,7 @@ import { registerPageChangeRoutes } from '../pageChangesRoutes.js';
 import { registerRoutes } from '../routes.js';
 import * as storage from '../storage.js';
 import { registerTrashRoutes } from './routes.js';
-
-// The route plugin records whatever already sits in the machine's real
-// data/.trash into the (test) database when it is registered. This suite
-// deletes and empties trash items, so it must only ever see its own.
-vi.mock('./backfill.js', () => ({ backfillTrashFromDisk: async () => {} }));
+import { __setTrashRootForTests, getTrashRoot } from './paths.js';
 
 type Auth = Record<string, string>;
 
@@ -83,6 +79,7 @@ describe('a restricted page keeps its restriction through the trash', () => {
   let teardownSchema: () => Promise<void>;
   let app: FastifyInstance;
   let stamp: number;
+  let trashRoot: string;
   let owner: User;
   let otherAdmin: User;
   let editor: User;
@@ -172,6 +169,10 @@ describe('a restricted page keeps its restriction through the trash', () => {
 
   beforeAll(async () => {
     teardownSchema = await setUpTestSchema();
+    // Own trash root (the boot backfill records what sits there), on the repos' filesystem (EXDEV from /tmp).
+    await fs.mkdir(path.dirname(storage.REPOS_DIR), { recursive: true });
+    trashRoot = await fs.mkdtemp(path.join(path.dirname(storage.REPOS_DIR), '.trash-test-'));
+    __setTrashRootForTests(trashRoot);
     stamp = Date.now();
     owner = await mkUser('Owner');
     otherAdmin = await mkUser('OtherAdmin');
@@ -200,6 +201,8 @@ describe('a restricted page keeps its restriction through the trash', () => {
     await deleteTestSpace(space).catch(() => {});
     for (const extra of extraSpaces) await deleteTestSpace(extra).catch(() => {});
     await teardownSchema();
+    __setTrashRootForTests(null);
+    await fs.rm(trashRoot, { recursive: true, force: true }).catch(() => {});
   });
 
   // -------------------------------------------------------------------------
@@ -485,7 +488,7 @@ describe('a restricted page keeps its restriction through the trash', () => {
       }
       // Nothing happened to it, and nobody reaches it through the page or file routes either.
       expect(await query('SELECT 1 FROM trash_items WHERE id = $1', [itemId])).toHaveLength(1);
-      expect(await fs.stat(path.join(storage.TRASH_DIR, row.trash_path)).then(() => true, () => false)).toBe(true);
+      expect(await fs.stat(path.join(getTrashRoot(), row.trash_path)).then(() => true, () => false)).toBe(true);
       for (const auth of [editorAuth, viewerAuth, ownerAuth]) {
         expect((await inject('GET', `/api/pages/${page.id}`, auth)).statusCode).toBe(404);
         const raw = await inject('GET', `/files/${space}/${encodeURI(page.relPath)}`, auth);
@@ -689,7 +692,7 @@ describe('a restricted page keeps its restriction through the trash', () => {
       const remembered = await query('SELECT 1 FROM trash_items WHERE payload::text LIKE $1', [`%${pageId}%`]);
       return direct.length + grants.length + remembered.length;
     }
-    const exists = (rel: string) => fs.stat(path.join(storage.TRASH_DIR, rel)).then(() => true, () => false);
+    const exists = (rel: string) => fs.stat(path.join(getTrashRoot(), rel)).then(() => true, () => false);
 
     it('deleting one item for good removes the item, its files and the remembered access rules', async () => {
       const { page, itemId, trashPath } = await trashedRestricted('Purge One');

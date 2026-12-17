@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { GitProviderRepo } from '@shared/contracts';
 import { ApiError } from '../api';
-import { filterProviderRepos, humanizeRepoName, normalizeRepoUrlForDisplay, providerReposErrorText } from './gitRepos';
+import { filterProviderRepos, humanizeRepoName, normalizeRepoUrlForDisplay, providerReposErrorText, takesGitToken } from './gitRepos';
 
 const REPOS: GitProviderRepo[] = [
   { name: 'architecture-docs', url: 'https://github.com/acme/architecture-docs.git', defaultBranch: 'main' },
@@ -146,5 +146,15 @@ describe('providerReposErrorText', () => {
     expect(providerReposErrorText(t, new ApiError(400, 'bad', { error: 'bad' }), 'github.com')).toBeNull();
     expect(providerReposErrorText(t, new ApiError(400, 'bad', { error: 'bad', code: 'something_else' }), 'github.com')).toBeNull();
     expect(providerReposErrorText(t, new Error('boom'), 'github.com')).toBeNull();
+  });
+});
+
+describe('takesGitToken', () => {
+  it('offers a token for http(s) remotes only', () => {
+    expect(takesGitToken('https://git.example.com/acme/wiki.git')).toBe(true);
+    expect(takesGitToken('HTTP://git.example.com/acme/wiki.git')).toBe(true);
+    expect(takesGitToken('git@git.example.com:acme/wiki.git')).toBe(false);
+    expect(takesGitToken('ssh://git@git.example.com/acme/wiki.git')).toBe(false);
+    expect(takesGitToken(null)).toBe(false);
   });
 });

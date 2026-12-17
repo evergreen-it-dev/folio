@@ -3,9 +3,9 @@
  * lives outside CodeMirror's selection model, so a toolbar button that ran
  * against the view would edit the document under the table instead of the
  * cell. The toolbar dispatches this event on the focused cell field when there
- * is one; table-widget.ts listens.
+ * is one; table/ui/session.ts listens.
  */
-import type { FieldFormatCommand } from './format-toolbar';
+import type { FieldFormatCommand } from './format-bar';
 
 export type CellCommand = 'bullet' | 'ordered' | 'task' | 'code' | 'heading1' | 'heading2' | 'heading3' | 'quote' | FieldFormatCommand;
 

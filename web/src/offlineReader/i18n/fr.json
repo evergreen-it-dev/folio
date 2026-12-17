@@ -1,0 +1,12 @@
+{
+  "offline": "Folio est hors ligne",
+  "library": "Documents enregistrés",
+  "empty": "Pour lire un document ici, ouvrez-le en ligne et choisissez Enregistrer pour lecture hors ligne dans son menu.",
+  "missing": "Ce document n’a pas été enregistré sur cet appareil.",
+  "saved": "Copie en lecture seule enregistrée",
+  "retry": "Réessayer en ligne",
+  "unavailable": "Les documents enregistrés n’ont pas pu être ouverts sur cet appareil.",
+  "open": "Ouvrir Folio",
+  "pill": "Hors ligne",
+  "hint": "Copies en lecture seule enregistrées sur cet appareil."
+}

@@ -15,7 +15,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { setUpTestSchema, deleteTestSpace } from './db/testSchema.js';
+import { setUpTestSchema, deleteTestSpace, allowDelete } from './db/testSchema.js';
 import * as storage from './storage.js';
 import * as authStore from './auth/store.js';
 import { query, queryOne } from './db/pool.js';
@@ -80,7 +80,7 @@ describe('deletePage keeps a shape-(2) page\'s children attached (trash + restor
       expect(childBefore).toBeDefined();
       expect(grandchildBefore).toBeDefined();
 
-      await storage.deletePage(parent.id, admin.id);
+      await storage.deletePage(parent.id, admin.id, allowDelete);
 
       // Nothing left behind in the space: the whole `plan/` directory is gone.
       await expect(fs.access(path.join(dir, 'plan'))).rejects.toThrow();
@@ -114,11 +114,11 @@ describe('deletePage keeps a shape-(2) page\'s children attached (trash + restor
       const childBefore = before.find((e) => e.relPath === 'plan/child.md')!;
       const grandchildBefore = before.find((e) => e.relPath === 'plan/sub/grandchild.md')!;
 
-      await storage.deletePage(parent.id, admin.id);
+      await storage.deletePage(parent.id, admin.id, allowDelete);
       const row = await rowForPage(parent.id);
       expect(row).toBeDefined();
 
-      const res = await restoreTrashItem(admin, row!.id);
+      const res = await restoreTrashItem(admin, row!.id, false);
       expect(res).toMatchObject({ restoredPath: 'plan.md', renamed: false, pageId: parent.id });
 
       await expect(fs.access(path.join(dir, 'plan.md'))).resolves.toBeUndefined();
@@ -155,7 +155,7 @@ describe('deletePage keeps a shape-(2) page\'s children attached (trash + restor
         return realRename(oldPath as never, newPath as never);
       });
 
-      await expect(storage.deletePage(parent.id, admin.id)).rejects.toThrow('injected-rename-failure');
+      await expect(storage.deletePage(parent.id, admin.id, allowDelete)).rejects.toThrow('injected-rename-failure');
 
       // Nothing half-deleted: the file AND the directory are both back where they started.
       expect(await pathExists(path.join(dir, 'plan.md'))).toBe(true);
@@ -183,14 +183,14 @@ describe('deletePage keeps a shape-(2) page\'s children attached (trash + restor
       const child2 = await storage.createPage({ space: sp.slug, parentPath: 'notes', title: 'Child Two', kind: 'doc' });
       const indexEntry = (await storage.listEntries(sp.slug)).find((e) => e.relPath === 'notes/index.md')!;
 
-      await storage.deletePage(indexEntry.id, admin.id);
+      await storage.deletePage(indexEntry.id, admin.id, allowDelete);
       const row = await rowForPage(indexEntry.id);
       expect(row!.kind).toBe('folder');
       expect(row!.orig_path).toBe('notes');
       expect(row!.children_count).toBe(2);
       expect(await storage.getEntry(child1.id)).toBeUndefined();
 
-      const res = await restoreTrashItem(admin, row!.id);
+      const res = await restoreTrashItem(admin, row!.id, false);
       expect(res).toMatchObject({ restoredPath: 'notes', renamed: false, pageId: indexEntry.id });
 
       const after = await storage.listEntries(sp.slug);
@@ -208,12 +208,12 @@ describe('deletePage keeps a shape-(2) page\'s children attached (trash + restor
     const dir = storage.getSpaceDir(sp.slug);
     try {
       const page = await storage.createPage({ space: sp.slug, parentPath: '', title: 'Lonely', kind: 'doc' });
-      await storage.deletePage(page.id, admin.id);
+      await storage.deletePage(page.id, admin.id, allowDelete);
       const row = await rowForPage(page.id);
       expect(row!.children_count).toBe(0);
       expect(row!.orig_path).toBe('lonely.md');
 
-      const res = await restoreTrashItem(admin, row!.id);
+      const res = await restoreTrashItem(admin, row!.id, false);
       expect(res).toMatchObject({ restoredPath: 'lonely.md', renamed: false, pageId: page.id });
       await expect(fs.access(path.join(dir, 'lonely.md'))).resolves.toBeUndefined();
     } finally {

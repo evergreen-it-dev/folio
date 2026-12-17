@@ -228,7 +228,10 @@ export function AnchoredPanel({
         minWidth: coords?.minWidth,
         visibility: coords ? 'visible' : 'hidden',
       }}
-      className={`z-[65] rounded-lg border border-neutral-200 bg-white shadow-lg dark:border-neutral-700 dark:bg-neutral-900 ${className ?? ''}`}
+      // z-[80], the layer of app dialogs (ui/Modal) and menus: a picker opened
+      // from a dialog (the colour of an option in the column editor) is
+      // portaled after it and so paints above it by document order.
+      className={`z-[80] rounded-lg border border-neutral-200 bg-white shadow-lg dark:border-neutral-700 dark:bg-neutral-900 ${className ?? ''}`}
     >
       {/* Anything this panel's content opens registers with US, not with our
           own parent — that is what makes the containment test recursive. */}

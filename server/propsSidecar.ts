@@ -249,17 +249,14 @@ export async function copySidecar(fromRoot: string, fromRel: string, toRoot: str
   });
 }
 
-/** Deletes the sidecars of a page / folder; returns what they held (page path + text), for the trash item. */
-export async function removeSidecars(contentRoot: string, rel: string, dir: boolean): Promise<Array<{ path: string; content: string }>> {
-  const removed: Array<{ path: string; content: string }> = [];
-  for (const [pageRel, text] of await sidecarsUnder(contentRoot, rel, dir)) {
+/** Deletes exactly the sidecars a trash item saved (never one read again here: a sidecar that failed the first read was not saved). Best effort per file. */
+export async function removeSidecars(contentRoot: string, saved: Array<{ path: string }>): Promise<void> {
+  for (const { path: pageRel } of saved) {
     try {
       await putSidecarText(contentRoot, pageRel, null);
-      removed.push({ path: pageRel, content: text });
     } catch (err) {
       // eslint-disable-next-line no-console
       console.error(`[props] could not remove the properties of ${pageRel}:`, err);
     }
   }
-  return removed;
 }

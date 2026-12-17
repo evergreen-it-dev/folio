@@ -6,15 +6,18 @@
  * the differences to have been shown; the same token proposing again replaces the
  * open proposal without telling the reviewers twice.
  */
+import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
 import * as fastifyCookieModule from '@fastify/cookie';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ApiTokenScope, User } from '../shared/contracts.js';
 import type { PageProposalDetail, PageProposalSummary, ProposalListResponse } from '../shared/proposals.js';
 import * as authStore from './auth/store.js';
 import * as session from './auth/session.js';
+import * as pool from './db/pool.js';
 import { query } from './db/pool.js';
 import { deleteTestSpace, setUpTestSchema } from './db/testSchema.js';
 import { HttpError } from './errors.js';
@@ -22,6 +25,7 @@ import * as gitSync from './gitSync.js';
 import { buildFolioMcpServer, MCP_WRITE_TOOL_NAMES } from './mcp.js';
 import { REVIEW_DIRECT_TOOL_NAMES, REVIEW_QUEUED_TOOL_NAMES, REVIEW_REFUSED_TOOL_NAMES } from './mcpReviewGuard.js';
 import { listNotifications } from './notifications/routes.js';
+import * as pageAccess from './pageAccess.js';
 import { registerProposalRoutes } from './proposalsRoutes.js';
 import { registerRoutes } from './routes.js';
 import * as storage from './storage.js';
@@ -58,8 +62,8 @@ describe('agent write mode and the review queue (real PG)', () => {
 
   const cookieOf = async (user: User): Promise<{ cookie: string }> => ({ cookie: `${session.SESSION_COOKIE_NAME}=${(await authStore.createSession(user.id)).token}` });
 
-  async function withMcp<T>(user: User, tokenId: string, fn: (call: (name: string, args: Record<string, unknown>) => Promise<{ isError?: boolean; text: string; structured?: Record<string, unknown> }>) => Promise<T>): Promise<T> {
-    const server = buildFolioMcpServer({ user, scopes: ['read', 'write'], tokenId });
+  async function withMcp<T>(user: User, tokenId: string, fn: (call: (name: string, args: Record<string, unknown>) => Promise<{ isError?: boolean; text: string; structured?: Record<string, unknown> }>) => Promise<T>, confineSpace?: string): Promise<T> {
+    const server = buildFolioMcpServer({ user, scopes: ['read', 'write'], tokenId, confineSpace });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: 'test-client', version: '1.0.0' });
     await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
@@ -366,5 +370,92 @@ describe('agent write mode and the review queue (real PG)', () => {
     expect(toOwner).toHaveLength(1);
     expect(toOwner[0].payload?.pageTitle).toBe('Owned');
     expect((await feed(admin, 'proposal_pending')).filter((i) => i.pageId === owned)).toEqual(adminBefore);
+  });
+
+  it('review mode refuses only targets the caller can see; a hidden space or page answers "not found" as in direct mode', async () => {
+    await setMode('review');
+    const stamp = Date.now();
+    const outsider = await authStore.createUser({ email: `outsider-${stamp}@proposals-test.local`, name: 'Outsider', passwordHash: 'x', isAdmin: false, username: `outsider${stamp}` });
+    const own = (await storage.createSpace(`Proposals own ${stamp}`, outsider.id)).slug;
+    try {
+      await authStore.setMembership(own, outsider.id, 'editor');
+      await authStore.setMembership(own, agentOwner.id, 'editor');
+      const ownPage = (await storage.createPage({ space: own, parentPath: '', title: 'Own page', kind: 'doc' }, { docBody: '# Own page\n' })).id;
+      const restricted = await storage.createPage({ space, parentPath: '', title: 'Restricted', kind: 'doc' }, { docBody: '# Restricted\n' });
+      await pageAccess.setAccess(admin, await storage.requireEntry(restricted.id), 'restricted', []);
+      await fs.mkdir(path.join(storage.getSpaceDir(space), '.agent'), { recursive: true });
+      await fs.writeFile(path.join(storage.getSpaceDir(space), '.agent', 'index.md'), '# Agent\n', 'utf8');
+      await storage.scanSpace(space);
+      const agentIndex = await storage.getEntryIdByExactPath(space, '.agent/index.md');
+      expect(agentIndex).toBeTruthy();
+      const hiddenTable = (await storage.createPage({ space, parentPath: '', title: 'Hidden table', kind: 'table', columns: [{ id: 'a', name: 'A', type: 'text' }] as never })).id;
+
+      // A non-member: the review space does not exist for them, every way it is reached.
+      await withMcp(outsider, 'tok-out', async (call) => {
+        expect(await call('rename_tag', { space, from: 'a', to: 'b' })).toMatchObject({ isError: true, text: 'space not found' });
+        expect(await call('move_page', { id: pageId, parentPath: '' })).toMatchObject({ isError: true, text: 'page not found' });
+        // The guard never reads `table`: a hidden one is caught by the handler's own table check.
+        expect(await call('create_form', { space: own, title: 'F', table: hiddenTable })).toMatchObject({ isError: true, text: 'page not found' });
+        // Multi-target calls: the hidden target answers like a missing one, from either argument.
+        expect(await call('create_form', { space, title: 'F', table: hiddenTable })).toMatchObject({ isError: true, text: 'space not found' });
+        expect(await call('publish_artifact', { space: own, id: pageId, html: '<p>x</p>' })).toMatchObject({ isError: true, text: 'page not found' });
+        expect(await call('publish_artifact', { space, id: ownPage, html: '<p>x</p>' })).toMatchObject({ isError: true, text: 'page not found' });
+      });
+
+      // A member: the review refusal, also when a co-argument is hidden from them.
+      await withMcp(agentOwner, 'tok-member', async (call) => {
+        expect((await call('rename_tag', { space, from: 'a', to: 'b' })).text).toMatch(/review mode/i);
+        expect((await call('move_page', { id: pageId, parentPath: '' })).text).toMatch(/review mode/i);
+        expect(await call('move_page', { id: restricted.id, parentPath: '' })).toMatchObject({ isError: true, text: 'page not found' });
+        expect(await call('move_page', { id: agentIndex, parentPath: '' })).toMatchObject({ isError: true, text: 'page not found' });
+        // A visible space in review refuses before the hidden id is ever looked up: no timing to measure.
+        const reads = [vi.spyOn(pool, 'query'), vi.spyOn(pool, 'queryOne')];
+        let refusal;
+        try {
+          refusal = await call('publish_artifact', { space, id: restricted.id, html: '<p>x</p>' });
+          expect(reads.flatMap((spy) => spy.mock.calls).filter(([, params]) => params?.includes(restricted.id))).toEqual([]);
+        } finally {
+          for (const spy of reads) spy.mockRestore();
+        }
+        expect(refusal.isError).toBe(true);
+        expect(refusal.text).toMatch(/review mode/i);
+        expect((await call('publish_artifact', { space, id: ownPage, html: '<p>x</p>' })).text).toBe(refusal.text);
+      });
+
+      // A space admin sees .agent: the review refusal.
+      await withMcp(admin, 'tok-admin', async (call) => {
+        expect((await call('move_page', { id: agentIndex, parentPath: '' })).text).toMatch(/review mode/i);
+      });
+
+      // A database error while the guard resolves the page fails the call; it never lets the write through.
+      const mover = await storage.createPage({ space, parentPath: 'box', title: 'Mover', kind: 'doc' }, { docBody: '# Mover\n' });
+      const before = (await storage.requireEntry(mover.id)).relPath;
+      const realQueryOne = pool.queryOne;
+      let failed = false;
+      const flaky = vi.spyOn(pool, 'queryOne').mockImplementation(async (text, params) => {
+        if (!failed && params?.[0] === mover.id && text.includes('FROM pages_index WHERE id')) {
+          failed = true;
+          throw new Error('connection reset');
+        }
+        return realQueryOne(text, params);
+      });
+      try {
+        await withMcp(agentOwner, 'tok-flaky', async (call) => {
+          expect(await call('move_page', { id: mover.id, parentPath: '' })).toMatchObject({ isError: true, text: 'connection reset' });
+        });
+      } finally {
+        flaky.mockRestore();
+      }
+      expect(failed).toBe(true);
+      expect((await storage.requireEntry(mover.id)).relPath).toBe(before);
+
+      // An assistant run confined to another space: the review space is out of reach.
+      await withMcp(agentOwner, 'assistant', async (call) => {
+        expect(await call('rename_tag', { space, from: 'a', to: 'b' })).toMatchObject({ isError: true, text: 'space not found' });
+        expect(await call('move_page', { id: pageId, parentPath: '' })).toMatchObject({ isError: true, text: 'page not found' });
+      }, own);
+    } finally {
+      await deleteTestSpace(own);
+    }
   });
 });

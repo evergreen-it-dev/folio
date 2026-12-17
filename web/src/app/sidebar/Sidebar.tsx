@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router';
@@ -7,10 +7,12 @@ import {
   ClipboardList,
   ExternalLink,
   FileText,
+  FilePlus,
   FolderTree,
   GitBranch,
   Globe,
   KeyRound,
+  CalendarDays,
   Image as ImageIcon,
   LayoutDashboard,
   LayoutTemplate,
@@ -30,6 +32,7 @@ import {
   AppWindow,
   Search,
   GitPullRequest,
+  X,
 } from 'lucide-react';
 import type { PageKind, PageMeta } from '@shared/contracts';
 import { emptySearchQuery, formatSearchQuery } from '@shared/searchQuery';
@@ -40,6 +43,7 @@ import { useSpaceRole } from '../auth/AuthProvider';
 import { canEditContent, canManageMembers } from '../auth/roles';
 import { UserMenu } from '../auth/UserMenu';
 import { useToast } from '../ui/Toast';
+import { useNewPageOpenState } from '../routes/newPage';
 import { OfflineUnsupportedError, createPageOfflineAware, treeOfflineAware } from '../offline/createPage';
 import { listLocalPages } from '../offline/localPages';
 import { mergeLocalPages } from '../offline/treeMerge';
@@ -58,12 +62,16 @@ import { RowIconBox, kindIconProps } from './PageGlyph';
 import { SectionLabel } from './SectionLabel';
 import { MembersDialog } from './MembersDialog';
 import { ConnectGitDialog } from './ConnectGitDialog';
+import { GitTokenDialog } from './GitTokenDialog';
 import { ImageStorageDialog } from './ImageStorageDialog';
 import { ScanSettingsDialog } from './ScanSettingsDialog';
 import { AgentSettingsDialog } from './AgentSettingsDialog';
+import { NewPageModeDialog } from './NewPageModeDialog';
+import { JournalSettingsDialog } from './JournalSettingsDialog';
+import { JournalButton } from '../journal/JournalButton';
 import { ReviewQueueButton } from '../review/ReviewQueueButton';
 import { ResetToRemoteDialog } from '../git/ResetToRemoteDialog';
-import { normalizeRepoUrlForDisplay } from './gitRepos';
+import { normalizeRepoUrlForDisplay, takesGitToken } from './gitRepos';
 import { SpaceAssistantKeyDialog } from './SpaceAssistantKeyDialog';
 import { PublishSpaceDialog } from './PublishSpaceDialog';
 import { SidebarResizeHandle } from './SidebarResizeHandle';
@@ -158,9 +166,15 @@ export function Sidebar({ space, desktopCollapsed, mobileOpen, onMobileClose, on
   const [editingScanSettings, setEditingScanSettings] = useState(false);
   // Space setting: do agents write straight into pages or hand their edits over for review (migration 062).
   const [editingAgentSettings, setEditingAgentSettings] = useState(false);
+  const [editingNewPageMode, setEditingNewPageMode] = useState(false);
+  // How a page made with «+» or from a template opens (Reading, Live edit or Source: the space's setting).
+  const openStateFor = useNewPageOpenState(space);
+  // Space setting: the journal / daily notes (migration 072).
+  const [editingJournal, setEditingJournal] = useState(false);
   // "Connect git" on a local space (owner ask, this round) — same admin gate
   // as the rest of this menu, see ConnectGitDialog's own doc comment.
   const [connectingGit, setConnectingGit] = useState(false);
+  const [replacingGitToken, setReplacingGitToken] = useState(false);
   // "Take the version from Git" — same admin gate, see ResetToRemoteDialog.
   const [resettingToRemote, setResettingToRemote] = useState(false);
   // Raw stored value, clamped on every read — guards a corrupted/out-of-range
@@ -240,7 +254,7 @@ export function Sidebar({ space, desktopCollapsed, mobileOpen, onMobileClose, on
     onSuccess: ({ page, local }) => {
       if (local) showToast(t('offline.createdLocally'), 'info');
       else queryClient.invalidateQueries({ queryKey: ['tree', space] });
-      navigate(`/s/${space}/p/${page.id}`);
+      navigate(`/s/${space}/p/${page.id}`, { state: openStateFor(page.kind) });
     },
     onError: (err) =>
       showToast(err instanceof OfflineUnsupportedError ? t('offline.unsupportedKind') : errorText(err, 'sidebar.createPageFailed')),
@@ -250,6 +264,11 @@ export function Sidebar({ space, desktopCollapsed, mobileOpen, onMobileClose, on
   // Same current-context/append-last treatment as createRoot above (owner
   // ask covers every item this menu offers, upload included).
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const mobileCloseRef = useRef<HTMLButtonElement>(null);
+  // Shell passes a fresh arrow on every render; reading it through a ref keeps
+  // the effect below from re-running (and pulling focus back to Close) each time.
+  const onMobileCloseRef = useRef(onMobileClose);
+  onMobileCloseRef.current = onMobileClose;
   const uploadFileRoot = useMutation({
     mutationFn: async (file: File) => {
       const targetDir = await currentPlusTargetDir();
@@ -281,6 +300,28 @@ export function Sidebar({ space, desktopCollapsed, mobileOpen, onMobileClose, on
   // Creating from a template is a server operation, so it waits for a connection.
   const [templatePickerDir, setTemplatePickerDir] = useState<string | null>(null);
   const offline = useConnectivity() === 'offline';
+
+  // The drawer covers the button that opened it. On a narrow screen, move focus
+  // to the close control; Escape closes the drawer unless a menu or dialog is
+  // already using that key. A dialog still in the DOM but hidden (the Folio AI
+  // panel, when shut) does not count.
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const narrow = () => typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 767.98px)').matches;
+    if (narrow()) mobileCloseRef.current?.focus({ preventScroll: true });
+    function handleKey(event: KeyboardEvent) {
+      if (event.key !== 'Escape' || !narrow()) return;
+      if (document.querySelector('[data-app-modal], [role="menu"]')) return;
+      const dialog = [...document.querySelectorAll('[role="dialog"]')].find(
+        (node) => node instanceof HTMLElement && !node.hidden && getComputedStyle(node).display !== 'none',
+      );
+      if (dialog) return;
+      onMobileCloseRef.current();
+      document.querySelector<HTMLButtonElement>('[data-sidebar-toggle]')?.focus({ preventScroll: true });
+    }
+    document.addEventListener('keydown', handleKey);
+    return () => document.removeEventListener('keydown', handleKey);
+  }, [mobileOpen]);
 
   // Round 14 off-canvas drawer, <md only: `left` (not `transform`) drives
   // the slide below — a transform on the <aside>, including the identity
@@ -329,6 +370,27 @@ export function Sidebar({ space, desktopCollapsed, mobileOpen, onMobileClose, on
           mobileOpen ? 'max-md:left-0' : 'max-md:-left-full'
         } md:relative md:w-[var(--sidebar-w)] md:shrink-0`}
       >
+        {/* <md only, and only while the drawer is open. Same size as a dialog
+            close (Modal): 16px X and a chip no bigger than the icon. The chip
+            stays on at rest — the control sits on the dimmed backdrop, where a
+            bare gray glyph disappears. top-3 centers it on the header row. The ::before only enlarges
+            the touch target; it does not paint. Absolute, not fixed: a fixed
+            descendant of this aside would be pinned to it (see the comment
+            above). The dimmed backdrop still closes the drawer too. */}
+        {mobileOpen && (
+          <button
+            ref={mobileCloseRef}
+            type="button"
+            onClick={() => {
+              onMobileClose();
+              document.querySelector<HTMLButtonElement>('[data-sidebar-toggle]')?.focus({ preventScroll: true });
+            }}
+            aria-label={t('ui.close')}
+            className="absolute top-3 left-full z-10 ml-1 rounded bg-neutral-100 p-1 text-neutral-500 hover:bg-neutral-200 md:hidden dark:bg-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-700 before:absolute before:-inset-2.5 before:content-[''] [@media(pointer:fine)]:before:hidden"
+          >
+            <X size={16} aria-hidden="true" />
+          </button>
+        )}
         <div className="flex h-12 shrink-0 items-center gap-0.5 px-2">
           <SpaceSwitcher current={space} />
           {/* Round 8: moved here from the header — see Header.tsx's docblock for why. */}
@@ -395,6 +457,17 @@ export function Sidebar({ space, desktopCollapsed, mobileOpen, onMobileClose, on
                       }}
                     >
                       {t('sidebar.spaceMenu.connectGit')}
+                    </MenuItem>
+                  )}
+                  {takesGitToken(spaceGit?.repoUrl) && (
+                    <MenuItem
+                      icon={<GitBranch size={14} />}
+                      onSelect={() => {
+                        close();
+                        setReplacingGitToken(true);
+                      }}
+                    >
+                      {t('sidebar.spaceMenu.gitToken')}
                     </MenuItem>
                   )}
                   {/* "Take the version from Git" — owner ask: nobody is ever going to
@@ -483,6 +556,26 @@ export function Sidebar({ space, desktopCollapsed, mobileOpen, onMobileClose, on
                     }}
                   >
                     {t('sidebar.spaceMenu.agentSettings')}
+                  </MenuItem>
+                  {/* How a page made with «+» or from a template opens (Reading, Live edit, Source). Space admins; the API checks the role too. */}
+                  <MenuItem
+                    icon={<FilePlus size={14} />}
+                    onSelect={() => {
+                      close();
+                      setEditingNewPageMode(true);
+                    }}
+                  >
+                    {t('sidebar.spaceMenu.newPageMode')}
+                  </MenuItem>
+                  {/* Journal / daily notes: on or off, the folder and the template. Space admins; the API checks the role too. */}
+                  <MenuItem
+                    icon={<CalendarDays size={14} />}
+                    onSelect={() => {
+                      close();
+                      setEditingJournal(true);
+                    }}
+                  >
+                    {t('sidebar.spaceMenu.journal')}
                   </MenuItem>
                   {/* Trash round: this space's trash — same /trash page the user
                       menu's admin section opens, pre-filtered to this space.
@@ -605,7 +698,6 @@ export function Sidebar({ space, desktopCollapsed, mobileOpen, onMobileClose, on
         {/* Desktop search entry (the header search is hidden at md+): opens the quick switcher. */}
         <button
           type="button"
-          data-tour="search"
           onClick={() => {
             onMobileClose();
             onOpenSwitcher?.();
@@ -636,6 +728,19 @@ export function Sidebar({ space, desktopCollapsed, mobileOpen, onMobileClose, on
           </RowIconBox>
           <span className="min-w-0 flex-1 truncate">{t('sidebar.spaceHome')}</span>
         </button>
+
+        {/* Journal: «Today» and the calendar, only where an admin turned the journal on. */}
+        {spacesData?.spaces.find((s) => s.slug === space)?.journal && (
+          <JournalButton
+            space={space}
+            canCreate={canEditContent(role)}
+            canAdmin={canManageMembers(role)}
+            folder={spacesData.spaces.find((s) => s.slug === space)?.journal?.folder}
+            onOpenSettings={() => setEditingJournal(true)}
+            offline={offline}
+            onNavigate={onMobileClose}
+          />
+        )}
 
         <StarredSection space={space} />
 
@@ -690,14 +795,17 @@ export function Sidebar({ space, desktopCollapsed, mobileOpen, onMobileClose, on
             space={space}
             parentPath={templatePickerDir}
             onClose={() => setTemplatePickerDir(null)}
-            onCreated={(page) => navigate(`/s/${space}/p/${page.id}`)}
+            onCreated={(page) => navigate(`/s/${space}/p/${page.id}`, { state: openStateFor(page.kind) })}
           />
         )}
         {editingImageStorage && <ImageStorageDialog space={space} onClose={() => setEditingImageStorage(false)} />}
         {editingScanSettings && <ScanSettingsDialog space={space} onClose={() => setEditingScanSettings(false)} />}
+        {editingNewPageMode && <NewPageModeDialog space={space} onClose={() => setEditingNewPageMode(false)} />}
         {editingAgentSettings && <AgentSettingsDialog space={space} onClose={() => setEditingAgentSettings(false)} />}
+        {editingJournal && <JournalSettingsDialog space={space} onClose={() => setEditingJournal(false)} />}
 
         {connectingGit && <ConnectGitDialog space={space} onClose={() => setConnectingGit(false)} />}
+        {replacingGitToken && <GitTokenDialog space={space} onClose={() => setReplacingGitToken(false)} />}
 
         {resettingToRemote && <ResetToRemoteDialog space={space} onClose={() => setResettingToRemote(false)} />}
 

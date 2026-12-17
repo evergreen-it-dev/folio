@@ -1,7 +1,7 @@
 import type { FastifyRequest } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { User } from '../shared/contracts.js';
-import { setUpTestSchema } from './db/testSchema.js';
+import { deleteTestSpace, setUpTestSchema } from './db/testSchema.js';
 import * as storage from './storage.js';
 import * as authStore from './auth/store.js';
 import * as session from './auth/session.js';
@@ -97,8 +97,7 @@ describe('@mentions: username preference + mentionable listing (round 15, real P
     });
 
     afterAll(async () => {
-      const root = (await storage.listEntries(spaceSlug)).find((e) => e.dirPath === '' && e.isIndex);
-      if (root) await storage.deletePage(root.id).catch(() => {});
+      await deleteTestSpace(spaceSlug);
     });
 
     it('lists a space member who has a username, sorted by name — round 27: an instance admin with NO explicit membership is NOT listed (the old `OR u.is_admin` bypass is gone)', async () => {

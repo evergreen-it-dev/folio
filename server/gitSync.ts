@@ -25,8 +25,9 @@ import * as storageMod from './storage.js';
 import * as git from './git.js';
 import { GitError, type GitIdentity } from './git.js';
 import { ensureAskpassScript, hasSpaceToken } from './gitCredentials.js';
-import { badRequest, notFound } from './errors.js';
-import type { GitConflictChoice, PageAtShaResponse, PageHistoryEntry, SpaceGitConflict } from '../shared/contracts.js';
+import { canAdministerSpace, effectiveRole, requireMayDelete } from './auth/session.js';
+import { badRequest, forbidden, notFound } from './errors.js';
+import type { GitConflictChoice, PageAtShaResponse, PageHistoryEntry, SpaceGitConflict, User } from '../shared/contracts.js';
 // Circular import with collab.ts, which itself imports `* as gitSync from
 // './gitSync.js'` (for noteActivity). Safe here because every use below is
 // inside a function body, called long after both modules have finished
@@ -410,14 +411,17 @@ async function validateResolution(space: string, repoPath: string, choice: GitCo
   if (!allowed.includes(choice)) throw badRequest(`choice "${choice}" does not fit a ${rec.kind} conflict`);
 }
 
-export async function resolveConflict(space: string, repoPath: string, choice: GitConflictChoice, requestedBy?: GitIdentity, userId: string | null = null): Promise<SyncResult> {
+/** `viaToken`: the request came with an API token, which acts only through its own membership (no instance-admin bypass). */
+export async function resolveConflict(space: string, repoPath: string, choice: GitConflictChoice, requestedBy: GitIdentity | undefined, user: User, viaToken = false): Promise<SyncResult> {
   await validateResolution(space, repoPath, choice);
   // "Delete it" goes through the ordinary page delete (trash, property sidecar, index row, links). It takes the
   // space lock itself, so it runs before the locked section below.
   if (choice === 'delete-page') {
     const relPath = relPathUnderRoot(storageMod.getRootPath(space), repoPath);
     const id = relPath !== null ? await storageMod.getEntryIdByExactPath(space, relPath) : null;
-    if (id) await storageMod.deletePage(id, userId);
+    if (id) await storageMod.deletePage(id, user.id, (e) => requireMayDelete(user, e));
+    // No index row = no page-level check above ran, yet the locked section still removes the file: only a space admin may.
+    else if (!(viaToken ? (await effectiveRole(user, space)) === 'admin' : await canAdministerSpace(user, space))) throw forbidden('only a space admin can delete a file that is not an indexed page');
   }
   return withSpaceLock(space, async () => {
     const actor = requestedBy ?? authorFor(space);

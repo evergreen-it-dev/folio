@@ -11,7 +11,8 @@
  *  - the first character typed right after the marker brings the separating
  *    space with it (`[!NOTE]X` would stop being a callout);
  *  - Backspace in the blank between the marker and the title does nothing,
- *    instead of gluing the title to the marker.
+ *    instead of gluing the title to the marker.; the default
+ *    label itself is erasable (see `eraseTitle`).
  *
  * The caret never rests in front of the label or in a body line's hidden `> `
  * (nor in a heading's hidden `## `, the page title's included): those
@@ -27,10 +28,11 @@
  * the text (`Titled note> Body`).
  */
 import { syntaxTree } from '@codemirror/language';
-import { EditorSelection, EditorState, Prec, Transaction } from '@codemirror/state';
+import { EditorSelection, EditorState, Prec } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { readCallout, type Callout } from './live-decorations';
-import { liveModeFacet } from './live-preview';
+import { isLive } from './live-preview';
+import { isLocalEdit } from './tr-helpers';
 
 /** The callout whose marker line contains `pos`, or null. */
 export function calloutOnLine(state: EditorState, pos: number): Callout | null {
@@ -51,7 +53,7 @@ export function titlePosition(state: EditorState, callout: Callout): number {
 const clickLabel = EditorView.domEventHandlers({
   mousedown(event, view) {
     if (event.button !== 0 || event.detail !== 1 || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) return false;
-    if (!view.state.facet(liveModeFacet) || !view.state.facet(EditorView.editable)) return false;
+    if (!isLive(view.state) || !view.state.facet(EditorView.editable)) return false;
     const target = event.target as HTMLElement | null;
     const label = target?.closest?.<HTMLElement>('.cm-md-callout__label');
     if (!label || target?.closest?.('.cm-md-callout__icon, .cm-md-toggle__chevron')) return false;
@@ -66,7 +68,7 @@ const clickLabel = EditorView.domEventHandlers({
 
 /** The first character after the marker takes its separating space along. */
 const spaceAfterMarker = EditorView.inputHandler.of((view, from, to, text) => {
-  if (from !== to || text === '' || /^\s/.test(text) || !view.state.facet(liveModeFacet)) return false;
+  if (from !== to || text === '' || /^\s/.test(text) || !isLive(view.state)) return false;
   const callout = calloutOnLine(view.state, from);
   if (!callout || from !== callout.markerTo) return false;
   view.dispatch({
@@ -85,7 +87,7 @@ const spaceAfterMarker = EditorView.inputHandler.of((view, from, to, text) => {
 const spaceBeforeComposition = EditorView.domEventHandlers({
   compositionstart(_event, view) {
     const sel = view.state.selection.main;
-    if (!sel.empty || !view.state.facet(liveModeFacet)) return false;
+    if (!sel.empty || !isLive(view.state)) return false;
     const callout = calloutOnLine(view.state, sel.head);
     if (!callout || callout.titleFrom >= 0 || sel.head !== callout.markerTo) return false;
     view.dispatch({ changes: { from: sel.head, insert: ' ' }, selection: EditorSelection.cursor(sel.head + 1), userEvent: 'input' });
@@ -100,7 +102,7 @@ const spaceBeforeComposition = EditorView.domEventHandlers({
  */
 const spaceForInsertAfterMarker = EditorState.transactionFilter.of((tr) => {
   // Local edits only: a collaborator's text arrives without a user event, and adding to it would fork the documents.
-  if (!tr.docChanged || !tr.startState.facet(liveModeFacet) || tr.annotation(Transaction.userEvent) === undefined) return tr;
+  if (!tr.docChanged || !isLive(tr.startState) || !isLocalEdit(tr)) return tr;
   const start = tr.startState;
   const spaces: number[] = [];
   tr.changes.iterChanges((fromA, toA, fromB, _toB, inserted) => {
@@ -114,16 +116,66 @@ const spaceForInsertAfterMarker = EditorState.transactionFilter.of((tr) => {
   return [tr, { changes: spaces.map((at) => ({ from: at, insert: ' ' })), sequential: true }];
 });
 
-/** Backspace in the blank run between the marker and the title (or the end of an untitled line). */
-function backspaceGuard(view: EditorView): boolean {
+/**
+ * Backspace / Delete on a callout's title line.
+ *
+ * The default label (`[!WARNING]` drawn as an icon and «Warning», no title text in the source) is erasable
+ * like text: the first Backspace after it removes it, which leaves `> [!WARNING] ` (marker, blank, caret)
+ * with no label drawn while the caret is there (live-decorations.ts), ready for a title to be typed; when the
+ * caret leaves, the default label is back, as in reading mode. A custom title is erased character by
+ * character the ordinary way, and ends up in that same empty state. Backspace in the empty state has nothing
+ * left to erase and removes the marker: the block becomes a plain quote (`> `), its body kept, like deleting
+ * a heading's `# ` makes a paragraph. A selection covering the label (a click on it selects the marker) is
+ * the same as the caret's Backspace.
+ * Backspace in the blank between the marker and a custom title (nothing to erase) does nothing, instead of
+ * gluing the title to the marker.
+ */
+function eraseTitle(view: EditorView, forward: boolean): boolean {
   const { state } = view;
   const sel = state.selection.main;
-  if (!sel.empty || !state.facet(liveModeFacet)) return false;
+  if (!isLive(state)) return false;
   const callout = calloutOnLine(state, sel.head);
-  if (!callout || sel.head <= callout.markerTo) return false;
+  if (!callout) return false;
   const line = state.doc.lineAt(callout.from);
-  const limit = callout.titleFrom >= 0 ? callout.titleFrom : line.to;
-  return sel.head <= limit && state.sliceDoc(callout.markerTo, sel.head).trim() === '';
+  if (sel.from < callout.markerFrom || sel.to > line.to) return false;
+  const untitled = callout.titleFrom < 0;
+  if (!sel.empty) {
+    if (!untitled || sel.from !== callout.markerFrom || sel.to < callout.markerTo) return false;
+    return eraseLabel(view, callout, line.to);
+  }
+  if (forward || sel.head <= callout.markerTo) return false;
+  if (!untitled) return sel.head <= callout.titleFrom && state.sliceDoc(callout.markerTo, sel.head).trim() === '';
+  if (state.sliceDoc(callout.markerTo, sel.head).trim() !== '') return false;
+  // Empty title (the label is not drawn): nothing left to erase, so the marker goes.
+  view.dispatch({
+    changes: { from: callout.markerFrom, to: line.to },
+    selection: EditorSelection.cursor(callout.markerFrom),
+    userEvent: 'delete.backward',
+    scrollIntoView: true,
+  });
+  return true;
+}
+
+/** The default label goes: the marker stays with a blank after it, so the title can be typed. */
+function eraseLabel(view: EditorView, callout: Callout, lineEnd: number): boolean {
+  const blank = callout.markerTo === lineEnd;
+  view.dispatch({
+    changes: blank ? { from: lineEnd, insert: ' ' } : undefined,
+    selection: EditorSelection.cursor(lineEnd + (blank ? 1 : 0)),
+    userEvent: 'delete.backward',
+    scrollIntoView: true,
+  });
+  return true;
+}
+
+/** Backspace with the caret at the end of an untitled marker line (the label is drawn): the label is erased. */
+function backspaceOnLabel(view: EditorView): boolean {
+  const { state } = view;
+  const sel = state.selection.main;
+  if (!sel.empty || !isLive(state)) return false;
+  const callout = calloutOnLine(state, sel.head);
+  if (!callout || callout.titleFrom >= 0 || sel.head !== callout.markerTo) return false;
+  return eraseLabel(view, callout, state.doc.lineAt(callout.from).to);
 }
 
 const QUOTE_LEAD = /^[ \t]*(?:>[ \t]?)+/;
@@ -172,7 +224,7 @@ function textStartFor(state: EditorState, pos: number): number | null {
 }
 
 const caretOffHiddenPrefix = EditorState.transactionFilter.of((tr) => {
-  if (!tr.selection || tr.docChanged || !tr.state.facet(liveModeFacet)) return tr;
+  if (!tr.selection || tr.docChanged || !isLive(tr.state)) return tr;
   const { state } = tr;
   const pointer = tr.isUserEvent('select.pointer');
   const startHead = tr.startState.selection.main.head;
@@ -199,7 +251,7 @@ function quoteDepth(lead: string): number {
 function deleteJoinsQuotedLine(view: EditorView): boolean {
   const { state } = view;
   const sel = state.selection.main;
-  if (!sel.empty || !state.facet(liveModeFacet)) return false;
+  if (!sel.empty || !isLive(state)) return false;
   const line = state.doc.lineAt(sel.head);
   if (sel.head !== line.to || line.number >= state.doc.lines) return false;
   const lead = QUOTE_LEAD.exec(line.text)?.[0];
@@ -223,7 +275,7 @@ function deleteJoinsQuotedLine(view: EditorView): boolean {
 function backspaceUnderMarker(view: EditorView): boolean {
   const { state } = view;
   const sel = state.selection.main;
-  if (!sel.empty || !state.facet(liveModeFacet)) return false;
+  if (!sel.empty || !isLive(state)) return false;
   const line = state.doc.lineAt(sel.head);
   if (sel.head !== line.from || line.number === 1 || line.text.trim() === '') return false;
   const above = state.doc.line(line.number - 1);
@@ -239,5 +291,11 @@ export const calloutTitleEditing = [
   spaceForInsertAfterMarker,
   spaceBeforeComposition,
   spaceAfterMarker,
-  Prec.high(keymap.of([{ key: 'Backspace', run: backspaceGuard }, { key: 'Backspace', run: backspaceUnderMarker }, { key: 'Delete', run: deleteJoinsQuotedLine }])),
+  Prec.high(keymap.of([
+        { key: 'Backspace', run: (view) => eraseTitle(view, false) },
+        { key: 'Backspace', run: backspaceOnLabel },
+        { key: 'Backspace', run: backspaceUnderMarker },
+        { key: 'Delete', run: (view) => eraseTitle(view, true) },
+        { key: 'Delete', run: deleteJoinsQuotedLine },
+      ])),
 ];

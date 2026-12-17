@@ -255,6 +255,7 @@ export function registerExportRoutes(app: FastifyInstance): void {
   });
 
   app.put('/api/spaces/:space/export-settings', async (request) => {
+    session.requireCookieAuth(request);
     const { space } = request.params as { space: string };
     await session.requireSpaceRole(request, space, 'admin');
     session.requireWriteScope(request);

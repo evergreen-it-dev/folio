@@ -5,7 +5,7 @@
  * serializer is Fastify's default one with the query string of those
  * callback paths replaced by "?[redacted]", and the value of a `guestToken`
  * query parameter (the public-site assistant's per-conversation secret)
- * replaced by "[redacted]"; every other URL is logged as is.
+ * replaced by "[redacted]". Teams card image paths are bearer URLs as well.
  */
 import type { FastifyRequest } from 'fastify';
 
@@ -15,6 +15,7 @@ const REDACTED_QUERY_PATHS = new Set(['/api/auth/google/callback', '/api/auth/gi
 const SECRET_QUERY_PARAM_RE = /([?&]guestToken=)[^&#]*/gi;
 
 export function redactRequestUrl(url: string): string {
+  if (url.startsWith('/a/teams-card/')) return '/a/teams-card/[redacted]';
   const q = url.indexOf('?');
   if (q === -1) return url;
   if (REDACTED_QUERY_PATHS.has(url.slice(0, q)) || /^\/api\/auth\/oidc\/[^/?]+\/callback$/.test(url.slice(0, q))) return `${url.slice(0, q)}?[redacted]`;

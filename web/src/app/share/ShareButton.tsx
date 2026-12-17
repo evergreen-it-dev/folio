@@ -3,6 +3,7 @@ import type { ReactNode, RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Copy, Link2, Share2, Trash2 } from 'lucide-react';
 import type { ShareLinkInfo, ShareLinkMode } from '@shared/contracts';
+import { isFormParseError, parseFormFile, serializeFormFile } from '@shared/forms/codec';
 import { api } from '../api';
 import { useApiErrorText } from '../errorText';
 import { useToast } from '../ui/Toast';
@@ -12,6 +13,8 @@ import '../i18n/register';
 
 export interface ShareButtonProps {
   pageId: string;
+  /** The page is a form: the dialog also carries the form's «accept answers without signing in» flag. */
+  isForm?: boolean;
   /** `text`: the header's labelled «Share» button; `icon` (default): the plain share icon. */
   variant?: 'icon' | 'text';
   /** Classes of the trigger's wrapper — the header hides it below md, where Share is a row of the «⋯» menu. */
@@ -69,7 +72,7 @@ function SharePanel({ onOpen, children }: { onOpen: () => Promise<void>; childre
  * there's nothing useful to click if the feature isn't live yet, and a
  * button that opens to an error is worse than no button.
  */
-export function ShareButton({ pageId, variant = 'icon', className, open, onOpenChange, anchorRef }: ShareButtonProps) {
+export function ShareButton({ pageId, isForm, variant = 'icon', className, open, onOpenChange, anchorRef }: ShareButtonProps) {
   const { t } = useTranslation('app');
   const showToast = useToast();
   const errorText = useApiErrorText();
@@ -78,6 +81,9 @@ export function ShareButton({ pageId, variant = 'icon', className, open, onOpenC
   const [failed, setFailed] = useState(false);
   const [creatingMode, setCreatingMode] = useState<ShareLinkMode | null>(null);
   const [revokeBusy, setRevokeBusy] = useState(false);
+  /** A form page only: the form's own `public` flag (null = not read yet / unknown). */
+  const [formPublic, setFormPublic] = useState<boolean | null>(null);
+  const [formPublicBusy, setFormPublicBusy] = useState(false);
   /**
    * Scope for the very first link creation. Existing links have their own
    * live PATCH-backed checkbox below; keeping this global creation-only
@@ -121,12 +127,52 @@ export function ShareButton({ pageId, variant = 'icon', className, open, onOpenC
       setFailed(true);
       setLinks([]);
     }
-  }, [pageId]);
+    if (isForm) {
+      try {
+        const form = parseFormFile((await api.getPage(pageId)).markdown ?? '');
+        setFormPublic(isFormParseError(form) ? null : form.public);
+      } catch {
+        setFormPublic(null);
+      }
+    }
+  }, [pageId, isForm]);
+
+  /**
+   * Writes the form's `public` flag the way FormDefinitionEditor does — the
+   * whole `.form.md` through PUT /api/pages/:id (editor+) — from a FRESH read,
+   * so nothing the owner changed elsewhere meanwhile is overwritten.
+   */
+  async function writeFormPublic(next: boolean) {
+    const form = parseFormFile((await api.getPage(pageId)).markdown ?? '');
+    if (isFormParseError(form)) throw new Error(form.message);
+    if (form.public !== next) await api.updatePage(pageId, { markdown: serializeFormFile({ ...form, public: next }) });
+    setFormPublic(next);
+  }
+
+  async function changeFormPublic(next: boolean) {
+    setFormPublicBusy(true);
+    try {
+      await writeFormPublic(next);
+    } catch (err) {
+      showToast(errorText(err, 'share.createFailed'));
+    } finally {
+      setFormPublicBusy(false);
+    }
+  }
 
   async function createLink(mode: ShareLinkMode) {
     setCreatingMode(mode);
     try {
       const link = await api.createShareLink(pageId, { mode, includeChildren });
+      // The first link of a form that takes no anonymous answers would open a
+      // form guests can fill in but never send: switch the flag on with it.
+      if (isForm && formPublic === false && (links?.length ?? 0) === 0) {
+        try {
+          await writeFormPublic(true);
+        } catch (err) {
+          showToast(errorText(err, 'share.createFailed'));
+        }
+      }
       await load();
       // Best-effort AND deliberately not awaited — clipboard access can be
       // denied (permissions, non-secure context) or sit behind a permission
@@ -215,6 +261,31 @@ export function ShareButton({ pageId, variant = 'icon', className, open, onOpenC
                     asMarkdown={asMarkdown}
                   />
                 ))}
+
+                {isForm && links !== null && formPublic !== null && (
+                  <>
+                    <label className="mt-1 flex cursor-pointer items-start gap-2 rounded-md px-1.5 py-1.5 text-xs text-neutral-600 hover:bg-neutral-100 dark:text-neutral-400 dark:hover:bg-neutral-800">
+                      <input
+                        type="checkbox"
+                        className="mt-0.5"
+                        checked={formPublic}
+                        disabled={formPublicBusy}
+                        onChange={(e) => void changeFormPublic(e.target.checked)}
+                      />
+                      <span>
+                        {t('share.anonAnswers')}
+                        <span className="mt-0.5 block text-[11px] leading-snug text-neutral-400 dark:text-neutral-500">
+                          {t('share.anonAnswersHint')}
+                        </span>
+                      </span>
+                    </label>
+                    {!formPublic && links.length > 0 && (
+                      <p role="status" className="mx-1.5 mb-1 rounded-md bg-amber-50 px-2 py-1.5 text-[11px] leading-snug text-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
+                        {t('share.anonAnswersOffWarning')}
+                      </p>
+                    )}
+                  </>
+                )}
 
                 {/* "For an agent" is a display mode, not a creation option:
                     the link already exists, mdUrl is the same token by

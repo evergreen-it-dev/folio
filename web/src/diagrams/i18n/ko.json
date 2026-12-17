@@ -55,6 +55,13 @@
         "clap": "박수"
       }
     },
+    "history": {
+      "title": "기록",
+      "added": "추가한 사람",
+      "edited": "마지막 수정",
+      "unknown": "작성자 알 수 없음",
+      "reactions": "반응"
+    },
     "reload": "다시 시도",
     "loadFailed": "화이트보드를 불러오지 못해 저장이 비활성화되었습니다",
     "sessionExpired": "세션이 만료되었습니다. 다시 로그인해 주세요",

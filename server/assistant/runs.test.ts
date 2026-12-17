@@ -25,21 +25,25 @@ interface CapturedRunOptions {
   onUpdate?: (update: { type: string; [key: string]: unknown }) => void;
   onMilestone?: (milestone: string) => void;
   onToolFinished?: (timing: { tool: string; ms: number; ok: boolean }) => void;
+  requestApproval?: (request: { tool: string; argsPreview: string }) => Promise<{ decision: string }>;
 }
 
 const cursorMock = vi.hoisted(() => {
   let captured: CapturedRunOptions | null = null;
   let resolveRun: ((text: string) => void) | null = null;
+  let rejectRun: ((error: Error) => void) | null = null;
   return {
     runCursorAssistant: vi.fn((opts: CapturedRunOptions) => {
       captured = opts;
       opts.onRun?.({ cancel: async () => {} });
-      return new Promise<string>((resolve) => {
+      return new Promise<string>((resolve, reject) => {
         resolveRun = resolve;
+        rejectRun = reject;
       });
     }),
     opts: () => captured!,
     resolve: (text: string) => resolveRun?.(text),
+    reject: (error: Error) => rejectRun?.(error),
   };
 });
 
@@ -312,5 +316,69 @@ describe('RunManager (server/assistant/runs.ts)', () => {
       ['user', 'Check against writing rules: Plan'],
       ['assistant', 'Looks fine.'],
     ]);
+  });
+
+  it('keeps a pending approval in the replay, accepts a decision only from the run owner, and answers 409 for a second one', async () => {
+    const user = await authStore.createUser({ email: `assistant-approval-${Date.now()}@test.local`, name: 'Approval Owner', passwordHash: 'x', isAdmin: false });
+    const other = await authStore.createUser({ email: `assistant-approval-other-${Date.now()}@test.local`, name: 'Approval Other', passwordHash: 'x', isAdmin: false });
+    const conversation = await assistantStore.insertConversation({ userId: user.id, title: 'Approval conversation', cursorAgentId: `agent-approval-${Date.now()}`, model: 'auto' });
+    const { runId } = await runs.startRun({
+      user,
+      conversation,
+      message: 'Delete the rows',
+      runMode: 'agent',
+      currentPath: null,
+      space: null,
+      pageId: null,
+      route: { provider: 'cursor', modelId: 'auto', secret: 'test-key', source: 'personal', keyName: null },
+    });
+    const events: AssistantRunEvent[] = [];
+    runs.subscribe(runId, 0, (event) => events.push(event));
+    const asked = cursorMock.opts().requestApproval!({ tool: 'folio_table_delete', argsPreview: '{"rowIds":["r1"]}' });
+    const requested = events.find((e) => e.type === 'approval_requested');
+    expect(requested).toMatchObject({ type: 'approval_requested', tool: 'folio_table_delete', argsPreview: '{"rowIds":["r1"]}' });
+    const approvalId = (requested as { approvalId: string }).approvalId;
+
+    // A reconnecting client replays the pending request.
+    const replayed: AssistantRunEvent[] = [];
+    runs.subscribe(runId, 0, (event) => replayed.push(event));
+    expect(replayed.some((e) => e.type === 'approval_requested')).toBe(true);
+
+    expect(runs.decideApproval(runId, other.id, approvalId, 'allow')).toBe('not_found');
+    expect(runs.decideApproval(runId, user.id, 'no-such-approval', 'allow')).toBe('not_found');
+    expect(runs.decideApproval(runId, user.id, approvalId, 'deny')).toBe('ok');
+    await expect(asked).resolves.toMatchObject({ decision: 'deny' });
+    expect(events.find((e) => e.type === 'approval_resolved')).toMatchObject({ approvalId, decision: 'deny' });
+    expect(runs.decideApproval(runId, user.id, approvalId, 'allow')).toBe('conflict');
+
+    cursorMock.resolve('Declined.');
+    await waitUntil(() => events.some((e) => e.type === 'complete'));
+  });
+
+  it('denies a pending approval when the run ends by an error, and the decision route answers 409', async () => {
+    const user = await authStore.createUser({ email: `assistant-approval-end-${Date.now()}@test.local`, name: 'Approval End', passwordHash: 'x', isAdmin: false });
+    const conversation = await assistantStore.insertConversation({ userId: user.id, title: 'Approval end conversation', cursorAgentId: `agent-approval-end-${Date.now()}`, model: 'auto' });
+    const { runId } = await runs.startRun({
+      user,
+      conversation,
+      message: 'Delete the rows',
+      runMode: 'agent',
+      currentPath: null,
+      space: null,
+      pageId: null,
+      route: { provider: 'cursor', modelId: 'auto', secret: 'test-key', source: 'personal', keyName: null },
+    });
+    const events: AssistantRunEvent[] = [];
+    runs.subscribe(runId, 0, (event) => events.push(event));
+    const asked = cursorMock.opts().requestApproval!({ tool: 'folio_table_delete', argsPreview: '{}' });
+    const approvalId = (events.find((e) => e.type === 'approval_requested') as { approvalId: string }).approvalId;
+
+    cursorMock.reject(new Error('Assistant run timed out after 1 ms'));
+    await waitUntil(() => events.some((e) => e.type === 'error'));
+    await expect(asked).resolves.toMatchObject({ decision: 'deny' });
+    expect(events.find((e) => e.type === 'approval_resolved')).toMatchObject({ approvalId, decision: 'deny' });
+    expect(runs.decideApproval(runId, user.id, approvalId, 'allow')).toBe('conflict');
+    // A request made after the run ended is denied at once.
+    await expect(cursorMock.opts().requestApproval!({ tool: 'folio_table_delete', argsPreview: '{}' })).resolves.toMatchObject({ decision: 'deny' });
   });
 });

@@ -28,17 +28,27 @@ for (const [file, value] of Object.entries(modules)) {
 const placeholders = (text: string) =>
   [...text.matchAll(/\{\{?\s*([\w.-]+)\s*\}?\}/g)].map(match => match[1]).sort();
 
-describe('Korean translation bundles', () => {
+const PLURAL_MANY = new Set(['es', 'pt', 'fr']);
+
+describe.each([['ko', 'Korean'], ['ja', 'Japanese'], ['es', 'Spanish'], ['pt', 'Brazilian Portuguese'], ['fr', 'French']])('%s (%s) translation bundles', (code, name) => {
   it('accepts every shipped language in the shared API contract', () => {
     for (const language of UI_LANGUAGES) expect(uiLanguageSchema.parse(language)).toBe(language);
   });
 
   for (const [folder, bundles] of groups) {
-    it(`${folder}: provides Korean with exactly the English keys and placeholders`, () => {
+    it(`${folder}: provides ${name} with exactly the English keys and placeholders`, () => {
       expect(Object.keys(bundles).sort()).toEqual([...UI_LANGUAGES].sort());
       expect(bundles.en).toBeDefined();
-      const korean = bundles.ko;
-      expect(Object.keys(korean).sort()).toEqual(Object.keys(bundles.en).sort());
+      const korean = bundles[code];
+      // Spanish and Portuguese have a CLDR `many` plural category (1,000,000 -> many) that i18next
+      // does not fall back from to `_other`, so those bundles carry a `_many` twin of every `_other`.
+      const keys = Object.keys(korean).filter(key => !(PLURAL_MANY.has(code) && key.endsWith('_many') && !(key in bundles.en)));
+      expect(keys.sort()).toEqual(Object.keys(bundles.en).sort());
+      if (PLURAL_MANY.has(code)) {
+        for (const key of Object.keys(korean).filter(key => key.endsWith('_other'))) {
+          expect(korean[`${key.slice(0, -'_other'.length)}_many`], key).toBe(korean[key]);
+        }
+      }
       for (const [key, reference] of Object.entries(bundles.en)) {
         expect(korean[key].trim(), key).not.toBe('');
         expect(placeholders(korean[key]), key).toEqual(placeholders(reference));

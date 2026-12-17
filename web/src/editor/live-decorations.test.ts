@@ -134,6 +134,12 @@ describe('list decorations (live)', () => {
 });
 
 describe('computeInlineSpecs', () => {
+  it('folds the backslash of an escape, in live mode only, and not in code', () => {
+    const src = '1\\. **Market** and \\\\ and `a\\.b`';
+    expect(hidden(inline(src, 0), src)).toEqual(['\\', '**', '**', '\\', '`', '`']);
+    expect(hidden(inline(src, 0, false), src)).toEqual([]);
+  });
+
   it('folds emphasis markers away when the selection is elsewhere', () => {
     const src = 'a **bold** and *em* here';
     expect(hidden(inline(src, 0), src)).toEqual(['**', '**', '*', '*']);

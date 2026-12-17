@@ -43,6 +43,9 @@
     "headerPlaceholder": "Column {{n}}",
     "errorMoved": "The table changed — edit not applied",
     "errorParse": "Could not parse the table — edit not applied",
+    "openCellRemoved": "The row or column you were editing was removed or moved — your text was not saved",
+    "copyDraft": "Copy text",
+    "writeLost": "The cell changed while this was open, so nothing was written",
     "columnMenu": "Column {{n}}: menu",
     "rowMenu": "Row {{n}}: menu",
     "cellMenu": "Cell: menu",
@@ -90,6 +93,8 @@
     "heading2": "Heading 2",
     "heading3": "Heading 3",
     "link": "Link",
+    "image": "Image",
+    "emoji": "Emoji",
     "linkPlaceholder": "text"
   },
   "format": {
@@ -138,7 +143,9 @@
     "missing": "Page not found",
     "open": "Open",
     "openNewTab": "Open in new tab",
-    "write": "Write"
+    "write": "Write",
+    "editLink": "Edit link",
+    "removeLink": "Remove link"
   },
   "image": {
     "clickToEdit": "Click to open the markdown source",
@@ -151,7 +158,9 @@
     "save": "Save",
     "delete": "Delete",
     "deleteTitle": "Delete image",
-    "notFound": "Image not found: {{src}}"
+    "notFound": "Image not found: {{src}}",
+    "revealMarkdown": "Markdown",
+    "revealMarkdownTitle": "Show the Markdown (Alt+click on the picture)"
   },
   "task": {
     "done": "Task done",

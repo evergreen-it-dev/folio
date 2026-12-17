@@ -34,7 +34,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import * as authStore from './auth/store.js';
 import * as session from './auth/session.js';
 import { query, queryOne } from './db/pool.js';
-import { setUpTestSchema, deleteTestSpace } from './db/testSchema.js';
+import { setUpTestSchema, deleteTestSpace, allowDelete } from './db/testSchema.js';
 import { HttpError } from './errors.js';
 import * as git from './git.js';
 import * as gitSync from './gitSync.js';
@@ -391,7 +391,7 @@ describe('tree-changed signal over /events (real PG, real files, real sockets)',
     const page = await storage.createPage({ space: slug, parentPath: '', title: 'Doomed Page', kind: 'doc' });
     await b.waitForFrame(slug);
     b.frames.length = 0;
-    await storage.deletePage(page.id, admin.id);
+    await storage.deletePage(page.id, admin.id, allowDelete);
     await b.waitForFrame(slug);
     await sleep(MAX_WAIT_MS / 2);
     b.frames.length = 0;
@@ -399,7 +399,7 @@ describe('tree-changed signal over /events (real PG, real files, real sockets)',
 
     const row = await queryOne<{ id: string }>('SELECT id FROM trash_items WHERE page_id = $1', [page.id]);
     expect(row).toBeDefined();
-    await restoreTrashItem(admin, row!.id);
+    await restoreTrashItem(admin, row!.id, false);
 
     await b.waitForFrame(slug);
     await sleep(150);
@@ -463,7 +463,7 @@ describe('tree-changed signal over /events (real PG, real files, real sockets)',
       const entry = await storage.requireEntry(page.id);
       await pageAccess.setAccess(editorA, entry, 'restricted', []);
     });
-    await expectSignalAfter('delete', () => storage.deletePage(page.id, admin.id));
+    await expectSignalAfter('delete', () => storage.deletePage(page.id, admin.id, allowDelete));
   });
 
   it('a burst of changes is coalesced: a 60-page import is fewer frames than pages, 200 raw index notifications are a handful', async () => {

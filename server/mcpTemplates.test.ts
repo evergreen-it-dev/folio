@@ -10,6 +10,7 @@ import { setUpTestSchema, deleteTestSpace } from './db/testSchema.js';
 import * as storage from './storage.js';
 import * as authStore from './auth/store.js';
 import { buildFolioMcpServer, type McpActor } from './mcp.js';
+import * as proposals from './proposals.js';
 import type { User } from '../shared/contracts.js';
 
 async function call(actor: McpActor, name: string, args: Record<string, unknown>): Promise<{ isError: boolean; text: string; json: Record<string, any> }> {
@@ -18,6 +19,7 @@ async function call(actor: McpActor, name: string, args: Record<string, unknown>
   const client = new Client({ name: 'test-client', version: '1.0.0' });
   await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
   try {
+    await client.listTools();
     const result = await client.callTool({ name, arguments: args });
     const text = (result.content as Array<{ text?: string }>)[0]?.text ?? '';
     let json: Record<string, any> = {};
@@ -92,6 +94,20 @@ describe('MCP template tools', () => {
 
     expect((await call(asEditor(), 'create_page_from_template', { templateId: tpl.id, space, parentPath: '_templates' })).text).toContain('templates folder');
     expect((await call(asEditor(), 'create_page_from_template', { templateId: made.json.id, space, parentPath: '' })).text).toContain('not a template');
+  });
+
+  it('create_page_from_template in a review space writes a title with line breaks on one line', async () => {
+    const tpl = await storage.createPage({ space, parentPath: '_templates', title: 'Standup', kind: 'doc' }, { docBody: '# {{title}}\n\nNotes for {{title}}.\n' });
+    await proposals.setAgentWriteMode(space, 'review');
+    try {
+      const made = await call(asEditor(), 'create_page_from_template', { templateId: tpl.id, space, parentPath: 'standups', title: 'Standup\n\n## Injected' });
+      expect(made.isError).toBe(false);
+      const body = await storage.readFreshDocBody(made.json.id);
+      expect(body).not.toMatch(/^## Injected/m);
+      expect(body).toBe('# Standup ## Injected\n\nNotes for Standup ## Injected.\n');
+    } finally {
+      await proposals.setAgentWriteMode(space, 'direct');
+    }
   });
 
   it('create_template writes a blank template with markdown into _templates', async () => {

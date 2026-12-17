@@ -30,7 +30,7 @@ RUN --mount=type=secret,id=sentry_auth_token \
 FROM node:22-alpine
 # git — spaces are git clones; chromium + font-noto — PDF export (round 23):
 # puppeteer-core needs a system browser (see server/export/pdf.ts), and
-# font-noto covers Cyrillic and font-noto-cjk covers Korean. tini — signals + git children.
+# font-noto covers Cyrillic and font-noto-cjk covers Korean, Chinese and Japanese. tini — signals + git children.
 # gcompat + libgcc — Folio AI: since 1.0.35 the @cursor/sdk platform package
 # (@cursor/sdk-linux-x64 / -arm64, no musl variant exists) ships glibc-linked
 # native addons (vendor/tree-sitter*/binding.node). Plain Alpine has no

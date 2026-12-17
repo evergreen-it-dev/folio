@@ -1,0 +1,64 @@
+{
+  "loading": "Cargando lienzo…",
+  "readOnlyNote": "Lienzo de Obsidian: se muestra tal cual, solo lectura. Folio nunca modifica el archivo.",
+  "errorTitle": "No se pudo abrir este lienzo",
+  "errorHint": "El archivo queda como está. Ábrelo en Obsidian (o corrígelo en Git) para repararlo.",
+  "warningsTitle": "Se omitieron algunas partes de este lienzo ({{count}})",
+  "empty": "Este lienzo está vacío.",
+  "toolbar": {
+    "fit": "Ajustar a la pantalla",
+    "zoomIn": "Acercar",
+    "zoomOut": "Alejar",
+    "zoomReset": "Zoom al 100 %",
+    "convert": "Convertir en pizarra de Folio"
+  },
+  "card": {
+    "noAccess": "Sin acceso",
+    "missing": "Archivo no encontrado",
+    "open": "Abrir",
+    "openFile": "Abrir archivo",
+    "subpathMissing": "Sección no encontrada: se muestra el inicio de la nota",
+    "emptyNote": "Nota vacía",
+    "openLink": "Abrir enlace",
+    "kind": {
+      "doc": "Nota",
+      "board": "Pizarra",
+      "table": "Tabla",
+      "form": "Formulario",
+      "pdf": "PDF",
+      "office": "Archivo de Office",
+      "canvas": "Lienzo",
+      "folder": "Carpeta"
+    }
+  },
+  "convert": {
+    "title": "Convertir en pizarra de Folio",
+    "intro": "Se crea una pizarra nueva a partir de este lienzo. El lienzo en sí queda exactamente como está.",
+    "name": "Nombre de la pizarra",
+    "location": "Carpeta",
+    "locationRoot": "Raíz del espacio",
+    "keep": "Conservar el lienzo",
+    "keepHint": "Siempre: el archivo del lienzo no se modifica ni se elimina.",
+    "lossesTitle": "Qué cambia en la pizarra",
+    "lossesLoading": "Comprobando qué cambia…",
+    "noLosses": "No se pierde nada.",
+    "submit": "Crear pizarra",
+    "creating": "Creando…",
+    "failed": "No se pudo crear la pizarra",
+    "created": "Pizarra creada",
+    "loss": {
+      "markdownFlattened": "El Markdown de las tarjetas de texto pasa a texto sin formato (encabezados, énfasis, enlaces): {{count}}",
+      "textCut": "El texto más largo que su tarjeta se corta con «…»: {{count}}",
+      "noteContentNotEmbedded": "Las tarjetas de nota muestran el título de la nota y un enlace a ella, no su contenido: {{count}}",
+      "imageAsCard": "Las imágenes demasiado grandes para incluirlas en la pizarra pasan a ser tarjetas con enlace: {{count}}",
+      "mediaAsCard": "El audio, el video y otros archivos pasan a ser tarjetas con enlace: {{count}}",
+      "linkPreview": "Las tarjetas de páginas web pasan a ser enlaces: {{count}}",
+      "groupBackground": "Se descartan las imágenes de fondo de los grupos: {{count}}",
+      "nestedGroups": "Los grupos dentro de grupos pasan a ser marcos independientes: {{count}}",
+      "edgeRouting": "Las conexiones curvas pasan a ser flechas en ángulo recto: {{count}}",
+      "noAccessCards": "Las tarjetas a las que no tienes acceso pasan a ser marcadores de «Sin acceso»: {{count}}",
+      "missingCards": "Las tarjetas cuyo archivo no existe conservan solo la ruta que falta: {{count}}",
+      "skippedInvalid": "Se omiten las partes del archivo que no se pudieron leer: {{count}}"
+    }
+  }
+}

@@ -14,6 +14,7 @@ import { languages } from '@codemirror/language-data';
 import {
   BLOCK_ITEMS,
   insertBlockOutsideContainer,
+  literalBlockEnd,
   isBlockItem,
   lineLead,
   listEndAround,
@@ -139,6 +140,8 @@ export function slashMenu(context: CompletionContext): CompletionResult | null {
   const before = line.text.slice(0, context.pos - line.from);
   const match = SLASH_QUERY.exec(before);
   if (!match) return null;
+  // Inside a fenced code block (or an HTML block) a slash is code, and an entry would nest a block in it.
+  if (literalBlockEnd(context.state, context.pos) !== null) return null;
   const lead = before.slice(0, before.length - match[0].length);
   const { carry, marker } = lineLead(lead);
   const leadOnly = carry.length + marker.length === lead.length;

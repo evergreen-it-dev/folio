@@ -231,6 +231,36 @@ describe('a paste that stays an ordinary replacement', () => {
   });
 });
 
+describe('a paste next to wikilinks and embeds', () => {
+  it.each([
+    ['the path of a wikilink', 'see [[Note]] here', 'Note', `see [[${URL}]] here`],
+    ['the alias of a wikilink', '[[Note|alias]]', 'alias', `[[Note|${URL}]]`],
+    ['the file of an embed', '![[a.png]]', 'a.png', `![[${URL}]]`],
+  ])('over %s replaces the selection: no link inside the brackets', (_name, doc, selected, expected) => {
+    for (const live of [true, false]) {
+      const view = mount(doc, selected, live);
+      paste(view, URL);
+
+      expect(text(view)).toBe(expected);
+    }
+  });
+
+  it('over a whole line that holds a wikilink links the line', () => {
+    const view = mount('see [[Note]] here', 'see [[Note]] here');
+    paste(view, URL);
+
+    expect(text(view)).toBe(`[see [[Note]] here](${URL})`);
+  });
+
+  it('over exactly the wikilink links it, as the editor did when a wikilink was a Link', () => {
+    // Pinned from the tree before Wikilink existed: the selection edges are on the node's boundary, not inside it.
+    const view = mount('see [[Note]] here', '[[Note]]');
+    paste(view, URL);
+
+    expect(text(view)).toBe(`see [[[Note]]](${URL}) here`);
+  });
+});
+
 describe('the other paste handlers keep working', () => {
   it('a rich HTML paste (with a plain twin that is not a URL) still becomes markdown', () => {
     const view = mount('Meeting 02/10 at noon', '02/10');

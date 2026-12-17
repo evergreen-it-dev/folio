@@ -15,8 +15,10 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import i18next from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter } from 'react-router';
 import { Awareness } from 'y-protocols/awareness';
 import * as Y from 'yjs';
+import { EditorView } from '@codemirror/view';
 // Type-only: erased, so it does not pull the module in before i18next is ready.
 import type { EditorMode } from './index';
 
@@ -102,9 +104,52 @@ afterEach(() => {
   collab.session = null;
 });
 
-function mount(
-  props: { readOnly?: boolean; chromeStart?: boolean; mode?: EditorMode; title?: string; lightFootprint?: boolean; slots?: boolean | 'by-mode' } = {},
-): HTMLElement {
+interface MountProps {
+  readOnly?: boolean;
+  chromeStart?: boolean;
+  mode?: EditorMode;
+  title?: string;
+  lightFootprint?: boolean;
+  slots?: boolean | 'by-mode';
+  pagePath?: string;
+  selectTitle?: boolean;
+}
+
+function renderEditor(root: Root, queryClient: QueryClient, props: MountProps): void {
+  act(() => {
+    root.render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <PageEditor
+            pageId="PAGE1"
+            space="eng"
+            pagePath={props.pagePath ?? 'a/b.md'}
+            title={props.title}
+            lightFootprint={props.lightFootprint}
+            collabUrl="ws://localhost/collab"
+            readOnly={props.readOnly}
+            defaultMode={props.mode}
+            selectTitle={props.selectTitle}
+            underTitle={
+              props.slots === 'by-mode'
+                ? ({ mode, startEditing }) => (
+                    <button type="button" data-testid="under" onClick={startEditing}>
+                      Under in {mode}
+                    </button>
+                  )
+                : props.slots
+                  ? <div data-testid="under">Properties (2)</div>
+                  : undefined
+            }
+            chromeStart={props.chromeStart ? <button type="button">Add a cover</button> : undefined}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+  });
+}
+
+function mountWithRerender(props: MountProps = {}): { container: HTMLElement; rerender: (next: MountProps) => void } {
   const container = document.createElement('div');
   document.body.append(container);
   const root = createRoot(container);
@@ -112,35 +157,12 @@ function mount(
   // PageEditor reads useQueryClient() for paste-chooser.ts's "create a child
   // page" service — no query actually runs in these chrome-row tests.
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-  act(() => {
-    root.render(
-      <QueryClientProvider client={queryClient}>
-        <PageEditor
-          pageId="PAGE1"
-          space="eng"
-          pagePath="a/b.md"
-          title={props.title}
-          lightFootprint={props.lightFootprint}
-          collabUrl="ws://localhost/collab"
-          readOnly={props.readOnly}
-          defaultMode={props.mode}
-          underTitle={
-            props.slots === 'by-mode'
-              ? ({ mode, startEditing }) => (
-                  <button type="button" data-testid="under" onClick={startEditing}>
-                    Under in {mode}
-                  </button>
-                )
-              : props.slots
-                ? <div data-testid="under">Properties (2)</div>
-                : undefined
-          }
-          chromeStart={props.chromeStart ? <button type="button">Add a cover</button> : undefined}
-        />
-      </QueryClientProvider>,
-    );
-  });
-  return container;
+  renderEditor(root, queryClient, props);
+  return { container, rerender: (next) => renderEditor(root, queryClient, next) };
+}
+
+function mount(props: MountProps = {}): HTMLElement {
+  return mountWithRerender(props).container;
 }
 
 const modeButtons = (container: HTMLElement): HTMLButtonElement[] =>
@@ -189,6 +211,73 @@ describe('PageEditor title repair on open', () => {
     const container = mount({ mode: 'live', title: 'Page', lightFootprint: true });
     expect(container.querySelector('.cm-editor')).not.toBeNull();
     expect(session.ytext.toString()).toBe('Body without a heading.\n');
+  });
+
+  it('fills an empty heading with the title when the page opens', () => {
+    const session = liveSession('# \n\nBody.\n');
+    collab.session = session;
+    mount({ mode: 'live', title: 'Page' });
+    expect(session.ytext.toString()).toBe('# Page\n\nBody.\n');
+  });
+
+  it('never writes the title into a heading that is being retyped: not on a refetch, not when the editor is left', () => {
+    // The owner's report: a page whose title is cleared and retyped got the server's title written back after a few
+    // seconds, in the middle of the typing. A later fill on blur still did it when the person went to another tab and
+    // came back (`# NewOld title`), and in another tab it landed under a collaborator's caret (Chrome check, 14.12.2026).
+    const session = liveSession('# Old title\n\nBody.\n');
+    collab.session = session;
+    const { container, rerender } = mountWithRerender({ mode: 'live', title: 'Old title' });
+
+    act(() => container.querySelector<HTMLElement>('.cm-content')!.focus());
+    act(() => session.ytext.delete(2, 'Old title'.length)); // the person erases the title to type another
+    expect(session.ytext.toString()).toBe('# \n\nBody.\n');
+
+    rerender({ mode: 'live', title: 'Server title' });
+    expect(session.ytext.toString()).toBe('# \n\nBody.\n');
+
+    const outside = document.createElement('button');
+    document.body.append(outside);
+    act(() => outside.focus());
+    rerender({ mode: 'live', title: 'old-title' }); // and a refetch while the editor is not focused
+    outside.remove();
+    expect(session.ytext.toString()).toBe('# \n\nBody.\n');
+
+    session.undoManager.stopCapturing(); // typing the new title later is a step of its own
+    act(() => session.ytext.insert(2, 'New'));
+    expect(session.ytext.toString()).toBe('# New\n\nBody.\n');
+    // Undo goes back through the person's own steps only; nothing was written in between to tangle with.
+    act(() => session.undoManager.undo());
+    expect(session.ytext.toString()).toBe('# \n\nBody.\n');
+    act(() => session.undoManager.undo());
+    expect(session.ytext.toString()).toBe('# Old title\n\nBody.\n');
+  });
+
+  it('gives a missing H1 back on a refetch by inserting it, so Undo of an earlier edit leaves the H1 alone', () => {
+    const session = liveSession('# T\n\nBody');
+    collab.session = session;
+    const { rerender } = mountWithRerender({ mode: 'live', title: 'T' });
+    act(() => session.ytext.insert(9, '!')); // the person's own edit, on the undo stack
+    // Someone else's tool rewrites the page without its heading.
+    act(() => session.doc.transact(() => session.ytext.delete(0, 5), 'remote'));
+    expect(session.ytext.toString()).toBe('Body!');
+
+    rerender({ mode: 'live', title: 'T2' });
+    expect(session.ytext.toString()).toBe('# T2\n\nBody!');
+
+    act(() => session.undoManager.undo());
+    expect(session.ytext.toString()).toBe('# T2\n\nBody');
+  });
+
+  it('keeps the same editor when the page path changes under it (a title auto-renames the file)', () => {
+    const session = liveSession('# Title\n\nBody.\n');
+    collab.session = session;
+    const { container, rerender } = mountWithRerender({ mode: 'live', title: 'Title', pagePath: 'new-page.md' });
+    const editor = container.querySelector('.cm-editor');
+    expect(editor).not.toBeNull();
+
+    rerender({ mode: 'live', title: 'Title', pagePath: 'title.md' });
+
+    expect(container.querySelector('.cm-editor')).toBe(editor);
   });
 });
 
@@ -651,5 +740,89 @@ describe('PageEditor connection dot', () => {
 
   it('leaves the peer count out when there is nobody else on the page', () => {
     expect(statusBadge(mount())!.getAttribute('aria-label')).toBe('Collaboration: connected');
+  });
+});
+
+describe('PageEditor selects the title of a page the person just created', () => {
+  // jsdom has no layout: CodeMirror measures a selection through Range rects when it scrolls it into view.
+  beforeAll(() => {
+    const rect = { x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0, toJSON: () => ({}) };
+    Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+    Range.prototype.getBoundingClientRect = () => rect as DOMRect;
+  });
+  function liveSession(text: string) {
+    const doc = new Y.Doc();
+    const ytext = doc.getText('content');
+    ytext.insert(0, text);
+    const user = { name: 'Tester', color: '#123456', colorLight: '#12345633' };
+    return { doc, ytext, provider: { awareness: new Awareness(doc) }, undoManager: new Y.UndoManager(ytext), user };
+  }
+  const viewOf = (container: HTMLElement) => EditorView.findFromDOM(container.querySelector<HTMLElement>('.cm-editor')!)!;
+  const selected = (container: HTMLElement) => {
+    const view = viewOf(container);
+    const { from, to } = view.state.selection.main;
+    return view.state.sliceDoc(from, to);
+  };
+  const flush = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+  const clickMode = (container: HTMLElement, label: string) =>
+    act(() => modeButtons(container).find((button) => button.textContent === label)!.click());
+
+  it('selects the title text and focuses the editor', async () => {
+    collab.session = liveSession('# New page\n');
+    const container = mount({ mode: 'source', title: 'New page', selectTitle: true });
+    await flush();
+    expect(selected(container)).toBe('New page');
+    expect(viewOf(container).hasFocus).toBe(true);
+  });
+
+  it('a template body without a heading: the repair adds `# Title` and that title ends up selected', async () => {
+    const session = liveSession('Agenda.\n');
+    collab.session = session;
+    const container = mount({ mode: 'live', title: 'Tpl', selectTitle: true });
+    await flush();
+    expect(session.ytext.toString()).toBe('# Tpl\n\nAgenda.\n');
+    expect(selected(container)).toBe('Tpl');
+  });
+
+  it('a blank line above the heading does not matter: the first non-empty line is the title', async () => {
+    collab.session = liveSession('\n# Tabs\n\nBody.\n');
+    const container = mount({ mode: 'source', title: 'Tabs', selectTitle: true });
+    await flush();
+    expect(selected(container)).toBe('Tabs');
+  });
+
+  it('happens once per page: Reading and back to Live edit does not select the title again', async () => {
+    collab.session = liveSession('# New page\n\nBody\n');
+    const container = mount({ mode: 'live', title: 'New page', selectTitle: true });
+    await flush();
+    expect(selected(container)).toBe('New page');
+    await clickMode(container, 'Reading');
+    await clickMode(container, 'Live edit');
+    await flush();
+    expect(selected(container)).toBe('');
+  });
+
+  it('does not take focus from a field the person is typing in', async () => {
+    collab.session = liveSession('# New page\n');
+    const input = document.createElement('input');
+    document.body.append(input);
+    act(() => input.focus());
+    const container = mount({ mode: 'source', title: 'New page', selectTitle: true });
+    await flush();
+    expect(document.activeElement).toBe(input);
+    expect(selected(container)).toBe('');
+    input.remove();
+  });
+
+  it('does not select over text the person has already typed', async () => {
+    const session = liveSession('# New page\n');
+    collab.session = session;
+    const container = mount({ mode: 'source', title: 'New page' });
+    act(() => session.ytext.insert(10, '!'));
+    expect(session.undoManager.undoStack.length).toBeGreaterThan(0);
+    const again = mount({ mode: 'source', title: 'New page', selectTitle: true });
+    await flush();
+    expect(selected(again)).toBe('');
+    expect(container).not.toBe(again);
   });
 });

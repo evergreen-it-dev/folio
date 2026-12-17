@@ -1,0 +1,64 @@
+{
+  "loading": "Chargement du canevas…",
+  "readOnlyNote": "Canevas Obsidian — affiché tel quel, en lecture seule. Le fichier n’est jamais modifié par Folio.",
+  "errorTitle": "Ce canevas n’a pas pu être ouvert",
+  "errorHint": "Le fichier reste inchangé. Ouvrez-le dans Obsidian (ou corrigez-le dans Git) pour le réparer.",
+  "warningsTitle": "Certaines parties de ce canevas ont été ignorées ({{count}})",
+  "empty": "Ce canevas est vide.",
+  "toolbar": {
+    "fit": "Ajuster à l’écran",
+    "zoomIn": "Zoom avant",
+    "zoomOut": "Zoom arrière",
+    "zoomReset": "Zoom à 100 %",
+    "convert": "Convertir en tableau blanc Folio"
+  },
+  "card": {
+    "noAccess": "Aucun accès",
+    "missing": "Fichier introuvable",
+    "open": "Ouvrir",
+    "openFile": "Ouvrir le fichier",
+    "subpathMissing": "Section introuvable — affichage du début de la note",
+    "emptyNote": "Note vide",
+    "openLink": "Ouvrir le lien",
+    "kind": {
+      "doc": "Note",
+      "board": "Tableau blanc",
+      "table": "Tableau",
+      "form": "Formulaire",
+      "pdf": "PDF",
+      "office": "Fichier Office",
+      "canvas": "Canevas",
+      "folder": "Dossier"
+    }
+  },
+  "convert": {
+    "title": "Convertir en tableau blanc Folio",
+    "intro": "Un nouveau tableau blanc est créé à partir de ce canevas. Le canevas lui-même reste exactement tel quel.",
+    "name": "Nom du tableau blanc",
+    "location": "Dossier",
+    "locationRoot": "Racine de l’espace",
+    "keep": "Conserver le canevas",
+    "keepHint": "Toujours : le fichier du canevas n’est ni modifié ni supprimé.",
+    "lossesTitle": "Ce qui change dans le tableau blanc",
+    "lossesLoading": "Vérification des changements…",
+    "noLosses": "Rien n’est perdu.",
+    "submit": "Créer le tableau blanc",
+    "creating": "Création…",
+    "failed": "Le tableau blanc n’a pas pu être créé",
+    "created": "Tableau blanc créé",
+    "loss": {
+      "markdownFlattened": "Le Markdown des cartes de texte devient du texte brut (titres, mise en valeur, liens) : {{count}}",
+      "textCut": "Le texte plus long que sa carte est coupé avec « … » : {{count}}",
+      "noteContentNotEmbedded": "Les cartes de note affichent le titre de la note et un lien vers elle, pas son contenu : {{count}}",
+      "imageAsCard": "Les images trop volumineuses pour être incluses dans le tableau blanc deviennent des cartes liées : {{count}}",
+      "mediaAsCard": "Les fichiers audio, vidéo et autres deviennent des cartes liées : {{count}}",
+      "linkPreview": "Les cartes de pages web deviennent des liens : {{count}}",
+      "groupBackground": "Les images d’arrière-plan des groupes sont supprimées : {{count}}",
+      "nestedGroups": "Les groupes imbriqués deviennent des cadres distincts : {{count}}",
+      "edgeRouting": "Les connexions courbes deviennent des flèches à angle droit : {{count}}",
+      "noAccessCards": "Les cartes auxquelles vous n’avez pas accès deviennent des espaces réservés « Aucun accès » : {{count}}",
+      "missingCards": "Les cartes dont le fichier est introuvable ne conservent que le chemin manquant : {{count}}",
+      "skippedInvalid": "Les parties du fichier qui n’ont pas pu être lues sont omises : {{count}}"
+    }
+  }
+}

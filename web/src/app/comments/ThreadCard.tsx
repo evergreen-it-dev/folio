@@ -1,7 +1,8 @@
-import { Fragment, useState } from 'react';
+import { Fragment, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, MoreHorizontal, RotateCcw } from 'lucide-react';
 import type { CommentThread, PageComment } from '@shared/comments';
+import { findMentionTokens } from '@shared/mentions';
 import type { ResolvedAnchor } from '../../editor/comment-anchors';
 import { formatDateTime } from '../formatDate';
 import { formatRelativeDate } from '../history';
@@ -10,23 +11,21 @@ import { CommentComposer } from './CommentComposer';
 import type { CommentActions } from './usePageComments';
 import '../i18n/register';
 
-const MENTION = /(@[A-Za-z0-9][A-Za-z0-9._-]*)/g;
-
 /** Plain text with line breaks kept; `@username` is only styled, never resolved. */
 function CommentBody({ text }: { text: string }) {
-  return (
-    <p className="whitespace-pre-wrap break-words text-sm text-neutral-800 dark:text-neutral-200">
-      {text.split(MENTION).map((part, i) =>
-        i % 2 === 1 ? (
-          <span key={i} className="font-medium text-blue-600 dark:text-blue-400">
-            {part}
-          </span>
-        ) : (
-          <Fragment key={i}>{part}</Fragment>
-        ),
-      )}
-    </p>
-  );
+  const parts: ReactNode[] = [];
+  let at = 0;
+  for (const token of findMentionTokens(text)) {
+    if (token.from > at) parts.push(<Fragment key={`t${at}`}>{text.slice(at, token.from)}</Fragment>);
+    parts.push(
+      <span key={`m${token.from}`} className="font-medium text-blue-600 dark:text-blue-400">
+        {text.slice(token.from, token.to)}
+      </span>,
+    );
+    at = token.to;
+  }
+  if (at < text.length) parts.push(<Fragment key={`t${at}`}>{text.slice(at)}</Fragment>);
+  return <p className="whitespace-pre-wrap break-words text-sm text-neutral-800 dark:text-neutral-200">{parts}</p>;
 }
 
 export interface ThreadCardProps {

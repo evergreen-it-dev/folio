@@ -4,12 +4,12 @@ import { useNavigate } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import { ArrowDown, ArrowUp, ClipboardList, CloudOff, Copy, CopyPlus, Files, FileText, LayoutDashboard, LayoutTemplate, Link as LinkIcon, MoreHorizontal, Move, Pencil, Plus, RefreshCw, Table2, Trash2, Upload, Database, AppWindow, Columns2, Lock } from 'lucide-react';
 import { type PageKind, type PageMeta, type TreeNode } from '@shared/contracts';
-import { isDirIndexName } from '@shared/mdx';
 import { api } from '../api';
 import { useApiErrorText } from '../errorText';
 import { Menu, MenuItem } from '../ui/Menu';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { useToast } from '../ui/Toast';
+import { useNewPageOpenState } from '../routes/newPage';
 import { useCompare } from '../compare/compareContext';
 import { OfflineUnsupportedError, createPageOfflineAware } from '../offline/createPage';
 import { discardLocalPage, useIsLocalPage } from '../offline/localPages';
@@ -99,6 +99,8 @@ export interface TreeRowProps {
   displayTitle: string;
   /** Preserve local inputs, dialogs and pending actions when a row scrolls outside the viewport. */
   onKeepMountedChange?: (id: string, keep: boolean) => void;
+  /** Id of the page the server treats as the space root (PageTree only); undefined everywhere else. */
+  rootId?: string;
 }
 
 /** One page-tree row, recursively rendering its children when expanded. */
@@ -122,10 +124,13 @@ export function TreeRow({
   flat = false,
   displayTitle,
   onKeepMountedChange,
+  rootId,
 }: TreeRowProps) {
   const { t } = useTranslation('app');
   const errorText = useApiErrorText();
   const navigate = useNavigate();
+  // How a page made with «+» or from a template opens (the space's setting; Reading by default).
+  const openStateFor = useNewPageOpenState(space);
   const queryClient = useQueryClient();
   const showToast = useToast();
   const compare = useCompare();
@@ -198,14 +203,14 @@ export function TreeRow({
     const fresh = await queryClient.fetchQuery({ queryKey: ['tree', space], queryFn: () => api.getTree(space) });
     const holder = findNodeByPath(fresh.tree, dirname(page.path));
     setExpanded((prev) => new Set(prev).add(holder?.id ?? node.id));
-    navigate(`/s/${space}/p/${page.id}`);
+    navigate(`/s/${space}/p/${page.id}`, { state: openStateFor(page.kind) });
   }
 
   /** The same, for a page that exists only on this device: there is no fresh tree to fetch, and its holder is this very row. */
   function revealAndOpenLocal(page: PageMeta) {
     showToast(t('offline.createdLocally'), 'info');
     setExpanded((prev) => new Set(prev).add(node.id));
-    navigate(`/s/${space}/p/${page.id}`);
+    navigate(`/s/${space}/p/${page.id}`, { state: openStateFor(page.kind) });
   }
 
   const createChild = useMutation({
@@ -271,8 +276,8 @@ export function TreeRow({
       onClick: () => navigate(`/s/${space}/p/${template.id}`),
     });
   }
-  // The space's front door can't be a template (the server answers 400); a local page isn't on the server yet.
-  const isSpaceRoot = parentPath === '' && isDirIndexName(node.path);
+  // The space's front door can't be moved, re-slugged, duplicated, made a template or deleted (the server answers 400); a local page isn't on the server yet.
+  const isSpaceRoot = node.id === rootId;
 
   const rename = useMutation({
     mutationFn: (title: string) => api.renamePage(node.id, { title }),
@@ -424,7 +429,7 @@ export function TreeRow({
 
   const isBeingDragged = dragged?.node.id === node.id;
   /** Folder pseudo-nodes have no page id to move or order — they are drop targets only. */
-  const isDraggable = canEdit && !isFolder && !editing && !isLocal && !templateMode;
+  const isDraggable = canEdit && !isFolder && !editing && !isLocal && !templateMode && !isSpaceRoot;
 
   function cancelSpringOpen() {
     if (springOpenRef.current !== null) {
@@ -874,6 +879,7 @@ export function TreeRow({
                     </MenuItem>
                   )}
                   {/* A canvas / base is named by its file, as in Obsidian: its "Rename" is the file-name dialog (any valid name), not a slug. */}
+                  {!isSpaceRoot && (
                   <MenuItem
                     icon={isFreeNameKind(node.kind) ? <Pencil size={14} /> : <LinkIcon size={14} />}
                     onSelect={() => {
@@ -883,6 +889,7 @@ export function TreeRow({
                   >
                     {isFreeNameKind(node.kind) ? t('header.breadcrumbs.rename') : t('sidebar.slug.menuLabel')}
                   </MenuItem>
+                  )}
                   {isFilePage && (
                     <MenuItem
                       icon={<RefreshCw size={14} />}
@@ -895,7 +902,7 @@ export function TreeRow({
                       {t('files.replace.action')}
                     </MenuItem>
                   )}
-                  {!templateMode && (
+                  {!templateMode && !isSpaceRoot && (
                   <MenuItem
                     icon={<Move size={14} />}
                     onSelect={() => {
@@ -906,6 +913,7 @@ export function TreeRow({
                     {t('sidebar.tree.move')}
                   </MenuItem>
                   )}
+                  {!isSpaceRoot && (
                   <MenuItem
                     icon={<Files size={14} />}
                     disabled={duplicate.isPending}
@@ -916,6 +924,7 @@ export function TreeRow({
                   >
                     {t('sidebar.tree.duplicate')}
                   </MenuItem>
+                  )}
                   {!templateMode && (
                     <MenuItem
                       icon={<CopyPlus size={14} />}
@@ -941,16 +950,18 @@ export function TreeRow({
                       {t('sidebar.tree.makeTemplate')}
                     </MenuItem>
                   )}
-                  <MenuItem
-                    icon={<Trash2 size={14} />}
-                    destructive
-                    onSelect={() => {
-                      close();
-                      setConfirmingDelete(true);
-                    }}
-                  >
-                    {t('ui.delete')}
-                  </MenuItem>
+                  {!isSpaceRoot && (
+                    <MenuItem
+                      icon={<Trash2 size={14} />}
+                      destructive
+                      onSelect={() => {
+                        close();
+                        setConfirmingDelete(true);
+                      }}
+                    >
+                      {t('ui.delete')}
+                    </MenuItem>
+                  )}
                 </>
                 )
               }

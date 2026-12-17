@@ -157,16 +157,43 @@ function detach(el: ExcalidrawElement): ExcalidrawElement {
   return structuredClone(el) as ExcalidrawElement;
 }
 
-export function writeElementsToMap(map: Y.Map<unknown>, sceneElements: readonly ExcalidrawElement[]): void {
+/**
+ * Stamps authorship into `customData` of the copy about to be stored. A first write gets
+ * created-by/at of `author` (a pasted copy belongs to the paster, whatever it carried);
+ * later writes carry the stored copy's created-by/at over (Excalidraw's local copy may lack
+ * them; a legacy shape stays without) and always set updated-by. version/versionNonce are
+ * untouched: the stamp rides along with a write that happens anyway.
+ */
+function stampAuthor(el: ExcalidrawElement, previous: ExcalidrawElement | undefined, author: string): ExcalidrawElement {
+  const copy = detach(el);
+  const data: Record<string, unknown> = { ...(copy.customData ?? {}) };
+  const prev = (previous?.customData ?? {}) as Record<string, unknown>;
+  delete data.folioCreatedBy;
+  delete data.folioCreatedAt;
+  if (!previous) {
+    data.folioCreatedBy = author;
+    data.folioCreatedAt = Date.now();
+  } else {
+    if (prev.folioCreatedBy !== undefined) data.folioCreatedBy = prev.folioCreatedBy;
+    if (prev.folioCreatedAt !== undefined) data.folioCreatedAt = prev.folioCreatedAt;
+  }
+  data.folioUpdatedBy = author;
+  return { ...copy, customData: data } as ExcalidrawElement;
+}
+
+/** `author`: the user's own live edit — omit it for seeding, migrations and any other bulk write. */
+export function writeElementsToMap(map: Y.Map<unknown>, sceneElements: readonly ExcalidrawElement[], author?: string): void {
+  const put = (el: ExcalidrawElement, previous?: ExcalidrawElement) =>
+    map.set(el.id, author ? stampAuthor(el, previous, author) : detach(el));
   for (const el of sceneElements) {
     if (!isSyncableElement(el)) continue;
     const existing = map.get(el.id) as ExcalidrawElement | undefined;
     if (!existing) {
-      map.set(el.id, detach(el));
+      put(el);
       continue;
     }
     if (existing.version === el.version && existing.versionNonce === el.versionNonce) continue; // nothing changed
-    if (isNotOlderThan(el, existing)) map.set(el.id, detach(el));
+    if (isNotOlderThan(el, existing)) put(el, existing);
     // else: this tab's own copy is stale relative to what's already in the
     // room (a race with a remote write) — leave the newer entry alone; the
     // remote-sync effect reconciles this tab's own scene from it regardless.
@@ -174,9 +201,14 @@ export function writeElementsToMap(map: Y.Map<unknown>, sceneElements: readonly 
 }
 
 /** Convenience wrapper: one local-origin transaction per call, for the common "write everything that changed" case. */
-export function applyLocalElements(doc: Y.Doc, map: Y.Map<unknown>, sceneElements: readonly ExcalidrawElement[]): void {
+export function applyLocalElements(
+  doc: Y.Doc,
+  map: Y.Map<unknown>,
+  sceneElements: readonly ExcalidrawElement[],
+  author?: string,
+): void {
   if (sceneElements.length === 0) return;
-  doc.transact(() => writeElementsToMap(map, sceneElements), BOARD_LOCAL_ORIGIN);
+  doc.transact(() => writeElementsToMap(map, sceneElements, author), BOARD_LOCAL_ORIGIN);
 }
 
 export interface ThrottledElementsWriter {
@@ -210,6 +242,7 @@ export function createThrottledElementsWriter(
   doc: Y.Doc,
   map: Y.Map<unknown>,
   intervalMs: number,
+  author?: string,
 ): ThrottledElementsWriter {
   let lastWrite = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -220,7 +253,7 @@ export function createThrottledElementsWriter(
     lastWrite = Date.now();
     const scene = pending;
     pending = null;
-    if (scene) applyLocalElements(doc, map, scene);
+    if (scene) applyLocalElements(doc, map, scene, author);
   };
 
   return {

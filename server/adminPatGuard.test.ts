@@ -16,11 +16,10 @@
  * refused PAT call changed NOTHING.
  *
  * Same Fastify-inject harness as server/connectGit.test.ts, but mounting the
- * full protected scope server/index.ts builds (auth + main + access + trash
- * routes), since the admin surface is spread across all four files.
+ * protected routes server/index.ts builds (auth + main + access + trash +
+ * proposals + export routes), since the admin surface is spread across them.
  */
 import * as fs from 'node:fs/promises';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
 import * as fastifyCookieModule from '@fastify/cookie';
@@ -32,11 +31,15 @@ import { HttpError } from './errors.js';
 import * as session from './auth/session.js';
 import * as storage from './storage.js';
 import * as invites from './invites.js';
+import * as proposals from './proposals.js';
 import { registerRoutes } from './routes.js';
 import { registerProtectedAuthRoutes } from './auth/routes.js';
 import { registerAccessRoutes } from './access/routes.js';
 import { registerTrashRoutes } from './trash/routes.js';
 import { registerAssistantAdminRoutes } from './assistant/adminRoutes.js';
+import { registerProposalRoutes } from './proposalsRoutes.js';
+import { registerExportRoutes } from './export/routes.js';
+import { appearanceDir } from './spaceAppearance.js';
 import { __setTrashRootForTests } from './trash/paths.js';
 
 interface Case {
@@ -46,6 +49,8 @@ interface Case {
   payload?: () => unknown;
   /** What the SAME request returns on an instance-admin cookie session. */
   cookieStatus: number;
+  /** The error the cookie request must reach, when cookieStatus is one. */
+  cookieError?: RegExp;
   /** Runs after the PAT attempts: asserts the refused call left no trace. */
   assertUnchanged?: () => Promise<void>;
 }
@@ -78,8 +83,10 @@ describe('QA-3 P1: admin endpoints are unreachable via a PAT, whatever its scope
     teardownSchema = await setUpTestSchema();
 
     // Keep the trash-routes boot backfill away from the machine's real
-    // data/.trash (same precedent as server/trash/backfill.test.ts).
-    trashRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'folio-test-patguard-trash-'));
+    // data/.trash (same precedent as server/trash/backfill.test.ts), on the
+    // repos' filesystem: deleteSpace renames into it (EXDEV from /tmp).
+    await fs.mkdir(path.dirname(storage.REPOS_DIR), { recursive: true });
+    trashRoot = await fs.mkdtemp(path.join(path.dirname(storage.REPOS_DIR), '.trash-test-'));
     __setTrashRootForTests(trashRoot);
 
     const admin = await authStore.createUser({ email: `pat-admin-${Date.now()}@test.local`, name: 'PAT Admin', passwordHash: 'x', isAdmin: true });
@@ -116,6 +123,8 @@ describe('QA-3 P1: admin endpoints are unreachable via a PAT, whatever its scope
       registerAccessRoutes(protectedScope);
       registerTrashRoutes(protectedScope);
       registerAssistantAdminRoutes(protectedScope);
+      registerProposalRoutes(protectedScope);
+      registerExportRoutes(protectedScope);
     });
     await app_.ready();
     app = app_;
@@ -125,6 +134,7 @@ describe('QA-3 P1: admin endpoints are unreachable via a PAT, whatever its scope
     await app?.close();
     await deleteTestSpace(space).catch(() => {});
     await teardownSchema();
+    __setTrashRootForTests(null);
     await fs.rm(trashRoot, { recursive: true, force: true }).catch(() => {});
   });
 
@@ -187,22 +197,90 @@ describe('QA-3 P1: admin endpoints are unreachable via a PAT, whatever its scope
 
     // --- server/trash/routes.ts (instance-admin setting) ------------------
     { name: 'PUT /api/trash/settings', method: 'PUT', url: () => '/api/trash/settings', payload: () => ({ retentionDays: 30 }), cookieStatus: 200 },
+
+    // --- space settings a token must not change ---------------------------
+    {
+      name: 'POST /api/spaces/:space/connect-git',
+      method: 'POST',
+      url: () => `/api/spaces/${space}/connect-git`,
+      payload: () => ({ repoUrl: 'file:///tmp/not-a-remote.git' }),
+      cookieStatus: 400,
+      cookieError: /invalid repository URL/,
+    },
+    {
+      name: 'POST /api/spaces/:space/git/reset-to-remote',
+      method: 'POST',
+      url: () => `/api/spaces/${space}/git/reset-to-remote`,
+      cookieStatus: 400,
+      cookieError: /space has no git remote configured/,
+    },
+    {
+      name: 'PATCH /api/spaces/:space/scan-settings',
+      method: 'PATCH',
+      url: () => `/api/spaces/${space}/scan-settings`,
+      payload: () => ({ scanIgnore: ['pat-ignored'] }),
+      cookieStatus: 200,
+      assertUnchanged: async () => {
+        expect((await storage.getSpaceInfo(space))?.scanIgnore).toEqual([]);
+      },
+    },
+    {
+      name: 'PUT /api/spaces/:space/export-settings',
+      method: 'PUT',
+      url: () => `/api/spaces/${space}/export-settings`,
+      payload: () => ({ headerHtml: '<p>pat header</p>' }),
+      cookieStatus: 200,
+      assertUnchanged: async () => {
+        const header = path.join(appearanceDir(space), 'pdf-header.html');
+        expect(await fs.readFile(header, 'utf8').catch(() => null)).toBeNull();
+      },
+    },
+    // last: the cookie call turns review on for the space
+    {
+      name: 'PATCH /api/spaces/:space/agent-settings',
+      method: 'PATCH',
+      url: () => `/api/spaces/${space}/agent-settings`,
+      payload: () => ({ agentWriteMode: 'review' }),
+      cookieStatus: 200,
+      assertUnchanged: async () => {
+        expect(await proposals.getAgentWriteMode(space)).toBe('direct');
+      },
+    },
   ];
 
   for (const c of cases) {
     it(`${c.name}: 403 for a read PAT and for a write PAT, still ${c.cookieStatus} on a cookie session`, async () => {
-      for (const pat of [readPat, writePat]) {
+      // every PAT, then the state check, before the cookie call mutates
+      for (const [scope, pat] of [['write', writePat], ['read', readPat]] as const) {
         const res = await inject(c, { pat });
-        expect(res.statusCode, `${c.name} via PAT`).toBe(403);
-        expect(res.json().error).toMatch(/not available via API token/i);
+        expect.soft(res.statusCode, `${c.name} via ${scope} PAT`).toBe(403);
+        expect.soft(res.json().error, `${c.name} via ${scope} PAT`).toMatch(/not available via API token/i);
       }
 
       await c.assertUnchanged?.();
 
       const ok = await inject(c, { cookie: adminCookie });
       expect(ok.statusCode, `${c.name} via cookie: ${ok.body}`).toBe(c.cookieStatus);
+      if (c.cookieError) expect(ok.json().error).toMatch(c.cookieError);
     });
   }
+
+  it('the cookie-only space routes refuse a PAT before looking the space up: 403, never 404', async () => {
+    const routes = [
+      ['PATCH', 'agent-settings'],
+      ['POST', 'connect-git'],
+      ['POST', 'git/reset-to-remote'],
+      ['PATCH', 'scan-settings'],
+      ['PUT', 'export-settings'],
+    ] as const;
+    for (const [method, route] of routes) {
+      for (const [scope, pat] of [['write', writePat], ['read', readPat]] as const) {
+        const res = await app.inject({ method, url: `/api/spaces/no-such-space/${route}`, payload: {}, headers: { authorization: `Bearer ${pat}` } });
+        expect.soft(res.statusCode, `${method} ${route} via ${scope} PAT`).toBe(403);
+        expect.soft(res.json().error, `${method} ${route} via ${scope} PAT`).toMatch(/not available via API token/i);
+      }
+    }
+  });
 
   it('a refused GET /api/invites leaks no invite token in its body', async () => {
     const res = await app.inject({ method: 'GET', url: '/api/invites', headers: { authorization: `Bearer ${readPat}` } });

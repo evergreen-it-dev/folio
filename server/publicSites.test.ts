@@ -537,7 +537,7 @@ describe('public sites (real PG)', () => {
     // another space claims the custom domain while this one sits in the trash
     await updatePublicSettings(spaceAdmin, other, { subdomain: null, domain: 'trashed.customer.org', allowDownload: false, allowAssistant: false }, origin);
 
-    await restoreTrashItem(instanceAdmin, row!.id);
+    await restoreTrashItem(instanceAdmin, row!.id, false);
     const restored = await getSpacePublicSettings(slug);
     expect(restored?.visibility).toBe('public');
     expect(restored?.settings).toEqual({ ...settings, domain: null });

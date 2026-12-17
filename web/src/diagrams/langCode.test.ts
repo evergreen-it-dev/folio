@@ -7,6 +7,23 @@ describe('mapToExcalidrawLangCode', () => {
     expect(mapToExcalidrawLangCode('KO-kr')).toBe('ko-KR');
   });
 
+  it('maps Japanese and its regional form to the shipped ja-JP locale', () => {
+    expect(mapToExcalidrawLangCode('ja')).toBe('ja-JP');
+    expect(mapToExcalidrawLangCode('JA-jp')).toBe('ja-JP');
+  });
+
+  it('maps Spanish and Brazilian Portuguese to the shipped es-ES and pt-BR locales', () => {
+    expect(mapToExcalidrawLangCode('es')).toBe('es-ES');
+    expect(mapToExcalidrawLangCode('ES-mx')).toBe('es-ES');
+    expect(mapToExcalidrawLangCode('pt')).toBe('pt-BR');
+    expect(mapToExcalidrawLangCode('PT-br')).toBe('pt-BR');
+  });
+
+  it('maps French to the shipped fr-FR locale', () => {
+    expect(mapToExcalidrawLangCode('fr')).toBe('fr-FR');
+    expect(mapToExcalidrawLangCode('FR-ca')).toBe('fr-FR');
+  });
+
   it('maps uk to Excalidraw\'s uk-UA locale', () => {
     expect(mapToExcalidrawLangCode('uk')).toBe('uk-UA');
   });
@@ -21,7 +38,7 @@ describe('mapToExcalidrawLangCode', () => {
   });
 
   it('falls back to "en" for an unrecognized or missing language', () => {
-    expect(mapToExcalidrawLangCode('fr')).toBe('en');
+    expect(mapToExcalidrawLangCode('de')).toBe('en');
     expect(mapToExcalidrawLangCode('ru')).toBe('en');
     expect(mapToExcalidrawLangCode(undefined)).toBe('en');
     expect(mapToExcalidrawLangCode(null)).toBe('en');

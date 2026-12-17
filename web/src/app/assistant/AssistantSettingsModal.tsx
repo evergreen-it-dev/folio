@@ -228,7 +228,7 @@ export function AssistantSettingsModal({ onClose, space = null }: AssistantSetti
               value={savedModel}
               disabled={busy || models.isLoading || !anyConnected}
               onChange={(event) => updateModel.mutate(event.target.value)}
-              className="mt-1 block w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-sm text-neutral-900 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100"
+              className="mt-1 block w-full min-w-0 max-w-full truncate rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-sm text-neutral-900 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100"
             >
               {groups.top.map((model) => (
                 <option key={model.id} value={model.id}>
@@ -238,7 +238,7 @@ export function AssistantSettingsModal({ onClose, space = null }: AssistantSetti
               {groups.groups.map((group) => (
                 <optgroup key={group.id} label={group.label}>
                   {group.items.map((model) => (
-                    <option key={model.id} value={model.id}>
+                    <option key={model.id} value={model.id} title={model.label}>
                       {model.label}
                     </option>
                   ))}

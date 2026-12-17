@@ -18,7 +18,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { setUpTestSchema, deleteTestSpace } from './db/testSchema.js';
+import { setUpTestSchema, deleteTestSpace, allowDelete } from './db/testSchema.js';
 import * as storage from './storage.js';
 import * as git from './git.js';
 import * as collab from './collab.js';
@@ -222,10 +222,10 @@ describe('light footprint for rootPath spaces (real PG + git)', () => {
 
     // trash a folder and bring it back
     const guideId = ids.get('guide/index.md')!;
-    await storage.deletePage(guideId, admin.id);
+    await storage.deletePage(guideId, admin.id, allowDelete);
     const row = (await query<TrashRow>('SELECT * FROM trash_items WHERE page_id = $1', [guideId]))[0];
     expect(row).toBeDefined();
-    await restoreTrashItem(admin, row.id);
+    await restoreTrashItem(admin, row.id, false);
     const restored = await idsByPath(slug);
     expect(restored.get('guide/index.md')).toBe(guideId);
     expect(restored.get('guide/step-one.md')).toBe(ids.get('guide/step-one.md'));
@@ -303,6 +303,11 @@ describe('light footprint for rootPath spaces (real PG + git)', () => {
     const folioIds = await idsByPath(folio.slug);
     expect(folioIds.get('index.md')).toBe('01FORMERFOLIOID000000000AA');
     expect(await fs.readFile(path.join(folio.repo, 'new.md'), 'utf8')).toBe(`---\nid: ${folioIds.get('new.md')}\n---\n# New\n`);
+  }, 60_000);
+
+  it('a space name with line breaks becomes one heading line in the starter index of a new rootPath', async () => {
+    const { content } = await connect(`${RUN} Multi\r\n\r\n# Injected`, SEED, 'fresh');
+    expect(await fs.readFile(path.join(content, 'index.md'), 'utf8')).toBe(`# ${RUN} Multi # Injected\n`);
   }, 60_000);
 
   it("an empty repository stays native: Folio creates every page in it", async () => {

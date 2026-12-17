@@ -5,25 +5,29 @@
  * reader would see, cut at a sentence boundary within LLMS_DESCRIPTION_MAX characters.
  */
 
+import { replaceWikilinks, type WikilinkToken } from '../shared/ofm/scan.js';
+
 export const LLMS_DESCRIPTION_MAX = 160;
 
 function oneLine(s: string): string {
   return s.replace(/\s+/g, ' ').trim();
 }
 
+/** `[[Page|alias]]` -> the alias, `[[dir/Page#Heading]]` -> `Page`, `[[#^block]]` -> `block`; an embed is not here (it is dropped before). */
+function wikilinkText(token: WikilinkToken, inner: string): string | undefined {
+  if (token.embed) return undefined;
+  const bar = inner.indexOf('|');
+  if (bar !== -1) return inner.slice(bar + 1).trim();
+  const target = inner.split('#')[0].trim() || inner.replace(/^#\^?/, '');
+  return target.slice(target.lastIndexOf('/') + 1);
+}
+
 /** Inline Markdown / Obsidian syntax -> the text it shows. */
 export function plainInline(text: string): string {
+  const noComments = text.replace(/%%[\s\S]*?%%/g, ''); // Obsidian comments
+  const noEmbeds = replaceWikilinks(noComments, (token) => (token.embed ? '' : undefined));
   return oneLine(
-    text
-      .replace(/%%[\s\S]*?%%/g, '') // Obsidian comments
-      .replace(/!\[\[[^[\]]*\]\]/g, '') // embeds
-      .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1') // images -> alt
-      .replace(/\[\[([^[\]]+)\]\]/g, (_m, inner: string) => {
-        const bar = inner.indexOf('|');
-        if (bar !== -1) return inner.slice(bar + 1).trim();
-        const target = inner.split('#')[0].trim() || inner.replace(/^#\^?/, '');
-        return target.slice(target.lastIndexOf('/') + 1);
-      })
+    replaceWikilinks(noEmbeds.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1'), wikilinkText) // images -> alt, wikilinks -> their words
       .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1') // links -> label
       .replace(/\[([^\]]+)\]\[[^\]]*\]/g, '$1') // reference links -> label
       .replace(/\[\^[^\]]+\]/g, '') // footnote references

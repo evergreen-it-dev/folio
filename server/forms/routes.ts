@@ -19,6 +19,7 @@ import * as storage from '../storage.js';
 import * as session from '../auth/session.js';
 import * as shares from '../shares.js';
 import * as gitSync from '../gitSync.js';
+import * as proposals from '../proposals.js';
 import { parseBody } from '../validate.js';
 import { FormValidationError, resolvePairedTableId, submitForm } from './service.js';
 import { checkAnonymousSubmitRateLimit } from './rateLimit.js';
@@ -53,7 +54,8 @@ export function registerFormRoutes(app: FastifyInstance): void {
     const entry = await session.requirePageRole(request, id, 'editor');
     if (entry.kind !== 'form') throw badRequest('page is not a form');
     const form = await storage.readFreshFormDoc(id);
-    const tableId = await resolvePairedTableId(entry, form.table);
+    // Healing writes the file: a token (read scope, or write in a review space, where GET passes the guard) never heals.
+    const tableId = await resolvePairedTableId(entry, form.table, { heal: request.tokenScopes === undefined });
     return { id: tableId };
   });
 }
@@ -68,12 +70,19 @@ export function registerPublicFormRoutes(app: FastifyInstance): void {
     // Space member (viewer+ — spec: submitting is allowed at the READ role,
     // deliberately looser than the editor+ every other write on this page
     // kind needs) takes priority over a share token even if one was sent.
-    const authed = await session.userForRequest(request);
+    // Outside the protected scope: request.tokenScopes is never set here, the token's scopes come from resolveAuth.
+    const resolved = await session.resolveAuth(request);
+    const authed = resolved?.user ?? null;
     let submitterLabel: string;
     let guestShareId: string | undefined;
     if (authed) {
       const role = await session.effectiveRole(authed, entry.space);
       if (!session.roleAtLeast(role, 'viewer')) throw forbidden('requires viewer+ role in this space to submit this form');
+      const scopes = resolved?.tokenScopes;
+      if (scopes !== undefined) {
+        if (!scopes.includes('write')) throw forbidden('this action requires a token with write scope');
+        await proposals.assertTokenMayWriteDirect(entry.space, 'submitting a form');
+      }
       submitterLabel = authed.name;
     } else {
       const form = await storage.readFreshFormDoc(id);

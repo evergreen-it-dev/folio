@@ -17,11 +17,10 @@ import * as authStore from './auth/store.js';
 import * as session from './auth/session.js';
 import * as collab from './collab.js';
 import { query } from './db/pool.js';
-import { deleteTestSpace, setUpTestSchema } from './db/testSchema.js';
+import { deleteTestSpace, setUpTestSchema, allowDelete } from './db/testSchema.js';
 import { HttpError } from './errors.js';
 import { buildFolioMcpServer, type McpActor } from './mcp.js';
 import * as pageAccess from './pageAccess.js';
-import { findTrashItemId } from './pageChanges.js';
 import { registerRoutes } from './routes.js';
 import * as storage from './storage.js';
 import { restoreTrashItem } from './trash/service.js';
@@ -116,7 +115,7 @@ describe('index v2: two-phase link index, fragments, re-parse, ACL-filtered read
     await storage.writeDocBody(later.id, '# Later\n\n## Part two\n\nA paragraph ^b1\n');
     expect((await linksOf(source.id)).map((l) => l.fragment_resolved)).toEqual([true, true]);
 
-    await storage.deletePage(later.id, owner.id);
+    const trashId = await storage.deletePage(later.id, owner.id, allowDelete);
     rows = await linksOf(source.id);
     expect(rows.map((l) => [l.kind, l.target_page_id, l.fragment_resolved])).toEqual([
       ['unresolved', null, null],
@@ -124,9 +123,8 @@ describe('index v2: two-phase link index, fragments, re-parse, ACL-filtered read
     ]);
     expect(await query('SELECT 1 FROM links WHERE source_page_id = $1 AND kind = $2', [source.id, 'broken'])).toHaveLength(2); // the compatibility view
 
-    const trashId = await findTrashItemId(later.id);
     expect(trashId).toBeTruthy();
-    await restoreTrashItem(owner, trashId!); // a space admin restores
+    await restoreTrashItem(owner, trashId, false); // a space admin restores
     rows = await linksOf(source.id);
     expect(rows.map((l) => [l.kind, l.target_page_id, l.fragment_resolved])).toEqual([
       ['page', later.id, true],

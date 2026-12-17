@@ -59,6 +59,8 @@ import * as session from './auth/session.js';
 import { recordAudit } from './audit.js';
 import { isAgentPath } from './agentPath.js';
 import * as proposals from './proposals.js';
+import * as journal from './journal.js';
+import { isJournalDate } from '../shared/journal.js';
 import { guardReviewMode } from './mcpReviewGuard.js';
 import { findSkill, listTeamSkills, readSkillText, skillPromptName } from './mcpSkills.js';
 import { checkPageAgainstRules } from './writingRules.js';
@@ -139,6 +141,7 @@ export const MCP_WRITE_TOOL_NAMES: ReadonlySet<string> = new Set([
   'update_page',
   'move_page',
   'create_page_from_template',
+  'journal_day',
   'save_page_as_template',
   'create_template',
   'folio_table_insert',
@@ -203,6 +206,14 @@ export interface McpActor {
    * site and is refused.
    */
   publicSpace?: string;
+  /**
+   * An assistant run routed through a SPACE-level OpenAI-compatible connection: the connection's URL was chosen by
+   * that space's admin, so the run is confined to that one space. Unlike `publicSpace` the actor keeps its own role
+   * and the full page set of the space, but every other space is `space not found` / `page not found` for every
+   * tool: reads, searches, lists and writes alike (checkSpaceRole, checkPageRole, list_spaces, the searches,
+   * folio_table_list, the team skills).
+   */
+  confineSpace?: string;
 }
 
 /** The space a public-site actor is confined to, or undefined for a normal (signed-in / PAT) actor. */
@@ -220,6 +231,16 @@ function viewerOf(actor: McpActor): PageViewer {
 async function listablePageIds(actor: McpActor, space: string): Promise<Set<string>> {
   if (publicSpaceOf(actor) !== undefined) return space === actor.publicSpace ? publicReadablePageIds(space) : new Set();
   return session.readablePageIds(actor.user, space);
+}
+
+/** True when a confined actor (see McpActor.confineSpace) may not touch `space`. */
+function outsideConfinement(actor: McpActor, space: string): boolean {
+  return actor.confineSpace !== undefined && space !== actor.confineSpace;
+}
+
+/** Team skills of the confined space only. */
+function confinedSkills<T extends { space: string }>(actor: McpActor, skills: T[]): T[] {
+  return actor.confineSpace === undefined ? skills : skills.filter((s) => !outsideConfinement(actor, s.space));
 }
 
 const NOT_ON_PUBLIC_SITE = 'not available on a public site';
@@ -432,6 +453,7 @@ async function checkSpaceRole(actor: McpActor, space: string, min: SpaceRole): P
     if (space !== publicSpace || !(await getPublicSpace(space))) return 'space not found';
     return min === 'viewer' ? null : `requires ${min}+ role in this space`;
   }
+  if (outsideConfinement(actor, space)) return 'space not found';
   const user = actor.user;
   if (!(await storage.spaceExists(space))) return 'space not found';
   const role = await session.effectiveRole(user, space);
@@ -451,14 +473,17 @@ async function checkPageRole(actor: McpActor, id: string, min: SpaceRole): Promi
   let entry: PageIndexEntry;
   try {
     entry = await storage.requireEntry(id);
-  } catch {
-    return { error: 'page not found' };
+  } catch (err) {
+    // Only a missing page or a non-page id (400, `dir:` nodes) is "not found": a database error must fail the call, or the review guard would let it through.
+    if (err instanceof HttpError && (err.status === 404 || err.status === 400)) return { error: 'page not found' };
+    throw err;
   }
   const publicSpace = publicSpaceOf(actor);
   if (publicSpace !== undefined) {
     if (entry.space !== publicSpace || !(await isPublicPage(entry))) return { error: 'page not found' };
     return min === 'viewer' ? { entry } : { error: `requires ${min}+ role in this page's space` };
   }
+  if (outsideConfinement(actor, entry.space)) return { error: 'page not found' };
   const user = actor.user;
   if (isAgentPath(entry.relPath) && !(await session.canAdministerSpace(user, entry.space))) return { error: 'page not found' };
   const role = await session.effectivePageRole(user, entry);
@@ -592,7 +617,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
   const server = new McpServer({ name: 'folio', version: FOLIO_SERVER_VERSION }, { instructions: FOLIO_MCP_INSTRUCTIONS });
   const hasWriteScope = actor.scopes.includes('write');
   // Agent write mode (migration 062): in a review space the writes without a review path refuse; see mcpReviewGuard.ts.
-  if (hasWriteScope) guardReviewMode(server);
+  if (hasWriteScope) guardReviewMode(server, { space: (s) => checkSpaceRole(actor, s, 'viewer'), page: (id) => checkPageRole(actor, id, 'viewer') });
   /** PUBLIC_URL when set, else the request's own origin; '' (relative links) only when neither is known. */
   const pageUrl = (space: string, id: string): string => `${publicUrlOrOrigin(options.origin ?? '')}/s/${encodeURIComponent(space)}/p/${encodeURIComponent(id)}`;
 
@@ -609,7 +634,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
       }
       const memberships = await session.membershipsFor(actor.user);
       const spaces = (await storage.listSpaces())
-        .filter((s) => s.slug in memberships)
+        .filter((s) => s.slug in memberships && !outsideConfinement(actor, s.slug))
         // The scan-ignore list names folders of the repository: a settings detail for the space admin's UI, not for a token.
         .map((s) => ({ ...s, scanIgnore: undefined, myRole: memberships[s.slug] }));
       return structuredResult(spaces, { spaces });
@@ -676,7 +701,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
       }
       if (entry.kind === 'form') {
         // A form's definition (settings and fields, each field a column of the paired table) and the etag update_form takes.
-        const { form, etag } = await readFormDefinition(entry);
+        const { form, etag } = await readFormDefinition(entry, actor.user);
         return structuredResult({ ...storage.toPageMeta(entry), form, etag, note: 'this page is a form: change it with update_form; its answers are rows of the paired table (form.table.id) — read them with folio_table_query' });
       }
       if (entry.kind === 'table') {
@@ -864,7 +889,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
         const err = await checkSpaceRole(actor, space, 'viewer');
         if (err) return errorResult(err);
       }
-      const hits = await searchPages(query, { userId: actor.user.id, space, isInstanceAdmin: actor.user.isAdmin });
+      const hits = await searchPages(query, { userId: actor.user.id, space: actor.confineSpace ?? space, isInstanceAdmin: actor.user.isAdmin });
       return structuredResult(hits, { hits });
     },
   );
@@ -888,7 +913,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
         ? []
         : publicSpace !== undefined
           ? await searchPublicSpace(query, publicSpace)
-          : await searchPages(query, { userId: actor.user.id, isInstanceAdmin: actor.user.isAdmin });
+          : await searchPages(query, { userId: actor.user.id, space: actor.confineSpace, isInstanceAdmin: actor.user.isAdmin });
       return jsonResult({ results: hits.map((h) => ({ id: h.id, title: h.title, url: pageUrl(h.space, h.id) })) });
     },
   );
@@ -1012,6 +1037,66 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
       gitSync.noteActivity(space);
       recordAudit(actor.user.id, 'page.created', meta.id, { source: 'mcp', tool: 'create_page' });
       return structuredResult(result);
+    },
+  );
+
+  server.registerTool(
+    'journal_day',
+    {
+      outputSchema: outputSchemas.journal_day,
+      // Writes (it may create the page) but never changes an existing one, and the same date gives the same page.
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      title: 'Open or create a journal day page',
+      description:
+        'Finds the day page of a space\'s journal (daily notes), creating it when it does not exist. The page is `<journal folder>/YYYY-MM-DD.md`, titled with the date; a new one is made from the space\'s journal template ({{date}}, {{author}} filled in) or starts as the date heading. Idempotent: the same date always gives the same page. Then append to it with the ordinary tools: read_page + update_page (pass the page text with your note added, and baseRevision). Pass `date` (YYYY-MM-DD, a real calendar date) when you know the user\'s local day, for example from the conversation context; without it the day is today in UTC, which can be yesterday or tomorrow for the user. Fails when the space has no journal (a space admin turns it on in the space settings). `create: false` only looks the page up (found false when the day has no page yet). Creating needs a write-scoped token and an editor role. In a space set to review mode a missing day page is not created: the answer is status "proposed" with a proposalId, like create_page. Not available on a public site.',
+      inputSchema: {
+        space: z.string().describe('Space slug'),
+        date: z.string().optional().describe('Day, YYYY-MM-DD; default: today in UTC'),
+        create: z.boolean().optional().describe('Create the page when it does not exist (default true); false only looks it up'),
+      },
+    },
+    async ({ space, date, create }) => {
+      if (publicSpaceOf(actor) !== undefined) return errorResult(NOT_ON_PUBLIC_SITE);
+      const err = await checkSpaceRole(actor, space, 'viewer');
+      if (err) return errorResult(err);
+      const day = date ?? new Date().toISOString().slice(0, 10);
+      if (!isJournalDate(day)) return errorResult('date must be a real calendar date, YYYY-MM-DD');
+      const settings = await journal.getJournal(space);
+      if (!settings) return errorResult('the journal is off in this space: a space admin turns it on in the space settings');
+      const found = await journal.findDay(space, settings.folder, day);
+      if (found) {
+        const { entry, error } = await checkPageRole(actor, found.id, 'viewer');
+        if (error || !entry) return errorResult(error ?? 'page not found');
+        return structuredResult({ found: true, created: false, date: day, id: entry.id, space, path: entry.relPath, title: entry.title, url: pageUrl(space, entry.id) });
+      }
+      if (create === false) return structuredResult({ found: false, created: false, date: day, space, path: `${settings.folder}/${day}.md` });
+      if (!hasWriteScope) return errorResult('this action requires a token with write scope');
+      const roleErr = await checkSpaceRole(actor, space, 'editor');
+      if (roleErr) return errorResult(roleErr);
+      const agentErr = await checkAgentWriteAllowed(actor.user, space, settings.folder);
+      if (agentErr) return errorResult(agentErr);
+      // Agent write mode (migration 062): in a review space the new day page is proposed, as create_page does.
+      if ((await proposals.getAgentWriteMode(space)) === 'review') {
+        const sent = await proposals.submitProposal({
+          space,
+          parentPath: settings.folder,
+          title: day,
+          markdown: await journal.newDayMarkdown(actor.user, space, settings, day),
+          author: actor.user,
+          tokenId: actor.tokenId,
+          source: actor.tokenId === 'assistant' ? 'assistant' : 'mcp',
+        });
+        return structuredResult({ found: false, created: false, date: day, space, path: `${settings.folder}/${day}.md`, status: 'proposed', proposalId: sent.proposalId, message: proposals.PROPOSED_MESSAGE });
+      }
+      try {
+        const result = await journal.ensureDay(actor.user, space, day, { create: true });
+        const page = result.day!;
+        if (result.created) recordAudit(actor.user.id, 'page.created', page.id, { source: 'mcp', tool: 'journal_day' });
+        return structuredResult({ found: true, created: result.created, date: day, id: page.id, space, path: page.path, title: page.title, url: pageUrl(space, page.id) });
+      } catch (journalErr) {
+        if (journalErr instanceof HttpError) return errorResult(journalErr.message);
+        throw journalErr;
+      }
     },
   );
 
@@ -1563,7 +1648,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
     },
     async ({ space: requested }) => {
       // A public-site actor lists the tables of its one space, whatever `space` says.
-      const space = publicSpaceOf(actor) ?? requested;
+      const space = publicSpaceOf(actor) ?? actor.confineSpace ?? requested;
       if (space) {
         const err = await checkSpaceRole(actor, space, 'viewer');
         if (err) return errorResult(err);
@@ -1968,8 +2053,8 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
       gitSync.noteActivity(space);
       await recordPageChange(actor.user.id, 'page.create', result.meta.id, space, undefined, snapshotPageChange(await storage.requireEntry(result.meta.id)));
       recordAudit(actor.user.id, 'page.created', result.meta.id, { source: 'mcp', tool: 'create_form', kind: 'form', table: result.tableId });
-      const { form } = await readFormDefinition(await storage.requireEntry(result.meta.id));
-      return structuredResult({ ...result.meta, form, etag: result.etag, tableId: result.tableId, columnsAdded: result.columnsAdded });
+      const { form } = await readFormDefinition(await storage.requireEntry(result.meta.id), actor.user);
+      return structuredResult({ ...result.meta, form, etag: result.etag, tableId: form.table.id === null ? null : result.tableId, columnsAdded: result.columnsAdded });
     },
   );
 
@@ -2017,8 +2102,8 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
       }
       gitSync.noteActivity(entry.space);
       recordAudit(actor.user.id, 'page.updated', id, { source: 'mcp', tool: 'update_form', columnsAdded: result.columnsAdded.length });
-      const { form } = await readFormDefinition(await storage.requireEntry(id));
-      return structuredResult({ ...result.meta, form, etag: result.etag, tableId: result.tableId, columnsAdded: result.columnsAdded });
+      const { form } = await readFormDefinition(await storage.requireEntry(id), actor.user);
+      return structuredResult({ ...result.meta, form, etag: result.etag, tableId: form.table.id === null ? null : result.tableId, columnsAdded: result.columnsAdded });
     },
   );
 
@@ -2445,7 +2530,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
     },
     async () => {
       if (publicSpaceOf(actor) !== undefined) return errorResult(NOT_ON_PUBLIC_SITE);
-      const skills = await listTeamSkills(actor.user);
+      const skills = confinedSkills(actor, await listTeamSkills(actor.user));
       return structuredResult(skills, { skills });
     },
   );
@@ -2462,7 +2547,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
     },
     async ({ skill: ref }) => {
       if (publicSpaceOf(actor) !== undefined) return errorResult(NOT_ON_PUBLIC_SITE);
-      const found = findSkill(await listTeamSkills(actor.user), ref);
+      const found = findSkill(confinedSkills(actor, await listTeamSkills(actor.user)), ref);
       if ('error' in found) return errorResult(found.error);
       // Same gate as read_page, in case the index and the caller's rights moved apart since the list.
       const { entry, error } = await checkPageRole(actor, found.skill.id, 'viewer');
@@ -2477,12 +2562,12 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
   server.server.registerCapabilities({ prompts: { listChanged: false } });
   server.server.setRequestHandler(ListPromptsRequestSchema, async () => {
     if (publicSpaceOf(actor) !== undefined) return { prompts: [] };
-    const skills = await listTeamSkills(actor.user);
+    const skills = confinedSkills(actor, await listTeamSkills(actor.user));
     return { prompts: skills.map((s) => ({ name: skillPromptName(s, skills), title: s.name, description: s.description || `Team skill "${s.name}"` })) };
   });
   server.server.setRequestHandler(GetPromptRequestSchema, async (request) => {
     if (publicSpaceOf(actor) !== undefined) throw new Error(NOT_ON_PUBLIC_SITE);
-    const skills = await listTeamSkills(actor.user);
+    const skills = confinedSkills(actor, await listTeamSkills(actor.user));
     const found = findSkill(skills, request.params.name);
     if ('error' in found) throw new Error(found.error);
     const { error } = await checkPageRole(actor, found.skill.id, 'viewer');

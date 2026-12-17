@@ -3316,8 +3316,8 @@ export function attachToServer(httpServer: HttpServer): void {
       // MCP writes flagged source=mcp); the live collaborative editor's Y.Doc
       // session is a browser-only concept with no equivalent "scope" story for
       // an open-ended real-time stream, so it stays cookie-only.
-      const cookies = session.parseCookieHeader(req.headers.cookie);
-      const user = await session.userForToken(cookies[session.SESSION_COOKIE_NAME]);
+      const cookieToken = session.upgradeSessionToken(req);
+      const user = await session.userForToken(cookieToken);
 
       let role: Awaited<ReturnType<typeof session.effectiveRole>>;
       let guestIdentity: { name: string; email: string } | undefined;
@@ -3419,7 +3419,7 @@ export function attachToServer(httpServer: HttpServer): void {
         return;
       }
 
-      const sessionToken = cookies[session.SESSION_COOKIE_NAME];
+      const sessionToken = cookieToken;
       wss.handleUpgrade(req, socket, head, (conn) => {
         if (sessionAuthorized && user && sessionToken) trackConnection(user.id, sessionToken, conn);
         if (publicVisitor) makeSilentViewer(conn);

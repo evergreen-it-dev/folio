@@ -17,6 +17,17 @@ export interface ToolTiming {
   ok: boolean;
 }
 
+/** What the hardened agent-loop layers did in a run (numbers and tool names only). Present only for hardened runs. */
+export interface RunGuardSummary {
+  injectionHits: number;
+  injectionTools: string[];
+  loopHints: number;
+  loopStops: number;
+  redactions: number;
+  approvalsAsked: number;
+  approvalsDenied: number;
+}
+
 export interface RunTimingSnapshot {
   /** Cursor runs: whether a warm agent (made when the panel was opened) was used, so that agentReadyMs shows the effect. */
   warm: RunWarm;
@@ -39,6 +50,8 @@ export interface RunTimingSnapshot {
   outputTokens: number;
   cacheReadTokens: number;
   totalMs: number;
+  /** Set by hardened runs only. */
+  guard?: RunGuardSummary;
 }
 
 export interface RunTiming {
@@ -47,6 +60,7 @@ export interface RunTiming {
   onUpdate: (update: SdkUpdateLike) => { firstDelta: number | null; firstText: number | null };
   toolFinished: (timing: ToolTiming) => void;
   setWarm: (warm: RunWarm) => void;
+  setGuard: (guard: RunGuardSummary) => void;
   snapshot: () => RunTimingSnapshot;
 }
 
@@ -70,6 +84,7 @@ export function createRunTiming(now: () => number = Date.now): RunTiming {
   let toolMs = 0;
   const tools: ToolTiming[] = [];
   let warm: RunWarm = 'off';
+  let guard: RunGuardSummary | undefined;
 
   return {
     milestone(name) {
@@ -113,6 +128,9 @@ export function createRunTiming(now: () => number = Date.now): RunTiming {
     setWarm(value) {
       warm = value;
     },
+    setGuard(value) {
+      guard = value;
+    },
     toolFinished(timing) {
       toolCalls += 1;
       toolMs += timing.ms;
@@ -134,6 +152,7 @@ export function createRunTiming(now: () => number = Date.now): RunTiming {
         outputTokens,
         cacheReadTokens,
         totalMs: since(),
+        ...(guard ? { guard } : {}),
       };
     },
   };

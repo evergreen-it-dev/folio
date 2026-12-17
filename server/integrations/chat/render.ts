@@ -45,6 +45,30 @@ export function kindLine(card: ChatCard): string | undefined {
   }
 }
 
+/** The page kind in a word or two, for a one-line meta row (Teams card). The restricted note stays a line of its own. */
+export function kindLabel(card: ChatCard): string | undefined {
+  switch (card.kind) {
+    case 'table':
+    case 'form':
+      return kindLine({ ...card, limited: false });
+    case 'board':
+      return 'Whiteboard';
+    case 'canvas':
+      return 'Obsidian canvas';
+    case 'pdf':
+    case 'office':
+      return card.file ? `${card.file} file` : 'File';
+    case 'base':
+      return 'Base';
+    case 'artifact':
+      return 'Interactive artifact';
+    case 'space':
+      return 'Space';
+    default:
+      return undefined;
+  }
+}
+
 export function headingsText(card: ChatCard): string | undefined {
   return card.headings?.length ? card.headings.map((h) => `• ${h}`).join('\n') : undefined;
 }
@@ -60,8 +84,22 @@ export function updatedText(card: ChatCard): string | undefined {
   return card.updatedBy ? `Updated ${date} by ${card.updatedBy}` : `Updated ${date}`;
 }
 
+/** One subtle line under the title: where the page lives, what it is, when it changed. */
+export function metaLine(card: ChatCard): string {
+  return [breadcrumbLine(card), kindLabel(card), updatedText(card)].filter(Boolean).join(' · ');
+}
+
 export function truncate(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`;
 }
 
 export type { ChatCard, ChatCardResult };
+
+/** Cuts at a word boundary within `max` characters and adds an ellipsis when something was dropped. */
+export function cutAtWord(text: string, max: number): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  if (flat.length <= max) return flat;
+  const head = flat.slice(0, max - 1);
+  const space = head.lastIndexOf(' ');
+  return `${(space > max * 0.6 ? head.slice(0, space) : head).replace(/[\s,;:.\-]+$/, '')}…`;
+}

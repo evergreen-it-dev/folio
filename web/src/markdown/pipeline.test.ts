@@ -26,6 +26,17 @@ describe('renderMarkdownToHtml: GFM alerts', () => {
     expect(html).toContain('All content');
   });
 
+  it('an empty title (`> [!WARNING] ` with a trailing blank, what erasing the label in the editor leaves) reads as the default label', () => {
+    const plain = renderMarkdownToHtml('> [!WARNING]\n> body', opts);
+    for (const marker of ['> [!WARNING] \n> body', '> [!WARNING] \t\n> body', '> [!WARNING] ']) {
+      const html = renderMarkdownToHtml(marker, opts);
+      expect(html).toContain('class="md-alert md-alert-warning"');
+      expect(html).toContain('data-alert-label="Warning"');
+      expect(html).not.toContain('[!WARNING]');
+    }
+    expect(renderMarkdownToHtml('> [!WARNING] \n> body', opts)).toBe(plain);
+  });
+
   // Round 22 (SHELL-5): the label used to come from CSS alone
   // (`content: attr(data-alert)`, capitalized), which can only ever show
   // the English marker keyword. It's now resolved via i18next at render

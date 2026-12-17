@@ -39,6 +39,14 @@ Three modes, switched at the top right:
 
 A reader without edit rights sees Reading only.
 
+**A new page can open ready to type.** By default a page made with "+" or from
+a template opens in Reading like every other page. The instance
+(`FOLIO_NEW_PAGE_MODE=reading|live|source`) and each space (a space
+administrator's **Default mode for new pages…** in the space menu) can ask for
+Live edit or Source instead: the new page then opens in that mode with its
+placeholder title selected, so the first thing you type becomes the title. A
+link, a bookmark, a reload, a duplicate or a copy still opens in Reading.
+
 **What can be inserted** (with `/` or the toolbar): headings, lists (bulleted,
 numbered, checklist), a table, a code block, a **Mermaid diagram** (with a
 visual editor), an image, a link, a quote, **callouts** (`> [!NOTE]`, `tip`,
@@ -162,7 +170,8 @@ accepts it in the **On review** list, which shows line-by-line differences. A
 proposal whose page has changed since is marked and can be accepted only after
 the differences against the current text are shown. Only Markdown pages are
 covered; while the mode is on, agent tools for boards, tables, forms, bases,
-properties, tags and artifacts are refused. Comments from agents are posted at
+properties, tags and artifacts are refused, and so are other REST writes with
+an API token (see [MCP.md](MCP.md) for the exceptions). Comments from agents are posted at
 once, people editing in the browser do not go through the queue, and `git push`
 is not intercepted.
 
@@ -460,6 +469,13 @@ Data tables, forms, file uploads and templates need a connection.
 - Edits are written to disk immediately, and **the commit is made after about
   90 seconds of quiet** in the space. Right after saving, the history may
   still be empty.
+- **"Replace access token"** (space menu, space administrators, browser
+  session only): a new https token for a space that already has an https
+  repository, for an expired token or a space restored as `<slug>-restored`.
+  Before saving it, Folio checks that the token can push to the repository
+  (a dry-run push that writes nothing) and keeps the current token if the
+  push is refused or the repository cannot be reached. `PUT /api/spaces/:space/git/token` with an empty token removes it;
+  an SSH repository takes no token (400).
 - The synchronization state is visible in the interface: local, clean,
   syncing, ahead, behind, conflict, error — with the number of commits and who
   synchronized last.
@@ -889,6 +905,35 @@ it exactly as they read a space with `instance` visibility.
   tree or in search, but links to them are resolved, counted in backlinks and
   reported when missing.
 
+### Journal (daily notes)
+
+A space can keep a daily journal. It is off by default: a space administrator
+turns it on in the space menu under **Journal…**, chooses the folder (default
+`journal`, a path inside the space) and, optionally, one of the space's page
+templates for new days.
+
+- The page of a day is `<folder>/YYYY-MM-DD.md` and is titled with the date, so
+  the files sort by date. Turning the journal off keeps the pages.
+- The sidebar shows **Today**: it opens today's page and creates it when it is
+  missing, from the template (`{{date}}` is the day, `{{author}}` the person)
+  or as the date heading. The date is the one on the person's own clock.
+- The chevron beside it opens a month calendar. Days that have a page are
+  marked, today is ringed, month arrows move through the year, and a click opens
+  the day. An editor opens any day and creates it; a viewer opens only days that
+  have a page. The grid works from the keyboard: the arrow keys move by a day or
+  a week, Home and End go to the ends of the week, Page Up and Page Down change
+  the month, Enter opens the day.
+- A right click on **Today**, or the **⋯** that shows on hover (always on touch
+  screens), opens a menu: **Open today**, **Calendar** and, for a space
+  administrator, **Journal settings…** and **Turn off journal**. Turning it off
+  asks first, removes the row, and leaves the day pages in the folder as
+  ordinary pages; turn it back on under **Journal…** in the space menu.
+- Journal pages are ordinary pages: they show in the tree, in search, in Git,
+  and follow the page access rules.
+- AI agents use the MCP tool `journal_day` to get today's page (or the page of a
+  date), then add to it with the usual edit tools. In a space set to review mode
+  the agent's new day page waits for an editor, like any page an agent creates.
+
 ## 9. Data tables
 
 A table is a small database inside the wiki.
@@ -913,8 +958,11 @@ A small counterpart of Google Forms that writes answers into a data table. A
 form and a table are linked one to one: a form field is a table column.
 
 A form can be made public, so that people answer without an account. That
-needs **both** the "public" flag **and** a valid share link to the form.
-Anonymous answers are rate-limited.
+needs **both** the "public" flag **and** a valid share link to the form. The
+form's share dialog has an **Accept answers without signing in** switch for
+the flag (creating the first link on a closed form turns it on); a guest who
+opens a form that takes no anonymous answers sees a notice and a disabled
+Submit up front. Anonymous answers are rate-limited.
 
 **A reload does not cost you the work.** While you edit a form's definition, every
 change is also kept as a draft in this browser (about half a second after you stop
@@ -938,7 +986,7 @@ sensitive field types are never stored.
 
 An assistant in the side panel with two modes: **Ask** (read only) and
 **Agent** (read and write). Each person adds a key in their account settings
-(a Cursor key or a Claude API key), or an administrator provides a shared key
+(Cursor, Claude, MiniMax or an OpenAI-compatible endpoint), or an administrator provides a shared key
 (see "Who pays" below).
 
 The assistant uses **the same set of tools** as external clients do through
@@ -996,17 +1044,37 @@ recorded in the audit log, and the conversation page shows who opened it and
 when. Everyone else does not see the page, and a personal access token is
 refused there.
 
-**Bring your own key.** The assistant runs on a key you already have. Cursor
-and Claude (an Anthropic API key billed by usage; a Claude subscription cannot
-be used) are supported. The model picker groups models by provider. Claude
-remembers only the text of earlier messages, not earlier tool results. A reply
-is produced by the selected provider, so the pages the assistant reads go to
-it.
+**Bring your own key.** The assistant runs on a key you already have. Cursor,
+Claude (an Anthropic API key billed by usage; a Claude subscription cannot
+be used), MiniMax (an API key; on by default) and any OpenAI-compatible endpoint
+(OpenRouter, Ollama, vLLM, LM Studio, the OpenAI API) are supported. An
+OpenAI-compatible connection is a base URL, an optional key and a list of
+models (the settings can load the list from the server); it can be personal,
+of a space or of the instance. Instance administrators may use any http or
+https address, local ones included; space administrators and personal connections only
+public https addresses; cloud metadata addresses are refused for everyone, at
+save time and before every request. A run through a space's connection can
+see only that space, and the panel shows "model · via host" next to the reply.
+The model picker groups models by provider. Claude remembers only the text of
+earlier messages, not earlier tool results. A reply is produced by the
+selected provider, so the pages the assistant reads go to it (to the address
+you set, for an OpenAI-compatible connection).
+
+**Hardened mode.** MiniMax and OpenAI-compatible models have no safety harness
+of their own, so their runs add one: tool results are wrapped as data, text
+that looks like an injected instruction is flagged (never silently dropped),
+the same call repeated three times in a row, the same error three times or two
+calls alternating get a hint, and then the run loses its tools, keys and tokens in
+tool results are masked before the model sees them, and Agent mode gets 25
+turns instead of 40. Agent mode also asks for approval before a delete tool
+runs: the panel shows the tool and its arguments, and Allow or Deny decides;
+no answer within 10 minutes, a stopped run or a finished run counts as a
+refusal.
 
 **Who pays: personal, space and instance keys.** A run uses the first key that
 exists, in this order: the person's own key, the key of the space the question
 is asked in, the key of the instance, the key from the server
-environment (`CURSOR_API_KEY` or `ANTHROPIC_API_KEY`, per provider). A space administrator sets the key of a space (space menu, "Folio
+environment (`CURSOR_API_KEY`, `ANTHROPIC_API_KEY`, `MINIMAX_API_KEY` or `OPENAI_COMPAT_*`, per provider). A space administrator sets the key of a space (space menu, "Folio
 AI key"); an instance administrator sets the instance key (the "Shared key"
 tab of Assistant analytics) and can turn personal keys off so that everyone
 uses the shared one: a stored personal key is then ignored and the form for
@@ -1022,14 +1090,16 @@ the site). Visitors are anonymous. The run is **Ask mode only**, confined to
 that one space and to its public pages: it cannot write, cannot read page
 history, and a page that is restricted, in `.agent` or a template is "not
 found" to it, like any other page that does not exist. It uses the key of the
-space, else of the instance, else the server environment (Cursor when it resolves, else a shared Claude key; never a personal key); the owner of that key pays,
+space, else of the instance, else the server environment (Cursor when it resolves, else a shared Claude, MiniMax or OpenAI-compatible connection; never a personal key); the owner of that key pays,
 and without any key the site says Folio AI is not set up. A conversation is
 tied to the browser that started it by a random token (only its hash is
 stored). Questions are rate limited per address and per site
 (`PUBLIC_ASSISTANT_RUNS_PER_HOUR`, default 20; `PUBLIC_ASSISTANT_SPACE_RUNS_PER_HOUR`,
 default 200) and appear in the analytics as "Public visitor". The space's
 `.agent` rules are part of every run, public ones included: do not put
-anything secret in them.
+anything secret in them. If the space has its own OpenAI-compatible connection
+(or another space-level key), visitors' questions and the public content the run
+reads go to that provider or address.
 
 Runs live **on the server**, not in the browser tab: close the browser and the
 work continues; come back and read on from where it stopped.
@@ -1037,7 +1107,7 @@ work continues; come back and read on from where it stopped.
 ## 12. Integration for external tools (MCP)
 
 The `/mcp` endpoint with a personal access token (`folio_pat_…`), scopes
-`read` and `write`. 52 tools: listing spaces and trees, reading a page,
+`read` and `write`. 53 tools: listing spaces and trees, reading a page,
 search (plus `search` and `fetch` for ChatGPT deep research), creating and updating pages, resolving a Folio link, backlinks
 with context, a page's metadata (outline, tags, properties, links), a space's
 unresolved links and orphan pages, the link graph of a space or a page's neighbourhood, the rows of an Obsidian base (and creating or replacing one), publishing an interactive artifact, listing a space's templates and creating pages from them or saving a page as a template, checking a page against the space's writing rules, a space's tags and property keys, renaming a tag across a space, setting a page's properties, history and reading a page at a given
@@ -1097,12 +1167,14 @@ See [INSTALL](INSTALL.md).
   settings, see section 7). If an export had to be cut by size, the response
   headers say so.
 - **Trash** with restore. Deleting a page that has children takes them along,
-  and restoring brings them back.
+  and restoring brings them back. It needs edit rights on every page it takes
+  along. The space's home page cannot be deleted; an instance administrator
+  deletes a whole space from the administration.
 - **Notifications** about access requests, delivered instantly. The bell also
   reports an @mention in a comment and a reply in a thread you took part in
   (only to people who can see the page; an agent's comment through MCP counts),
   and an overdue page review (see below). There is no email.
-- **Interface languages**: English, Ukrainian and Korean; a new language is a set
+- **Interface languages**: English, Ukrainian, Korean, Japanese, Spanish, Brazilian Portuguese and French; a new language is a set
   of bundle files. Content is not translated — it is data.
 - **Theme**: light, dark, system.
 - **Mobile**: responsive layout, a separate mobile mode for tables. There is

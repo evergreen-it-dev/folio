@@ -28,7 +28,8 @@
 import type { Extension } from '@codemirror/state';
 import { ViewPlugin, type EditorView, type PluginValue, type ViewUpdate } from '@codemirror/view';
 import { yCollab, yRemoteSelections, ySync, ySyncAnnotation, ySyncFacet, type YSyncConfig } from 'y-codemirror.next';
-import type * as Y from 'yjs';
+import * as Y from 'yjs';
+import { yjsUndo } from './collab/undo';
 import { folioRemoteSelections } from './remote-selections';
 
 /** How long after the last change the full-text comparison runs (a length check runs on every change). */
@@ -257,15 +258,19 @@ class FolioSyncPluginValue implements PluginValue {
 const folioSync = ViewPlugin.fromClass(FolioSyncPluginValue);
 
 /**
- * `yCollab` with its sync plugin replaced by the hardened one above and its
+ * `yCollab` with its sync plugin replaced by the hardened one above, its
  * remote-selection plugin by remote-selections.ts (which never hides text and
- * never throws). Same arguments.
+ * never throws), and its undo plugin by ours (collab/undo.ts). Same arguments:
+ * `undoManager: false` leaves the view without undo, no option makes a default
+ * UndoManager. Sync and awareness still come from the package.
  */
-export function folioCollab(...args: Parameters<typeof yCollab>): Extension {
-  const extensions = yCollab(...args) as unknown as Extension[];
-  return extensions.map((ext) => {
+export function folioCollab(ytext: Y.Text, awareness: Parameters<typeof yCollab>[1], { undoManager = new Y.UndoManager(ytext) }: { undoManager?: Y.UndoManager | false } = {}): Extension {
+  const extensions = yCollab(ytext, awareness, { undoManager: false }) as unknown as Extension[];
+  const swapped = extensions.map((ext) => {
     if (ext === (ySync as unknown as Extension)) return folioSync;
     if (ext === (yRemoteSelections as unknown as Extension)) return folioRemoteSelections;
     return ext;
   });
+  // After the sync plugin, where the package's own undo plugin sat.
+  return undoManager === false ? swapped : [...swapped, yjsUndo(undoManager)];
 }

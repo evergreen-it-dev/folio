@@ -1,0 +1,12 @@
+{
+  "offline": "Folio está sin conexión",
+  "library": "Documentos guardados",
+  "empty": "Para leer un documento aquí, ábrelo con conexión y elige Guardar para leer sin conexión en su menú.",
+  "missing": "Este documento no se ha guardado en este dispositivo.",
+  "saved": "Copia de solo lectura guardada",
+  "retry": "Intentar de nuevo con conexión",
+  "unavailable": "No se pudieron abrir los documentos guardados en este dispositivo.",
+  "open": "Abrir Folio",
+  "pill": "Sin conexión",
+  "hint": "Copias de solo lectura guardadas en este dispositivo."
+}

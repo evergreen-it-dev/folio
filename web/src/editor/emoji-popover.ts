@@ -6,8 +6,8 @@
  * completion tooltip does — an editor-relative popover gets clipped by the
  * scroll container.
  */
-import { closingColonExpansion, findEmojiTrigger, rankEmoji, rememberEmoji } from './emoji-complete';
-import type { RankedEmoji } from './emoji-complete';
+import { closingColonExpansion, findEmojiTrigger, rankEmoji, rememberEmoji } from './emoji-search';
+import type { RankedEmoji } from './emoji-search';
 import { t } from './i18n';
 
 const MAX_ROWS = 8;
@@ -177,8 +177,11 @@ export interface EmojiPickerOptions {
   y: number;
   favourites?: readonly string[];
   onPick(emoji: string): void;
-  onClose(): void;
+  /** Always once: after a pick, Escape, or a press outside (the reason says which). */
+  onClose(reason?: EmojiPickerClose): void;
 }
+
+export type EmojiPickerClose = 'pick' | 'escape' | 'outside';
 
 /**
  * Plain-DOM emoji grid anchored at the caret.
@@ -214,7 +217,7 @@ export function openEmojiPicker({ x, y, favourites = [], onPick, onClose }: Emoj
         event.preventDefault();
         rememberEmoji(entry.emoji);
         onPick(entry.emoji);
-        dispose();
+        dispose('pick');
       });
       grid.appendChild(cell);
     }
@@ -223,7 +226,7 @@ export function openEmojiPicker({ x, y, favourites = [], onPick, onClose }: Emoj
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key === 'Escape') {
       event.preventDefault();
-      dispose();
+      dispose('escape');
       return;
     }
     if (event.key === 'Enter') {
@@ -238,12 +241,12 @@ export function openEmojiPicker({ x, y, favourites = [], onPick, onClose }: Emoj
   };
 
   let disposed = false;
-  const dispose = () => {
+  const dispose = (reason: EmojiPickerClose = 'outside') => {
     if (disposed) return;
     disposed = true;
     document.removeEventListener('mousedown', onOutside, true);
     dom.remove();
-    onClose();
+    onClose(reason);
   };
 
   search.addEventListener('input', render);
@@ -255,5 +258,5 @@ export function openEmojiPicker({ x, y, favourites = [], onPick, onClose }: Emoj
   place(dom, x, y);
   search.focus();
 
-  return dispose;
+  return () => dispose('outside');
 }

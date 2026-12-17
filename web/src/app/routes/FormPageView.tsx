@@ -28,6 +28,17 @@ export interface FormPageViewProps {
   shareToken?: string;
   /** The public site's anonymous reader: the form is shown, but there is nothing to send it with (no session, no share token). */
   submitDisabled?: boolean;
+  /** Share view only (it renders outside AuthProvider): the visitor's session — undefined while loading, null when anonymous, else the user id. */
+  sessionUserId?: string | null;
+}
+
+/** The anonymous-submit refusals the user gets in their own language (FormRenderer maps the code; the server text is English). */
+function submitErrorCode(err: ApiError): FormSubmitOutcome['code'] {
+  if (err.status === 429) return 'rateLimited';
+  if (err.status !== 403) return undefined;
+  if (/anonymous submissions/i.test(err.message)) return 'anonymousClosed';
+  if (/share token/i.test(err.message)) return 'shareTokenInvalid';
+  return undefined;
 }
 
 /**
@@ -38,7 +49,7 @@ export interface FormPageViewProps {
  * worth adding: the generic page routes already hand back the whole file
  * for a table, and a form rides the same "content is `markdown`" contract.
  */
-export function FormPageView({ pageId, space, markdown, choices, canEdit, shareToken, submitDisabled }: FormPageViewProps) {
+export function FormPageView({ pageId, space, markdown, choices, canEdit, shareToken, submitDisabled, sessionUserId }: FormPageViewProps) {
   const { t } = useTranslation('app');
   const errorText = useApiErrorText();
   const queryClient = useQueryClient();
@@ -74,7 +85,9 @@ export function FormPageView({ pageId, space, markdown, choices, canEdit, shareT
   // Whose answers these are: a share-link guest (the token), a signed-in user,
   // or nobody in particular. A public site's anonymous reader can't send the
   // form at all, so there is nothing worth keeping for them.
-  const answersKey = submitDisabled ? undefined : answersDraftKey(pageId, shareToken ? `t:${shareToken}` : userId ? `u:${userId}` : 'anon');
+  // A share-link guest (no session) on a form that takes no anonymous answers could only fill it in vain.
+  const guestClosed = Boolean(shareToken) && !auth && sessionUserId === null && !form.public;
+  const answersKey = submitDisabled || guestClosed ? undefined : answersDraftKey(pageId, shareToken ? `t:${shareToken}` : userId ? `u:${userId}` : 'anon');
 
   async function handleSubmit(values: Record<string, unknown>): Promise<FormSubmitOutcome> {
     // FormRenderer's local state is intentionally untyped (a checkbox's bool,
@@ -90,7 +103,7 @@ export function FormPageView({ pageId, space, markdown, choices, canEdit, shareT
     } catch (err) {
       if (err instanceof ApiError) {
         const fields = (err.body as { fields?: Record<string, string> } | undefined)?.fields;
-        return { ok: false, message: err.message, fieldErrors: fields };
+        return { ok: false, message: err.message, code: submitErrorCode(err), fieldErrors: fields };
       }
       return { ok: false };
     }
@@ -113,6 +126,12 @@ export function FormPageView({ pageId, space, markdown, choices, canEdit, shareT
         </div>
       )}
 
+      {guestClosed && (
+        <p role="status" className="mb-4 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950/30 dark:text-amber-200">
+          {t('routes.form.membersOnly')}
+        </p>
+      )}
+
       <FormRenderer
         title={form.title}
         description={form.description}
@@ -120,7 +139,7 @@ export function FormPageView({ pageId, space, markdown, choices, canEdit, shareT
         choices={choices}
         submitButtonLabel={form.submitButton}
         onSubmit={handleSubmit}
-        submitDisabled={submitDisabled}
+        submitDisabled={submitDisabled || guestClosed}
         draftKey={answersKey}
       />
 

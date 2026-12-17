@@ -32,7 +32,8 @@ import * as collab from '../collab.js';
 import * as storage from '../storage.js';
 import type { PageIndexEntry } from '../storage.js';
 import { officeFormat } from '../../shared/contracts.js';
-import { baseNameOf, embedTargetKind, parseImageEmbedAlias, wikilinkParts } from '../../shared/ofm/wikilink.js';
+import { baseNameOf, embedTargetKind, parseImageEmbedAlias } from '../../shared/ofm/wikilink.js';
+import { replaceWikilinks, type WikilinkToken } from '../../shared/ofm/scan.js';
 import { loadSpaceFiles } from '../indexV2/store.js';
 import type { FileLookup } from '../indexV2/resolve.js';
 import { buildPagePathIndex, resolveWikilinkPath, type PagePathIndex } from '../wikilinks.js';
@@ -295,32 +296,49 @@ const INLINE_LINK_RE = /(!?)\[((?:[^\][\\]|\\.|\[[^\]]*\])*)\]\(\s*(<[^>]*>|[^()
 const REF_DEF_RE = /^(\s{0,3}\[[^\]]+\]:\s*)(\S+)(.*)$/;
 
 /**
+ * The inline code of one line, as ranges the scanner must not look into: what an odd number of backticks before a
+ * position says - from each odd backtick to the next one, or to the end of the line when it is unpaired.
+ */
+function inlineCodeRanges(line: string): Array<[number, number]> {
+  const code: Array<[number, number]> = [];
+  let open = -1;
+  for (let i = line.indexOf('`'); i !== -1; i = line.indexOf('`', i + 1)) {
+    if (open === -1) open = i;
+    else {
+      code.push([open, i + 1]);
+      open = -1;
+    }
+  }
+  if (open !== -1) code.push([open, line.length]);
+  return code;
+}
+
+/** Rewrites the wikilinks and embeds of one line that `fn` answers for (the shared scanner, so `\[[x]]`, `%%[[x]]%%` and `$[[x]]$` are no links here either). */
+function rewriteLineWikilinks(line: string, fn: (token: WikilinkToken) => string | undefined): string {
+  return replaceWikilinks(line, fn, { exclude: inlineCodeRanges(line) });
+}
+
+/**
  * An Obsidian image embed (`![[photo.png|300]]`) becomes a plain markdown image with the absolute file URL, so an
  * export read outside the vault - and the PDF and DOCX made from it - shows the picture. Other wikilinks and note
  * embeds stay as written: the PDF/DOCX stage turns them into their words (shared/ofm/remark.ts, export mode).
  * Skipped inside an inline code span on the line.
  */
-const IMAGE_EMBED_RE = /!\[\[([^\[\]\r\n]+)\]\](?!\()/g;
-
 function rewriteImageEmbeds(line: string, ctx: RewriteCtx): string {
   if (!line.includes('![[')) return line;
-  return line.replace(IMAGE_EMBED_RE, (whole, inner: string, offset: number) => {
-    if ((line.slice(0, offset).match(/`/g) ?? []).length % 2 === 1) return whole;
-    const parts = wikilinkParts(inner);
-    if (!parts.path || embedTargetKind(parts.path) !== 'image') return whole;
-    const url = rewriteHref(encodeURI(parts.path), ctx);
-    const size = parseImageEmbedAlias(parts.alias);
+  return rewriteLineWikilinks(line, (token) => {
+    if (!token.embed || !token.path || embedTargetKind(token.path) !== 'image') return undefined;
+    const url = rewriteHref(encodeURI(token.path), ctx);
+    const size = parseImageEmbedAlias(token.alias);
     // The size rides in the alt as Obsidian's own `![alt|200](url)`; the PDF and DOCX stages read it back (imageSize.ts).
     const sizeSuffix = size.width !== undefined ? `|${size.width}${size.height !== undefined ? `x${size.height}` : ''}` : '';
-    const alt = size.alt || baseNameOf(parts.path);
+    const alt = size.alt || baseNameOf(token.path);
     return `![${alt.replace(/[\[\]|]/g, '')}${sizeSuffix}](${/[\s()]/.test(url) ? `<${url}>` : url})`;
   });
 }
 
-const WIKILINK_RE = /(!?)\[\[([^\[\]\r\n]+)\]\](?!\()/g;
-
 /** What `[[Target#Heading|alias]]` reads as: the alias, else the target as written (`Target > Heading`). */
-function wikilinkLabel(parts: ReturnType<typeof wikilinkParts>): string {
+function wikilinkLabel(parts: Pick<WikilinkToken, 'path' | 'fragment' | 'alias'>): string {
   const own = parts.alias ?? [parts.path, parts.fragment?.replace(/^\^/, '')].filter(Boolean).join(' > ');
   return own.replace(/\s+/g, ' ').trim();
 }
@@ -328,13 +346,11 @@ function wikilinkLabel(parts: ReturnType<typeof wikilinkParts>): string {
 /** `[[Page]]` -> `[Page](url)` when the page has a URL here, else the plain label. Embeds (`![[...]]`) and wikilinks in inline code stay as written. */
 function rewriteWikilinks(line: string, ctx: RewriteCtx): string {
   if (!ctx.wikilinks || !ctx.pagePaths || !line.includes('[[')) return line;
-  return line.replace(WIKILINK_RE, (whole, bang: string, inner: string, offset: number) => {
-    if (bang) return whole;
-    if ((line.slice(0, offset).match(/`/g) ?? []).length % 2 === 1) return whole;
-    const parts = wikilinkParts(inner);
-    const label = wikilinkLabel(parts);
-    if (!parts.path) return label || whole; // `[[#Heading]]`: this very page
-    const resolved = resolveWikilinkPath(ctx.pagePaths!, ctx.dirPath, parts.path);
+  return rewriteLineWikilinks(line, (token) => {
+    if (token.embed) return undefined;
+    const label = wikilinkLabel(token);
+    if (!token.path) return label || undefined; // `[[#Heading]]`: this very page
+    const resolved = resolveWikilinkPath(ctx.pagePaths!, ctx.dirPath, token.path);
     const pageId = resolved === null ? undefined : pageIdForPath(resolved, ctx.idByPath);
     if (!pageId) return label;
     const inDoc = ctx.included.get(pageId);
