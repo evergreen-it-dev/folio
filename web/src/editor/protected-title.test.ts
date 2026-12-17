@@ -1,11 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import { EditorState } from '@codemirror/state';
-import { ensureProtectedPageTitle, protectPageTitle, titleClickSelection } from './protected-title';
+import { ensureProtectedPageTitle, pageTitleRepair, protectPageTitle, titleClickSelection } from './protected-title';
 
 describe('protected page title', () => {
   it('repairs an erased title without losing the body', () => {
     expect(ensureProtectedPageTitle('Body\n', 'Page')).toBe('# Page\n\nBody\n');
-    expect(ensureProtectedPageTitle('#   \nBody', 'Page')).toBe('# Page\nBody');
+    expect(ensureProtectedPageTitle('#   \nBody', 'Page')).toBe('#   Page\nBody');
+    expect(ensureProtectedPageTitle('#\nBody', 'Page')).toBe('# Page\nBody');
+  });
+
+  it('repairs by inserting only, and fills an empty heading only when asked', () => {
+    // The repair used to delete the whole text and insert a repaired copy: typing that met it from another tab merged
+    // into the deleted copy, and Undo had nothing to go back into (Chrome check, 14.12.2026).
+    expect(pageTitleRepair('Body', 'Page')).toEqual({ from: 0, insert: '# Page\n\n' });
+    expect(pageTitleRepair('# \n\nBody', 'Page')).toEqual({ from: 2, insert: 'Page' });
+    expect(pageTitleRepair('\n#\nBody', 'Page')).toEqual({ from: 2, insert: ' Page' });
+    expect(pageTitleRepair('# \n\nBody', 'Page', { fillEmpty: false })).toBeNull();
+    expect(pageTitleRepair('Body', 'Page', { fillEmpty: false })).toEqual({ from: 0, insert: '# Page\n\n' });
+    expect(pageTitleRepair('# Title\n\nBody', 'Other')).toBeNull();
+    expect(pageTitleRepair('Body', '  ')).toEqual({ from: 0, insert: '# Untitled\n\n' });
   });
 
   it('takes an H1 below blank lines as the title (no duplicate), and never eats a `##` line', () => {
@@ -51,6 +64,42 @@ describe('protected page title', () => {
     // A pasted document that brings its own H1 is taken as-is.
     state = state.update({ changes: { from: 0, to: state.doc.length, insert: '# Fresh\n\nnew body' }, userEvent: 'input.paste' }).state;
     expect(state.doc.toString()).toBe('# Fresh\n\nnew body');
+  });
+
+  it('lets Ctrl+A and typing replace the title of a page that is only its title', () => {
+    // A freshly created page holds nothing but `# New page`; selecting all and
+    // typing must retype the title, not keep the old one and make the typed
+    // text the first paragraph (owner, 13.12.2026).
+    let state = EditorState.create({ doc: '# New page\n', extensions: [protectPageTitle()] });
+    state = state.update({ changes: { from: 0, to: state.doc.length, insert: 'My new title' }, userEvent: 'input' }).state;
+    expect(state.doc.toString()).toBe('# My new title');
+
+    // A multiline paste over such a page is a document, not a title: the old
+    // title stays above it, as before.
+    let multiline = EditorState.create({ doc: '# New page\n', extensions: [protectPageTitle()] });
+    multiline = multiline.update({ changes: { from: 0, to: multiline.doc.length, insert: 'First line\n\nA body.' }, userEvent: 'input.paste' }).state;
+    expect(multiline.doc.toString()).toBe('# New page\n\nFirst line\n\nA body.');
+  });
+
+  it('keeps one marker when the caret sits in front of it and text is typed there', () => {
+    // Source mode shows the structural `# `. Typing at the very start of the line used to prepend another marker,
+    // so the marker stayed in the text ("# X# Title") and the title grew an extra "#" with every edit.
+    let state = EditorState.create({ doc: '# Title\n\nBody', extensions: [protectPageTitle()] });
+    state = state.update({ changes: { from: 0, insert: 'X' }, selection: { anchor: 1 }, userEvent: 'input.type' }).state;
+    expect(state.doc.toString()).toBe('# XTitle\n\nBody');
+    expect(state.selection.main.head).toBe(3);
+    state = state.update({ changes: { from: 3, insert: 'Y' }, selection: { anchor: 4 }, userEvent: 'input.type' }).state;
+    expect(state.doc.toString()).toBe('# XYTitle\n\nBody');
+  });
+
+  it('restores the separating space instead of adding a second marker', () => {
+    let state = EditorState.create({ doc: '# Title\n\nBody', extensions: [protectPageTitle()] });
+    // Backspace on the space after `#`.
+    state = state.update({ changes: { from: 1, to: 2 }, userEvent: 'delete.backward' }).state;
+    expect(state.doc.toString()).toBe('# Title\n\nBody');
+    // Typing over that space keeps the typed text in the title.
+    state = state.update({ changes: { from: 1, to: 2, insert: 'X' }, userEvent: 'input.type' }).state;
+    expect(state.doc.toString()).toBe('# XTitle\n\nBody');
   });
 
   it('lets the title be emptied to retype it, and puts the marker back when it was typed over', () => {

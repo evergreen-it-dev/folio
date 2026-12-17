@@ -895,7 +895,7 @@ async function peekTitleFromRoot(dir: string): Promise<string | null> {
   return null;
 }
 
-/** For every dir under data/repos not yet in the `spaces` registry, insert a row (rootPath '', no remote -> status 'local'). Visibility stays membership-based — an auto-registered space is invisible to non-admins until someone adds members, by design. Returns the dirs that are spaces afterwards; `onlySlugs` narrows the dirs considered (tests). */
+/** For every non-empty dir under data/repos not yet in the `spaces` registry, insert a row (rootPath '', no remote -> status 'local'). Visibility stays membership-based — an auto-registered space is invisible to non-admins until someone adds members, by design. Returns the dirs that are spaces afterwards; `onlySlugs` narrows the dirs considered (tests). */
 export async function registerReposOnBoot(onlySlugs?: readonly string[]): Promise<string[]> {
   await fs.mkdir(REPOS_DIR, { recursive: true });
   const dirs = await listDirs(REPOS_DIR);
@@ -906,13 +906,20 @@ export async function registerReposOnBoot(onlySlugs?: readonly string[]): Promis
       registered.push(slug);
       continue;
     }
+    // Dot-prefixed names (listDirs drops them) are hidden or temp dirs. An empty directory is a leftover reservation (uniqueSpaceSlug), not a space. Any other name registers as it is: a dropped-in folder or Obsidian vault keeps its name.
+    if (slug.startsWith('.')) continue;
+    const dir = path.join(REPOS_DIR, slug);
+    if ((await fs.readdir(dir).catch(() => [])).length === 0) {
+      // eslint-disable-next-line no-console
+      console.warn(`[boot] skipped repo "${slug}": the directory is empty or unreadable`);
+      continue;
+    }
     // A directory the trash holds the slug of (e.g. left by a refused creation) is not adopted: the new space would inherit that trash.
     if (await isSpaceSlugTaken(slug)) {
       // eslint-disable-next-line no-console
       console.warn(`[boot] skipped repo "${slug}": the trash still holds its slug`);
       continue;
     }
-    const dir = path.join(REPOS_DIR, slug);
     const name = (await peekTitleFromRoot(dir)) ?? humanize(slug);
     // A folder dropped in with an `.obsidian/` inside is a vault: register it light, so the first scan writes nothing into it.
     const vault = await isObsidianVault(dir);
@@ -3756,78 +3763,100 @@ export async function connectSpaceToRepo(
   opts: {
     repoUrl: string;
     branch: string;
-    /** Https token, if any — stored under the space's slug BEFORE the emptiness check (the askpass helper looks it up by slug), removed again if the connect doesn't go through for ANY reason (already connected, non-empty remote, or a git failure). */
+    /** Https token, if any — handed to git for this call only, and stored under the space's slug once the space is connected: a refused connect never touches a token already stored. Without one, a token left under the slug is removed once the remote is known to be empty. */
     token?: string;
   },
 ): Promise<SpaceInfo & { vaultDetected?: boolean }> {
   const repoUrl = opts.repoUrl.trim();
   if (!repoUrl) throw badRequest('repository URL is required');
   const branch = opts.branch.trim() || 'main';
+  const token = opts.token || undefined;
+  const askpassScript = token ? await ensureAskpassScript() : undefined;
 
-  let askpassScript: string | undefined;
-  if (opts.token) {
-    await setSpaceToken(space, opts.token);
-    askpassScript = await ensureAskpassScript();
-  }
+  return withSpaceLock(space, async () => {
+    const row = await queryOne<{ repo_url: string | null }>('SELECT repo_url FROM spaces WHERE slug = $1', [space]);
+    if (!row) throw notFound('space');
+    if (row.repo_url) throw conflict('space is already connected to a git repository');
 
-  let connected = false;
-  try {
-    const info = await withSpaceLock(space, async () => {
-      const row = await queryOne<{ repo_url: string | null }>('SELECT repo_url FROM spaces WHERE slug = $1', [space]);
-      if (!row) throw notFound('space');
-      if (row.repo_url) throw conflict('space is already connected to a git repository');
+    let empty: boolean;
+    try {
+      empty = await git.isEmptyRemote(repoUrl, askpassScript, undefined, token);
+    } catch (err) {
+      throw badRequest(`could not check the repository: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (!empty) {
+      // The core "two histories" fork (see doc comment above): refuse rather than
+      // merge/overwrite, and point at the alternative that already exists.
+      throw conflict(
+        'repository is not empty: the space already has its own content and git history, so connecting it to a non-empty repository would mean two histories that cannot be merged automatically. Create a new space from that repository instead.',
+      );
+    }
 
-      let empty: boolean;
-      try {
-        empty = await git.isEmptyRemote(repoUrl, askpassScript, space);
-      } catch (err) {
-        throw badRequest(`could not check the repository: ${err instanceof Error ? err.message : String(err)}`);
-      }
-      if (!empty) {
-        // The core "two histories" fork (see doc comment above): refuse rather than
-        // merge/overwrite, and point at the alternative that already exists.
-        throw conflict(
-          'repository is not empty: the space already has its own content and git history, so connecting it to a non-empty repository would mean two histories that cannot be merged automatically. Create a new space from that repository instead.',
-        );
-      }
+    // Without a token of its own, a token left under this slug is an orphan the next sync would send to the new remote. Fail closed, before origin exists.
+    if (!token) await removeSpaceToken(space);
 
-      const dir = repoDir(space);
-      try {
-        await git.addRemote(dir, repoUrl);
-        // A local space's content isn't necessarily committed yet — createPage/writeDocBody
-        // etc. write straight to disk and rely on gitSync's own debounced auto-commit (or a
-        // manual sync) to fold that into a commit; connecting must not push a HEAD that's
-        // missing whatever's currently sitting uncommitted on disk. Same Folio system
-        // identity as every other space-lifecycle commit (initWithCommit/
-        // cloneEmptyAndBootstrap/the .folio-metadata commit above) — this one isn't
-        // attributable to a single edit either. Always pushes after, regardless of whether
-        // there WAS anything new to commit: a space with nothing pending (just its original
-        // init commit) still needs that commit to actually reach the — until now genuinely
-        // empty — remote.
-        await git.commitAll(dir, `docs(${space}): connect to remote`, { name: 'Folio', email: 'folio@instance' });
-        await git.push(dir, branch, askpassScript, space);
-      } catch (err) {
-        await git.removeRemote(dir, 'origin').catch(() => {});
-        throw badRequest(`could not connect the repository: ${err instanceof Error ? err.message : String(err)}`);
-      }
+    const dir = repoDir(space);
+    try {
+      await git.addRemote(dir, repoUrl);
+      // A local space's content isn't necessarily committed yet — createPage/writeDocBody
+      // etc. write straight to disk and rely on gitSync's own debounced auto-commit (or a
+      // manual sync) to fold that into a commit; connecting must not push a HEAD that's
+      // missing whatever's currently sitting uncommitted on disk. Same Folio system
+      // identity as every other space-lifecycle commit (initWithCommit/
+      // cloneEmptyAndBootstrap/the .folio-metadata commit above) — this one isn't
+      // attributable to a single edit either. Always pushes after, regardless of whether
+      // there WAS anything new to commit: a space with nothing pending (just its original
+      // init commit) still needs that commit to actually reach the — until now genuinely
+      // empty — remote.
+      await git.commitAll(dir, `docs(${space}): connect to remote`, { name: 'Folio', email: 'folio@instance' });
+      await git.push(dir, branch, askpassScript, undefined, token);
+    } catch (err) {
+      await git.removeRemote(dir, 'origin').catch(() => {});
+      throw badRequest(`could not connect the repository: ${err instanceof Error ? err.message : String(err)}`);
+    }
 
-      await query(`UPDATE spaces SET repo_url = $2, branch = $3, status = 'clean', last_error = NULL WHERE slug = $1`, [
-        space,
-        repoUrl,
-        branch,
-      ]);
+    await query(`UPDATE spaces SET repo_url = $2, branch = $3, status = 'clean', last_error = NULL WHERE slug = $1`, [
+      space,
+      repoUrl,
+      branch,
+    ]);
+    if (token) await setSpaceToken(space, token);
 
-      await scanSpace(space);
-      const updated = await getSpaceInfo(space);
-      if (!updated) throw new Error('internal: space connected but not indexed');
-      // Informational only: connecting changes nothing about the footprint (a vault registered from data/repos is already light).
-      return (await isObsidianVault(spaceDir(space))) ? { ...updated, vaultDetected: true } : updated;
-    });
-    connected = true;
-    return info;
-  } finally {
-    if (!connected && opts.token) await removeSpaceToken(space).catch(() => {});
-  }
+    await scanSpace(space);
+    const updated = await getSpaceInfo(space);
+    if (!updated) throw new Error('internal: space connected but not indexed');
+    // Informational only: connecting changes nothing about the footprint (a vault registered from data/repos is already light).
+    return (await isObsidianVault(spaceDir(space))) ? { ...updated, vaultDetected: true } : updated;
+  });
+}
+
+/**
+ * Replaces (or, with an empty token, removes) the https token of a space that is already connected to a
+ * repository: the way back for a space restored as `<slug>-restored` and the way to rotate an expired token.
+ * The new token must pass a dry-run push (git.checkPushToken) before it is stored; a refused one leaves the
+ * stored token as it was. SSH remotes take no token (400). Under the space lock, so no sync runs with a half-changed credential.
+ */
+export async function setSpaceGitToken(space: string, token: string): Promise<void> {
+  await withSpaceLock(space, async () => {
+    const row = await queryOne<{ repo_url: string | null }>('SELECT repo_url FROM spaces WHERE slug = $1', [space]);
+    if (!row) throw notFound('space');
+    if (!row.repo_url) throw badRequest('space is not connected to a git repository');
+    if (!/^https?:\/\//i.test(row.repo_url)) throw badRequest('a token is used only with an http(s) repository');
+    if (!token) {
+      await removeSpaceToken(space);
+      return;
+    }
+    try {
+      await git.checkPushToken(repoDir(space), await ensureAskpassScript(), token);
+    } catch (err) {
+      // The HTTP message stays generic (git's stderr can carry the remote URL); the admin gets the detail in the server log.
+      // userinfo is stripped from every URL in it, and the token is only ever in the env, never in argv or stderr.
+      const detail = (err instanceof Error ? err.message : String(err)).replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@'"]*@/gi, '$1').split(token).join('***');
+      console.warn(`[git] token check for space "${space}" failed: ${detail}`);
+      throw badRequest('could not push to the repository with this token: refused or unreachable');
+    }
+    await setSpaceToken(space, token);
+  });
 }
 
 /**
@@ -5549,6 +5578,8 @@ export interface TrashSpaceSnapshot extends TrashPagePayload {
   assetMode: string;
   /** Migration 041; absent in snapshots taken before it. */
   scanIgnore?: string[];
+  /** Migration 062; absent in snapshots taken before this field (restored in direct mode). */
+  agentWriteMode?: 'direct' | 'review';
   lightFootprint?: boolean;
   /** Public-site publish settings (migration 038; indexing/primaryHost: migration 040); absent in snapshots taken before it. */
   publicSettings?: {
@@ -5740,8 +5771,9 @@ async function buildSpaceSnapshot(space: string): Promise<TrashSpaceSnapshot | n
     public_allow_assistant: boolean;
     public_indexing: boolean;
     public_primary_host: string;
+    agent_write_mode: string;
   }>(
-    'SELECT name, repo_url, branch, root_path, visibility, asset_mode, scan_ignore, light_footprint, public_subdomain, public_domain, public_allow_download, public_allow_assistant, public_indexing, public_primary_host FROM spaces WHERE slug = $1',
+    'SELECT name, repo_url, branch, root_path, visibility, asset_mode, scan_ignore, light_footprint, agent_write_mode, public_subdomain, public_domain, public_allow_download, public_allow_assistant, public_indexing, public_primary_host FROM spaces WHERE slug = $1',
     [space],
   );
   if (!row) return null;
@@ -5762,6 +5794,7 @@ async function buildSpaceSnapshot(space: string): Promise<TrashSpaceSnapshot | n
     assetMode: row.asset_mode ?? 'store',
     scanIgnore: row.scan_ignore ?? [],
     lightFootprint: row.light_footprint === true,
+    agentWriteMode: row.agent_write_mode === 'review' ? 'review' : 'direct',
     publicSettings: {
       subdomain: row.public_subdomain,
       domain: row.public_domain,
@@ -5796,8 +5829,8 @@ async function pagePayload(space: string, pageId: string, dirPrefix: string | un
  * run under the lock on the fresh entry, so the subtree it approves is the one moved.
  *
  * Order: INSERT the row, then move, then drop the sidecars. Files never sit in
- * the trash without a row (the boot backfill would file them under the slug,
- * possibly a newer space's); a crash after the insert leaves a row whose files
+ * the trash without a row (the boot backfill would file them under the slug
+ * without their access rules); a crash after the insert leaves a row whose files
  * are all missing, which the trash self-heal drops. A failed move is undone.
  */
 export async function deletePage(id: string, deletedBy: string | null, assertMayDelete: (entry: PageIndexEntry) => Promise<void>): Promise<string> {

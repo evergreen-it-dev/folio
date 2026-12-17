@@ -1,8 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest';
-import { EditorState } from '@codemirror/state';
+import { EditorState, type Extension } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
+import { protectPageTitle } from './protected-title';
 import { keepTitleSlot, placeTitleSlot, titleSlot } from './title-slot';
+
+// jsdom has no layout: CodeMirror asks for the rectangles of a range when it measures a line.
+Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList;
+Range.prototype.getBoundingClientRect ??= () => new DOMRect();
 
 function host(): HTMLElement {
   const el = document.createElement('div');
@@ -60,10 +65,10 @@ describe('placeTitleSlot (reading)', () => {
 });
 
 describe('titleSlot (live / source)', () => {
-  function view(doc: string, slot: HTMLElement): EditorView {
+  function view(doc: string, slot: HTMLElement, extra: Extension[] = []): EditorView {
     const parent = document.createElement('div');
     document.body.append(parent);
-    const v = new EditorView({ state: EditorState.create({ doc, extensions: [titleSlot(slot)] }), parent });
+    const v = new EditorView({ state: EditorState.create({ doc, extensions: [titleSlot(slot), ...extra] }), parent });
     views.push(v);
     return v;
   }
@@ -75,6 +80,35 @@ describe('titleSlot (live / source)', () => {
     expect(lines.indexOf(slot)).toBe(1);
     expect(lines[0].textContent).toBe('# Title');
     expect(slot.contentEditable).toBe('false');
+  });
+
+  it('takes a keystroke typed in the title with the property slot under it', async () => {
+    // The slot used to sit ON the line break at the end of the H1. CodeMirror then read the browser's keystroke back
+    // without that break, so the edit looked like it replaced everything to the end of the page and the H1 guard
+    // dropped it: a title could not be typed into at all (owner, 13.12.2026).
+    const slot = host();
+    const v = view('# Title\n\nBody', slot, [protectPageTitle()]);
+    v.focus();
+    v.dispatch({ selection: { anchor: 4 } }); // between "Ti" and "tle"
+    // Put the browser's caret where the state says it is, then let the browser do what typing does: change the DOM
+    // text and report an input event.
+    const walker = document.createTreeWalker(v.contentDOM.querySelector('.cm-line')!, NodeFilter.SHOW_TEXT);
+    let column = 4;
+    let node: Text | null = null;
+    for (let next = walker.nextNode() as Text | null; next; next = walker.nextNode() as Text | null) {
+      if (column <= next.length) {
+        node = next;
+        break;
+      }
+      column -= next.length;
+    }
+    expect(node).not.toBeNull();
+    window.getSelection()!.collapse(node!, column);
+    node!.insertData(column, 'X');
+    v.contentDOM.dispatchEvent(new InputEvent('beforeinput', { data: 'X', inputType: 'insertText', bubbles: true, cancelable: true }));
+    v.contentDOM.dispatchEvent(new InputEvent('input', { data: 'X', inputType: 'insertText', bubbles: true, cancelable: true }));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(v.state.doc.toString()).toBe('# TiXtle\n\nBody');
   });
 
   it('stays under the title when Enter is pressed at its end, and keeps the same node', () => {
@@ -90,5 +124,86 @@ describe('titleSlot (live / source)', () => {
     const slot = host();
     const v = view('Body\n# Late', slot);
     expect(v.contentDOM.firstElementChild).toBe(slot);
+  });
+});
+
+describe('typing over the whole page (Ctrl/Cmd+A) with the slot under the title', () => {
+  function view(doc: string): EditorView {
+    const parent = document.createElement('div');
+    document.body.append(parent);
+    const v = new EditorView({ state: EditorState.create({ doc, extensions: [titleSlot(host()), protectPageTitle()] }), parent });
+    views.push(v);
+    v.focus();
+    v.dispatch({ selection: { anchor: 0, head: v.state.doc.length } });
+    return v;
+  }
+
+  function typeKey(v: EditorView, data: string): InputEvent {
+    const event = new InputEvent('beforeinput', { data, inputType: 'insertText', bubbles: true, cancelable: true });
+    v.contentDOM.dispatchEvent(event);
+    return event;
+  }
+
+  it('keeps the title and makes the key the body, on one line', () => {
+    // Chrome removed such a selection across the line blocks by itself and left an empty line behind, read back as
+    // the key plus a line break: Cmd+A and "Hello" gave `# New page\n\nH\nello` (Chrome check, 14.12.2026).
+    const v = view('# New page\n\nBody\nMore');
+    const event = typeKey(v, 'H');
+    expect(event.defaultPrevented).toBe(true);
+    expect(v.state.doc.toString()).toBe('# New page\n\nH');
+    expect(v.state.selection.main.head).toBe(v.state.doc.length);
+  });
+
+  it('retypes the title of a page that is only its title', () => {
+    const v = view('# New page');
+    typeKey(v, 'H');
+    expect(v.state.doc.toString()).toBe('# H');
+    expect(v.state.selection.main.head).toBe(3);
+  });
+
+  it('leaves a partial selection and a composition to the browser', () => {
+    const v = view('# New page\n\nBody');
+    v.dispatch({ selection: { anchor: 12, head: 16 } });
+    expect(typeKey(v, 'H').defaultPrevented).toBe(false);
+    v.dispatch({ selection: { anchor: 0, head: v.state.doc.length } });
+    const composing = new InputEvent('beforeinput', { data: 'に', inputType: 'insertCompositionText', isComposing: true, bubbles: true, cancelable: true });
+    v.contentDOM.dispatchEvent(composing);
+    expect(composing.defaultPrevented).toBe(false);
+    expect(v.state.doc.toString()).toBe('# New page\n\nBody');
+  });
+
+  it('narrows the selection before a composition starts over the whole page', () => {
+    // Left whole, CodeMirror deleted the selection when the composition started, the guard put the title back under
+    // it, and the first composed character came out twice (`# New page\n\nにほんに`).
+    const body = view('# New page\n\nBody');
+    body.contentDOM.dispatchEvent(new CompositionEvent('compositionstart', { data: '', bubbles: true }));
+    expect(body.state.doc.toString()).toBe('# New page\n\nBody');
+    expect(body.state.selection.main.from).toBe(12);
+    expect(body.state.selection.main.to).toBe(16);
+
+    // A body of several lines is still a selection across lines, which CodeMirror clears itself as the composition
+    // starts: only the body goes, the title stays where it is.
+    const longer = view('# New page\n\nBody\nMore');
+    longer.contentDOM.dispatchEvent(new CompositionEvent('compositionstart', { data: '', bubbles: true }));
+    expect(longer.state.doc.toString()).toBe('# New page\n\n');
+    expect(longer.state.selection.main.head).toBe(12);
+
+    const titleOnly = view('# New page');
+    titleOnly.contentDOM.dispatchEvent(new CompositionEvent('compositionstart', { data: '', bubbles: true }));
+    expect(titleOnly.state.doc.toString()).toBe('# New page');
+    expect(titleOnly.state.selection.main.from).toBe(2);
+    expect(titleOnly.state.selection.main.to).toBe(10);
+  });
+
+  it('moves a caret in front of the marker (Source view) after it before a composition starts', () => {
+    // Composed in front of `# `, the guard moved the marker back in front of the text under the composition and the
+    // first character came out twice (`# ににほんTitle`).
+    const v = view('# Title\n\nBody');
+    v.dispatch({ selection: { anchor: 0 } });
+    v.contentDOM.dispatchEvent(new CompositionEvent('compositionstart', { data: '', bubbles: true }));
+    expect(v.state.selection.main.head).toBe(2);
+    v.dispatch({ selection: { anchor: 5 } });
+    v.contentDOM.dispatchEvent(new CompositionEvent('compositionstart', { data: '', bubbles: true }));
+    expect(v.state.selection.main.head).toBe(5);
   });
 });

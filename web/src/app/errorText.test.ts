@@ -39,6 +39,25 @@ describe('matchApiErrorRule — public sites', () => {
   });
 });
 
+describe('matchApiErrorRule — space git token', () => {
+  const messages = {
+    'could not push to the repository with this token: refused or unreachable': 'errors.gitTokenRejected',
+    'space is not connected to a git repository': 'errors.spaceNotConnected',
+    'a token is used only with an http(s) repository': 'errors.gitTokenHttpsOnly',
+  };
+
+  it('names the refusals of PUT /api/spaces/:space/git/token and shows them in every language', () => {
+    for (const [message, key] of Object.entries(messages)) {
+      expect(matchApiErrorRule(message)?.key).toBe(key);
+      for (const lang of UI_LANGUAGES) {
+        const t = translator(lang);
+        expect(apiErrorText(t, new ApiError(400, message)), `${lang}: ${message}`).toBe(t(key));
+        expect(t(key).startsWith('errors.'), `${lang}: ${message}`).toBe(false);
+      }
+    }
+  });
+});
+
 describe('matchApiErrorRule', () => {
   it('names the login failure the report opens with', () => {
     expect(matchApiErrorRule('invalid email or password')).toEqual({ key: 'errors.invalidCredentials', values: undefined });

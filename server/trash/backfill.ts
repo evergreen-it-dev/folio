@@ -28,7 +28,10 @@
  * recognized by content sitting directly under `<stamp>/<space>/` (its
  * index.md, a `.git` directory, or multiple top-level entries). A leaf page
  * next to a directory of its stem is that leaf with its children, one item.
- * A `<stamp>/<space>/` any row already owns is skipped whole.
+ * A `<stamp>/<space>/` any row already owns is skipped whole, and so is a
+ * page whose own space was deleted after it (a row or an on-disk stamp) when a
+ * newer live space of that slug exists. A live space's created_at alone is
+ * not evidence: a database loss or re-registration resets it to now().
  *
  * Best-effort by spec: any unparseable/garbage stamp directory is logged
  * and skipped, never fatal. Idempotent across restarts via the UNIQUE
@@ -42,7 +45,7 @@ import { extractBoardId, extractH1, relPathStem } from '../storage.js';
 import { officeFormat } from '../../shared/contracts.js';
 import { isDirIndexName } from '../../shared/mdx.js';
 import { artifactStem, isArtifactDirName } from '../artifact/manifest.js';
-import { query } from '../db/pool.js';
+import { query, queryOne } from '../db/pool.js';
 import { getTrashRoot } from './paths.js';
 
 // Same CJS interop fallback storage.ts documents for gray-matter.
@@ -180,6 +183,37 @@ async function detectTarget(spaceDirAbs: string): Promise<DetectedTarget | null>
   }
 }
 
+/**
+ * Times of every whole-space deletion of `slug` that is known: a kind='space' trash row, or a
+ * `<stamp>/<slug>` on disk laid out as a whole space (a legacy entry has no row, its stamp is
+ * its deletion time). Cached per slug for one backfill run.
+ */
+async function spaceDeletionTimes(rootDir: string, stampDirs: Dirent[], slug: string, cache: Map<string, Date[]>): Promise<Date[]> {
+  const cached = cache.get(slug);
+  if (cached) return cached;
+  const times: Date[] = [];
+  const rows = await query<{ deleted_at: Date }>(`SELECT deleted_at FROM trash_items WHERE space_slug = $1 AND kind = 'space'`, [slug]);
+  for (const row of rows) times.push(row.deleted_at);
+  for (const stampDir of stampDirs) {
+    const spaceAbs = path.join(rootDir, stampDir.name, slug);
+    if (!(await isRealDirectory(spaceAbs))) continue;
+    try {
+      if ((await detectTarget(spaceAbs))?.shape !== 'space') continue;
+      times.push(parseStamp(stampDir.name) ?? (await fs.stat(path.join(rootDir, stampDir.name))).mtime);
+    } catch {
+      // unreadable layout: not a known space deletion
+    }
+  }
+  cache.set(slug, times);
+  return times;
+}
+
+/** The first whole-space deletion of `slug` after the page's deletion and not after the live space's creation, or null. */
+async function spaceDeletionBetween(rootDir: string, stampDirs: Dirent[], slug: string, pageDeletedAt: Date, liveCreatedAt: Date, cache: Map<string, Date[]>): Promise<Date | null> {
+  const times = await spaceDeletionTimes(rootDir, stampDirs, slug, cache);
+  return times.filter((t) => t > pageDeletedAt && t <= liveCreatedAt).sort((x, y) => x.getTime() - y.getTime())[0] ?? null;
+}
+
 interface BackfillFields {
   pageId: string | null;
   kind: 'doc' | 'board' | 'table' | 'pdf' | 'office' | 'form' | 'canvas' | 'base' | 'artifact' | 'folder' | 'space';
@@ -261,6 +295,7 @@ export async function backfillTrashFromDisk(rootDir = getTrashRoot()): Promise<{
 
   let scanned = 0;
   let recorded = 0;
+  const spaceDeletions = new Map<string, Date[]>();
   for (const stampDir of stampDirs) {
     const stampAbs = path.join(rootDir, stampDir.name);
     let deletedAt = parseStamp(stampDir.name);
@@ -291,6 +326,18 @@ export async function backfillTrashFromDisk(rootDir = getTrashRoot()): Promise<{
             fields = await fieldsForDir(targetAbs, humanizeSlug(spaceDir.name), 'space');
           }
           if (!fields) continue;
+          // A page whose own space was deleted after the page, with a live space of that slug created since, belongs to the deleted space: a row of the live space's trash would hand its admins another space's pages (a kind 'space' row stays hidden from them and restores as -restored). The signal is that space deletion, not the live space's created_at alone: a database loss or a re-registration resets created_at to now() without any such deletion, and those entries must come back.
+          if (fields.kind !== 'space') {
+            const live = await queryOne<{ created_at: Date }>('SELECT created_at FROM spaces WHERE slug = $1', [spaceDir.name]);
+            if (live) {
+              const spaceDeletedAt = await spaceDeletionBetween(rootDir, stampDirs, spaceDir.name, deletedAt, live.created_at, spaceDeletions);
+              if (spaceDeletedAt) {
+                // eslint-disable-next-line no-console
+                console.warn(`[trash] backfill: skipping ${prefix}: its space "${spaceDir.name}" was deleted at ${spaceDeletedAt.toISOString()} and a newer space of that name exists; the files stay on disk`);
+                continue;
+              }
+            }
+          }
           // Same count as deletePage's for a leaf that took its children directory along.
           if (target.childDir) fields.childrenCount = await countPageFiles(path.join(spaceAbs, target.childDir));
 

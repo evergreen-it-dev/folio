@@ -54,7 +54,8 @@ export function registerFormRoutes(app: FastifyInstance): void {
     const entry = await session.requirePageRole(request, id, 'editor');
     if (entry.kind !== 'form') throw badRequest('page is not a form');
     const form = await storage.readFreshFormDoc(id);
-    const tableId = await resolvePairedTableId(entry, form.table);
+    // Healing writes the file: a token (read scope, or write in a review space, where GET passes the guard) never heals.
+    const tableId = await resolvePairedTableId(entry, form.table, { heal: request.tokenScopes === undefined });
     return { id: tableId };
   });
 }

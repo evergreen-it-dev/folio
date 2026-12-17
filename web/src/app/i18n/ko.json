@@ -266,6 +266,9 @@
     "gitDirsFailed": "폴더 목록을 불러올 수 없습니다. 브랜치와 접근 권한을 확인해 주세요.",
     "spaceAlreadyConnected": "이 스페이스는 이미 Git 저장소에 연결되어 있습니다.",
     "repoNotEmpty": "저장소가 비어 있지 않습니다. 스페이스에 자체 콘텐츠와 Git 기록이 있어 두 기록을 자동으로 병합할 수 없습니다. 해당 저장소에서 새 스페이스를 만들어 주세요.",
+    "gitTokenRejected": "Folio가 이 토큰으로 저장소에 푸시하지 못했습니다(거부되었거나 연결할 수 없음). 현재 토큰은 그대로 유지됩니다.",
+    "spaceNotConnected": "이 공간은 Git 저장소에 연결되어 있지 않습니다.",
+    "gitTokenHttpsOnly": "토큰은 https 저장소에서만 쓸 수 있습니다. 이 공간은 SSH를 사용합니다.",
     "emptyBoardOverwrite": "내용이 있는 화이트보드를 빈 장면으로 바꿀 수 없습니다. 화이트보드를 새로고침해 주세요.",
     "subdomainTaken": "이미 사용 중인 하위 도메인입니다. 다른 이름을 선택해 주세요.",
     "domainInUse": "다른 스페이스가 이미 사용 중인 도메인입니다.",
@@ -1012,6 +1015,7 @@
       "agentSettings": "AI 에이전트…",
       "openRepo": "저장소 열기",
       "connectGit": "Git 연결",
+      "gitToken": "액세스 토큰 교체…",
       "publish": "웹사이트로 게시"
     },
     "newPageMenu": {
@@ -1160,6 +1164,13 @@
         "files": "파일 {{total}}개 중 {{done}}개",
         "waiting": "파일 수 확인 중…"
       }
+    },
+    "gitToken": {
+      "title": "액세스 토큰 교체",
+      "description": "Folio가 이 공간을 저장소와 동기화할 때 쓰는 토큰입니다. 새 토큰은 저장하기 전에 저장소에서 확인합니다. 확인에 실패하면 현재 토큰이 그대로 유지됩니다.",
+      "save": "교체",
+      "saving": "확인 중…",
+      "failed": "토큰을 교체할 수 없습니다"
     },
     "connectGit": {
       "title": "Git 저장소 연결",
@@ -2833,6 +2844,8 @@
       "space_public_settings": "공개 사이트 설정 변경",
       "space_asset_mode": "파일 저장 방식 변경",
       "space_scan_settings": "스캔 설정 변경",
+      "space_git_token_set": "Git 토큰 교체",
+      "space_git_token_removed": "Git 토큰 삭제",
       "space_tag_rename": "태그 이름 변경",
       "space_property_types": "속성 종류 변경",
       "space_appearance": "스페이스 표시 설정 변경",

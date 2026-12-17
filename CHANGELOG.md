@@ -4,12 +4,29 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ## [Unreleased]
 
+### Added
+
+- **Replace access token** in the space menu (space administrators): sets a new https token for a space that already has a repository, so an expired token can be rotated and a space restored as `<slug>-restored` can sync with a private remote again. `PUT /api/spaces/:space/git/token` (browser session only; an API token gets 403) checks with a dry-run push, which writes nothing, that the token can push to the repository before saving it: if that fails (token refused or repository unreachable), it answers 400 and the current token stays. An empty token removes it; a space without a repository or with an SSH repository answers 400.
+
 ### Fixed
 
 - On a public site, a link to another page in the text carries the page's public address, so copying the link or opening it in a new window opens the page instead of a 404 (reported in #66).
 - Below 1100px the show/hide panel button in the editor chrome is hidden. It only toggles the docked outline, which is not on screen at that width, so the click did nothing. The floating outline button opens the outline and is hidden while that drawer is open.
 - On a phone the sidebar drawer has a close button beside its top row, the same size as a dialog's close button. The dimmed backdrop and Escape still close it.
 - Dialogs, including Folio AI settings, open above the Folio AI chat, so the settings are no longer hidden behind it on a narrow screen.
+- The tree no longer offers Move, Change slug or Duplicate on a space's home page, and no longer lets you drag it: the server refuses all three.
+- The TODO assignee filter in the outline is readable in the dark theme: its options take the colour of the select instead of near-black text on a dark background.
+- A refused `connect-git` (space already connected, non-empty or unreachable repository) no longer removes the git token the space already had. The token sent with the request is saved only once the space is connected, and a `connect-git` without a token removes a token left under the space's slug instead of sending it to the new repository.
+- Reading a form no longer writes to it. When its paired table has moved or changed slug, `read_page`, a submission and the form page shown to a viewer, a share-link guest or a public-site visitor leave the form file unchanged. An editor opening the form in the web app or `update_form` still fixes the stored `table:` path; `GET /api/forms/:id/table` with an API token no longer does. The etag `read_page` returns is accepted by the next `update_form` instead of failing once with a conflict. `read_page` returns `form.table.id: null` when the reader may not read the paired table.
+- A database connection lost during a transaction fails that one request instead of stopping the server. A PostgreSQL restart or failover, `idle_in_transaction_session_timeout` or an administrator ending the session used to exit the process. The server discards the broken connection and the next query opens a new one.
+- At startup, the server no longer registers an empty directory under `data/repos` as a space, nor a directory whose name starts with a dot. A crash during space creation can leave an empty directory. The server logs a warning and leaves it in place. A folder dropped into `data/repos` under any other name, such as an Obsidian vault with spaces or capital letters in its name, is still registered.
+- A space restored from the trash comes back in the agent mode it had (**Send edits for review** or direct), also when it is restored as `<slug>-restored`. A space deleted before this version still comes back in direct mode.
+- At startup, trash files left by older versions without a trash record are no longer filed under a newer space of the same name when their own space was deleted after them: the files stay on disk, a warning names them, and the new space's administrators neither see nor restore them. Entries are still recorded after a database loss or a re-registration of spaces, and a deleted whole space is still recorded.
+- A page title typed directly in the editor stays as typed. Before, a refetch while the title was cleared or retyped wrote the old title under the caret, in this tab or in a collaborator's, and broke the edit. The server's title now goes back into the text only when it has no H1 at all (and into an empty `# ` when the page is opened), as an insertion that leaves concurrent typing and Undo intact. A title that renames the file also no longer rebuilds the editor under the person typing it.
+- On a page whose only content is its title, Ctrl+A and typing now replaces the title instead of keeping the old one and turning the typed text into the first paragraph. This made a freshly created page's title impossible to change that way.
+- Clicking into the title and typing works again. The properties panel under the title sat on the H1's line break, so every keystroke in the title was read back from the DOM without that break, looked like a replacement of the rest of the page and was refused by the H1 guard. The panel is now anchored on the next line and still draws directly under the title.
+- Typing in front of the title's `#` marker, as Source view shows it, keeps one marker: the text becomes the start of the title instead of adding a second `#` to the line. Backspace on the blank after `#` restores the blank instead of duplicating the marker.
+- Ctrl+A and typing on a page with a body keeps the title and puts the typed text in place of the body on one line; a line break used to appear after the first character. Japanese and other IME input over such a selection (on a page that is only its title or whose body is one line), or in front of the `#` marker in Source view, no longer doubles the first character.
 
 ## [0.4.9] - 2026-12-13
 

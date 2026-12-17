@@ -698,7 +698,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
       }
       if (entry.kind === 'form') {
         // A form's definition (settings and fields, each field a column of the paired table) and the etag update_form takes.
-        const { form, etag } = await readFormDefinition(entry);
+        const { form, etag } = await readFormDefinition(entry, actor.user);
         return structuredResult({ ...storage.toPageMeta(entry), form, etag, note: 'this page is a form: change it with update_form; its answers are rows of the paired table (form.table.id) — read them with folio_table_query' });
       }
       if (entry.kind === 'table') {
@@ -1990,8 +1990,8 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
       gitSync.noteActivity(space);
       await recordPageChange(actor.user.id, 'page.create', result.meta.id, space, undefined, snapshotPageChange(await storage.requireEntry(result.meta.id)));
       recordAudit(actor.user.id, 'page.created', result.meta.id, { source: 'mcp', tool: 'create_form', kind: 'form', table: result.tableId });
-      const { form } = await readFormDefinition(await storage.requireEntry(result.meta.id));
-      return structuredResult({ ...result.meta, form, etag: result.etag, tableId: result.tableId, columnsAdded: result.columnsAdded });
+      const { form } = await readFormDefinition(await storage.requireEntry(result.meta.id), actor.user);
+      return structuredResult({ ...result.meta, form, etag: result.etag, tableId: form.table.id === null ? null : result.tableId, columnsAdded: result.columnsAdded });
     },
   );
 
@@ -2039,8 +2039,8 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
       }
       gitSync.noteActivity(entry.space);
       recordAudit(actor.user.id, 'page.updated', id, { source: 'mcp', tool: 'update_form', columnsAdded: result.columnsAdded.length });
-      const { form } = await readFormDefinition(await storage.requireEntry(id));
-      return structuredResult({ ...result.meta, form, etag: result.etag, tableId: result.tableId, columnsAdded: result.columnsAdded });
+      const { form } = await readFormDefinition(await storage.requireEntry(id), actor.user);
+      return structuredResult({ ...result.meta, form, etag: result.etag, tableId: form.table.id === null ? null : result.tableId, columnsAdded: result.columnsAdded });
     },
   );
 

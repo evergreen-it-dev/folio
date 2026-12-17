@@ -449,7 +449,7 @@ export const outputSchemas = {
     ...pageMetaOutput.shape,
     form: formOutput,
     etag: z.string().describe('Etag of the form now — pass it to the next update_form'),
-    tableId: z.string().describe('Page id of the paired table (its rows are the answers)'),
+    tableId: z.string().nullable().describe('Page id of the paired table (its rows are the answers); null when the caller cannot read that table'),
     columnsAdded: z.array(z.string()).describe('Ids of the columns this call added to the paired table'),
   },
   convert_canvas_to_board: {

@@ -275,6 +275,33 @@ the remark/micromark pipeline of Reading (`web/src/markdown/pipeline.ts`), and
 the server's export and import code (`server/export/`, `server/confluenceImport.ts`).
 Plain TypeScript with no DOM lives in `shared/` so both sides import it.
 
+- **The H1 title is edited, not refreshed.** The repair that gives a legacy
+  page its H1 back (`pageTitleRepair` in `editor/protected-title.ts`, run from
+  `editor/index.tsx`) fills an empty `# ` only when the page is opened; a later
+  `title` (a refetch) only gives back an H1 that is missing altogether. An empty
+  `# ` in an open page is somebody retyping the title, in this tab or another,
+  and the refetched title must never be written under that caret — not on
+  blur either: a tab switch mid-retype did exactly that. The repair is one
+  insertion, never delete-and-reinsert, so concurrent typing and the Yjs undo
+  stack keep their positions; it is not tracked by the UndoManager. A title that auto-renames the file
+  changes the page path, so the editor's services facet is reconfigured in a
+  compartment; the CodeMirror view, caret and focus are not rebuilt. Replacing
+  the whole document on a page that held only its title (`# Title`) is a title
+  edit: the marker comes back and the typed line becomes the title, not a
+  paragraph under the old one (`protected-title.ts`, `isTitleOnlyDocument`).
+  Typing in front of the marker only shifts it right; the guard moves that same
+  marker back to the start and deletes the shifted one, so the typed text joins
+  the title instead of the line gaining a second `#`. Erasing the blank after
+  `#` restores the blank (`protectPageTitle`'s repair). A key typed over a
+  selection of the whole page is applied from `beforeinput` rather than by the
+  browser (Chrome left an empty line behind: `# New page\n\nH\nello`), and a
+  composition (IME) over the whole page, or in front of the marker, first has
+  its selection moved by a `compositionstart` observer, because the guard
+  rewriting text around a running composition doubled its first character.
+  The properties block sits on the next line, before it, never on the H1's
+  line break: there CodeMirror read a keystroke in the title back without the
+  break, the H1 guard took it for a replacement of the rest of the page and
+  dropped it, and the title could not be typed into (`title-slot.ts`).
 - **Status tag**, `:status[Done]{color=green}`: a remark text directive.
   `shared/status.ts` holds the palette (grey, blue, green, yellow, red,
   purple; anything else is grey), the label escaping and the parser of the
@@ -469,7 +496,7 @@ again the token cannot be told apart from the live space's.
 without a `trash_items` row, and a row is never deleted while one of its files
 is still on disk. Otherwise the backfill (`backfillTrashFromDisk`, started
 when the trash routes register at boot) files the leftovers under their slug,
-which a newer space may hold.
+without their access rules.
 
 - Order: a deletion inserts the row, then moves the files; a failed move puts
   back what moved, then drops the row. A purge (`purgeTrashItem`,
@@ -485,7 +512,14 @@ which a newer space may hold.
   unlocked) and runs unlocked without Redis.
 - Backfill: a `<stamp>/<space>` directory that any row covers is skipped
   whole; a leaf file next to a directory of its stem is one item; a directory
-  holding `.git` is a space; links are never followed.
+  holding `.git` is a space; links are never followed. A page whose own space was
+  deleted after it (a kind `space` row, or a `<stamp>/<slug>` on disk laid out
+  as a whole space; the stamp is the deletion time of a legacy entry) while a
+  live space of that slug exists stays on disk with a warning. The live
+  space's `created_at` alone is no signal: a database loss or a
+  re-registration resets it to now(), and a restored space has a fresh one, so
+  those entries are recorded. A whole space is recorded, since its row stays
+  hidden from the live space's administrators.
 - Crash after the insert, before the move: the row points at nothing. For a
   page, the self-heal drops it on the next restore attempt. For a space, the
   trash lists a live space as deleted until a restore attempt or a purge
@@ -1138,20 +1172,25 @@ Each of these was a real defect. They are here so that nobody pays twice.
   Confluence import into such a space still writes `id`s.
 - Folio runs as one server process. Real-time rooms and sockets live in that
   process, so several processes behind one address need a deliberate design.
-- A restored space comes back in direct mode: the trash snapshot
-  (`buildSpaceSnapshot`) does not record the agent mode.
-- A space restored as `<slug>-restored` from a private remote cannot sync:
-  it keeps the remote URL without a token, `connect-git` answers 409 because
-  the space is already connected, and no route gives it a token.
+- A space deleted before its trash snapshot recorded the agent mode comes
+  back in direct mode.
+- A space restored as `<slug>-restored` keeps the remote URL without a token
+  and cannot sync with a private remote until a space administrator sets one
+  ("Replace access token", `PUT /api/spaces/:space/git/token`). Once it has
+  one, it and a recreated original space can both push to the same branch.
 - After upgrading, the boot backfill records trash leftovers of older versions
-  under their slug (`deleted_by` and `payload` NULL); the first operator query
-  under "Trash and space slugs" lists those older than the live space.
+  under their slug (`deleted_by` and `payload` NULL), except pages whose space
+  was deleted after them while a newer space of that slug is alive, which stay
+  on disk and are logged at each boot.
+  Rows recorded by earlier versions stay: the first operator query under
+  "Trash and space slugs" lists those older than the live space.
+- At startup, a directory under `data/repos` without a space row becomes a
+  space unless it is empty or its name starts with a dot: a non-empty
+  directory left by an interrupted clone, or a dropped-in folder or vault
+  with a non-canonical name, is still registered.
 
 **Defects**
 
-- `withTransaction` (`server/db/pool.ts`) holds a checked-out client with no
-  `error` listener: a database disconnect during a transaction is an uncaught
-  exception, and the process exits. `deleteSpace` has its own listener.
 - Many server test suites still delete into the checkout's `data/.trash`. A
   vitest `setupFiles` pointing `__setTrashRootForTests` at a temporary
   directory under `data/` would fix them all at once (a root on another

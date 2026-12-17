@@ -7,6 +7,7 @@
  * withSpaceLock) by the caller (server/storage.ts / server/gitSync.ts).
  */
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { stat, readFile, writeFile, rm } from 'node:fs/promises';
 import path from 'node:path';
@@ -316,9 +317,9 @@ export async function clone(
  * version-independent signal instead. A genuinely bad URL/auth failure
  * still throws GitError here exactly as it would from `clone`.
  */
-export async function isEmptyRemote(repoUrl: string, askpassScript?: string, spaceSlug?: string): Promise<boolean> {
+export async function isEmptyRemote(repoUrl: string, askpassScript?: string, spaceSlug?: string, oneoffToken?: string): Promise<boolean> {
   assertRemoteAllowed(repoUrl);
-  const env = remoteAuthEnv(askpassScript, spaceSlug);
+  const env = remoteAuthEnv(askpassScript, spaceSlug, oneoffToken);
   const { stdout } = await execGit('.', ['ls-remote', repoUrl], env);
   return stdout.trim() === '';
 }
@@ -376,6 +377,7 @@ export async function listRemoteBranches(repoUrl: string, token?: string): Promi
   if (token) {
     const { ensureAskpassScript } = await import('./gitCredentials.js');
     env.GIT_ASKPASS = await ensureAskpassScript();
+    resetCredentialHelpers(env);
     env.FOLIO_ONEOFF_TOKEN = token;
   }
   const { stdout } = await execGit('.', ['ls-remote', '--symref', repoUrl], env, BRANCHES_TIMEOUT_MS);
@@ -442,6 +444,22 @@ export async function commitAndPushIfRemote(
 }
 
 /**
+ * Makes git skip every configured credential helper (macOS keychain, Windows GCM, libsecret, ...) so
+ * GIT_ASKPASS is the only source of credentials. Git asks helpers BEFORE askpass and, after a successful
+ * authentication, stores `x-access-token:<token>` in them: a stale or wrong token would then be silently
+ * replaced by a cached one, and tokens would leak into the user's keychain. An empty `credential.helper`
+ * value resets the helper list. Appended after any GIT_CONFIG_COUNT entries already in the environment so
+ * they are preserved (and ours is applied last).
+ */
+function resetCredentialHelpers(env: NodeJS.ProcessEnv): void {
+  const parsed = Number.parseInt(env.GIT_CONFIG_COUNT ?? process.env.GIT_CONFIG_COUNT ?? '0', 10);
+  const n = Number.isInteger(parsed) && parsed > 0 ? parsed : 0;
+  env.GIT_CONFIG_COUNT = String(n + 1);
+  env[`GIT_CONFIG_KEY_${n}`] = 'credential.helper';
+  env[`GIT_CONFIG_VALUE_${n}`] = '';
+}
+
+/**
  * Builds the env `fetch`/`push`/clone use to authenticate against a remote:
  * `GIT_ASKPASS` (only if given) + `FOLIO_GIT_SPACE` (only alongside an
  * askpass script) on top of the always-on `GIT_TERMINAL_PROMPT=0`. Factored
@@ -450,21 +468,36 @@ export async function commitAndPushIfRemote(
  * fetching a blob from the promisor remote mid-command — builds the same
  * env instead of some getting it and others silently running unauthenticated.
  */
-function remoteAuthEnv(askpassScript?: string, spaceSlug?: string): NodeJS.ProcessEnv {
+function remoteAuthEnv(askpassScript?: string, spaceSlug?: string, oneoffToken?: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { GIT_TERMINAL_PROMPT: '0' };
   if (askpassScript) {
     env.GIT_ASKPASS = askpassScript;
+    resetCredentialHelpers(env);
     if (spaceSlug) env.FOLIO_GIT_SPACE = spaceSlug;
+    // The askpass helper answers with this one before the space's stored token: a token is tried before it is saved.
+    if (oneoffToken) env.FOLIO_ONEOFF_TOKEN = oneoffToken;
   }
   return env;
+}
+
+/**
+ * Throws unless `token` may push to `dir`'s origin. A dry run of HEAD to a branch that does not exist: git
+ * authenticates receive-pack and reads the remote refs, but sends no pack and updates nothing, and a new
+ * branch is never refused as non-fast-forward when the clone is behind. `ls-remote` would not do: a remote
+ * readable without authentication accepts any token there.
+ */
+export async function checkPushToken(dir: string, askpassScript: string, token: string): Promise<void> {
+  // No space slug: askpass must not fall back to the stored token when this one is refused.
+  const env = remoteAuthEnv(askpassScript, undefined, token);
+  await execGit(dir, ['push', '--dry-run', '--no-verify', 'origin', `HEAD:refs/heads/folio-token-check-${randomUUID()}`], env, BRANCHES_TIMEOUT_MS);
 }
 
 export async function fetch(dir: string, askpassScript?: string, spaceSlug?: string): Promise<void> {
   await execGit(dir, ['fetch', 'origin'], remoteAuthEnv(askpassScript, spaceSlug));
 }
 
-export async function push(dir: string, branch: string, askpassScript?: string, spaceSlug?: string): Promise<void> {
-  await execGit(dir, ['push', 'origin', `HEAD:${branch}`], remoteAuthEnv(askpassScript, spaceSlug));
+export async function push(dir: string, branch: string, askpassScript?: string, spaceSlug?: string, oneoffToken?: string): Promise<void> {
+  await execGit(dir, ['push', 'origin', `HEAD:${branch}`], remoteAuthEnv(askpassScript, spaceSlug, oneoffToken));
 }
 
 /**

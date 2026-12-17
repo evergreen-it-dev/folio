@@ -272,6 +272,9 @@
     "gitDirsFailed": "No se pudieron listar las carpetas: revisa la rama y tu acceso.",
     "spaceAlreadyConnected": "Este espacio ya está conectado a un repositorio Git.",
     "repoNotEmpty": "El repositorio no está vacío. El espacio ya tiene su propio contenido e historial de Git, y dos historiales no se pueden combinar automáticamente. Crea un espacio nuevo a partir de ese repositorio.",
+    "gitTokenRejected": "Folio no pudo enviar cambios al repositorio con este token: rechazado o inaccesible. Se conserva el token actual.",
+    "spaceNotConnected": "Este espacio no está conectado a un repositorio Git.",
+    "gitTokenHttpsOnly": "Un token solo sirve con un repositorio https; este espacio usa SSH.",
     "emptyBoardOverwrite": "Una escena vacía no puede reemplazar una pizarra con contenido. Recarga la pizarra.",
     "subdomainTaken": "Este subdominio ya está en uso: elige otro.",
     "domainInUse": "Este dominio ya lo usa otro espacio.",
@@ -1020,6 +1023,7 @@
       "agentSettings": "Agentes de IA…",
       "openRepo": "Abrir repositorio",
       "connectGit": "Conectar Git",
+      "gitToken": "Reemplazar token de acceso…",
       "publish": "Publicar como sitio web"
     },
     "newPageMenu": {
@@ -1169,6 +1173,13 @@
         "files": "{{done}} de {{total}} archivos",
         "waiting": "Contando archivos…"
       }
+    },
+    "gitToken": {
+      "title": "Reemplazar token de acceso",
+      "description": "El token que Folio usa para sincronizar este espacio con su repositorio. Folio prueba el nuevo token contra el repositorio antes de guardarlo; si la prueba falla, se conserva el token actual.",
+      "save": "Reemplazar",
+      "saving": "Comprobando…",
+      "failed": "No se pudo reemplazar el token"
     },
     "connectGit": {
       "title": "Conectar un repositorio Git",
@@ -2851,6 +2862,8 @@
       "space_public_settings": "Configuración del sitio público cambiada",
       "space_asset_mode": "Modo de almacenamiento de archivos cambiado",
       "space_scan_settings": "Configuración de escaneo cambiada",
+      "space_git_token_set": "Token de Git reemplazado",
+      "space_git_token_removed": "Token de Git eliminado",
       "space_tag_rename": "Etiqueta renombrada",
       "space_property_types": "Tipos de propiedades cambiados",
       "space_appearance": "Apariencia del espacio cambiada",

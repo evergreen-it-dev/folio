@@ -592,7 +592,7 @@ describe('PageTree — refetches on window focus (picks up changes made elsewher
   });
 });
 
-// The server refuses to delete the space root (400): the row the server picked as the root index offers no Delete.
+// The server refuses to move, re-slug, duplicate, template or delete the space root (400): the row the server picked as the root index offers none of these.
 describe('PageTree — the space root has no Delete', () => {
   afterEach(() => {
     cleanup();
@@ -610,12 +610,14 @@ describe('PageTree — the space root has no Delete', () => {
     await screen.findByRole('menuitem', { name: 'Rename' });
   }
 
-  it('a root README.md alone is the root: no Delete, no Make template', async () => {
+  it('a root README.md alone is the root: no Delete, Make template, Move, Change slug or Duplicate, and not draggable', async () => {
     serveTree([node({ id: 'readme', path: 'README.md', title: 'Readme' })]);
     renderTree();
     await menuOf('Readme');
-    expect(screen.queryByRole('menuitem', { name: 'Delete' })).toBeNull();
-    expect(screen.queryByRole('menuitem', { name: 'Make template' })).toBeNull();
+    for (const name of ['Delete', 'Make template', 'Move', 'Change slug', 'Duplicate']) {
+      expect(screen.queryByRole('menuitem', { name }), name).toBeNull();
+    }
+    expect(rowFor('Readme').getAttribute('draggable')).toBe('false');
   });
 
   it('a root README.md alone keeps no Delete when an offline page sits beside it at the top level', async () => {
@@ -632,7 +634,7 @@ describe('PageTree — the space root has no Delete', () => {
     }
   });
 
-  it('a root README.md nested under the index.md root keeps Delete and Make template', async () => {
+  it('a root README.md nested under the index.md root keeps every action and stays draggable', async () => {
     serveTree([
       node({
         id: 'root',
@@ -643,7 +645,9 @@ describe('PageTree — the space root has no Delete', () => {
     ]);
     renderTree();
     await menuOf('Readme');
-    expect(screen.getByRole('menuitem', { name: 'Delete' })).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: 'Make template' })).toBeTruthy();
+    for (const name of ['Delete', 'Make template', 'Move', 'Change slug', 'Duplicate']) {
+      expect(screen.getByRole('menuitem', { name }), name).toBeTruthy();
+    }
+    expect(rowFor('Readme').getAttribute('draggable')).toBe('true');
   });
 });

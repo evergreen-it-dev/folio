@@ -31,6 +31,7 @@ import { translitSlug } from '../translit.js';
 import * as gitCredentials from '../gitCredentials.js';
 import * as redis from '../db/redis.js';
 import { __setCredentialsFileForTests, hasSpaceToken, removeSpaceToken, setSpaceToken } from '../gitCredentials.js';
+import { getAgentWriteMode, setAgentWriteMode } from '../proposals.js';
 
 git.__allowLocalRepoPathsForTests();
 const run = promisify(execFile);
@@ -293,6 +294,40 @@ describe('trash service (trash round, real fs + real PG)', () => {
     expect(await storage.spaceExists(sp.slug)).toBe(true);
     expect((await storage.getEntry(page.id))?.title).toBe('Only Page');
     expect(await pathExists(path.join(storage.getRepoDir(sp.slug), '.git'))).toBe(true);
+  });
+
+  it('space: the agent mode comes back with the space, under -restored too; a snapshot taken without it restores in direct mode', async () => {
+    const spaceRow = async (slug: string) => (await queryOne<TrashRow>('SELECT * FROM trash_items WHERE kind = $1 AND space_slug = $2', ['space', slug]))!;
+    const review = await makeSpace('review-mode');
+    await setAgentWriteMode(review.slug, 'review');
+    await storage.deleteSpace(review.slug, admin.id);
+    const row = await spaceRow(review.slug);
+    expect(row.payload?.agentWriteMode).toBe('review');
+    await restoreTrashItem(admin, row.id, false);
+    expect(await getAgentWriteMode(review.slug)).toBe('review');
+
+    // Deleted again, its slug taken on disk: it comes back as -restored, still in review mode.
+    await storage.deleteSpace(review.slug, admin.id);
+    const again = await spaceRow(review.slug);
+    await fs.mkdir(storage.getRepoDir(review.slug), { recursive: true });
+    createdSlugs.add(`${review.slug}-restored`);
+    expect(await restoreTrashItem(admin, again.id, false)).toMatchObject({ space: `${review.slug}-restored`, renamed: true });
+    expect(await getAgentWriteMode(`${review.slug}-restored`)).toBe('review');
+
+    const direct = await makeSpace('direct-mode');
+    await storage.deleteSpace(direct.slug, admin.id);
+    const directRow = await spaceRow(direct.slug);
+    expect(directRow.payload?.agentWriteMode).toBe('direct');
+    await restoreTrashItem(admin, directRow.id, false);
+    expect(await getAgentWriteMode(direct.slug)).toBe('direct');
+
+    const older = await makeSpace('older-snapshot');
+    await setAgentWriteMode(older.slug, 'review');
+    await storage.deleteSpace(older.slug, admin.id);
+    const olderRow = await spaceRow(older.slug);
+    await query(`UPDATE trash_items SET payload = payload - 'agentWriteMode' WHERE id = $1`, [olderRow.id]);
+    await restoreTrashItem(admin, olderRow.id, false);
+    expect(await getAgentWriteMode(older.slug)).toBe('direct');
   });
 
   it('restoring a page whose space is still deleted is refused with a truthful conflict; after the space returns, the page restores too', async () => {
@@ -912,6 +947,29 @@ describe('trash service (trash round, real fs + real PG)', () => {
     expect(await storage.registerReposOnBoot([slug])).toEqual([slug]);
     expect(await storage.spaceExists(slug)).toBe(true);
     expect(await hasSpaceToken(slug)).toBe(false);
+  });
+
+  it('boot registration skips an empty directory and a dot-prefixed one, and registers a non-canonical name as before', async () => {
+    const empty = `${RUN}-boot-empty-restored`;
+    const vault = `My Vault ${RUN}`;
+    const hidden = `.tmp-${RUN}`;
+    const valid = `${RUN}-boot-valid`;
+    for (const slug of [empty, vault, hidden, valid]) {
+      createdSlugs.add(slug);
+      await fs.mkdir(storage.getRepoDir(slug), { recursive: true });
+      if (slug !== empty) await fs.writeFile(path.join(storage.getRepoDir(slug), 'index.md'), '# Boot\n', 'utf8');
+    }
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect((await storage.registerReposOnBoot([empty, vault, hidden, valid])).sort()).toEqual([vault, valid].sort());
+      expect(warn.mock.calls.some((c) => String(c[0]).includes(`"${empty}"`))).toBe(true);
+    } finally {
+      warn.mockRestore();
+    }
+    expect(await storage.spaceExists(vault)).toBe(true);
+    for (const slug of [empty, hidden]) expect(await storage.spaceExists(slug)).toBe(false);
+    expect(await pathExists(storage.getRepoDir(empty))).toBe(true);
+    expect(await pathExists(storage.getRepoDir(hidden))).toBe(true);
   });
 
   it('git tokens: the self-heal of a deleted-space row whose files are gone drops the token, unless the slug is still held', async () => {

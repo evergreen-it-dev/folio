@@ -272,6 +272,9 @@
     "gitDirsFailed": "Não foi possível listar as pastas — verifique o branch e seu acesso.",
     "spaceAlreadyConnected": "Este espaço já está conectado a um repositório Git.",
     "repoNotEmpty": "O repositório não está vazio. O espaço já tem seu próprio conteúdo e histórico do Git, e dois históricos não podem ser mesclados automaticamente. Crie um novo espaço a partir desse repositório.",
+    "gitTokenRejected": "O Folio não conseguiu enviar alterações ao repositório com este token: recusado ou inacessível. O token atual é mantido.",
+    "spaceNotConnected": "Este espaço não está conectado a um repositório Git.",
+    "gitTokenHttpsOnly": "Um token só serve para um repositório https; este espaço usa SSH.",
     "emptyBoardOverwrite": "Uma cena vazia não pode substituir um quadro não vazio. Recarregue o quadro.",
     "subdomainTaken": "Este subdomínio já está em uso — escolha outro.",
     "domainInUse": "Este domínio já é usado por outro espaço.",
@@ -1020,6 +1023,7 @@
       "agentSettings": "Agentes de IA…",
       "openRepo": "Abrir repositório",
       "connectGit": "Conectar Git",
+      "gitToken": "Substituir token de acesso…",
       "publish": "Publicar como site"
     },
     "newPageMenu": {
@@ -1169,6 +1173,13 @@
         "files": "{{done}} de {{total}} arquivos",
         "waiting": "Contando arquivos…"
       }
+    },
+    "gitToken": {
+      "title": "Substituir token de acesso",
+      "description": "O token que o Folio usa para sincronizar este espaço com o repositório. O Folio testa o novo token no repositório antes de salvá-lo; se o teste falhar, o token atual é mantido.",
+      "save": "Substituir",
+      "saving": "Verificando…",
+      "failed": "Não foi possível substituir o token"
     },
     "connectGit": {
       "title": "Conectar um repositório Git",
@@ -2851,6 +2862,8 @@
       "space_public_settings": "Configurações do site público alteradas",
       "space_asset_mode": "Modo de armazenamento de arquivos alterado",
       "space_scan_settings": "Configurações de verificação alteradas",
+      "space_git_token_set": "Token do Git substituído",
+      "space_git_token_removed": "Token do Git removido",
       "space_tag_rename": "Tag renomeada",
       "space_property_types": "Tipos de propriedade alterados",
       "space_appearance": "Aparência do espaço alterada",

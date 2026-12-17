@@ -15,6 +15,7 @@ import {
   createSpaceGit,
   resolveGitConflictBody,
   connectSpaceGitBodySchema,
+  setSpaceGitTokenBodySchema,
   copyPageBodySchema,
   duplicatePageBodySchema,
   createBlankTemplateBodySchema,
@@ -764,6 +765,20 @@ export function registerRoutes(app: FastifyInstance): void {
     const info = await storage.connectSpaceToRepo(space, { repoUrl: body.repoUrl, branch: body.branch ?? 'main', token });
     await startPeriodicFetchForSpace(space);
     return info;
+  });
+
+  /** Replaces or removes the https token of a connected space (contract: setSpaceGitTokenBodySchema). Same gate as connect-git. */
+  app.put('/api/spaces/:space/git/token', async (request, reply) => {
+    assertNotDemo("Changing a space's git token");
+    session.requireCookieAuth(request);
+    const { space } = request.params as { space: string };
+    await session.requireSpaceRole(request, space, 'admin');
+    session.requireWriteScope(request);
+    const body = parseBody(setSpaceGitTokenBodySchema, request.body);
+    await storage.setSpaceGitToken(space, body.token);
+    recordAudit(request.authUser!.id, body.token ? 'space.git_token_set' : 'space.git_token_removed', space);
+    reply.status(204);
+    return null;
   });
 
   /**

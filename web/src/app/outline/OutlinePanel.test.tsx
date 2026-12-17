@@ -308,6 +308,9 @@ describe('OutlinePanel — TODO section', () => {
     expect(screen.getByTitle('ship it TODO: @Ann')).toBeTruthy();
     expect(screen.getByTitle('TODO nobody')).toBeTruthy();
 
+    // An option with its own text colour stays dark on the dark select in Chromium: it must inherit the select's.
+    for (const option of screen.getByLabelText('Filter by assignee').querySelectorAll('option')) expect(option.className).toBe('');
+
     fireEvent.change(screen.getByLabelText('Filter by assignee'), { target: { value: '@bob' } });
     expect(screen.queryByTitle('ship it TODO: @Ann')).toBeNull();
     expect(screen.queryByTitle('TODO nobody')).toBeNull();

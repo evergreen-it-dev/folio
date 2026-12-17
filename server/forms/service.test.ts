@@ -333,10 +333,12 @@ describe('server/forms (real fs + real PG)', () => {
   // resolvePairedTableId must still resolve the pair by its TREE position
   // (the table is still the form's own child) rather than staying stuck on
   // the stale path, and heal the stored path so the next lookup is cheap.
-  it('resolvePairedTableId still finds the paired table after its slug changes, and heals the stale path', async () => {
+  // Healing writes the form file, so only an editor's actions ask for it: the page doc and a submit leave the file alone.
+  it('resolvePairedTableId still finds the paired table after its slug changes; reads leave the stale path, heal rewrites it', async () => {
     const space = await storage.createSpace(`Forms Stale Path ${Date.now()}`, null);
     try {
-      const meta = await storage.createPage({ space: space.slug, parentPath: '', title: 'Questions for training', kind: 'form' });
+      const columns: TableColumn[] = [{ id: 'size', name: 'Size', type: 'select', options: [{ value: 'S', color: 'gray' }, { value: 'M', color: 'blue' }] }];
+      const meta = await storage.createPage({ space: space.slug, parentPath: '', title: 'Questions for training', kind: 'form', columns });
       const formBefore = await storage.readFreshFormDoc(meta.id);
       const staleTablePath = formBefore.table;
       const tableId = await storage.getEntryIdByExactPath(space.slug, staleTablePath);
@@ -351,9 +353,15 @@ describe('server/forms (real fs + real PG)', () => {
       expect(await storage.getEntryIdByExactPath(space.slug, staleTablePath)).toBeUndefined();
 
       const formEntry = await storage.requireEntry(meta.id);
-      const resolvedId = await resolvePairedTableId(formEntry, staleTablePath);
-      expect(resolvedId).toBe(tableId);
+      const bytes = await storage.readFreshFormRaw(meta.id);
+      const reader = await memberOf(space.slug, 'editor', 'stale-reader');
+      const doc = await buildPageDoc(formEntry, { kind: 'user', userId: reader.id, isInstanceAdmin: false });
+      expect(doc.formChoices!.size.options?.map((o) => o.value)).toEqual(['S', 'M']);
+      await submitForm(formEntry, 'anonymous', { size: 'M' });
+      expect(await resolvePairedTableId(formEntry, staleTablePath)).toBe(tableId);
+      expect(await storage.readFreshFormRaw(meta.id)).toBe(bytes);
 
+      expect(await resolvePairedTableId(formEntry, staleTablePath, { heal: true })).toBe(tableId);
       // Self-healed: the next resolution no longer needs the tree fallback.
       const formAfter = await storage.readFreshFormDoc(meta.id);
       expect(formAfter.table).toBe(renamed.meta.path);

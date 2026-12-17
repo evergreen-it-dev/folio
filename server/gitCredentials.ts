@@ -83,7 +83,8 @@ const ASKPASS_SOURCE = `#!/usr/bin/env node
 // Which space's token to use travels via FOLIO_GIT_SPACE, set by server/git.ts
 // on the git child process's own environment for that one call. A one-off
 // call with no space yet (server/git.ts's listRemoteBranches, for the
-// create-space dialog's branch picker) instead sets FOLIO_ONEOFF_TOKEN
+// create-space dialog's branch picker), or a token tried before it is
+// stored (connect-git, PUT .../git/token), instead sets FOLIO_ONEOFF_TOKEN
 // directly on that one child process's env — never written to
 // git-credentials.json, so it's checked first and never touches disk.
 import { readFile } from 'node:fs/promises';

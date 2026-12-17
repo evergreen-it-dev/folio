@@ -266,6 +266,9 @@
     "gitDirsFailed": "フォルダーを取得できませんでした。ブランチとアクセス権を確認してください。",
     "spaceAlreadyConnected": "このスペースは既にGitリポジトリに接続されています。",
     "repoNotEmpty": "リポジトリが空ではありません。スペースには既に独自のコンテンツとGit履歴があり、2つの履歴を自動でマージすることはできません。代わりに、そのリポジトリから新しいスペースを作成してください。",
+    "gitTokenRejected": "Folioはこのトークンでリポジトリにプッシュできませんでした（拒否されたか、到達できません）。現在のトークンはそのまま残ります。",
+    "spaceNotConnected": "このスペースはGitリポジトリに接続されていません。",
+    "gitTokenHttpsOnly": "トークンはhttpsリポジトリでのみ使えます。このスペースはSSHを使っています。",
     "emptyBoardOverwrite": "空のシーンで空でないボードを置き換えることはできません。ボードを再読み込みしてください。",
     "subdomainTaken": "このサブドメインは既に使用されています。別のものを選んでください。",
     "domainInUse": "このドメインは別のスペースで使用されています。",
@@ -1012,6 +1015,7 @@
       "agentSettings": "AIエージェント…",
       "openRepo": "リポジトリを開く",
       "connectGit": "Gitを接続",
+      "gitToken": "アクセストークンを置き換え…",
       "publish": "Webサイトとして公開"
     },
     "newPageMenu": {
@@ -1160,6 +1164,13 @@
         "files": "{{done}} / {{total}}ファイル",
         "waiting": "ファイルを数えています…"
       }
+    },
+    "gitToken": {
+      "title": "アクセストークンを置き換え",
+      "description": "Folioがこのスペースをリポジトリと同期するために使うトークンです。新しいトークンは保存前にリポジトリで確認されます。確認に失敗した場合、現在のトークンはそのまま残ります。",
+      "save": "置き換え",
+      "saving": "確認中…",
+      "failed": "トークンを置き換えられませんでした"
     },
     "connectGit": {
       "title": "Gitリポジトリを接続",
@@ -2833,6 +2844,8 @@
       "space_public_settings": "公開サイトの設定を変更",
       "space_asset_mode": "ファイル保存モードを変更",
       "space_scan_settings": "スキャン設定を変更",
+      "space_git_token_set": "Gitトークンを置き換え",
+      "space_git_token_removed": "Gitトークンを削除",
       "space_tag_rename": "タグ名を変更",
       "space_property_types": "プロパティの種類を変更",
       "space_appearance": "スペースの外観を変更",

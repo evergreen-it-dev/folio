@@ -543,6 +543,10 @@ export const api = {
   connectGitSpace: (space: string, body: ConnectSpaceGitBody) =>
     request<SpaceInfo>(`/api/spaces/${encodeURIComponent(space)}/connect-git`, { method: 'POST', body: JSON.stringify(body) }),
 
+  /** Replaces the https token of a connected space (GitTokenDialog); 400 when Folio cannot push to the repository with the token (refused or unreachable), the old token stays. */
+  setSpaceGitToken: (space: string, token: string) =>
+    request<void>(`/api/spaces/${encodeURIComponent(space)}/git/token`, { method: 'PUT', body: JSON.stringify({ token }) }),
+
   /** POST /api/spaces/:space/writing-rules — the starter `.agent/writing-rules.md` (space admins; 409 when it already exists). */
   createWritingRules: async (space: string) => {
     const page = await request<PageMeta>(`/api/spaces/${encodeURIComponent(space)}/writing-rules`, { method: 'POST' });
