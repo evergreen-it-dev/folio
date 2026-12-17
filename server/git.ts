@@ -22,6 +22,8 @@ export const ATOMIC_TEMP_PATHSPEC = ':(exclude,glob)**/.*.tmp';
 // with --untracked-files=no: an excluded temp file alone must not start a
 // commit with nothing in it.
 import type { PageHistoryEntry } from '../shared/contracts.js';
+import { hasUrlUserinfo, redactUrlUserinfo } from '../shared/redactUrl.js';
+import { badRequest } from './errors.js';
 
 const execFileAsync = promisify(execFile);
 const GIT_TIMEOUT_MS = 60_000;
@@ -40,7 +42,10 @@ export class GitError extends Error {
     public args: string[],
     public stderr: string,
   ) {
-    super(`git ${args.join(' ')} failed: ${stderr.trim() || '(no stderr)'}`);
+    // A repository URL may carry credentials in its userinfo: neither the message nor the kept fields show them.
+    super(redactUrlUserinfo(`git ${args.join(' ')} failed: ${stderr.trim() || '(no stderr)'}`));
+    this.args = args.map((a) => redactUrlUserinfo(a));
+    this.stderr = redactUrlUserinfo(stderr);
     this.name = 'GitError';
   }
 }
@@ -211,6 +216,18 @@ export function validateRepoUrl(url: string): void {
   throw new Error('invalid repository URL');
 }
 
+/** Shown (400) when a NEW repository URL carries a username or password. */
+export const REPO_URL_USERINFO_MESSAGE = 'repository URL must not contain a username or password; put the token in the token field';
+
+/**
+ * Rejects a repository URL typed into create-from-repo, connect-git or a remote probe when it carries
+ * credentials (`https://user:token@host/x.git`). Only for NEW input: a space whose stored URL already
+ * has userinfo keeps syncing, git uses the stored value as is.
+ */
+export function assertNoRepoUrlUserinfo(url: string): void {
+  if (hasUrlUserinfo(url)) throw badRequest(REPO_URL_USERINFO_MESSAGE);
+}
+
 /** `ext::`, `transport::`, … — git's remote-helper form, which is command execution by design. */
 const REMOTE_HELPER_RE = /^[a-z0-9][a-z0-9+.-]*::/i;
 
@@ -281,7 +298,7 @@ export async function clone(
   onProgress?: (percent: number) => void,
 ): Promise<void> {
   assertRemoteAllowed(repoUrl);
-  const env = remoteAuthEnv(askpassScript, spaceSlug);
+  const env = remoteAuthEnv(askpassScript, spaceSlug, undefined, repoUrl);
   const args = ['clone', '--progress', '--filter=blob:none', '--branch', branch, '--single-branch', repoUrl, destDir];
   if (!onProgress) {
     await execGit('.', args, env, CLONE_TIMEOUT_MS);
@@ -319,7 +336,7 @@ export async function clone(
  */
 export async function isEmptyRemote(repoUrl: string, askpassScript?: string, spaceSlug?: string, oneoffToken?: string): Promise<boolean> {
   assertRemoteAllowed(repoUrl);
-  const env = remoteAuthEnv(askpassScript, spaceSlug, oneoffToken);
+  const env = remoteAuthEnv(askpassScript, spaceSlug, oneoffToken, repoUrl);
   const { stdout } = await execGit('.', ['ls-remote', repoUrl], env);
   return stdout.trim() === '';
 }
@@ -343,7 +360,7 @@ export async function cloneEmptyAndBootstrap(
   spaceSlug?: string,
 ): Promise<void> {
   assertRemoteAllowed(repoUrl);
-  const env = remoteAuthEnv(askpassScript, spaceSlug);
+  const env = remoteAuthEnv(askpassScript, spaceSlug, undefined, repoUrl);
   await execGit('.', ['clone', repoUrl, destDir], env);
   await execGit(destDir, ['checkout', '-b', branch]);
   const { writeFile } = await import('node:fs/promises');
@@ -377,8 +394,10 @@ export async function listRemoteBranches(repoUrl: string, token?: string): Promi
   if (token) {
     const { ensureAskpassScript } = await import('./gitCredentials.js');
     env.GIT_ASKPASS = await ensureAskpassScript();
-    resetCredentialHelpers(env);
+    guardAuthenticatedRemote(env);
     env.FOLIO_ONEOFF_TOKEN = token;
+    const host = expectedAskpassHost(repoUrl);
+    if (host) env.FOLIO_ASKPASS_HOST = host;
   }
   const { stdout } = await execGit('.', ['ls-remote', '--symref', repoUrl], env, BRANCHES_TIMEOUT_MS);
 
@@ -451,12 +470,45 @@ export async function commitAndPushIfRemote(
  * value resets the helper list. Appended after any GIT_CONFIG_COUNT entries already in the environment so
  * they are preserved (and ours is applied last).
  */
-function resetCredentialHelpers(env: NodeJS.ProcessEnv): void {
+function appendGitConfig(env: NodeJS.ProcessEnv, entries: ReadonlyArray<readonly [string, string]>): void {
   const parsed = Number.parseInt(env.GIT_CONFIG_COUNT ?? process.env.GIT_CONFIG_COUNT ?? '0', 10);
-  const n = Number.isInteger(parsed) && parsed > 0 ? parsed : 0;
-  env.GIT_CONFIG_COUNT = String(n + 1);
-  env[`GIT_CONFIG_KEY_${n}`] = 'credential.helper';
-  env[`GIT_CONFIG_VALUE_${n}`] = '';
+  let n = Number.isInteger(parsed) && parsed > 0 ? parsed : 0;
+  for (const [key, value] of entries) {
+    env[`GIT_CONFIG_KEY_${n}`] = key;
+    env[`GIT_CONFIG_VALUE_${n}`] = value;
+    n += 1;
+  }
+  env.GIT_CONFIG_COUNT = String(n);
+}
+
+/**
+ * Makes git skip every configured credential helper (macOS keychain, Windows GCM, libsecret, ...) so
+ * GIT_ASKPASS is the only source of credentials. Git asks helpers BEFORE askpass and, after a successful
+ * authentication, stores `x-access-token:<token>` in them: a stale or wrong token would then be silently
+ * replaced by a cached one, and tokens would leak into the user's keychain. An empty `credential.helper`
+ * value resets the helper list.
+ *
+ * Also `http.followRedirects=false`: a remote that answers 302 to another host must not be followed with
+ * credentials (askpass answers whatever host asks; it refuses a foreign host too, see gitCredentials.ts,
+ * but a redirect is not something an authenticated operation needs). A repository that moved on the same
+ * host then fails with git's clear "unable to update url base from redirection" and needs its URL updated.
+ * Entries are appended after any GIT_CONFIG_COUNT entries already in the environment so they are preserved.
+ */
+function guardAuthenticatedRemote(env: NodeJS.ProcessEnv): void {
+  appendGitConfig(env, [
+    ['credential.helper', ''],
+    ['http.followRedirects', 'false'],
+  ]);
+}
+
+/** `host[:port]` of an http(s) URL, lowercase and without a default port; null for anything else. Askpass compares the host git asks about with it. */
+export function expectedAskpassHost(repoUrl: string): string | null {
+  if (!/^https?:\/\//i.test(repoUrl)) return null;
+  try {
+    return new URL(repoUrl).host.toLowerCase() || null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -467,15 +519,20 @@ function resetCredentialHelpers(env: NodeJS.ProcessEnv): void {
  * only do so LAZILY, like a partial clone's `merge`/`log --follow`/`show`
  * fetching a blob from the promisor remote mid-command — builds the same
  * env instead of some getting it and others silently running unauthenticated.
+ *
+ * `repoUrl` (when the caller has it: clone, probes) travels as FOLIO_ASKPASS_HOST so askpass answers only
+ * that host. Calls inside an existing clone omit it: askpass then reads `remote.origin.url` itself.
  */
-function remoteAuthEnv(askpassScript?: string, spaceSlug?: string, oneoffToken?: string): NodeJS.ProcessEnv {
+function remoteAuthEnv(askpassScript?: string, spaceSlug?: string, oneoffToken?: string, repoUrl?: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { GIT_TERMINAL_PROMPT: '0' };
   if (askpassScript) {
     env.GIT_ASKPASS = askpassScript;
-    resetCredentialHelpers(env);
+    guardAuthenticatedRemote(env);
     if (spaceSlug) env.FOLIO_GIT_SPACE = spaceSlug;
     // The askpass helper answers with this one before the space's stored token: a token is tried before it is saved.
     if (oneoffToken) env.FOLIO_ONEOFF_TOKEN = oneoffToken;
+    const host = repoUrl ? expectedAskpassHost(repoUrl) : null;
+    if (host) env.FOLIO_ASKPASS_HOST = host;
   }
   return env;
 }

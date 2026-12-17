@@ -87,6 +87,14 @@ const ASKPASS_SOURCE = `#!/usr/bin/env node
 // stored (connect-git, PUT .../git/token), instead sets FOLIO_ONEOFF_TOKEN
 // directly on that one child process's env — never written to
 // git-credentials.json, so it's checked first and never touches disk.
+//
+// Host guard: the answer goes only to the host the repository lives on. git
+// names the asking host in the prompt ("Username for 'https://host'"); the
+// expected one is FOLIO_ASKPASS_HOST (clone, probes: the URL is known up
+// front) or, inside an existing clone, the host of its remote.origin.url.
+// A remote that redirects elsewhere (or a prompt naming another host) gets
+// an empty answer, never the token.
+import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -95,6 +103,33 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const prompt = process.argv[2] ?? '';
 const space = process.env.FOLIO_GIT_SPACE ?? '';
 const oneoffToken = process.env.FOLIO_ONEOFF_TOKEN ?? '';
+
+function hostOf(url) {
+  try {
+    return new URL(url).host.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+function expectedHost() {
+  const fromEnv = (process.env.FOLIO_ASKPASS_HOST ?? '').toLowerCase();
+  if (fromEnv) return fromEnv;
+  try {
+    const origin = execFileSync('git', ['remote', 'get-url', 'origin'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 }).trim();
+    return hostOf(origin);
+  } catch {
+    return '';
+  }
+}
+
+const asked = /'([^']*)'/.exec(prompt);
+const askedHost = asked ? hostOf(asked[1]) : '';
+const expected = askedHost ? expectedHost() : '';
+if (askedHost && expected && askedHost !== expected) {
+  process.stdout.write('');
+  process.exit(0);
+}
 
 if (oneoffToken) {
   process.stdout.write(/username/i.test(prompt) ? 'x-access-token' : oneoffToken);

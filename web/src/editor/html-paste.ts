@@ -15,6 +15,7 @@
 import TurndownService from 'turndown';
 import { gfm } from 'turndown-plugin-gfm';
 import { serializeStatus } from '@shared/status';
+import { wrapFlush } from '@shared/flushMarkers';
 import { isHighlightColor, DEFAULT_HIGHLIGHT_COLOR } from '@shared/highlight';
 import {
   cellKey,
@@ -47,9 +48,7 @@ const MAX_DATA_IMAGE_CHARS = 70 * 1024 * 1024; // comfortably below the server's
  * `== x ==` is not a highlight, so whitespace at the edges moves outside.
  */
 function wrapDelimited(delimiter: string, content: string, suffixAttr = ''): string {
-  const parts = /^(\s*)([\s\S]*?)(\s*)$/.exec(content)!;
-  if (!parts[2]) return content;
-  return `${parts[1]}${delimiter}${parts[2]}${delimiter}${suffixAttr}${parts[3]}`;
+  return wrapFlush(delimiter, content, `${delimiter}${suffixAttr}`);
 }
 
 const CONFLUENCE_LOZENGE: Record<string, string> = {
@@ -79,15 +78,99 @@ function statusColorOf(node: HTMLElement): string | undefined {
   return undefined;
 }
 
+const BREAK_MARK = 'FOLIOBREAKMARK';
+
+/**
+ * Escape only what would really change meaning. Turndown's default escapes
+ * every `-`, `.`, `*`, `_`, `#` it sees (`1\.`, `\-`, `snake\_case`), which
+ * litters ordinary prose with backslashes.
+ */
+export function escapeMarkdown(text: string): string {
+  const isSpace = (char: string | undefined) => char === undefined || /\s/.test(char);
+  let out = text.replace(/\\(?=[\\`*_{}[\]()#+\-.!|~<>=$&])/g, '\\\\');
+  out = out.replace(/[*_`]/g, (char, at: number, whole: string) => {
+    const before = whole[at - 1];
+    const after = whole[at + 1];
+    if (char === '`') return '\\`';
+    if (isSpace(before) && isSpace(after)) return char;
+    if (char === '_' && /[\p{L}\p{N}]/u.test(before ?? '') && /[\p{L}\p{N}]/u.test(after ?? '')) return char;
+    return `\\${char}`;
+  });
+  out = out.replace(/~~|==|\+\+/g, (pair) => `\\${pair}`);
+  if ((out.match(/\$/g) ?? []).length > 1) out = out.replace(/\$/g, () => '\\$');
+  out = out.replace(/\[\[|\]\]/g, (pair) => `\\${pair[0]}\\${pair[1]}`);
+  out = out.replace(/\[([^\]\n]*)\](?=[(\[:])/g, '\\[$1\\]');
+  out = out.replace(/<(?=[A-Za-z/!?])/g, '\\<');
+  out = out.replace(/&(?=#?\w+;)/g, '\\&');
+  // Line starts: block syntax.
+  out = out.replace(/(^|\n)([ \t]*)(#{1,6}(?=\s|$)|>|[-+*](?=\s)|\d+(?=[.)]\s)|-{3,}\s*$|={2,}\s*$)/g, (_m, nl: string, ws: string, tok: string) => {
+    if (/^\d+$/.test(tok)) return `${nl}${ws}${tok}\\`;
+    return `${nl}${ws}\\${tok}`;
+  });
+  return out;
+}
+
+/** Two bold runs that touch (`**a****b**`) are one run. */
+function mergeAdjacentEmphasis(markdown: string): string {
+  return markdown
+    .split(/(^```[^\n]*\n[\s\S]*?^```$)/m)
+    .map((part, index) => (index % 2 ? part : part.replace(/\*\*\*\*(?!\*)/g, '')))
+    .join('');
+}
+
 function turndownService(): TurndownService {
   const td = new TurndownService({
     headingStyle: 'atx',
     codeBlockStyle: 'fenced',
     bulletListMarker: '-',
+    ...({ hr: '---' } as object),
   });
   td.use(gfm);
-  td.remove(['style', 'script', 'noscript', 'template']);
+  td.remove(['style', 'script', 'noscript', 'template', 'button', 'svg']);
+  (td as unknown as { escape: (text: string) => string }).escape = escapeMarkdown;
 
+  // Turndown's list item is `-   text` (bullet + three spaces, a four-column
+  // indent) and every nested list drags blank lines with it. Write what a
+  // person would: `- text`, `1. text`, children indented by the marker width,
+  // no blank line between items or before a nested list.
+  td.addRule('folio-list-item', {
+    filter: 'li',
+    replacement: (content, node) => {
+      const item = node as HTMLElement;
+      const parent = item.parentElement;
+      let prefix = '- ';
+      if (parent?.nodeName === 'OL') {
+        const start = Number.parseInt(parent.getAttribute('start') ?? '1', 10);
+        const index = Array.from(parent.children).filter((child) => child.nodeName === 'LI').indexOf(item);
+        prefix = `${(Number.isFinite(start) ? start : 1) + Math.max(0, index)}. `;
+      }
+      const body = content.replace(/^\n+/, '').replace(/\n{3,}/g, '\n\n').replace(/\n+$/, '');
+      return `${prefix}${body.replace(/\n/g, `\n${' '.repeat(prefix.length)}`)}\n`;
+    },
+  });
+  td.addRule('folio-list', {
+    filter: ['ul', 'ol'],
+    replacement: (content, node) =>
+      node.parentNode?.nodeName === 'LI' ? `\n${content.replace(/\n+$/, '')}\n` : `\n\n${content}\n\n`,
+  });
+  // The whitespace cleanup would eat Turndown's two-space hard break, so the
+  // break is a placeholder + newline; the placeholder is dropped at the end.
+  td.addRule('folio-br', {
+    filter: 'br',
+    replacement: () => `${BREAK_MARK}\n`,
+  });
+
+  // Turndown's own strong/emphasis rules only move plain spaces out of the
+  // pair; a line break at the edge (`<b>text<br></b>`, Word and Docs do it)
+  // came out as `**text\n**` — not bold, the stars show on the page.
+  td.addRule('folio-strong', {
+    filter: ['strong', 'b'],
+    replacement: (content) => wrapDelimited('**', content),
+  });
+  td.addRule('folio-emphasis', {
+    filter: ['em', 'i'],
+    replacement: (content) => wrapDelimited('_', content),
+  });
   // Folio writes `~~`; the GFM plugin's single-tilde form is valid but unlike anything we emit.
   td.addRule('folio-strikethrough', {
     filter: ['del', 's', 'strike'],
@@ -283,6 +366,96 @@ function promoteStyles(root: HTMLElement): void {
   }
 }
 
+/**
+ * ChatGPT (and similar chat UIs) wrap a code block as
+ * `<pre><div>language label, Copy code button, <div><code>...</code></div></div></pre>`.
+ * Turndown only recognises `<pre><code>`, so the whole block collapsed into
+ * inline code, with the label and the button text pasted in front. Rebuild it
+ * as a plain `<pre><code class="language-x">` holding only the code text.
+ */
+function normalizeCodeBlocks(root: HTMLElement): void {
+  for (const pre of Array.from(root.querySelectorAll<HTMLElement>('pre'))) {
+    const code = pre.querySelector<HTMLElement>('code');
+    if (!code) continue;
+    if (pre.firstElementChild === code && pre.children.length === 1) continue;
+    const language =
+      /(?:^|\s)language-([\w+#.-]+)/.exec(code.getAttribute('class') ?? '')?.[1] ??
+      /^[A-Za-z][\w+#.-]{0,24}$/.exec((pre.querySelector('div > div')?.textContent ?? '').trim())?.[0] ??
+      '';
+    const clean = pre.ownerDocument.createElement('code');
+    if (language) clean.setAttribute('class', `language-${language.toLowerCase()}`);
+    clean.textContent = code.textContent ?? '';
+    pre.replaceChildren(clean);
+  }
+}
+
+/**
+ * KaTeX output carries the TeX source in an `<annotation>`; the rendered glyph
+ * spans are what a plain text walk would read. Swap each formula for a
+ * placeholder and hand back the `$...$` / `$$...$$` text for it.
+ */
+function extractMath(root: HTMLElement): Map<string, string> {
+  const replacements = new Map<string, string>();
+  const doc = root.ownerDocument;
+  const take = (element: Element, display: boolean): void => {
+    const tex = element.querySelector('annotation[encoding="application/x-tex"]')?.textContent?.trim();
+    if (!tex) {
+      element.querySelector('.katex-html')?.remove();
+      return;
+    }
+    const marker = `FOLIOMATHPLACEHOLDER${replacements.size}END`;
+    replacements.set(marker, display ? `$$\n${tex}\n$$` : `$${tex}$`);
+    const node = doc.createTextNode(marker);
+    if (display) {
+      const block = doc.createElement('p');
+      block.appendChild(node);
+      element.replaceWith(block);
+    } else {
+      element.replaceWith(node);
+    }
+  };
+  for (const display of Array.from(root.querySelectorAll('.katex-display'))) take(display, true);
+  for (const inline of Array.from(root.querySelectorAll('.katex'))) take(inline, false);
+  return replacements;
+}
+
+/**
+ * `<li><p>text</p></li>` is how chat UIs write every list item. Read literally
+ * it is a "loose" list, with a blank line between all items; a single
+ * paragraph in an item is just the item's text.
+ */
+function tightenListItems(root: HTMLElement): void {
+  for (const item of Array.from(root.querySelectorAll('li'))) {
+    const paragraphs = Array.from(item.children).filter((child) => child.tagName === 'P');
+    if (paragraphs.length === 1) unwrap(paragraphs[0]);
+  }
+}
+
+/**
+ * Stacked bold (`<strong><b><span style="font-weight:700">`) would otherwise
+ * give one `**` pair per layer. A bold element inside another bold one adds
+ * nothing: unwrap it. Adjacent bold siblings are merged by the post-pass.
+ */
+function flattenNestedBold(root: HTMLElement): void {
+  for (const bold of Array.from(root.querySelectorAll('strong,b'))) {
+    if (bold.parentElement?.closest('strong,b')) unwrap(bold);
+  }
+  for (const element of Array.from(root.querySelectorAll('em,i'))) {
+    if (element.parentElement?.closest('em,i')) unwrap(element);
+  }
+  // `<strong>a</strong><strong> b</strong>`: one run, not two touching ones.
+  for (const tags of ['strong,b', 'em,i']) {
+    for (const element of Array.from(root.querySelectorAll(tags))) {
+      if (!element.isConnected) continue;
+      const previous = element.previousSibling;
+      if (previous?.nodeType === 1 && (previous as Element).matches(tags)) {
+        (previous as Element).append(...Array.from(element.childNodes));
+        element.remove();
+      }
+    }
+  }
+}
+
 const RICH_FORMATTING_SELECTOR =
   'a[href],strong,b,em,i,u,ins,mark,s,del,code,pre,ul,ol,li,table,h1,h2,h3,h4,h5,h6,blockquote,img,' +
   'span.folio-status,span.aui-lozenge,span.status-macro';
@@ -450,7 +623,8 @@ function normalizeCellMarkdown(markdown: string): string {
   for (const line of lines) {
     if (!line.trim()) continue;
     const indent = line.match(/^\s*/)?.[0].length ?? 0;
-    let content = line.trim();
+    let content = line.trim().split(BREAK_MARK).join('');
+    if (!content.trim()) continue;
     const bullet = /^[-+*]\s+(.*)$/.exec(content);
     if (bullet) content = `• ${bullet[1]}`;
     else content = content.replace(/^(\d+)\.\s+/, '$1. ');
@@ -608,17 +782,27 @@ export function convertClipboardHtml(html: string): ConvertedClipboardHtml | nul
   for (const unsafe of Array.from(body.querySelectorAll('style,script,noscript,template'))) unsafe.remove();
   sanitizeLinks(body);
   const images = extractImages(body);
+  const maths = extractMath(body);
   promoteStyles(body);
+  normalizeCodeBlocks(body);
+  flattenNestedBold(body);
+  tightenListItems(body);
 
   const td = turndownService();
   const tables = extractTables(body, td);
   let markdown = td.turndown(body.innerHTML);
-  for (const [marker, table] of tables) markdown = markdown.replace(marker, table);
+  for (const [marker, table] of tables) markdown = markdown.replace(marker, () => table);
+  for (const [marker, math] of maths) markdown = markdown.split(marker).join(math);
   markdown = markdown
-    .replace(/\u00a0/g, ' ')
+    .replace(/ /g, ' ')
+    .replace(/[ \t]+\n/g, '\n')
+    // Reading view keeps single newlines as line breaks (remark-breaks), so a <br> is a plain newline.
+    .split(BREAK_MARK)
+    .join('')
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+  markdown = mergeAdjacentEmphasis(markdown);
   if (!markdown && images.length === 0) return null;
   return { markdown, images, block };
 }

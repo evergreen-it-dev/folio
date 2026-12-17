@@ -243,6 +243,7 @@
     "undoUnsafe": "The page changed after this action. Automatic undo could erase newer changes.",
     "undoUnavailable": "This change can no longer be safely undone.",
     "invalidRepoUrl": "Invalid repository URL.",
+    "repoUrlUserinfo": "Put only the repository address in the URL field; enter the access token in the token field.",
     "repoUrlRequired": "Enter a repository URL.",
     "titleRequired": "Enter a title.",
     "spaceNameRequired": "Enter a space name.",

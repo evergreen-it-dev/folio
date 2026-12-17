@@ -33,6 +33,10 @@ import * as storage from './storage.js';
 import * as proposals from './proposals.js';
 import { registerRoutes } from './routes.js';
 import { startGitHttpServer, type GitHttpServer } from './testGitHttp.js';
+import { query } from './db/pool.js';
+import * as git from './git.js';
+import * as gitSync from './gitSync.js';
+import { removeSpaceToken } from './gitCredentials.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -189,5 +193,73 @@ describe('POST /api/spaces/:space/connect-git — HTTP routes (real PG + real gi
     });
     expect(res.statusCode, res.body).toBe(200);
     expect((await storage.getSpaceInfo(space))?.assetMode).toBe('repo');
+  });
+
+  describe('repository URLs with a username or password', () => {
+    const withUserinfo = (url: string, userinfo = 'bob:s3cret') => url.replace('http://', `http://${userinfo}@`);
+
+    it('connect-git refuses a NEW URL with userinfo (400, token goes in the token field), leaving the space local', async () => {
+      const space = await newLocalSpace(`Userinfo Connect ${Date.now()}`);
+      const repoUrl = withUserinfo(await makeEmptyRemote('ui-connect'));
+      const res = await connect(space, { repoUrl, branch: 'main' }, adminCookie);
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error).toBe(git.REPO_URL_USERINFO_MESSAGE);
+      expect(res.body).not.toContain('s3cret');
+      expect((await storage.getSpaceInfo(space))?.git?.repoUrl).toBeNull();
+    });
+
+    it('create-from-repo and the remote probes refuse it too', async () => {
+      const repoUrl = withUserinfo(await makeEmptyRemote('ui-create'));
+      const headers = { cookie: adminCookie };
+      const create = await app.inject({ method: 'POST', url: '/api/spaces', payload: { name: `Userinfo Create ${Date.now()}`, repoUrl }, headers });
+      expect(create.statusCode).toBe(400);
+      expect(create.json().error).toBe(git.REPO_URL_USERINFO_MESSAGE);
+      const branches = await app.inject({ method: 'POST', url: '/api/git/branches', payload: { repoUrl }, headers });
+      expect(branches.statusCode).toBe(400);
+      const tree = await app.inject({ method: 'GET', url: `/api/git/tree?repoUrl=${encodeURIComponent(repoUrl)}&branch=main&path=`, headers });
+      expect(tree.statusCode).toBe(400);
+    });
+
+    it('a space whose stored URL already has userinfo never shows it, and keeps syncing with it exactly as before', async () => {
+      const authed = await startGitHttpServer({ token: 'tok-userinfo-1' });
+      try {
+        const space = await newLocalSpace(`Userinfo Legacy ${Date.now()}`);
+        const plainUrl = await authed.createEmptyRepo(`legacy-${repoSeq++}`);
+        const connected = await connect(space, { repoUrl: plainUrl, branch: 'main', token: 'tok-userinfo-1' }, adminCookie);
+        expect(connected.statusCode, connected.body).toBe(200);
+
+        // The state of a space connected before userinfo was refused: the URL with credentials in the row AND in origin, no stored token.
+        const legacyUrl = withUserinfo(plainUrl, 'x-access-token:tok-userinfo-1');
+        await query('UPDATE spaces SET repo_url = $2 WHERE slug = $1', [space, legacyUrl]);
+        await execFileAsync('git', ['-C', storage.getRepoDir(space), 'remote', 'set-url', 'origin', legacyUrl]);
+        await removeSpaceToken(space);
+
+        const info = await storage.getSpaceInfo(space);
+        expect(info?.git?.repoUrl).toBe(plainUrl);
+        const listed = await app.inject({ method: 'GET', url: '/api/spaces', headers: { cookie: adminCookie } });
+        expect(listed.body).not.toContain('tok-userinfo-1');
+
+        const synced = await gitSync.performSync(space);
+        expect(synced.lastError).toBeNull();
+        expect(synced.status).toBe('clean');
+      } finally {
+        await authed.close();
+      }
+    });
+
+    it('a failing sync reports its error without the credentials of the URL', async () => {
+      const space = await newLocalSpace(`Userinfo Error ${Date.now()}`);
+      const plainUrl = await makeEmptyRemote('ui-error');
+      expect((await connect(space, { repoUrl: plainUrl, branch: 'main' }, adminCookie)).statusCode).toBe(200);
+      const brokenUrl = withUserinfo(plainUrl.replace(/\/[^/]+$/, '/does-not-exist.git'), 'bob:s3cret');
+      await query('UPDATE spaces SET repo_url = $2 WHERE slug = $1', [space, brokenUrl]);
+      await execFileAsync('git', ['-C', storage.getRepoDir(space), 'remote', 'set-url', 'origin', brokenUrl]);
+
+      const synced = await gitSync.performSync(space);
+      expect(synced.status).toBe('error');
+      expect(synced.lastError).toBeTruthy();
+      expect(synced.lastError).not.toContain('s3cret');
+      expect(JSON.stringify(await storage.getSpaceInfo(space))).not.toContain('s3cret');
+    });
   });
 });

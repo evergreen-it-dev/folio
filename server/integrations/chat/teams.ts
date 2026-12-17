@@ -30,7 +30,9 @@
  */
 import { decodeProtectedHeader, importJWK, jwtVerify, type JWK } from 'jose';
 import { getEntry } from '../../storage.js';
-import { buildCardForTarget, classifyFolioUrl, type ChatCardResult } from './card.js';
+import { generatedPreviewUrl } from '../../linkPreviewImage.js';
+import { shareCover } from '../../shareMeta.js';
+import { buildCardForTarget, classifyFolioUrl, type ChatCardResult, type FolioTarget } from './card.js';
 import { teamsConfig, type TeamsConfig } from './config.js';
 import { chatFetch } from './http.js';
 import { completeTeamsLink, resolveLinkedUser } from './links.js';
@@ -42,7 +44,7 @@ import {
   RESTRICTED_NOTE,
   SIGNIN_TEXT,
   breadcrumbLine,
-  headingsText,
+  cutAtWord,
   metaLine,
   tagsText,
   truncate,
@@ -62,6 +64,7 @@ const KEY_CACHE_MS = 12 * 60 * 60 * 1000;
 const KEY_REFETCH_MIN_MS = 5 * 60 * 1000;
 const CLOCK_TOLERANCE_SECONDS = 5 * 60;
 const ADAPTIVE = 'application/vnd.microsoft.card.adaptive';
+const THUMBNAIL = 'application/vnd.microsoft.card.thumbnail';
 
 // ---------------------------------------------------------------------------
 // Bot Framework JWT
@@ -160,31 +163,68 @@ function adaptive(body: Element[], url?: string, actionTitle = OPEN_IN_FOLIO): E
   };
 }
 
+/** Snippet length: about two lines under an image, three without one (cut on a word boundary). */
+export const SNIPPET_WITH_IMAGE = 140;
+export const SNIPPET_PLAIN = 210;
+const MAX_HEADINGS = 4;
+
+/** The one card of every Folio link (internal page, share link, public page): same layout, image on top when there is one. */
 export function teamsCard(card: ChatCardResult, image?: string): Element {
   if (card.status !== 'ok') {
     return adaptive([runs(`🔒 ${NOACCESS_TITLE}`, { weight: 'Bolder', size: 'Medium' }), runs(card.status === 'signin' ? SIGNIN_TEXT : NOACCESS_TEXT, { isSubtle: true })], card.url);
   }
   // Compact on purpose: Teams already frames the card with the app name, so the title is normal size and
   // where / what / when share one subtle line; blocks sit close together.
-  const body: Element[] = [runs(truncate(`${card.icon} ${card.title}`, 200), { weight: 'Bolder' })];
+  const body: Element[] = [];
+  if (image) body.push({ type: 'Image', url: image, altText: truncate(card.title, 200), size: 'Stretch' });
+  body.push({ ...runs(truncate(`${card.icon} ${card.title}`, 200), { weight: 'Bolder' }), ...(image ? { spacing: 'Small' } : {}) });
   const meta = metaLine(card);
   if (meta) body.push(tight(runs(truncate(meta, 400), { isSubtle: true, size: 'Small' })));
   if (card.limited) body.push(tight(runs(RESTRICTED_NOTE, { isSubtle: true, size: 'Small' })));
-  if (image) body.push({ type: 'Image', url: image, altText: truncate(card.title, 200), size: 'stretch', spacing: 'Small' });
-  if (card.excerpt) body.push(tight(runs(card.excerpt)));
-  const headings = headingsText(card);
-  if (headings) body.push(tight(runs(headings)));
-  const tags = tagsText(card);
-  if (tags) body.push(tight(runs(truncate(tags, 500), { isSubtle: true, size: 'Small' })));
+  if (card.excerpt) body.push(tight(runs(cutAtWord(card.excerpt, image ? SNIPPET_WITH_IMAGE : SNIPPET_PLAIN))));
+  if (!image) {
+    if (card.headings?.length) body.push(tight(runs(card.headings.slice(0, MAX_HEADINGS).map((h) => `• ${truncate(h, 80)}`).join('\n'))));
+    const tags = tagsText(card);
+    if (tags) body.push(tight(runs(truncate(tags, 200), { isSubtle: true, size: 'Small' })));
+  }
   return adaptive(body, card.url);
 }
 
-function previewCard(card: ChatCardResult): Element {
-  if (card.status !== 'ok') return adaptive([runs(`🔒 ${NOACCESS_TITLE}`, { weight: 'Bolder' })]);
+/** Compose-box preview: a thumbnail card with the page image when there is one, else title and breadcrumb. */
+function previewCard(card: ChatCardResult, image?: string): { contentType: string; content: Element } {
+  if (card.status === 'ok' && image) {
+    const crumb = breadcrumbLine(card);
+    return {
+      contentType: THUMBNAIL,
+      content: { title: truncate(`${card.icon} ${card.title}`, 200), ...(crumb ? { text: truncate(crumb, 300) } : {}), images: [{ url: image, alt: truncate(card.title, 200) }] },
+    };
+  }
+  if (card.status !== 'ok') return { contentType: ADAPTIVE, content: adaptive([runs(`🔒 ${NOACCESS_TITLE}`, { weight: 'Bolder' })]) };
   const body: Element[] = [runs(truncate(`${card.icon} ${card.title}`, 200), { weight: 'Bolder' })];
   const crumb = breadcrumbLine(card);
   if (crumb) body.push(runs(truncate(crumb, 300), { isSubtle: true, size: 'Small' }));
-  return adaptive(body);
+  return { contentType: ADAPTIVE, content: adaptive(body) };
+}
+
+/**
+ * The picture for a card, or undefined. Only for share links and public pages, whose OG image URL is public by
+ * design (same renderer and same route as og:image; the share token or the public-page rule is its credential).
+ * An internal page gets NO picture: serving it to Teams would need an image URL that works without a Folio session,
+ * and unfurls add no such endpoint. A restricted card never has one.
+ */
+export async function unfurlImageUrl(card: ChatCardResult, target: FolioTarget, base: string): Promise<string | undefined> {
+  if (card.status !== 'ok' || card.limited || !card.pageId) return undefined;
+  if (target.type !== 'share' && target.type !== 'public') return undefined;
+  try {
+    const page = await getEntry(card.pageId);
+    if (!page) return undefined;
+    const url = target.type === 'share'
+      ? shareCover(page.cover, page, base, target.token) ?? generatedPreviewUrl(base, page, target.token)
+      : generatedPreviewUrl(base, page);
+    return url?.startsWith('https://') ? url : undefined;
+  } catch {
+    return undefined; // a card without a picture is still a card
+  }
 }
 
 const NO_CACHE = { actions: [{ type: 'setCachePolicy', value: JSON.stringify({ type: 'no-cache' }) }] };
@@ -198,7 +238,7 @@ export function resultResponse(card: ChatCardResult, editorUrl?: string, image?:
     composeExtension: {
       type: 'result',
       attachmentLayout: 'list',
-      attachments: [{ contentType: ADAPTIVE, content, preview: { contentType: ADAPTIVE, content: previewCard(card) } }],
+      attachments: [{ contentType: ADAPTIVE, content, preview: previewCard(card, image) }],
       suggestedActions: NO_CACHE,
     },
   };
@@ -303,7 +343,7 @@ export async function handleTeamsActivity(activity: TeamsActivity, base: string,
 
   if (activity.name === 'composeExtension/anonymousQueryLink') {
     const card = await buildCardForTarget(url, target, null);
-    return { status: 200, body: card.status === 'signin' ? preAuthResponse(card) : resultResponse(card) };
+    return { status: 200, body: card.status === 'signin' ? preAuthResponse(card) : resultResponse(card, undefined, await unfurlImageUrl(card, target, base)) };
   }
 
   const aad = activity.from?.aadObjectId;
@@ -321,6 +361,6 @@ export async function handleTeamsActivity(activity: TeamsActivity, base: string,
     const ticket = signTicket({ tenantId, platformUserId: aad, platformUserName: activity.from?.name ?? null });
     return { status: 200, body: authResponse(teamsConnectUrl(base, ticket)) };
   }
-  return { status: 200, body: resultResponse(card) };
+  return { status: 200, body: resultResponse(card, undefined, await unfurlImageUrl(card, target, base)) };
 }
 

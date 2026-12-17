@@ -302,6 +302,7 @@ export function registerRoutes(app: FastifyInstance): void {
     } catch {
       throw badRequest('invalid repository URL');
     }
+    git.assertNoRepoUrlUserinfo(body.repoUrl);
     const token = await userGitCredentials.resolveGitToken(request.authUser!.id, body.repoUrl, body.token);
     let raw: { branches: string[]; defaultBranch: string | null };
     try {
@@ -362,6 +363,7 @@ export function registerRoutes(app: FastifyInstance): void {
     } catch {
       throw badRequest('invalid repository URL');
     }
+    git.assertNoRepoUrlUserinfo(repoUrl);
 
     let token: string | undefined;
     if (credentialId) {
@@ -513,6 +515,7 @@ export function registerRoutes(app: FastifyInstance): void {
         } catch {
           throw badRequest('invalid repository URL');
         }
+        git.assertNoRepoUrlUserinfo(body.repoUrl);
         if (body.importId) importProgress.phaseSpaceImport(body.importId, 'checking', 4);
         const token = await userGitCredentials.resolveGitToken(user.id, body.repoUrl, body.token);
         space = await storage.createSpaceFromRepo({
@@ -761,6 +764,7 @@ export function registerRoutes(app: FastifyInstance): void {
     } catch {
       throw badRequest('invalid repository URL');
     }
+    git.assertNoRepoUrlUserinfo(body.repoUrl);
     const token = await userGitCredentials.resolveGitToken(user.id, body.repoUrl, body.token);
     const info = await storage.connectSpaceToRepo(space, { repoUrl: body.repoUrl, branch: body.branch ?? 'main', token });
     await startPeriodicFetchForSpace(space);

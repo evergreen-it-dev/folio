@@ -282,8 +282,18 @@ describe('convertClipboardHtml: merged cells', () => {
     const markdown = convertClipboardHtml(SHEETS_HTML)!.markdown;
 
     expect(markdown).not.toContain('<table');
-    expect(markdown).toContain('| TA\\_2 |  | Medium business |'); // the underscore is escaped, as everywhere in tables
+    expect(markdown).toContain('| TA_2 |  | Medium business |');
     expect(markdown).toContain('| Country | Ukraine | EU |');
     expect(markdown).toMatch(/\|\s+\| Poland \| Germany \|/);
+  });
+
+  it('keeps bold/italic markers flush when the styled run ends or starts with a space or a break', () => {
+    const md = (html: string) => convertClipboardHtml(html)!.markdown;
+    expect(md('<p><span style="font-weight:700">Global questions </span>x</p>')).toBe('**Global questions** x');
+    expect(md('<p><strong>Global questions&nbsp;</strong>x</p>')).toBe('**Global questions** x');
+    expect(md('<p><strong> Text</strong>after</p>')).toBe('**Text**after');
+    expect(md('<p><strong>Text<br></strong>after</p>')).not.toMatch(/\n\*\*|\s\*\*after/);
+    expect(md('<p><strong>Text<br></strong>after</p>')).toMatch(/^\*\*Text\*\*\s+after$/);
+    expect(md('<p><em>it </em>x</p>')).toBe('_it_ x');
   });
 });

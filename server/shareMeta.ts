@@ -85,7 +85,7 @@ function replaceTag(html: string, re: RegExp, replacement: string): string {
   return re.test(html) ? html.replace(re, replacement) : html;
 }
 
-function shareCover(cover: string | undefined, entry: storage.PageIndexEntry, shareUrl: string, token: string): string | undefined {
+export function shareCover(cover: string | undefined, entry: storage.PageIndexEntry, shareUrl: string, token: string): string | undefined {
   const value = cover?.trim();
   if (!value || value.startsWith('//') || value.includes('\\')) return undefined;
   const origin = new URL(shareUrl).origin;

@@ -362,6 +362,13 @@ export function computeInlineSpecs({ doc, tree, selection, ranges, live }: Compu
             return false;
           }
 
+          // `\.` `\*` `\#`: a backslash escape is a marker like `**`, its
+          // backslash folds in live mode and the punctuation stays as text.
+          case 'Escape':
+            if (verbatim(node)) return false;
+            if (live && node.to - node.from === 2 && doc.sliceString(node.from, node.from + 1) === '\\') hide(node.from, node.from + 1);
+            return false;
+
           case 'EmphasisMark':
           case 'StrikethroughMark':
           case 'HighlightMark':

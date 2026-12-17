@@ -114,6 +114,15 @@ function pasteInsertEdit(
   block: boolean,
 ): TextEdit {
   if (!block) return { from, to, insert: text };
+  const doc = view.state.doc;
+  const here = doc.lineAt(from);
+  if (from === to && here.text.trim() === '') {
+    // An empty line between blocks: keep one blank line on each side, so the pasted blocks neither glue onto
+    // the paragraph above nor lazily continue into the one below.
+    const prev = here.number > 1 ? doc.line(here.number - 1).text.trim() !== '' : false;
+    const next = here.number < doc.lines ? doc.line(here.number + 1).text.trim() !== '' : false;
+    return { from, to, insert: `${prev ? '\n' : ''}${text}${next ? '\n' : ''}` };
+  }
   const before = view.state.doc.lineAt(from).text.slice(0, from - view.state.doc.lineAt(from).from);
   const endLine = view.state.doc.lineAt(to);
   const after = endLine.text.slice(to - endLine.from);

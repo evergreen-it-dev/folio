@@ -50,6 +50,7 @@ import {
   type BgToken,
   type TableAttrs,
 } from '../shared/markdownTable.js';
+import { wrapFlush } from '../shared/flushMarkers.js';
 import { resolveStatusColor, serializeStatus, statusClassNames, type StatusColor } from '../shared/status.js';
 import { AGENT_FOLDER } from './agentPath.js';
 import * as storage from './storage.js';
@@ -2077,6 +2078,12 @@ export function buildTurndownService(): TurndownService {
     // around a block (several paragraphs) is no inline span: leave it bare.
     replacement: (content) => (content.trim() && !content.includes('\n') ? `++${content}++` : content),
   });
+
+  // Turndown's own strong/emphasis rules only move plain spaces out of the
+  // pair; a line break at the edge (`<strong>text<br></strong>`) came out as
+  // `**text\n**`, which is not bold — the stars show on the page.
+  td.addRule('folio-strong', { filter: ['strong', 'b'], replacement: (content) => wrapFlush('**', content) });
+  td.addRule('folio-emphasis', { filter: ['em', 'i'], replacement: (content) => wrapFlush('_', content) });
 
   // Round 16: a table preprocessConfluenceDom already classified complex and
   // fully sanitized must ALWAYS come out as that already-clean HTML,

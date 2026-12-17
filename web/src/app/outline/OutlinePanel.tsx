@@ -16,7 +16,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { scrollActiveEditorToHeading, scrollActiveEditorToOffset } from '../../editor';
-import { extractHeadings, HEADING_ID_PREFIX } from '../../markdown/headings';
+import { extractHeadings, outlineDepths, HEADING_ID_PREFIX } from '../../markdown/headings';
 import { extractNotes, type NoteKind } from '../../markdown/notes';
 import { extractTodos } from '../../markdown/todos';
 import { flashEditorTodo, flashReadingNote, flashReadingTodo } from './todoFlash';
@@ -145,6 +145,7 @@ export function OutlinePanel({ markdown, pageId, title }: OutlinePanelProps) {
     if (first && first.level === 1 && title !== undefined && first.text.trim().toLowerCase() === title.trim().toLowerCase()) return allHeadings.slice(1);
     return allHeadings;
   }, [allHeadings, title]);
+  const headingDepths = useMemo(() => outlineDepths(headings), [headings]);
   const notes = useMemo(() => extractNotes(source), [source]);
   const todos = useMemo(() => extractTodos(source), [source]);
   const [outlineOpen, setOutlineOpen] = useLocalStorage('folio:outline-open', true);
@@ -310,9 +311,11 @@ export function OutlinePanel({ markdown, pageId, title }: OutlinePanelProps) {
       <PanelSection first={first} trailing={first ? hideButton : undefined} label={t('outline.label')} count={headings.length} open={outlineOpen} onToggle={() => setOutlineOpen((v) => !v)} toggleTitle={outlineOpen ? t('outline.hide') : t('outline.show')}>
         {/* A rail: one hairline on the left, the active heading marked by an accent bar on it. */}
         <ul className="relative flex flex-col gap-px pl-0.5 before:absolute before:top-0.5 before:bottom-0.5 before:left-[5px] before:w-px before:bg-neutral-200 dark:before:bg-neutral-800">
-          {headings.map((h) => {
+          {headings.map((h, i) => {
             const active = activeSlug === h.slug;
-            const deep = h.level >= 3;
+            const depth = headingDepths[i] ?? 0;
+            const deep = depth >= 1;
+            const indent = ['pl-4', 'pl-7', 'pl-10', 'pl-[52px]'][depth];
             return (
               <li key={h.slug}>
                 <button
@@ -323,7 +326,7 @@ export function OutlinePanel({ markdown, pageId, title }: OutlinePanelProps) {
                   }}
                   title={h.text}
                   aria-current={active ? 'location' : undefined}
-                  className={`relative block w-full rounded-[5px] pr-1.5 text-left leading-[1.35] hover:bg-black/[0.045] dark:hover:bg-white/5 ${variant === 'docked' ? 'py-[3px]' : 'py-1.5'} ${deep ? 'pl-7 text-[12.5px]' : 'pl-4 text-[13px]'} ${
+                  className={`relative block w-full rounded-[5px] pr-1.5 text-left leading-[1.35] hover:bg-black/[0.045] dark:hover:bg-white/5 ${variant === 'docked' ? 'py-[3px]' : 'py-1.5'} ${indent} ${deep ? 'text-[12.5px]' : 'text-[13px]'} ${
                     active
                       ? "font-medium text-neutral-900 before:absolute before:inset-y-1 before:left-0.5 before:w-0.5 before:rounded-sm before:bg-indigo-600 before:content-[''] dark:text-neutral-100 dark:before:bg-indigo-300"
                       : deep

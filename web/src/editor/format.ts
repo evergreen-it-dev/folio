@@ -445,6 +445,18 @@ function inlineFormatEditRaw(
   const blank = blankSelection(text, start, end);
   if (blank) return blank;
 
+  // Corrupted `****…****` runs around the selection: the button clears them
+  // (the text ends up plain) instead of stacking another pair on top.
+  if ((format === 'bold' || format === 'italic') && start < end) {
+    const stray = strayMarkerChanges(text, start, end);
+    if (stray.length > 0) {
+      return {
+        changes: stray,
+        selection: { from: mapPos(stray, start, 1), to: mapPos(stray, end, -1) },
+      };
+    }
+  }
+
   let inner = start === end ? { from: start, to: end } : trimRange(text, start, end);
   // A selection that crosses a run of ANOTHER format (`**==a b**c==`) would
   // interleave the markers, and Reading prints whichever pair it cannot
@@ -453,7 +465,22 @@ function inlineFormatEditRaw(
   const run = runAround(runsOf(text, format), inner.from, inner.to);
   if (!run) {
     const broken = runAround(brokenRunsOf(text, format), inner.from, inner.to);
-    if (broken) return repairRunEdit(text, broken, inner.from, inner.to);
+    if (broken) {
+      // Bold only (italic keeps mending, see format-padding.test.ts). The whole of a broken pair selected (`**x **`, shown with its stars in
+      // Live): the button reads it as "this is bold" and takes it off. Only a
+      // part of it is mended, so the style shows once the markers hug the text.
+      const body = text.slice(broken.innerFrom, broken.innerTo);
+      const coreFrom = broken.innerFrom + /^\s*/.exec(body)![0].length;
+      const coreTo = broken.innerTo - /\s*$/.exec(body)![0].length;
+      if (format === 'bold' && inner.from < inner.to && inner.from <= coreFrom && inner.to >= coreTo) {
+        const changes = [
+          { from: broken.outerFrom, to: broken.innerFrom, insert: '' },
+          { from: broken.innerTo, to: broken.outerTo, insert: '' },
+        ];
+        return { changes, selection: { from: broken.outerFrom, to: broken.innerTo - broken.open.length } };
+      }
+      return repairRunEdit(text, broken, inner.from, inner.to);
+    }
   }
   if (run) {
     // The whole run, markers or not: off. Checked on the run rather than on
@@ -518,7 +545,17 @@ function inlineFormatEditRaw(
   const nested = runsOf(text, format)
     .filter((r) => r.outerFrom >= inner.from && r.outerTo <= inner.to && (r.outerFrom > inner.from || r.outerTo < inner.to))
     .sort((a, b) => a.outerFrom - b.outerFrom);
-  const changes: TextChange[] = [{ from: inner.from, to: inner.from, insert: open }];
+  // A run of the same format that ends right where the selection starts (or
+  // starts right where it ends) is extended, not butted against: `**a****b**`
+  // would be written otherwise, and that pile of stars is what a second press
+  // turned into `********`.
+  const mergeable = format === 'bold' || format === 'italic' || format === 'strike';
+  const same = mergeable && inner.from < inner.to ? runsOf(text, format) : [];
+  const left = same.find((r) => r.outerTo === inner.from && r.open === open && r.close === close) ?? null;
+  const right = same.find((r) => r.outerFrom === inner.to && r.open === open && r.close === close) ?? null;
+  const changes: TextChange[] = left
+    ? [{ from: left.innerTo, to: left.outerTo, insert: '' }]
+    : [{ from: inner.from, to: inner.from, insert: open }];
   let removed = 0;
   let last = inner.from;
   for (const run of nested) {
@@ -527,10 +564,11 @@ function inlineFormatEditRaw(
     removed += run.innerFrom - run.outerFrom + (run.outerTo - run.innerTo);
     last = run.outerTo;
   }
-  changes.push({ from: inner.to, to: inner.to, insert: close });
+  changes.push(right ? { from: right.outerFrom, to: right.innerFrom, insert: '' } : { from: inner.to, to: inner.to, insert: close });
+  const lead = left ? -left.close.length : open.length;
   return {
     changes,
-    selection: { from: inner.from + open.length, to: inner.to + open.length - removed },
+    selection: { from: inner.from + lead, to: inner.to + lead - removed },
   };
 }
 
@@ -925,6 +963,20 @@ const CLEARABLE: readonly InlineFormat[] = [
   "code",
 ];
 
+const INLINE_LINK = /(!?)\[((?:\\.|[^\]\\\n])*)\]\((?:<[^>\n]*>|[^()\s]|\([^()\n]*\))*(?:[ \t]+"[^"\n]*")?\)/g;
+
+/** Inline links `[label](target "title")` (not images, not inside code spans): the whole link and its label. */
+function linkRuns(text: string): { from: number; to: number; labelFrom: number; labelTo: number }[] {
+  const runs: { from: number; to: number; labelFrom: number; labelTo: number }[] = [];
+  const masked = text.replace(/`[^`\n]*`/g, (m) => " ".repeat(m.length));
+  INLINE_LINK.lastIndex = 0;
+  for (let m = INLINE_LINK.exec(masked); m; m = INLINE_LINK.exec(masked)) {
+    if (m[1]) continue;
+    runs.push({ from: m.index, to: m.index + m[0].length, labelFrom: m.index + 1, labelTo: m.index + 1 + m[2].length });
+  }
+  return runs;
+}
+
 /** The word (letters, digits, `_`) the caret touches, or the caret itself when there is none. */
 function wordAround(text: string, pos: number): { from: number; to: number } {
   const isWord = (ch: string | undefined) =>
@@ -934,6 +986,32 @@ function wordAround(text: string, pos: number): { from: number; to: number } {
   while (from > 0 && isWord(text[from - 1])) from--;
   while (to < text.length && isWord(text[to])) to++;
   return { from, to };
+}
+
+/**
+ * Runs of four or more `*` / `_` are never emphasis (`****`, `**********text**********`
+ * as a pasted chat reply once wrote them): the parser shows every star. This
+ * finds the ones inside `[from, to]` or hugging its edges and returns the
+ * changes that delete them, so Clear formatting and the bold/italic buttons can
+ * repair such a line. A line that is nothing but one run (a rule) is left alone,
+ * and so is code.
+ */
+export function strayMarkerChanges(text: string, from: number, to: number): TextChange[] {
+  const scan = maskCode(text);
+  const out: TextChange[] = [];
+  const re = /\*{4,}|_{4,}/g;
+  for (let m = re.exec(scan); m; m = re.exec(scan)) {
+    const a = m.index;
+    const b = a + m[0].length;
+    if (a > 0 && text[a - 1] === '\\') continue;
+    if (b < from || a > to) continue;
+    const lineFrom = text.lastIndexOf('\n', a - 1) + 1;
+    const nl = text.indexOf('\n', b);
+    const lineTo = nl < 0 ? text.length : nl;
+    if (!/\S/.test(text.slice(lineFrom, a) + text.slice(b, lineTo))) continue;
+    out.push({ from: a, to: b, insert: '' });
+  }
+  return out;
 }
 
 /**
@@ -956,6 +1034,11 @@ export function clearFormatEdit(
 
   let current = text;
   let sel = { from: start, to: end };
+  const stray = strayMarkerChanges(text, start, end);
+  if (stray.length > 0) {
+    current = applyFormatEdit(text, { changes: stray, selection: sel });
+    sel = { from: mapPos(stray, sel.from, 1), to: mapPos(stray, sel.to, -1) };
+  }
   // Each step runs on the running string; the result is handed back as one replacement.
   // Taking a format out can leave its neighbours touching (`**==*x*==**` → `***x***`): go again until stable.
   for (let pass = 0, before = ""; pass < 4 && before !== current; pass++) {
@@ -997,6 +1080,20 @@ export function clearFormatEdit(
         };
       }
     }
+  }
+  // Links are formatting too: `[label](url)` touching the selection goes back to its label.
+  for (let guard = 0; guard < 200; guard++) {
+    const link = linkRuns(current).find((r) => sel.from < r.to && sel.to > r.from);
+    if (!link) break;
+    const changes = [
+      { from: link.from, to: link.labelFrom, insert: "" },
+      { from: link.labelTo, to: link.to, insert: "" },
+    ];
+    current = applyFormatEdit(current, { changes, selection: sel });
+    sel = {
+      from: mapPos(changes, sel.from, 1),
+      to: mapPos(changes, sel.to, -1),
+    };
   }
   if (current === text)
     return { changes: [], selection: { from: start, to: end } };

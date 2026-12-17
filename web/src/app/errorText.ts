@@ -112,6 +112,7 @@ const RULES: { test: RegExp; key: string; values?: (m: RegExpMatchArray) => Reco
 
   // --- bad input ----------------------------------------------------------
   { test: /^invalid repository URL$/i, key: 'errors.invalidRepoUrl' },
+  { test: /^repository URL must not contain a username or password/i, key: 'errors.repoUrlUserinfo' },
   { test: /^(?:repository URL|repoUrl) is required$/i, key: 'errors.repoUrlRequired' },
   { test: /^title is required$/i, key: 'errors.titleRequired' },
   { test: /^space name is required$/i, key: 'errors.spaceNameRequired' },

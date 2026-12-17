@@ -27,6 +27,7 @@ import type { CanvasDocument, CreatePageBody, FormDoc, PageKind, PageMeta, PageS
 import { INDEX_META_VERSION, officeFormat, TEMPLATE_DESCRIPTION_KEY, WRITING_RULES_PATH } from '../shared/contracts.js';
 import { compileScanIgnore } from './scanIgnore.js';
 import { badRequest, conflict, forbidden, notFound } from './errors.js';
+import { redactUrlUserinfo } from '../shared/redactUrl.js';
 import { translitSlug } from './translit.js';
 import { getPool, query, queryOne, withTransaction } from './db/pool.js';
 import { restrictionChainSql } from './access/roleSql.js';
@@ -2551,7 +2552,8 @@ function rowToSpaceInfo(r: SpaceRow): SpaceInfo {
     ...(r.light_footprint || r.root_path !== '' ? { lightFootprint: true as const } : {}),
     scanIgnore: r.scan_ignore ?? [],
     git: {
-      repoUrl: r.repo_url,
+      // The stored URL may hold credentials (spaces connected before userinfo was refused): members never see them.
+      repoUrl: redactUrlUserinfo(r.repo_url),
       branch: r.branch,
       rootPath: r.root_path,
       status: r.status as SpaceGitStatus,
@@ -3769,6 +3771,7 @@ export async function connectSpaceToRepo(
 ): Promise<SpaceInfo & { vaultDetected?: boolean }> {
   const repoUrl = opts.repoUrl.trim();
   if (!repoUrl) throw badRequest('repository URL is required');
+  git.assertNoRepoUrlUserinfo(repoUrl);
   const branch = opts.branch.trim() || 'main';
   const token = opts.token || undefined;
   const askpassScript = token ? await ensureAskpassScript() : undefined;

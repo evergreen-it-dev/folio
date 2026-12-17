@@ -192,3 +192,15 @@ describe('apiErrorText — bare server-authored strings (bulk results)', () => {
     expect(apiErrorText(en, 'something entirely new')).toBe('something entirely new');
   });
 });
+
+describe('matchApiErrorRule — repository URL with credentials', () => {
+  it('is shown in every language, never the English the server wrote', () => {
+    const message = 'repository URL must not contain a username or password; put the token in the token field';
+    expect(matchApiErrorRule(message)?.key).toBe('errors.repoUrlUserinfo');
+    for (const lang of UI_LANGUAGES) {
+      const text = apiErrorText(translator(lang), new ApiError(400, message));
+      expect(text, lang).not.toBe(message);
+      expect(text.startsWith('errors.'), lang).toBe(false);
+    }
+  });
+});

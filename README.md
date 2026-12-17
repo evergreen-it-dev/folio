@@ -135,6 +135,9 @@ What that gives you:
   behind, conflict — and conflicts are listed for the whole space. "Take the
   version from Git" resets a space to the remote branch and saves what was
   there into a backup branch first.
+  When an access token expires, a space administrator replaces it from the
+  space menu ("Replace access token"); Folio checks the new token with a
+  dry-run push before saving it, and sends it only to the repository's own host.
 - **Readable formats.** A whiteboard is an SVG that opens in any browser and
   still carries the editable scene. A data table is one Markdown file — the
   column types and saved views in the front matter, the rows as a table you
@@ -800,8 +803,10 @@ restricted pages with a lock.
   whole subtree (pages with their own access restrictions are left out),
   revocable at any time. A signed-in reader who can already open the page is
   sent to the normal page in their own account (`?as=guest` keeps the guest
-  view).
-- Forms that accept answers without an account.
+  view). A shared page has a table of contents and the page's Notes and TODO
+  beside the text, like in the app.
+- Forms that accept answers without an account, with a switch in the form's
+  share dialog.
 
 **For agents and scripts**
 
@@ -815,7 +820,9 @@ restricted pages with a lock.
 
 - A pasted Folio link unfurls into a card with the page's title, place, opening
   text and headings, built with the access of the person who shared it; a page
-  they cannot open shows no title at all. [Setup](docs/CHAT-PREVIEWS.md).
+  they cannot open shows no title at all. Share links and public-site links
+  unfurl in Teams as a compact card with the page's preview image.
+  [Setup](docs/CHAT-PREVIEWS.md).
 
 ---
 

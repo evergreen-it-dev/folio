@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { officeFormat, type PageDoc, type PublicSiteInfo } from '@shared/contracts';
 import { Markdown } from '../../markdown';
+import { ReadingWithToc } from '../outline/ReadingToc';
 import type { MarkdownPublicSite } from '../../markdown';
 import { api } from '../api';
 import { StaticBoardView } from '../routes/StaticBoardView';
@@ -134,7 +135,9 @@ export function PublicPageBody({ site, page }: PublicPageBodyProps) {
     <>
       {page.cover && <img src={page.cover} alt="" className="h-40 w-full object-cover sm:h-52" />}
       {/* pageId resolves the page's [[wikilinks]] and embeds through the anonymous /links route; with `publicSite` set Markdown still shows no backlinks and no page tree. */}
-      <Markdown markdown={page.markdown ?? ''} space={page.space} pagePath={page.path} pageId={page.id} publicSite={markdownSite} />
+      <ReadingWithToc markdown={page.markdown ?? ''} title={page.title}>
+        <Markdown markdown={page.markdown ?? ''} space={page.space} pagePath={page.path} pageId={page.id} publicSite={markdownSite} />
+      </ReadingWithToc>
     </>
   );
 }

@@ -249,6 +249,7 @@
     "undoUnsafe": "La página cambió después de esta acción. Deshacerla automáticamente podría borrar cambios más recientes.",
     "undoUnavailable": "Este cambio ya no se puede deshacer de forma segura.",
     "invalidRepoUrl": "URL de repositorio no válida.",
+    "repoUrlUserinfo": "No incluyas usuario ni contraseña en la URL del repositorio; introduce el token de acceso en el campo del token.",
     "repoUrlRequired": "Ingresa la URL de un repositorio.",
     "titleRequired": "Ingresa un título.",
     "spaceNameRequired": "Ingresa un nombre para el espacio.",

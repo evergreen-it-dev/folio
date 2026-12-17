@@ -192,6 +192,104 @@ const keepBlankAboveBlocks = EditorState.transactionFilter.of((tr) => {
   return [tr, { changes: [...inserts].map(([from, insert]) => ({ from, insert })), sequential: true }];
 });
 
+/** Lines that start a block of their own: a table's trailing text is only glued to the table if it is none of these. */
+const BLOCK_START = /^[ \t]*(?:#{1,6}(?:[ \t]|$)|```|~~~|[-*+][ \t]|\d+[.)][ \t]|\||<|>|(?:[-*_][ \t]*){3,}$|\[\/\/\]: #)/;
+/** A line of dashes or equals under a paragraph makes it a setext heading (and `---` alone is a rule only under a blank line). */
+const SETEXT_UNDERLINE = /^ {0,3}(?:-+|=+)[ \t]*$/;
+
+function inTable(state: EditorState, pos: number): boolean {
+  for (let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, 1); node; node = node.parent) {
+    if (node.name === 'Table') return true;
+  }
+  return false;
+}
+
+/** Whether line `n` (a plain paragraph line) sits right under a table's last row. A table row has no blank line to end it: GFM then reads the line as one more row. */
+function glueRow(doc: Text, n: number): boolean {
+  if (n < 2) return false;
+  const text = doc.line(n).text;
+  if (text.trim() === '' || BLOCK_START.test(text)) return false;
+  return doc.line(n - 1).text.trimStart().startsWith('|');
+}
+
+/** A plain paragraph line: not blank, not the start of another block, not an underline. */
+function isPlainText(text: string): boolean {
+  return text.trim() !== '' && !BLOCK_START.test(text) && !SETEXT_UNDERLINE.test(text);
+}
+
+/**
+ * Whether line `n` is a blank line that keeps two blocks apart: a table and
+ * the text under it (the text would become one more row), or text and a
+ * `---` / `===` line under it (the text would become a setext heading).
+ */
+function isBlockGap(state: EditorState, n: number): boolean {
+  const { doc } = state;
+  if (n < 2 || n >= doc.lines || doc.line(n).text.trim() !== '') return false;
+  const above = doc.line(n - 1);
+  const below = doc.line(n + 1).text;
+  if (SETEXT_UNDERLINE.test(below) && isPlainText(above.text) && !insideCode(state, above.from)) return true;
+  if (!above.text.trimStart().startsWith('|') || !isPlainText(below) && !/^[ \t]*#{1,6}(?:[ \t]|$)/.test(below)) return false;
+  return inTable(state, above.from);
+}
+
+/**
+ * Backspace at the start of the block under a gap that keeps blocks apart, or
+ * on the gap itself, would glue the text to the table's last row (GFM then
+ * reads it as one more row and the table stops being a table), or put text
+ * right above a `---` (a setext heading). Nothing is deleted: the caret steps
+ * back onto the blank line, and Backspace there does nothing. Under a table,
+ * a heading's own Backspace (which strips the `## ` once no blank is left)
+ * would do the same, so it does nothing there either.
+ */
+function backspaceUnderTable(view: EditorView): boolean {
+  const { state } = view;
+  const sel = state.selection.main;
+  if (!sel.empty || !isLive(state)) return false;
+  const line = state.doc.lineAt(sel.head);
+  if (isBlockGap(state, line.number)) return true;
+  const heading = /^#{1,6}[ \t]+/.exec(line.text);
+  const atStart = sel.head === line.from || (heading !== null && sel.head === line.from + heading[0].length);
+  if (atStart && line.number >= 3 && isBlockGap(state, line.number - 1)) {
+    view.dispatch({ selection: EditorSelection.cursor(line.from - 1), userEvent: 'select' });
+    return true;
+  }
+  if (heading && atStart && line.number >= 2) {
+    const above = state.doc.line(line.number - 1);
+    return above.text.trimStart().startsWith('|') && inTable(state, above.from);
+  }
+  return false;
+}
+
+/** Delete on the blank line, or at the end of the text above it, pulls the blocks together: it does nothing. */
+function deleteUnderTable(view: EditorView): boolean {
+  const { state } = view;
+  const sel = state.selection.main;
+  if (!sel.empty || !isLive(state)) return false;
+  const line = state.doc.lineAt(sel.head);
+  if (isBlockGap(state, line.number)) return true;
+  return sel.head === line.to && isBlockGap(state, line.number + 1);
+}
+
+/** A table row followed by a paragraph line the edit just glued to it gets its blank line back (range edits that end on the separator). */
+const keepBlankUnderTable = EditorState.transactionFilter.of((tr) => {
+  if (!tr.docChanged || !isLive(tr.startState) || !isLocalEdit(tr)) return tr;
+  if (!tr.isUserEvent('delete') || tr.isUserEvent('undo') || tr.isUserEvent('redo')) return tr;
+  const doc = tr.newDoc;
+  const inserts: number[] = [];
+  tr.changes.iterChangedRanges((_fa, _ta, fromB, toB) => {
+    for (const pos of new Set([fromB, toB])) {
+      const line = doc.lineAt(pos);
+      if (line.from !== pos || !glueRow(doc, line.number)) continue;
+      const row = doc.line(line.number - 1);
+      const old = tr.changes.invertedDesc.mapPos(row.from, -1);
+      if (insideCode(tr.startState, old) || !inTable(tr.startState, old)) continue;
+      inserts.push(line.from);
+    }
+  });
+  if (inserts.length === 0) return tr;
+  return [tr, { changes: [...new Set(inserts)].map((from) => ({ from, insert: '\n' })), sequential: true }];
+});
+
 const composeStartDoc = new WeakMap<EditorView, Text>();
 
 /**
@@ -404,9 +502,17 @@ export const listGap: Extension = [
   gapField,
   typeOnGap,
   keepBlankAboveBlocks,
+  keepBlankUnderTable,
   insertOnGap,
   composeOnGap,
   repairAfterCompose,
+  // Above the heading guard's own Backspace (Prec.highest in link-guard.ts), which would strip `## ` under a table.
+  Prec.highest(
+    keymap.of([
+      { key: 'Backspace', run: backspaceUnderTable },
+      { key: 'Delete', run: deleteUnderTable },
+    ]),
+  ),
   Prec.high(
     keymap.of([
       { key: 'Enter', run: enterIntoGap },

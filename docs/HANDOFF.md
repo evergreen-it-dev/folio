@@ -4,7 +4,7 @@ The current state of Folio, for whoever picks the work up next — a person or
 an agent. It describes what exists now. It is rewritten with every public
 update rather than appended to, so there is no history to dig through.
 
-Version: **0.4.8**.
+Version: **0.4.10**.
 
 ## What Folio is
 
@@ -302,6 +302,13 @@ Plain TypeScript with no DOM lives in `shared/` so both sides import it.
   line break: there CodeMirror read a keystroke in the title back without the
   break, the H1 guard took it for a replacement of the rest of the page and
   dropped it, and the title could not be typed into (`title-slot.ts`).
+- **Backspace and Delete next to a table or a rule** never glue text onto the
+  table's last row or put it above a `---`; Clear formatting turns a whole
+  heading or quote into a paragraph and unlinks links; marker runs of four or
+  more asterisks are repaired by Bold, Italic and Clear formatting. Pasted
+  ChatGPT HTML is converted to tight lists, fenced code, one bold pair and
+  minimal escapes; a block paste on an empty line keeps one blank line on each
+  side.
 - **Status tag**, `:status[Done]{color=green}`: a remark text directive.
   `shared/status.ts` holds the palette (grey, blue, green, yellow, red,
   purple; anything else is grey), the label escaping and the parser of the
@@ -354,6 +361,24 @@ fetch every three minutes and before each push; divergence is merged, and a
 conflict leaves the markers in the text and marks the space until they are
 gone. "Take the version from Git" resets a space to the remote branch after
 saving the current state into a backup branch.
+
+Git credentials (`server/git.ts` `remoteAuthEnv`, `server/gitCredentials.ts`):
+authenticated operations (clone, fetch, push, the push-token check, probes with
+a token) run with `credential.helper` reset and `http.followRedirects=false`,
+both set through `GIT_CONFIG_COUNT/KEY_n/VALUE_n` entries appended after any the
+environment already has. The generated askpass helper answers only for the host
+of the repository: `FOLIO_ASKPASS_HOST` when the URL is known up front (clone,
+probes), otherwise the host of the clone's `remote.origin.url`; a prompt naming
+another host gets an empty answer. So a remote that answers 302 to another host
+never receives the token, and a repository that moved on the same host fails
+with git's redirect error until its URL is updated. Repository URLs never carry
+credentials in what Folio shows: `redactUrlUserinfo` (`shared/redactUrl.ts`)
+strips the userinfo of http(s) URLs from `SpaceInfo.git.repoUrl` and from
+`GitError` messages (so also from `last_error` and logs). A NEW URL with a
+username or password is refused with 400 in create-from-repo, `connect-git`
+and the branch/tree probes (the token goes in the token field). A stored
+`repo_url` that already has userinfo is left as it is and keeps syncing, since
+git reads the URL from the stored value and the clone's `origin`.
 
 ### Spaces inside a product repository
 
@@ -625,6 +650,15 @@ without an account. It is the running application in a second mode, not a
 static export: nothing is copied, and the publishing settings live in
 PostgreSQL, not in Git.
 
+- **Shared and public pages have the app's side panel.** A page opened through
+  a share link or on a public site shows a table of contents (indented by the
+  heading's real level), and its Notes and TODO sections, drawn from the page
+  text the visitor is already allowed to read; nothing extra is fetched. A form's
+  share dialog writes the form's own `public` flag (through `PUT
+  /api/pages/:id`) to accept answers without signing in, and a guest on a
+  closed form sees a notice and a disabled Submit up front. A share view is
+  rendered outside `AuthProvider`, so it passes the optional session user down;
+  a loading session is never treated as "closed".
 - **Visibility.** `public` includes `instance`: every active user stays an
   implicit viewer, so signed-in people read a public space exactly as they read
   an open one. The one predicate is `spaceOpenToInstance()` in

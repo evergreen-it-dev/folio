@@ -71,6 +71,8 @@ export interface ChatCard {
   /** The page's emoji icon, or a default per kind. */
   icon: string;
   kind: ChatCardKind;
+  /** The page the card is about (not set for a space card): lets an adapter fetch its preview image. */
+  pageId?: string;
   /** Space name, then parent pages; the page's own title is not repeated. */
   breadcrumb: string[];
   excerpt?: string;
@@ -317,6 +319,7 @@ async function pageContent(entry: PageIndexEntry, opts: ContentOptions): Promise
     title: entry.title?.trim() || 'Untitled',
     icon: defaultIcon(entry.kind, entry.icon),
     kind: entry.kind as ChatCardKind,
+    pageId: entry.id,
     updatedAt: entry.updatedAt,
   };
   if (opts.limited) return { ...base, limited: true };

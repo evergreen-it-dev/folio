@@ -15,6 +15,7 @@ import { TablePageView } from '../routes/TablePageView';
 import { FormPageView } from '../routes/FormPageView';
 import { CanvasPane, spaceFileUrl } from '../../canvas';
 import { ArtifactView } from '../../artifact/ArtifactView';
+import { ReadingWithToc } from '../outline/ReadingToc';
 import { FOLIO_PRODUCT_URL } from '../public/publicSite';
 import '../i18n/register';
 
@@ -690,6 +691,8 @@ function SharedPageBody({ payload, token, headerActions }: { payload: SharedPage
     // working (SERVER's /files now accepts ?share=<token>) and stops the
     // relative-page-link click handler from ever calling the session-only
     // /api/resolve — see markdown/index.tsx and relativeLinks.ts.
-    <Markdown markdown={page.markdown ?? ''} space={page.space} pagePath={page.path} shareToken={token} shareLinksPageId={page.id} />
+    <ReadingWithToc markdown={page.markdown ?? ''} title={page.title}>
+      <Markdown markdown={page.markdown ?? ''} space={page.space} pagePath={page.path} shareToken={token} shareLinksPageId={page.id} />
+    </ReadingWithToc>
   );
 }

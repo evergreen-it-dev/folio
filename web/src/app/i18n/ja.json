@@ -243,6 +243,7 @@
     "undoUnsafe": "この操作の後にページが変更されました。自動で元に戻すと新しい変更が消える可能性があります。",
     "undoUnavailable": "この変更は安全に元に戻せなくなりました。",
     "invalidRepoUrl": "リポジトリのURLが正しくありません。",
+    "repoUrlUserinfo": "リポジトリのURLにユーザー名やパスワードを含めないでください。アクセストークンはトークン欄に入力してください。",
     "repoUrlRequired": "リポジトリのURLを入力してください。",
     "titleRequired": "タイトルを入力してください。",
     "spaceNameRequired": "スペース名を入力してください。",

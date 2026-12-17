@@ -921,8 +921,11 @@ A small counterpart of Google Forms that writes answers into a data table. A
 form and a table are linked one to one: a form field is a table column.
 
 A form can be made public, so that people answer without an account. That
-needs **both** the "public" flag **and** a valid share link to the form.
-Anonymous answers are rate-limited.
+needs **both** the "public" flag **and** a valid share link to the form. The
+form's share dialog has an **Accept answers without signing in** switch for
+the flag (creating the first link on a closed form turns it on); a guest who
+opens a form that takes no anonymous answers sees a notice and a disabled
+Submit up front. Anonymous answers are rate-limited.
 
 **A reload does not cost you the work.** While you edit a form's definition, every
 change is also kept as a draft in this browser (about half a second after you stop

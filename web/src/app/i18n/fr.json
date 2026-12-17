@@ -249,6 +249,7 @@
     "undoUnsafe": "La page a changé après cette action. L’annulation automatique pourrait effacer des modifications plus récentes.",
     "undoUnavailable": "Cette modification ne peut plus être annulée en toute sécurité.",
     "invalidRepoUrl": "URL de dépôt invalide.",
+    "repoUrlUserinfo": "N’indiquez ni identifiant ni mot de passe dans l’URL du dépôt ; saisissez le jeton d’accès dans le champ du jeton.",
     "repoUrlRequired": "Saisissez l’URL d’un dépôt.",
     "titleRequired": "Saisissez un titre.",
     "spaceNameRequired": "Saisissez un nom d’espace.",

@@ -12,7 +12,7 @@
 import { looksLikeAddress, openLinkPopover } from './link-popover';
 import { linkAround } from './link-span';
 import { isCalloutMarkerLine } from './live-decorations';
-import { caretInProse, isVerbatimLine, visiblePieces } from './visible-text';
+import { caretInProse, isVerbatimLine, lineTextStart, visiblePieces } from './visible-text';
 import { pageContextFacet } from './live-preview';
 import { undoFacet } from './collab/undo';
 import { ySyncAnnotation } from 'y-codemirror.next';
@@ -268,13 +268,64 @@ export function formatCommand(kind: InlineFormat): Command {
   };
 }
 
-/** Remove every inline format from the selection, or from the word at the caret. */
+const HEADING_LEAD = /^([ \t]*(?:>[ \t]?)*[ \t]*)#{1,6}[ \t]+/;
+const QUOTE_LEAD = /^[ \t]*(?:>[ \t]?)+/;
+const LIST_AFTER_QUOTE = /^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]/;
+
+/**
+ * What turns a heading or a quote line into a plain paragraph line: the
+ * heading's `## ` or the quote's `> `. Lists and callouts stay what they are.
+ */
+function blockResetChange(state: EditorState, lineNumber: number): { from: number; to: number; insert: string } | null {
+  const line = state.doc.line(lineNumber);
+  const heading = HEADING_LEAD.exec(line.text);
+  if (heading) return { from: line.from + heading[1].length, to: line.from + heading[0].length, insert: '' };
+  const quote = QUOTE_LEAD.exec(line.text);
+  if (!quote || LIST_AFTER_QUOTE.test(line.text.slice(quote[0].length))) return null;
+  // Every line of a callout starts with `>`: the marker line above makes it a callout, not a quote.
+  for (let n = lineNumber; n >= 1; n--) {
+    const text = state.doc.line(n).text;
+    if (!QUOTE_LEAD.test(text)) break;
+    if (isCalloutMarkerLine(text)) return null;
+  }
+  return { from: line.from, to: line.from + quote[0].length, insert: '' };
+}
+
+/**
+ * Clear formatting: every inline mark (bold, italic, underline, strike, code,
+ * highlight, link) comes off the selection, or the word at the caret. A line
+ * whose whole visible text is selected also goes back to a plain paragraph
+ * (heading, quote), as in Word; a partial selection touches inline marks only.
+ * One transaction, so Undo restores it in one step.
+ */
 export const clearFormatCommand: Command = (view) => {
   if (view.state.readOnly) return false;
-  // Over several blocks: each line's visible text on its own, a table's or a fence's markdown left alone.
-  const pieced = formatPieces(view, (text, from, to) => clearFormatEdit(text, from, to), () => true);
-  if (pieced !== null) return pieced;
   const range = view.state.selection.main;
+  if (!range.empty) {
+    // Each line's visible text on its own, a table's or a fence's markdown left alone.
+    const pieces = visiblePieces(view.state, range.from, range.to);
+    if (pieces.length === 0) return true;
+    const changes: { from: number; to: number; insert: string }[] = [];
+    for (const piece of pieces) {
+      const line = view.state.doc.lineAt(piece.from);
+      for (const c of clearFormatEdit(line.text, piece.from - line.from, piece.to - line.from).changes) {
+        changes.push({ from: c.from + line.from, to: c.to + line.from, insert: c.insert });
+      }
+      const whole = piece.from === line.from + lineTextStart(line.text) && piece.to >= line.from + line.text.trimEnd().length;
+      const reset = whole ? blockResetChange(view.state, line.number) : null;
+      if (reset) changes.push(reset);
+    }
+    if (changes.length === 0) return true;
+    const set = view.state.changes(changes);
+    view.dispatch({
+      changes: set,
+      selection: EditorSelection.single(set.mapPos(pieces[0].from, 1), set.mapPos(pieces[pieces.length - 1].to, -1)),
+      scrollIntoView: true,
+      userEvent: 'input.format',
+    });
+    view.focus();
+    return true;
+  }
   const { start, text } = sliceAround(view.state, range.from, range.to);
   const edit = clearFormatEdit(text, range.from - start, range.to - start);
   if (edit.changes.length === 0) return true; // the key is ours either way: never fall through to a browser default

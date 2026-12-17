@@ -17,7 +17,7 @@ import * as shares from '../../shares.js';
 import * as storage from '../../storage.js';
 import type { ChatCard } from './card.js';
 import { CONNECT_COOKIE } from './connect.js';
-import { BOT_ISSUER, BOT_OPENID_METADATA_URL, __resetTeamsKeysForTests, handleTeamsActivity, teamsCard } from './teams.js';
+import { BOT_ISSUER, BOT_OPENID_METADATA_URL, __resetTeamsKeysForTests, handleTeamsActivity, resultResponse, teamsCard } from './teams.js';
 import { BASE, approveFolioConsent, buildChatTestApp, cookieFrom, makeEntraSignInKit, pathOf, resetChatFetch, sessionCookie, stubChatFetch } from './testHarness.js';
 import { verifyTicket } from './ticket.js';
 import { __resetTeamsSsoKeysForTests, entraKeysUrl } from './teamsSso.js';
@@ -310,6 +310,22 @@ describe('composeExtension/anonymousQueryLink (zero install)', () => {
     expect(JSON.stringify(ext)).not.toContain('Guide');
   });
 
+  it('a share link card carries the public preview image; an internal page card never carries one', async () => {
+    const link = await shares.createShareLink(guideId, bob.id, 'view', BASE);
+    const anonymous = (url: string) => ({
+      ...invoke('composeExtension/anonymousQueryLink', url, { aad: null, tenant: 'redacted' }),
+      channelData: { tenant: { id: ' redacted' } },
+    });
+    const shared = JSON.stringify((await post(anonymous(link.url), await botToken())).json());
+    expect(shared).toContain('/api/link-preview/image.png?page=');
+    expect(shared).toContain('application/vnd.microsoft.card.thumbnail');
+
+    const member = JSON.stringify((await post(invoke('composeExtension/queryLink', pageUrl(guideId)), await botToken())).json());
+    expect(member).not.toContain('image.png');
+    expect(member).not.toContain('"type":"Image"');
+    expect(member).not.toContain('/a/teams-card');
+  });
+
   it('rejects redaction on an identified invoke and an explicit foreign tenant on an anonymous invoke', async () => {
     const identified = invoke('composeExtension/queryLink', pageUrl(guideId), { tenant: 'redacted' });
     expect((await post(identified, await botToken())).statusCode).toBe(403);
@@ -407,5 +423,44 @@ describe('Adaptive Card', () => {
         "version": "1.3",
       }
     `);
+  });
+  const base: ChatCard = {
+    status: 'ok',
+    url: 'https://folio.example.com/share/tok',
+    title: 'Year Review',
+    icon: '📄',
+    kind: 'doc',
+    breadcrumb: ['Strategy'],
+    excerpt: 'word '.repeat(80).trim(),
+    headings: ['One', 'Two', 'Three', 'Four', 'Five', 'Six'],
+    updatedAt: '2026-12-15T09:30:00.000Z',
+    access: 'share',
+  };
+  const texts = (card: Record<string, unknown>) =>
+    (card.body as Array<Record<string, unknown>>).map((el) => (el.inlines ? (el.inlines as Array<{ text: string }>)[0].text : `[${String(el.type)}]`));
+
+  it('with an image: picture on top, a two-line snippet, no headings list', () => {
+    const body = texts(teamsCard(base, 'https://folio.example.com/api/link-preview/image.png?page=x'));
+    expect(body[0]).toBe('[Image]');
+    expect(body[1]).toBe('📄 Year Review');
+    expect(body).toHaveLength(4);
+    expect(body[3].length).toBeLessThanOrEqual(140);
+    expect(body[3].endsWith('…')).toBe(true);
+    expect(body.join('\n')).not.toContain('• One');
+  });
+
+  it('without an image: a three-line snippet and at most four headings', () => {
+    const body = texts(teamsCard(base));
+    expect(body).not.toContain('[Image]');
+    expect(body[2].length).toBeLessThanOrEqual(210);
+    expect(body[3].split('\n')).toEqual(['• One', '• Two', '• Three', '• Four']);
+  });
+
+  it('the compose-box preview is a thumbnail card when there is an image, an adaptive card otherwise', () => {
+    const withImage = resultResponse(base, undefined, 'https://folio.example.com/i.png') as { composeExtension: { attachments: Array<{ preview: { contentType: string; content: { images: unknown[] } } }> } };
+    expect(withImage.composeExtension.attachments[0].preview.contentType).toBe('application/vnd.microsoft.card.thumbnail');
+    expect(withImage.composeExtension.attachments[0].preview.content.images).toHaveLength(1);
+    const without = resultResponse(base) as typeof withImage;
+    expect(without.composeExtension.attachments[0].preview.contentType).toBe('application/vnd.microsoft.card.adaptive');
   });
 });

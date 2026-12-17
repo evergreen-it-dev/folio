@@ -78,3 +78,18 @@ export function parseHeadings(markdown: string): ParsedHeading[] {
 
   return headings;
 }
+
+/** Deepest indent step the outline shows; anything lower in the hierarchy shares it. */
+export const OUTLINE_MAX_DEPTH = 3;
+
+/**
+ * Indent step (0 = flush) of each outline entry: its real heading level minus
+ * the shallowest level present, so a page that opens with `##` is flush at
+ * `##` and an `#` followed by `##` nests the `##` one step in. Capped at
+ * OUTLINE_MAX_DEPTH to keep long labels readable.
+ */
+export function outlineDepths(headings: readonly { level: number }[]): number[] {
+  if (headings.length === 0) return [];
+  const min = Math.min(...headings.map((h) => h.level));
+  return headings.map((h) => Math.min(h.level - min, OUTLINE_MAX_DEPTH));
+}

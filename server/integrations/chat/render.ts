@@ -94,3 +94,12 @@ export function truncate(text: string, max: number): string {
 }
 
 export type { ChatCard, ChatCardResult };
+
+/** Cuts at a word boundary within `max` characters and adds an ellipsis when something was dropped. */
+export function cutAtWord(text: string, max: number): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  if (flat.length <= max) return flat;
+  const head = flat.slice(0, max - 1);
+  const space = head.lastIndexOf(' ');
+  return `${(space > max * 0.6 ? head.slice(0, space) : head).replace(/[\s,;:.\-]+$/, '')}…`;
+}

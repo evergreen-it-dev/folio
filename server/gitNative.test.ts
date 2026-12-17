@@ -728,8 +728,10 @@ describe('git.listRemoteBranches / git.validateRepoUrl (round: create-space bran
     const { ensureAskpassScript } = await import('./gitCredentials.js');
     const script = await ensureAskpassScript();
     const env = { ...process.env, FOLIO_ONEOFF_TOKEN: 'ghp_example_token' };
-    const user = await promisify(execFile)('node', [script, "Username for 'https://github.com': "], { env });
-    const pass = await promisify(execFile)('node', [script, "Password for 'https://x-access-token@github.com': "], { env });
+    // Outside any clone (no origin to take the expected host from), as a probe before a space exists runs.
+    const cwd = (await import('node:os')).tmpdir();
+    const user = await promisify(execFile)('node', [script, "Username for 'https://github.com': "], { env, cwd });
+    const pass = await promisify(execFile)('node', [script, "Password for 'https://x-access-token@github.com': "], { env, cwd });
     expect(user.stdout).toBe('x-access-token');
     expect(pass.stdout).toBe('ghp_example_token');
   });
