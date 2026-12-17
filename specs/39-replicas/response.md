@@ -34,7 +34,7 @@ Nearly every claim in the issue is confirmed on upstream `main` as of 4 December
 | Trash: files removed before the row; restore has no undo | Confirmed | `purgeExpiredLazily`, `requireTrashContent` |
 | Local asset writes are not atomic | Confirmed | `localPut` writes in place; page files already use `writeFileAtomic` |
 | 52 MCP tools | Exact | `mcp.test.ts` asserts the number |
-| About 300 routes | Low | 337 routes in 40 files, plus two WebSocket upgrades and static serving outside Fastify |
+| About 300 routes | Low | 337 routes in 40 files, plus what sits outside the route declarations (see "Routes outside the route declarations" below) |
 | An existing Redis sorted-set helper for rate limits | Imprecise | `db/redis.ts` only has the login limiter; a generic one has to be written |
 | Assistant runs go to the owner of the run's space | Imprecise | A conversation is not bound to a space, and the space of a run can be null |
 | `page_access` only cascades from `pages_index` | Imprecise | The scan inserts `page_access` rows when it restores access rules |
@@ -128,7 +128,7 @@ These came up while I traced the code. None of them changes the design. Each nee
 - **`askpass.mjs` is rewritten at every boot.** On a shared volume one pod rewrites the file while another executes it. Moving it into the image solves this, and I would do it in the first stage.
 - **More per-process limits.** The Teams SSO routes and the assistant warm-up each keep their own in-memory limiter.
 - **The PDF export queue.** Each pod starts its own Chromium with its own queue. The total memory use scales with the pod count.
-- **Routes outside Fastify.** The two WebSocket upgrades, the static files, `/art/*` and `/a/*` are wired by hand and do not pass through a route-level hook. A relay built on route declarations has to cover them separately.
+- **Routes outside the route declarations.** `/art/*` and `/a/*` are ordinary Fastify routes (`app.get('/art/*')` in `server/artifact/serve.ts`, `app.get('/a/:sha/:filename')` in `server/assetRoute.ts`), so they take a declaration like any other. What is not declared per route is the two WebSocket upgrades wired on the HTTP server (`collab.ts` and `notifications/socket.ts`), the `onRequest` hook that answers `/` and `/index.html`, `@fastify/static`, and the SPA `setNotFoundHandler`, which reads public site and share data (all in `server/index.ts`). A relay built on route declarations has to cover those four separately, and so does the completeness test. (Corrected on 17 December, see the follow-up below.)
 
 ## Alternatives
 
@@ -160,12 +160,12 @@ flowchart LR
   S0["Stage 0<br/>Spike in your cluster"] --> S1["Stage 1<br/>Prerequisites,<br/>nine pull requests"]
   S1 --> G1{"Gate 1<br/>about two weeks<br/>on my production"}
   G1 --> S2["Stage 2<br/>Hot standby"]
-  S2 --> G2{"Gate 2<br/>about a month in your cluster,<br/>failure tests in CI,<br/>joint go-ahead"}
+  S2 --> G2{"Gate 2<br/>failure tests in CI,<br/>spike numbers in bounds,<br/>security review,<br/>two-week soak"}
   G2 --> S3["Stage 3<br/>Ownership per space<br/>and the relay"]
   S3 --> S4["Stage 4<br/>Finishing"]
 ```
 
-The diamonds are the conditions for moving on. The durations in them are my first proposal and open to discussion.
+The diamonds are the conditions for moving on. Gate 2 was reworded on 17 December from a fixed month in your cluster to measurable conditions; see the follow-up at the end.
 
 ### Stage 0. The spike in your cluster
 
@@ -182,7 +182,7 @@ Two smaller checks would also help: whether the volume works with `runAsNonRoot`
 Separate pull requests, each useful to a single process. You write them, I review and port them upstream with your authorship. The order follows the benefit to a single process:
 
 1. The persist order snapshot, file, marker for documents and tables. A marker and a retry for tables, a single-flight room writer, and tests that cut the database between the steps.
-2. An in-process mutex per space in place of the Redis lock. It fails on timeout and never runs unlocked.
+2. An in-process mutex per space in place of the Redis lock. It fails on timeout and never runs unlocked. (Today `withSpaceLock` proceeds without the lock when Redis is absent or the wait runs out; see the follow-up.)
 3. Git tokens of spaces in PostgreSQL, `askpass` in the image with a host binding, and a clean environment for git.
 4. One spawn helper for git in place of the direct calls.
 5. Atomic writes for assets and whiteboard files.
@@ -195,7 +195,7 @@ I would move two items out of your phase 1: the `spaceFs` module and the routing
 
 One refinement to item 1. Store the hash of the file that is about to be written together with the snapshot. On open, a file with that hash is recognized as Folio's own write even when the marker was never updated. That removes the last ambiguity between "the snapshot is newer than the file" and "the file was edited outside".
 
-One sequencing note on item 7. An OpenAI-compatible runtime for the assistant is coming upstream ([discussion #40](https://github.com/evergreen-it-dev/folio/discussions/40)). It changes the same files: the run lifecycle and the runtime selection. Please leave item 7 for last. I will either land the runtime first or take item 7 myself together with it, so that you do not rebase against a moving target. I will build the new runtime the way the Claude API runtime works: the history is replayed from PostgreSQL and nothing is kept on the pod's disk or in its memory between turns.
+One sequencing note on item 7. An OpenAI-compatible runtime for the assistant is coming upstream ([discussion #40](https://github.com/evergreen-it-dev/folio/discussions/40)). It changes the same files: the run lifecycle and the runtime selection. Please leave item 7 for last. (Superseded on 17 December: I take item 7 myself, in parallel with your item 1; see the follow-up.) I will either land the runtime first or take item 7 myself together with it, so that you do not rebase against a moving target. I will build the new runtime the way the Claude API runtime works: the history is replayed from PostgreSQL and nothing is kept on the pod's disk or in its memory between turns.
 
 ### Stage 2. Hot standby
 
@@ -246,3 +246,45 @@ Your answers decide how far past stage 2 this needs to go, and how fast.
 7. **Can the spike include the added measurements** from stage 0?
 
 Comments in [issue #39](https://github.com/evergreen-it-dev/folio/issues/39) work for me. Once we agree on the staging, I will post a short summary there.
+
+## Follow-up, 17 December 2026
+
+This answers your comment of 14 December. Most of it is agreement, so I only record where something changes in the plan above.
+
+### Gate between stage 2 and stage 3
+
+You are right that capacity matters as much as availability, and that "about a month in your cluster" measures the wrong thing. Gate 2 becomes four conditions, all of which must hold:
+
+1. **The failure scenarios of stage 2 are green in CI on docker compose.** Two application containers, a shared volume, PostgreSQL, and a network cut between them. This includes the stalled write on the old owner.
+2. **The spike numbers are inside bounds we agree on before stage 2 starts.** The numbers that count: the handover time from lease expiry to the first request served by the new owner; the cold acquisition time of the largest space (the scan plus the Git recovery); how late a stalled write on the old owner can land, and that the new owner detects it instead of overwriting; stale file attributes after re-registration, none with the documented mount options. The bounds go into the stage 2 spec, taken from the stage 0 spike on your cluster.
+3. **The ten security requirements are met, and the internal port has had a separate review.** As you already agreed.
+4. **A short soak.** Stage 2 runs in your cluster under real load for at least two weeks with no data-loss and no split-brain incident logged. This is the one condition that is about time, and it is a soak, not a fixed month: a week with no incident on a quiet cluster tells us less than a week on a busy one, so we can look at the load, not only at the calendar.
+
+The stage 3 spec, including the table of route and tool declarations you offered to apply upstream, can be prepared while stage 2 runs and merged only after the gate.
+
+### Requirement 1: the body hash and large uploads
+
+You are right that a signed body hash forces the front pod to buffer a 50 MB multipart upload or a 72 MB artifact (`bodyLimit` in `server/artifact/routes.ts`) before it can sign. I prefer your first option: mutual TLS between pods on the internal port, with the certificate identity checked as in requirement 5. The signature then covers the method, the path, the query, the relevant headers, the timestamp and the nonce, but not the body.
+
+Reasons: one code path for every request, no buffering, and streaming stays streaming. I would not take the hybrid, a signed body hash below a size threshold and TLS above it. It means two security models, a threshold that someone has to defend, and a downgrade question at the boundary.
+
+If mutual TLS is not available in a cluster, cluster mode refuses to start. It does not fall back to unsigned bodies or to plain HTTP. Requirement 1 changes to match: the signature covers the method, the path, the query, the headers that matter to the handler, the nonce, the sender pod id, the target pod id and the timestamp, and the hop requires mutual TLS.
+
+### Your correction about routes outside Fastify
+
+You are right, and thank you. I checked it on upstream `main` today: `/art/*` is `app.get('/art/*')` in `server/artifact/serve.ts`, and `/a/*` is `app.get('/a/:sha/:filename')` in `server/assetRoute.ts`. Both are Fastify routes. What sits outside the route declarations is the WebSocket upgrade in `collab.ts`, the one in `notifications/socket.ts`, the `onRequest` hook on `/` and `/index.html`, `@fastify/static`, and the SPA `setNotFoundHandler` in `server/index.ts`. The passage above is corrected, and the completeness test covers those four separately from the route declarations.
+
+### Item 7: I take it
+
+I take item 7 (the message and the run in one transaction, a unique index on the active run of a conversation), in parallel with your item 1. The assistant runtimes change often on my side: the OpenAI-compatible runtime landed in 0.4.8, and this week a `localDate` went through every runtime. It is cheaper for me to do the change where the files move than for you to rebase against them. You start with item 1 as you proposed: the persist order snapshot, file, marker; the file hash stored with the snapshot; the single-flight room writer; and tests that cut the database between the steps. One pull request at a time against the public `main`.
+
+### What 0.4.10 and this week's `main` change in the plan
+
+- **`withTransaction` survives a lost connection** (your #59, in 0.4.10). That is part of the stage 1 robustness already done, and a useful base for the persist and trash items.
+- **The space lock needs an explicit item.** In `db/redis.ts`, `withSpaceLock` holds a lock for 10 s and others wait up to 5 s (15 s for one caller in `tags.ts`). When Redis is not ready, when Redis fails during the wait, or when the wait runs out, it runs the function without the lock. The lock is not renewed, so a function that runs longer than 10 s loses it, and there is no fencing token. For one process that is a pragmatic timeout. With several pods it is a correctness hole: the structural mutations of a space (create, move, rename, delete, restore) can then run in two places at once. Stage 1 item 2 (an in-process mutex that fails on timeout) closes it for one process, and I now write it as an explicit requirement there: the lock never runs the function unlocked. For stage 3, ownership by the lease replaces the lock; if a lock stays anywhere, it carries a fencing token and fails or retries instead of proceeding.
+- **New code with per-process assumptions.** The journal's get-or-create (`server/journal.ts`) uses an in-process mutex, and creates the day page with an exact name (in `main` this week, coming in 0.4.11): on a name clash it answers 409, reads the day again and never makes a `-2` page. That is the pattern to use for a get-or-create that must be safe across pods. It is not yet enough on its own: the clash check in `storage.createPage` is a check of the path followed by the write, and it relies on the space lock. The last step should be an exclusive create, as the slug reservation in 0.4.9 does with a non-recursive `mkdir`. I add it to the list of places to harden, with the journal as the first example.
+- **Item 8, the remainder.** You are right that 0.4.9 covers item 9 and the delete part of item 8, and I agree with how you read the purge order. What remains is the undo of a page restore after its `rename`: in `restoreTrashItem`, the second rename is rolled back, but a failure in the sidecars, the scan or the row delete leaves the files out of the trash. It stays in stage 1.
+
+### Agreed, no change
+
+Hot standby as its own milestone, cluster mode as an explicit opt-in, the version gate, `spaceFs` and the routing of `query` in stage 3, the file hash stored with the snapshot, and the ten security requirements as acceptance criteria for stage 3 with a separate review. Your answers to the seven questions settle the questions back to you above. The next step is the stage 0 spike on your side, and your item 1 after it.
