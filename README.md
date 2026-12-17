@@ -308,6 +308,7 @@ both at home.
 - Custom templates: any page in `_templates/`, even with subpages, becomes a
   template, with a name and description ("Make template", "From template…"); a
   new space starts with three.
+- A daily journal per space: a **Today** button and a month calendar open or create the day's page (`journal/YYYY-MM-DD.md`, from a template if you like), and AI agents add to it over MCP.
 - Light and dark themes, following the system or chosen by hand.
 
 ![The same page in the dark theme](docs/images/document-dark.png)
@@ -685,7 +686,7 @@ brain: what people write and what agents learn end up on the same pages. More:
 
 [![evergreen-it-dev/folio MCP server](https://glama.ai/mcp/servers/evergreen-it-dev/folio/badges/score.svg)](https://glama.ai/mcp/servers/evergreen-it-dev/folio)
 
-**MCP server.** 52 tools over `/mcp`: list and search spaces, read, write and move
+**MCP server.** 53 tools over `/mcp`: list and search spaces, read, write and move
 pages, build forms, edit data table columns and views, convert a canvas to a board, read a page's outline, tags, properties and links, list a space's tags and
 property keys, rename a tag, set page properties, find unresolved links
 and orphan pages, read the link graph, query, create and edit Obsidian bases, create and edit whiteboards, publish interactive artifacts, list templates and create pages from them, query and update data tables,

@@ -215,6 +215,7 @@
     "admin": "Administrador"
   },
   "errors": {
+    "journalDayInTrash": "La página del diario de este día está en la papelera. Restáurala primero desde la papelera.",
     "invalidCredentials": "Correo o contraseña incorrectos.",
     "authRequired": "Inicia sesión: tu sesión ha terminado.",
     "tooManyAttempts": "Demasiados intentos. Inténtalo de nuevo en un minuto.",
@@ -1022,6 +1023,8 @@
       "imageStorage": "Almacenamiento de imágenes",
       "scanSettings": "Indexación y archivos…",
       "agentSettings": "Agentes de IA…",
+      "newPageMode": "Modo predeterminado de las páginas nuevas…",
+      "journal": "Diario…",
       "openRepo": "Abrir repositorio",
       "connectGit": "Conectar Git",
       "gitToken": "Reemplazar token de acceso…",
@@ -1954,6 +1957,58 @@
     "saving": "Guardando…",
     "saveFailed": "No se pudo guardar el ajuste"
   },
+  "newPageMode": {
+    "title": "Modo predeterminado de las páginas nuevas",
+    "intro": "Cómo se abre una página justo después de crearla con «+» o desde una plantilla. Los enlaces, los marcadores y las recargas siempre abren una página en Lectura.",
+    "instance": "Predeterminado de la instancia ({{mode}})",
+    "reading": "Lectura",
+    "live": "Edición en vivo",
+    "source": "Código",
+    "note": "En Edición en vivo y en Código la página nueva se abre con el título seleccionado, así que al escribir se reemplaza.",
+    "save": "Guardar",
+    "saving": "Guardando…",
+    "saveFailed": "No se pudo guardar el ajuste"
+  },
+  "journal": {
+    "today": "Hoy",
+    "todayHint": "Abrir la página del diario de hoy",
+    "calendar": "Calendario del diario",
+    "calendarOpen": "Abrir el calendario",
+    "calendarClose": "Cerrar el calendario",
+    "prev": "Mes anterior",
+    "next": "Mes siguiente",
+    "goToday": "Ir a hoy",
+    "noEntryToday": "Todavía no hay página del diario para hoy",
+    "noEntry": "Sin entrada",
+    "hasEntry": "Tiene una entrada",
+    "openFailed": "No se pudo abrir la página del diario",
+    "loadFailed": "No se pudo cargar el calendario",
+    "offlineHint": "Requiere conexión con el servidor",
+    "menu": {
+      "more": "Más acciones del diario",
+      "openToday": "Abrir hoy",
+      "calendar": "Calendario",
+      "settings": "Ajustes del diario…",
+      "turnOff": "Desactivar el diario",
+      "turnOffTitle": "¿Desactivar el diario?",
+      "turnOffBody": "¿Desactivar el diario en este espacio? Las páginas de los días se quedan en la carpeta {{folder}} como páginas normales; puedes volver a activar el diario en el menú del espacio.",
+      "turnOffFailed": "No se pudo desactivar el diario"
+    },
+    "settings": {
+      "title": "Diario",
+      "intro": "Una página por cada día, en una carpeta de este espacio, con el nombre AAAA-MM-DD. Las personas la abren con el botón Hoy o desde el calendario; los agentes de IA la obtienen con la herramienta journal_day y añaden contenido con las herramientas de edición habituales.",
+      "enable": "Llevar un diario en este espacio",
+      "folder": "Carpeta",
+      "folderHint": "Una ruta dentro del espacio. Las páginas de los días se llaman {{folder}}/YYYY-MM-DD.md. Al desactivar el diario, las páginas se conservan.",
+      "folderInvalid": "Usa una ruta dentro del espacio, sin barra inicial, sin «..» y sin carpetas que empiecen por un punto.",
+      "template": "Plantilla",
+      "templateNone": "Integrada: la fecha como título",
+      "templateHint": "Una plantilla de páginas de este espacio. {{date}}, {{author}} y {{title}} se rellenan para cada día.",
+      "save": "Guardar",
+      "saving": "Guardando…",
+      "saveFailed": "No se pudo guardar el ajuste"
+    }
+  },
   "verification": {
     "assign": "Propietario y revisión",
     "owner": "Propietario",
@@ -2862,6 +2917,7 @@
       "space_visibility": "Visibilidad del espacio cambiada",
       "space_public_settings": "Configuración del sitio público cambiada",
       "space_asset_mode": "Modo de almacenamiento de archivos cambiado",
+      "space_new_page_mode": "Modo predeterminado de las páginas nuevas cambiado",
       "space_scan_settings": "Configuración de escaneo cambiada",
       "space_git_token_set": "Token de Git reemplazado",
       "space_git_token_removed": "Token de Git eliminado",

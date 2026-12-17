@@ -23,6 +23,7 @@ import { registerTagRoutes } from './tagsRoutes.js';
 import { registerSavedSearchRoutes } from './savedSearchesRoutes.js';
 import { registerCommentRoutes } from './commentsRoutes.js';
 import { registerProposalRoutes } from './proposalsRoutes.js';
+import { registerJournalRoutes } from './journalRoutes.js';
 import { registerAssistantRoutes } from './assistant/routes.js';
 import { registerAssistantAdminRoutes } from './assistant/adminRoutes.js';
 import { registerNotificationRoutes } from './notifications/routes.js';
@@ -81,6 +82,8 @@ export function registerProtectedRoutes(protectedScope: FastifyInstance): void {
   registerCommentRoutes(protectedScope);
   // 09.11.2026: agent write mode of a space and its review queue (migration 062).
   registerProposalRoutes(protectedScope);
+  // Journal / daily notes of a space (migration 072).
+  registerJournalRoutes(protectedScope);
   // Chat link previews: the person's own links, and the instance admin's status page.
   registerChatIntegrationProtectedRoutes(protectedScope);
 }

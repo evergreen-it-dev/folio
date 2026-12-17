@@ -270,6 +270,8 @@ export interface StartRunInput {
   displayMessage?: string;
   runMode: AssistantRunMode;
   currentPath: string | null;
+  /** The user's local date, YYYY-MM-DD, when the client sent it. */
+  localDate?: string;
   space: string | null;
   pageId: string | null;
   /** Which provider, model and credential this run uses (providerRouting.ts). */
@@ -455,6 +457,7 @@ async function executeRun(run: RunState, input: StartRunInput): Promise<void> {
         conversation: input.conversation,
         message: input.message,
         currentPath: input.currentPath,
+        localDate: input.localDate,
         space: input.space,
         pageId: input.pageId,
         runMode: input.runMode,

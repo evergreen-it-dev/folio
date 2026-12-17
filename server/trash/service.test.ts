@@ -32,6 +32,7 @@ import * as gitCredentials from '../gitCredentials.js';
 import * as redis from '../db/redis.js';
 import { __setCredentialsFileForTests, hasSpaceToken, removeSpaceToken, setSpaceToken } from '../gitCredentials.js';
 import { getAgentWriteMode, setAgentWriteMode } from '../proposals.js';
+import { setJournal } from '../journal.js';
 
 git.__allowLocalRepoPathsForTests();
 const run = promisify(execFile);
@@ -294,6 +295,34 @@ describe('trash service (trash round, real fs + real PG)', () => {
     expect(await storage.spaceExists(sp.slug)).toBe(true);
     expect((await storage.getEntry(page.id))?.title).toBe('Only Page');
     expect(await pathExists(path.join(storage.getRepoDir(sp.slug), '.git'))).toBe(true);
+  });
+
+  it('space: the journal setting (folder and template) comes back with the space; a space without one restores with the journal off', async () => {
+    const spaceRow = async (slug: string) => (await queryOne<TrashRow>('SELECT * FROM trash_items WHERE kind = $1 AND space_slug = $2', ['space', slug]))!;
+    const journalOf = async (slug: string) => (await queryOne<{ journal_folder: string | null; journal_template: string | null }>('SELECT journal_folder, journal_template FROM spaces WHERE slug = $1', [slug]))!;
+    const on = await makeSpace('journal-on');
+    await setJournal(on.slug, { folder: 'notes/daily' });
+    await query('UPDATE spaces SET journal_template = $2 WHERE slug = $1', [on.slug, 'tpl-id-1']);
+    await storage.deleteSpace(on.slug, admin.id);
+    const row = await spaceRow(on.slug);
+    expect(row.payload?.journal).toEqual({ folder: 'notes/daily', template: 'tpl-id-1' });
+    await restoreTrashItem(admin, row.id, false);
+    expect(await journalOf(on.slug)).toEqual({ journal_folder: 'notes/daily', journal_template: 'tpl-id-1' });
+
+    const off = await makeSpace('journal-off');
+    await storage.deleteSpace(off.slug, admin.id);
+    const offRow = await spaceRow(off.slug);
+    expect(offRow.payload?.journal).toEqual({ folder: null, template: null });
+    await restoreTrashItem(admin, offRow.id, false);
+    expect(await journalOf(off.slug)).toEqual({ journal_folder: null, journal_template: null });
+
+    const older = await makeSpace('journal-older');
+    await setJournal(older.slug, { folder: 'journal' });
+    await storage.deleteSpace(older.slug, admin.id);
+    const olderRow = await spaceRow(older.slug);
+    await query(`UPDATE trash_items SET payload = payload - 'journal' WHERE id = $1`, [olderRow.id]);
+    await restoreTrashItem(admin, olderRow.id, false);
+    expect(await journalOf(older.slug)).toEqual({ journal_folder: null, journal_template: null });
   });
 
   it('space: the agent mode comes back with the space, under -restored too; a snapshot taken without it restores in direct mode', async () => {

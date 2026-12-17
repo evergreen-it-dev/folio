@@ -146,7 +146,7 @@ agentes acaba en las mismas páginas.
 
 [![evergreen-it-dev/folio MCP server](https://glama.ai/mcp/servers/evergreen-it-dev/folio/badges/score.svg)](https://glama.ai/mcp/servers/evergreen-it-dev/folio)
 
-**Servidor MCP.** 52 herramientas en `/mcp`: listar y buscar espacios, leer,
+**Servidor MCP.** 53 herramientas en `/mcp`: listar y buscar espacios, leer,
 escribir y mover páginas, formularios, tablas de datos, pizarras, bases de
 Obsidian, artefactos, historial, hilos de comentarios, comprobar una página
 según las reglas de redacción del espacio, y más. Conéctalo con un token de

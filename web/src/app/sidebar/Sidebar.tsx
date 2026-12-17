@@ -7,10 +7,12 @@ import {
   ClipboardList,
   ExternalLink,
   FileText,
+  FilePlus,
   FolderTree,
   GitBranch,
   Globe,
   KeyRound,
+  CalendarDays,
   Image as ImageIcon,
   LayoutDashboard,
   LayoutTemplate,
@@ -41,6 +43,7 @@ import { useSpaceRole } from '../auth/AuthProvider';
 import { canEditContent, canManageMembers } from '../auth/roles';
 import { UserMenu } from '../auth/UserMenu';
 import { useToast } from '../ui/Toast';
+import { useNewPageOpenState } from '../routes/newPage';
 import { OfflineUnsupportedError, createPageOfflineAware, treeOfflineAware } from '../offline/createPage';
 import { listLocalPages } from '../offline/localPages';
 import { mergeLocalPages } from '../offline/treeMerge';
@@ -63,6 +66,9 @@ import { GitTokenDialog } from './GitTokenDialog';
 import { ImageStorageDialog } from './ImageStorageDialog';
 import { ScanSettingsDialog } from './ScanSettingsDialog';
 import { AgentSettingsDialog } from './AgentSettingsDialog';
+import { NewPageModeDialog } from './NewPageModeDialog';
+import { JournalSettingsDialog } from './JournalSettingsDialog';
+import { JournalButton } from '../journal/JournalButton';
 import { ReviewQueueButton } from '../review/ReviewQueueButton';
 import { ResetToRemoteDialog } from '../git/ResetToRemoteDialog';
 import { normalizeRepoUrlForDisplay, takesGitToken } from './gitRepos';
@@ -160,6 +166,11 @@ export function Sidebar({ space, desktopCollapsed, mobileOpen, onMobileClose, on
   const [editingScanSettings, setEditingScanSettings] = useState(false);
   // Space setting: do agents write straight into pages or hand their edits over for review (migration 062).
   const [editingAgentSettings, setEditingAgentSettings] = useState(false);
+  const [editingNewPageMode, setEditingNewPageMode] = useState(false);
+  // How a page made with «+» or from a template opens (Reading, Live edit or Source: the space's setting).
+  const openStateFor = useNewPageOpenState(space);
+  // Space setting: the journal / daily notes (migration 072).
+  const [editingJournal, setEditingJournal] = useState(false);
   // "Connect git" on a local space (owner ask, this round) — same admin gate
   // as the rest of this menu, see ConnectGitDialog's own doc comment.
   const [connectingGit, setConnectingGit] = useState(false);
@@ -243,7 +254,7 @@ export function Sidebar({ space, desktopCollapsed, mobileOpen, onMobileClose, on
     onSuccess: ({ page, local }) => {
       if (local) showToast(t('offline.createdLocally'), 'info');
       else queryClient.invalidateQueries({ queryKey: ['tree', space] });
-      navigate(`/s/${space}/p/${page.id}`);
+      navigate(`/s/${space}/p/${page.id}`, { state: openStateFor(page.kind) });
     },
     onError: (err) =>
       showToast(err instanceof OfflineUnsupportedError ? t('offline.unsupportedKind') : errorText(err, 'sidebar.createPageFailed')),
@@ -546,6 +557,26 @@ export function Sidebar({ space, desktopCollapsed, mobileOpen, onMobileClose, on
                   >
                     {t('sidebar.spaceMenu.agentSettings')}
                   </MenuItem>
+                  {/* How a page made with «+» or from a template opens (Reading, Live edit, Source). Space admins; the API checks the role too. */}
+                  <MenuItem
+                    icon={<FilePlus size={14} />}
+                    onSelect={() => {
+                      close();
+                      setEditingNewPageMode(true);
+                    }}
+                  >
+                    {t('sidebar.spaceMenu.newPageMode')}
+                  </MenuItem>
+                  {/* Journal / daily notes: on or off, the folder and the template. Space admins; the API checks the role too. */}
+                  <MenuItem
+                    icon={<CalendarDays size={14} />}
+                    onSelect={() => {
+                      close();
+                      setEditingJournal(true);
+                    }}
+                  >
+                    {t('sidebar.spaceMenu.journal')}
+                  </MenuItem>
                   {/* Trash round: this space's trash — same /trash page the user
                       menu's admin section opens, pre-filtered to this space.
                       Gated by the same canManageMembers (= space admin) check
@@ -698,6 +729,19 @@ export function Sidebar({ space, desktopCollapsed, mobileOpen, onMobileClose, on
           <span className="min-w-0 flex-1 truncate">{t('sidebar.spaceHome')}</span>
         </button>
 
+        {/* Journal: «Today» and the calendar, only where an admin turned the journal on. */}
+        {spacesData?.spaces.find((s) => s.slug === space)?.journal && (
+          <JournalButton
+            space={space}
+            canCreate={canEditContent(role)}
+            canAdmin={canManageMembers(role)}
+            folder={spacesData.spaces.find((s) => s.slug === space)?.journal?.folder}
+            onOpenSettings={() => setEditingJournal(true)}
+            offline={offline}
+            onNavigate={onMobileClose}
+          />
+        )}
+
         <StarredSection space={space} />
 
         <nav className="mt-4 flex-1 overflow-y-auto px-2 pb-3" aria-label={t('sidebar.tree.label')}>
@@ -751,12 +795,14 @@ export function Sidebar({ space, desktopCollapsed, mobileOpen, onMobileClose, on
             space={space}
             parentPath={templatePickerDir}
             onClose={() => setTemplatePickerDir(null)}
-            onCreated={(page) => navigate(`/s/${space}/p/${page.id}`)}
+            onCreated={(page) => navigate(`/s/${space}/p/${page.id}`, { state: openStateFor(page.kind) })}
           />
         )}
         {editingImageStorage && <ImageStorageDialog space={space} onClose={() => setEditingImageStorage(false)} />}
         {editingScanSettings && <ScanSettingsDialog space={space} onClose={() => setEditingScanSettings(false)} />}
+        {editingNewPageMode && <NewPageModeDialog space={space} onClose={() => setEditingNewPageMode(false)} />}
         {editingAgentSettings && <AgentSettingsDialog space={space} onClose={() => setEditingAgentSettings(false)} />}
+        {editingJournal && <JournalSettingsDialog space={space} onClose={() => setEditingJournal(false)} />}
 
         {connectingGit && <ConnectGitDialog space={space} onClose={() => setConnectingGit(false)} />}
         {replacingGitToken && <GitTokenDialog space={space} onClose={() => setReplacingGitToken(false)} />}

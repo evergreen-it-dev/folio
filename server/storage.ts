@@ -24,6 +24,8 @@ import { DatabaseError, type PoolClient } from 'pg';
 import * as matterNS from 'gray-matter';
 import { ulid } from 'ulidx';
 import type { CanvasDocument, CreatePageBody, FormDoc, PageKind, PageMeta, PageStatus, SpaceAssetMode, SpaceGitStatus, SpaceInfo, SpaceVisibility, TableColumn, TableDoc, TableView, TemplateListItem, TreeNode } from '../shared/contracts.js';
+import { effectiveNewPageMode } from './newPageMode.js';
+import { parseNewPageMode, type NewPageMode } from '../shared/newPageMode.js';
 import { INDEX_META_VERSION, officeFormat, TEMPLATE_DESCRIPTION_KEY, WRITING_RULES_PATH } from '../shared/contracts.js';
 import { compileScanIgnore } from './scanIgnore.js';
 import { badRequest, conflict, forbidden, notFound } from './errors.js';
@@ -2537,6 +2539,8 @@ interface SpaceRow {
   /** Migration 041: the space's own extra scan-ignore entries, and the explicit light-footprint flag. */
   scan_ignore: string[] | null;
   light_footprint: boolean;
+  /** Migration 071: NULL = the instance default. */
+  new_page_mode?: string | null;
 }
 
 function rowToSpaceInfo(r: SpaceRow): SpaceInfo {
@@ -2551,6 +2555,8 @@ function rowToSpaceInfo(r: SpaceRow): SpaceInfo {
     visibility: r.visibility,
     ...(r.light_footprint || r.root_path !== '' ? { lightFootprint: true as const } : {}),
     scanIgnore: r.scan_ignore ?? [],
+    newPageModeOverride: parseNewPageMode(r.new_page_mode),
+    newPageMode: effectiveNewPageMode(r.new_page_mode),
     git: {
       // The stored URL may hold credentials (spaces connected before userinfo was refused): members never see them.
       repoUrl: redactUrlUserinfo(r.repo_url),
@@ -2567,12 +2573,12 @@ function rowToSpaceInfo(r: SpaceRow): SpaceInfo {
   };
 }
 
-const SPACE_SELECT_BASE = `SELECT s.slug, s.name, s.repo_url, s.branch, s.root_path, s.status, s.last_sync_at, s.last_sync_by_name, s.last_sync_by_email, s.last_error, s.asset_mode, s.visibility, s.scan_ignore, s.light_footprint,
+const SPACE_SELECT_BASE = `SELECT s.slug, s.name, s.repo_url, s.branch, s.root_path, s.status, s.last_sync_at, s.last_sync_by_name, s.last_sync_by_email, s.last_error, s.asset_mode, s.visibility, s.scan_ignore, s.light_footprint, s.new_page_mode,
           (SELECT p.title FROM pages_index p WHERE p.space_slug = s.slug AND p.is_index AND p.path NOT LIKE '%/%') AS root_title,
           COUNT(p2.id) AS page_count
      FROM spaces s
      LEFT JOIN pages_index p2 ON p2.space_slug = s.slug`;
-const SPACE_GROUP_BY = `GROUP BY s.slug, s.name, s.repo_url, s.branch, s.root_path, s.status, s.last_sync_at, s.last_sync_by_name, s.last_sync_by_email, s.last_error, s.asset_mode, s.visibility, s.scan_ignore, s.light_footprint`;
+const SPACE_GROUP_BY = `GROUP BY s.slug, s.name, s.repo_url, s.branch, s.root_path, s.status, s.last_sync_at, s.last_sync_by_name, s.last_sync_by_email, s.last_error, s.asset_mode, s.visibility, s.scan_ignore, s.light_footprint, s.new_page_mode`;
 
 export async function listSpaces(): Promise<SpaceInfo[]> {
   const rows = await query<SpaceRow>(`${SPACE_SELECT_BASE} ${SPACE_GROUP_BY} ORDER BY s.name`);
@@ -3028,6 +3034,8 @@ export interface CreatePageInitial {
   boardSvg?: string;
   /** kind 'base': the `.base` YAML (already validated by the caller) instead of the starter view. */
   baseSource?: string;
+  /** kind 'doc' with `fileStem`: the file gets exactly that name or the call fails with 409 (the default is the next free `-2`, `-3`, ...). The journal's day pages. */
+  exactName?: boolean;
 }
 
 /** A new base's file name: the title as Obsidian would name it (letters of any script kept), else its slug. */
@@ -3197,7 +3205,13 @@ export async function createPage(body: CreatePageBody, initial?: CreatePageIniti
         'views:\n  - type: table\n    name: Table\n    order:\n      - file.name\n      - file.folder\n      - file.tags\n      - file.mtime\n    sort:\n      - property: file.mtime\n        direction: DESC\n';
       await fs.writeFile(abs, initial?.baseSource ?? starter, 'utf8');
     } else {
-      relPath = await uniqueRelPath(body.space, parentPath, fileStem ?? translitSlug(title), await defaultDocExt(body.space, parentPath));
+      const docExt = await defaultDocExt(body.space, parentPath);
+      if (initial?.exactName && fileStem) {
+        for (const e of ['.md', '.mdx']) {
+          if (await pathExists(path.join(spaceDir(body.space), parentPath ? `${parentPath}/${fileStem}${e}` : `${fileStem}${e}`))) throw conflict('a page with this file name already exists');
+        }
+      }
+      relPath = await uniqueRelPath(body.space, parentPath, fileStem ?? translitSlug(title), docExt);
       const abs = path.join(spaceDir(body.space), relPath);
       await idAtPath(relPath);
       if (isLightFootprintSpace(body.space)) {
@@ -5583,7 +5597,11 @@ export interface TrashSpaceSnapshot extends TrashPagePayload {
   scanIgnore?: string[];
   /** Migration 062; absent in snapshots taken before this field (restored in direct mode). */
   agentWriteMode?: 'direct' | 'review';
+  /** Migration 071; absent (or null) in snapshots taken before it and for a space without an override. */
+  newPageMode?: 'reading' | 'live' | 'source' | null;
   lightFootprint?: boolean;
+  /** Migration 072: the space's journal (null folder = off); absent in snapshots taken before it. */
+  journal?: { folder: string | null; template: string | null };
   /** Public-site publish settings (migration 038; indexing/primaryHost: migration 040); absent in snapshots taken before it. */
   publicSettings?: {
     subdomain: string | null;
@@ -5775,11 +5793,13 @@ async function buildSpaceSnapshot(space: string): Promise<TrashSpaceSnapshot | n
     public_indexing: boolean;
     public_primary_host: string;
     agent_write_mode: string;
+    new_page_mode: string | null;
   }>(
-    'SELECT name, repo_url, branch, root_path, visibility, asset_mode, scan_ignore, light_footprint, agent_write_mode, public_subdomain, public_domain, public_allow_download, public_allow_assistant, public_indexing, public_primary_host FROM spaces WHERE slug = $1',
+    'SELECT name, repo_url, branch, root_path, visibility, asset_mode, scan_ignore, light_footprint, agent_write_mode, new_page_mode, public_subdomain, public_domain, public_allow_download, public_allow_assistant, public_indexing, public_primary_host FROM spaces WHERE slug = $1',
     [space],
   );
   if (!row) return null;
+  const journalRow = await queryOne<{ journal_folder: string | null; journal_template: string | null }>('SELECT journal_folder, journal_template FROM spaces WHERE slug = $1', [space]);
   const members = await query<{ user_id: string; role: string }>('SELECT user_id, role FROM space_members WHERE space_slug = $1', [space]);
   const groupRoles = await query<{ group_id: string; role: string }>('SELECT group_id, role FROM space_group_roles WHERE space_slug = $1', [space]);
   // The `DELETE FROM spaces` below cascades to pages_index and, through it, to every page-access rule of the space.
@@ -5798,6 +5818,8 @@ async function buildSpaceSnapshot(space: string): Promise<TrashSpaceSnapshot | n
     scanIgnore: row.scan_ignore ?? [],
     lightFootprint: row.light_footprint === true,
     agentWriteMode: row.agent_write_mode === 'review' ? 'review' : 'direct',
+    newPageMode: parseNewPageMode(row.new_page_mode),
+    journal: { folder: journalRow?.journal_folder ?? null, template: journalRow?.journal_template ?? null },
     publicSettings: {
       subdomain: row.public_subdomain,
       domain: row.public_domain,
@@ -6152,6 +6174,16 @@ export async function saveAssetIntoRepo(space: string, originalName: string, dat
 export async function setSpaceAssetMode(space: string, assetMode: SpaceAssetMode): Promise<void> {
   const rows = await query<{ slug: string }>('UPDATE spaces SET asset_mode = $2 WHERE slug = $1 RETURNING slug', [space, assetMode]);
   if (rows.length === 0) throw notFound('space');
+}
+
+/** Space-admin setting "default mode for new pages" (`spaces.new_page_mode`, migration 071); null removes the override. Returns the previous override. */
+export async function setSpaceNewPageMode(space: string, mode: NewPageMode | null): Promise<NewPageMode | null> {
+  const row = await queryOne<{ previous: string | null }>(
+    'UPDATE spaces s SET new_page_mode = $2 FROM (SELECT slug, new_page_mode AS previous FROM spaces WHERE slug = $1 FOR UPDATE) old WHERE s.slug = old.slug RETURNING old.previous',
+    [space, mode],
+  );
+  if (!row) throw notFound('space');
+  return parseNewPageMode(row.previous);
 }
 
 /**

@@ -9,6 +9,7 @@ import { useApiErrorText } from '../errorText';
 import { Menu, MenuItem } from '../ui/Menu';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { useToast } from '../ui/Toast';
+import { useNewPageOpenState } from '../routes/newPage';
 import { useCompare } from '../compare/compareContext';
 import { OfflineUnsupportedError, createPageOfflineAware } from '../offline/createPage';
 import { discardLocalPage, useIsLocalPage } from '../offline/localPages';
@@ -128,6 +129,8 @@ export function TreeRow({
   const { t } = useTranslation('app');
   const errorText = useApiErrorText();
   const navigate = useNavigate();
+  // How a page made with «+» or from a template opens (the space's setting; Reading by default).
+  const openStateFor = useNewPageOpenState(space);
   const queryClient = useQueryClient();
   const showToast = useToast();
   const compare = useCompare();
@@ -200,14 +203,14 @@ export function TreeRow({
     const fresh = await queryClient.fetchQuery({ queryKey: ['tree', space], queryFn: () => api.getTree(space) });
     const holder = findNodeByPath(fresh.tree, dirname(page.path));
     setExpanded((prev) => new Set(prev).add(holder?.id ?? node.id));
-    navigate(`/s/${space}/p/${page.id}`);
+    navigate(`/s/${space}/p/${page.id}`, { state: openStateFor(page.kind) });
   }
 
   /** The same, for a page that exists only on this device: there is no fresh tree to fetch, and its holder is this very row. */
   function revealAndOpenLocal(page: PageMeta) {
     showToast(t('offline.createdLocally'), 'info');
     setExpanded((prev) => new Set(prev).add(node.id));
-    navigate(`/s/${space}/p/${page.id}`);
+    navigate(`/s/${space}/p/${page.id}`, { state: openStateFor(page.kind) });
   }
 
   const createChild = useMutation({

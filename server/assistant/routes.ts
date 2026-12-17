@@ -205,6 +205,7 @@ async function startRunForRequest(request: FastifyRequest): Promise<{ runId: str
     displayMessage: input.displayMessage,
     runMode: input.runMode,
     currentPath: input.currentPath ?? null,
+    localDate: input.localDate,
     space: navigation.space,
     pageId: navigation.pageId,
     route,

@@ -154,7 +154,7 @@ retrouvent dans les mêmes pages.
 
 [![evergreen-it-dev/folio MCP server](https://glama.ai/mcp/servers/evergreen-it-dev/folio/badges/score.svg)](https://glama.ai/mcp/servers/evergreen-it-dev/folio)
 
-**Serveur MCP.** 52 outils sur `/mcp` : lister et rechercher les espaces, lire,
+**Serveur MCP.** 53 outils sur `/mcp` : lister et rechercher les espaces, lire,
 écrire et déplacer des pages, des formulaires, des tableaux de données, des
 tableaux blancs, des bases Obsidian, des artefacts, l’historique, des fils de
 commentaires, vérifier une page selon les règles de rédaction de l’espace, et

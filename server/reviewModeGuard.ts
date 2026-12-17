@@ -110,6 +110,7 @@ export const REVIEW_EXEMPT_ROUTES: ReadonlyMap<string, ReviewExemptReason> = new
     'PUT /api/spaces/:space/property-types',
     'PUT /api/spaces/:space/export-settings',
     'PATCH /api/spaces/:space/agent-settings',
+    'PATCH /api/spaces/:space/journal-settings',
     'POST /api/proposals/:id/decision',
     // trash/routes.ts, notifications/routes.ts, integrations/chat/routes.ts
     'PUT /api/trash/settings',

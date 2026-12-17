@@ -22,6 +22,7 @@ import type {
   PageComment,
   PageCommentsResponse,
 } from '@shared/comments';
+import type { NewPageMode } from '@shared/newPageMode';
 import type {
   AgentWriteMode,
   DecideProposalBody,
@@ -29,6 +30,7 @@ import type {
   PageProposalsResponse,
   ProposalListResponse,
 } from '@shared/proposals';
+import type { JournalDayResponse, JournalListResponse, JournalSettings, UpdateJournalSettingsBody } from '@shared/journal';
 import type { z } from 'zod';
 import { visitorHeaders } from '../analytics';
 import { getConnectivity, reportRequest } from './offline/connectivity';
@@ -1103,6 +1105,30 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ agentWriteMode }),
     }),
+
+  /** PATCH /api/spaces/:space/new-page-mode (space admin) — how a page made with «+» or from a template opens; null follows the instance default. Callers re-fetch ['spaces']. */
+  updateNewPageMode: (space: string, newPageMode: NewPageMode | null) =>
+    request<{ slug: string; newPageModeOverride: NewPageMode | null; newPageMode: NewPageMode }>(`/api/spaces/${encodeURIComponent(space)}/new-page-mode`, {
+      method: 'PATCH',
+      body: JSON.stringify({ newPageMode }),
+    }),
+  // ---------- journal / daily notes (migration 072; shared/journal.ts) ----------
+
+  /** PATCH /api/spaces/:space/journal-settings (space admin) — `folder: null` turns the journal off. Callers re-fetch ['spaces']. */
+  updateJournalSettings: (space: string, body: UpdateJournalSettingsBody) =>
+    request<{ slug: string; journal: JournalSettings | null }>(`/api/spaces/${encodeURIComponent(space)}/journal-settings`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  /** GET /api/spaces/:space/journal — the existing day pages of [from, to] (YYYY-MM-DD). */
+  listJournalDays: (space: string, from: string, to: string) =>
+    request<JournalListResponse>(`/api/spaces/${encodeURIComponent(space)}/journal?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`),
+  /** POST /api/spaces/:space/journal/:date (editor+) — the day page of a local date, created when missing. Idempotent. */
+  openJournalDay: async (space: string, date: string) => {
+    const day = await request<JournalDayResponse>(`/api/spaces/${encodeURIComponent(space)}/journal/${encodeURIComponent(date)}`, { method: 'POST' });
+    if (day.created) notifyPageChanges();
+    return day;
+  },
 
   // ---------- review queue (agent write mode = review; shared/proposals.ts) ----------
 

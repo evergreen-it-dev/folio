@@ -15,6 +15,7 @@ import { loadEnv } from './env.js';
 import { HttpError } from './errors.js';
 import * as storage from './storage.js';
 import * as collab from './collab.js';
+import { instanceNewPageMode } from './newPageMode.js';
 import { registerPublicShareRoutes, registerPublicInviteRoutes } from './routes.js';
 import { registerPublicFormRoutes } from './forms/routes.js';
 import { registerPublicExportRoutes } from './export/routes.js';
@@ -344,6 +345,7 @@ async function main(): Promise<void> {
   await importJsonIfNeeded();
   await startPeriodicFetchForAllSpaces();
 
+  instanceNewPageMode(); // reads FOLIO_NEW_PAGE_MODE now so a bad value is warned about at boot
   collab.initCollab();
   startReviewReminders();
 

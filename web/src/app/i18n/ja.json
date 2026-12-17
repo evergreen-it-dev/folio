@@ -209,6 +209,7 @@
     "admin": "管理者"
   },
   "errors": {
+    "journalDayInTrash": "この日のジャーナルページはゴミ箱にあります。先にゴミ箱から復元してください。",
     "invalidCredentials": "メールアドレスまたはパスワードが正しくありません。",
     "authRequired": "セッションが終了しました。サインインしてください。",
     "tooManyAttempts": "試行回数が多すぎます。1分後にもう一度お試しください。",
@@ -1014,6 +1015,8 @@
       "imageStorage": "画像の保存先",
       "scanSettings": "インデックスとファイル…",
       "agentSettings": "AIエージェント…",
+      "newPageMode": "新規ページの既定モード…",
+      "journal": "ジャーナル…",
       "openRepo": "リポジトリを開く",
       "connectGit": "Gitを接続",
       "gitToken": "アクセストークンを置き換え…",
@@ -1942,6 +1945,58 @@
     "saving": "保存中…",
     "saveFailed": "設定を保存できませんでした"
   },
+  "newPageMode": {
+    "title": "新規ページの既定モード",
+    "intro": "「+」またはテンプレートから作成した直後のページをどのモードで開くかを決めます。リンク、ブックマーク、再読み込みでは常に閲覧モードで開きます。",
+    "instance": "インスタンスの既定（{{mode}}）",
+    "reading": "閲覧",
+    "live": "ライブ編集",
+    "source": "ソース",
+    "note": "ライブ編集とソースでは、新しいページはタイトルを選択した状態で開くので、入力するとタイトルが置き換わります。",
+    "save": "保存",
+    "saving": "保存中…",
+    "saveFailed": "設定を保存できませんでした"
+  },
+  "journal": {
+    "today": "今日",
+    "todayHint": "今日のジャーナルページを開く",
+    "calendar": "ジャーナルのカレンダー",
+    "calendarOpen": "カレンダーを開く",
+    "calendarClose": "カレンダーを閉じる",
+    "prev": "前の月",
+    "next": "次の月",
+    "goToday": "今日へ移動",
+    "noEntryToday": "今日のジャーナルページはまだありません",
+    "noEntry": "記録なし",
+    "hasEntry": "記録あり",
+    "openFailed": "ジャーナルページを開けませんでした",
+    "loadFailed": "カレンダーを読み込めませんでした",
+    "offlineHint": "サーバーへの接続が必要です",
+    "menu": {
+      "more": "ジャーナルのその他の操作",
+      "openToday": "今日を開く",
+      "calendar": "カレンダー",
+      "settings": "ジャーナルの設定…",
+      "turnOff": "ジャーナルをオフにする",
+      "turnOffTitle": "ジャーナルをオフにしますか？",
+      "turnOffBody": "このスペースのジャーナルをオフにしますか？日ごとのページは通常のページとして {{folder}} フォルダに残ります。ジャーナルはスペースメニューからいつでもオンに戻せます。",
+      "turnOffFailed": "ジャーナルをオフにできませんでした"
+    },
+    "settings": {
+      "title": "ジャーナル",
+      "intro": "このスペースの1つのフォルダに、日ごとに YYYY-MM-DD という名前のページを作ります。人は「今日」ボタンやカレンダーから開き、AIエージェントは journal_day ツールで取得して、通常の編集ツールで追記します。",
+      "enable": "このスペースでジャーナルをつける",
+      "folder": "フォルダ",
+      "folderHint": "スペース内のパス。日ごとのページは {{folder}}/YYYY-MM-DD.md のような名前になります。ジャーナルをオフにしてもページは残ります。",
+      "folderInvalid": "スペース内のパスを指定してください。先頭のスラッシュ、「..」、ドットで始まるフォルダは使えません。",
+      "template": "テンプレート",
+      "templateNone": "標準：日付を見出しにする",
+      "templateHint": "このスペースのページテンプレート。{{date}}、{{author}}、{{title}} が日ごとに置き換えられます。",
+      "save": "保存",
+      "saving": "保存中…",
+      "saveFailed": "設定を保存できませんでした"
+    }
+  },
   "verification": {
     "assign": "オーナーとレビュー",
     "owner": "オーナー",
@@ -2844,6 +2899,7 @@
       "space_visibility": "スペースの公開範囲を変更",
       "space_public_settings": "公開サイトの設定を変更",
       "space_asset_mode": "ファイル保存モードを変更",
+      "space_new_page_mode": "新規ページの既定モードを変更",
       "space_scan_settings": "スキャン設定を変更",
       "space_git_token_set": "Gitトークンを置き換え",
       "space_git_token_removed": "Gitトークンを削除",

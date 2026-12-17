@@ -209,6 +209,7 @@
     "admin": "Admin"
   },
   "errors": {
+    "journalDayInTrash": "This day's journal page is in the trash. Restore it from the trash first.",
     "invalidCredentials": "Wrong email or password.",
     "authRequired": "Please sign in — your session has ended.",
     "tooManyAttempts": "Too many attempts. Try again in a minute.",
@@ -1014,6 +1015,8 @@
       "imageStorage": "Image storage",
       "scanSettings": "Indexing & files…",
       "agentSettings": "AI agents…",
+      "newPageMode": "Default mode for new pages…",
+      "journal": "Journal…",
       "openRepo": "Open repository",
       "connectGit": "Connect git",
       "gitToken": "Replace access token…",
@@ -1907,6 +1910,58 @@
     "saving": "Saving…",
     "saveFailed": "Could not save the setting"
   },
+  "newPageMode": {
+    "title": "Default mode for new pages",
+    "intro": "How a page opens right after someone creates it with “+” or from a template. Links, bookmarks and reloads always open a page in Reading.",
+    "instance": "Instance default ({{mode}})",
+    "reading": "Reading",
+    "live": "Live edit",
+    "source": "Source",
+    "note": "In Live edit and Source the new page opens with its title selected, so typing replaces it.",
+    "save": "Save",
+    "saving": "Saving…",
+    "saveFailed": "Could not save the setting"
+  },
+  "journal": {
+    "today": "Today",
+    "todayHint": "Open today's journal page",
+    "calendar": "Journal calendar",
+    "calendarOpen": "Open the calendar",
+    "calendarClose": "Close the calendar",
+    "prev": "Previous month",
+    "next": "Next month",
+    "goToday": "Go to today",
+    "noEntryToday": "There is no journal page for today yet",
+    "noEntry": "No entry",
+    "hasEntry": "Has an entry",
+    "openFailed": "Could not open the journal page",
+    "loadFailed": "Could not load the calendar",
+    "offlineHint": "Needs a connection to the server",
+    "menu": {
+      "more": "More journal actions",
+      "openToday": "Open today",
+      "calendar": "Calendar",
+      "settings": "Journal settings…",
+      "turnOff": "Turn off journal",
+      "turnOffTitle": "Turn off the journal?",
+      "turnOffBody": "Turn off the journal in this space? Day pages stay in the {{folder}} folder as ordinary pages; you can turn the journal back on in the space menu.",
+      "turnOffFailed": "Could not turn the journal off"
+    },
+    "settings": {
+      "title": "Journal",
+      "intro": "A daily page for each day, kept in one folder of this space as YYYY-MM-DD. People open it from the Today button or the calendar; AI agents get it with the journal_day tool and add to it with the ordinary edit tools.",
+      "enable": "Keep a journal in this space",
+      "folder": "Folder",
+      "folderHint": "A path inside the space. Day pages are named {{folder}}/YYYY-MM-DD.md. Turning the journal off keeps the pages.",
+      "folderInvalid": "Use a path inside the space, without a leading slash, “..”, or a folder starting with a dot.",
+      "template": "Template",
+      "templateNone": "Built-in: the date as a heading",
+      "templateHint": "A page template of this space. {{date}}, {{author}} and {{title}} are filled in for each day.",
+      "save": "Save",
+      "saving": "Saving…",
+      "saveFailed": "Could not save the setting"
+    }
+  },
   "verification": {"assign": "Owner and review", "owner": "Owner", "noOwner": "No owner", "unknownOwner": "@{{name}} (no such person)", "verifiedOn": "Verified", "reviewBy": "Next review", "mark": "Mark as verified", "saveFailed": "Could not save", "invalid": "Ignored, not a valid date: {{keys}}", "treeOverdue": "Review overdue", "state": {"unverified": "Not verified"}, "badge": {"verified": "Verified {{date}} {{owner}}", "changed": "Changed after verification", "overdue": "Review overdue ({{days}} d)"}},
   "notifications": {
     "untitledPage": "Untitled page",
@@ -2779,6 +2834,7 @@
       "space_visibility": "Space visibility changed",
       "space_public_settings": "Public site settings changed",
       "space_asset_mode": "File storage mode changed",
+      "space_new_page_mode": "Default mode for new pages changed",
       "space_scan_settings": "Scan settings changed",
       "space_git_token_set": "Git token replaced",
       "space_git_token_removed": "Git token removed",

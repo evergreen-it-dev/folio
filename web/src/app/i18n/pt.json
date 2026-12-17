@@ -215,6 +215,7 @@
     "admin": "Administrador"
   },
   "errors": {
+    "journalDayInTrash": "A página do diário deste dia está na lixeira. Restaure-a primeiro pela lixeira.",
     "invalidCredentials": "E-mail ou senha incorretos.",
     "authRequired": "Entre novamente — sua sessão foi encerrada.",
     "tooManyAttempts": "Muitas tentativas. Tente novamente em um minuto.",
@@ -1022,6 +1023,8 @@
       "imageStorage": "Armazenamento de imagens",
       "scanSettings": "Indexação e arquivos…",
       "agentSettings": "Agentes de IA…",
+      "newPageMode": "Modo padrão das páginas novas…",
+      "journal": "Diário…",
       "openRepo": "Abrir repositório",
       "connectGit": "Conectar Git",
       "gitToken": "Substituir token de acesso…",
@@ -1954,6 +1957,58 @@
     "saving": "Salvando…",
     "saveFailed": "Não foi possível salvar a configuração"
   },
+  "newPageMode": {
+    "title": "Modo padrão das páginas novas",
+    "intro": "Como uma página abre logo depois de ser criada com «+» ou a partir de um modelo. Links, favoritos e recarregamentos sempre abrem uma página em Leitura.",
+    "instance": "Padrão da instância ({{mode}})",
+    "reading": "Leitura",
+    "live": "Edição ao vivo",
+    "source": "Código-fonte",
+    "note": "Em Edição ao vivo e em Código-fonte, a página nova abre com o título selecionado, então o que você digitar o substitui.",
+    "save": "Salvar",
+    "saving": "Salvando…",
+    "saveFailed": "Não foi possível salvar a configuração"
+  },
+  "journal": {
+    "today": "Hoje",
+    "todayHint": "Abrir a página do diário de hoje",
+    "calendar": "Calendário do diário",
+    "calendarOpen": "Abrir o calendário",
+    "calendarClose": "Fechar o calendário",
+    "prev": "Mês anterior",
+    "next": "Próximo mês",
+    "goToday": "Ir para hoje",
+    "noEntryToday": "Ainda não há página do diário para hoje",
+    "noEntry": "Sem entrada",
+    "hasEntry": "Tem uma entrada",
+    "openFailed": "Não foi possível abrir a página do diário",
+    "loadFailed": "Não foi possível carregar o calendário",
+    "offlineHint": "Requer conexão com o servidor",
+    "menu": {
+      "more": "Mais ações do diário",
+      "openToday": "Abrir hoje",
+      "calendar": "Calendário",
+      "settings": "Configurações do diário…",
+      "turnOff": "Desativar o diário",
+      "turnOffTitle": "Desativar o diário?",
+      "turnOffBody": "Desativar o diário neste espaço? As páginas dos dias permanecem na pasta {{folder}} como páginas comuns; você pode reativar o diário no menu do espaço.",
+      "turnOffFailed": "Não foi possível desativar o diário"
+    },
+    "settings": {
+      "title": "Diário",
+      "intro": "Uma página para cada dia, em uma pasta deste espaço, com o nome AAAA-MM-DD. As pessoas a abrem pelo botão Hoje ou pelo calendário; os agentes de IA a obtêm com a ferramenta journal_day e acrescentam conteúdo com as ferramentas de edição de sempre.",
+      "enable": "Manter um diário neste espaço",
+      "folder": "Pasta",
+      "folderHint": "Um caminho dentro do espaço. As páginas dos dias se chamam {{folder}}/YYYY-MM-DD.md. Desativar o diário mantém as páginas.",
+      "folderInvalid": "Use um caminho dentro do espaço, sem barra inicial, sem “..” e sem pasta que comece com ponto.",
+      "template": "Modelo",
+      "templateNone": "Padrão: a data como título",
+      "templateHint": "Um modelo de página deste espaço. {{date}}, {{author}} e {{title}} são preenchidos para cada dia.",
+      "save": "Salvar",
+      "saving": "Salvando…",
+      "saveFailed": "Não foi possível salvar a configuração"
+    }
+  },
   "verification": {
     "assign": "Proprietário e revisão",
     "owner": "Proprietário",
@@ -2862,6 +2917,7 @@
       "space_visibility": "Visibilidade do espaço alterada",
       "space_public_settings": "Configurações do site público alteradas",
       "space_asset_mode": "Modo de armazenamento de arquivos alterado",
+      "space_new_page_mode": "Modo padrão das páginas novas alterado",
       "space_scan_settings": "Configurações de verificação alteradas",
       "space_git_token_set": "Token do Git substituído",
       "space_git_token_removed": "Token do Git removido",

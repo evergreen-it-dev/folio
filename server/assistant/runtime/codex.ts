@@ -351,6 +351,7 @@ export async function runCodexAssistant(input: RunAssistantInput, deps: CodexRun
     conversationId: input.conversation.id,
     runMode: input.runMode,
     currentPath: input.currentPath,
+    localDate: input.localDate,
     space: input.space,
     pageId: input.pageId,
     publicSpace: input.publicSpace ?? null,

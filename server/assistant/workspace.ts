@@ -108,6 +108,8 @@ export interface AssistantWorkspaceContext {
   conversationId: string;
   runMode: AssistantRunMode;
   currentPath: string | null;
+  /** The user's local date, YYYY-MM-DD, from the client: where the journal's "today" comes from. */
+  localDate?: string;
   space: string | null;
   pageId: string | null;
   /** Public sites: the published space an anonymous visitor's run is confined to (then `space` must equal it). */
@@ -181,6 +183,9 @@ async function runtimeContextMarkdown(context: AssistantWorkspaceContext): Promi
     `- Space: ${context.space ? `\`${context.space}\`` : 'not determined'}`,
     `- Current path in Folio: \`${context.currentPath ?? '/'}\``,
     `- Interface language: \`${context.user.lang ?? 'unknown'}\``,
+    ...(context.localDate && /^\d{4}-\d{2}-\d{2}$/.test(context.localDate)
+      ? [`- The user's local date today: \`${context.localDate}\` (pass it as \`date\` to journal_day; the tool's own default is the UTC day)`]
+      : []),
   ];
 
   // Which page is open? `/s/:space/p/:id` sends pageId; the space home

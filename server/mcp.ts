@@ -59,6 +59,8 @@ import * as session from './auth/session.js';
 import { recordAudit } from './audit.js';
 import { isAgentPath } from './agentPath.js';
 import * as proposals from './proposals.js';
+import * as journal from './journal.js';
+import { isJournalDate } from '../shared/journal.js';
 import { guardReviewMode } from './mcpReviewGuard.js';
 import { findSkill, listTeamSkills, readSkillText, skillPromptName } from './mcpSkills.js';
 import { checkPageAgainstRules } from './writingRules.js';
@@ -139,6 +141,7 @@ export const MCP_WRITE_TOOL_NAMES: ReadonlySet<string> = new Set([
   'update_page',
   'move_page',
   'create_page_from_template',
+  'journal_day',
   'save_page_as_template',
   'create_template',
   'folio_table_insert',
@@ -1034,6 +1037,66 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
       gitSync.noteActivity(space);
       recordAudit(actor.user.id, 'page.created', meta.id, { source: 'mcp', tool: 'create_page' });
       return structuredResult(result);
+    },
+  );
+
+  server.registerTool(
+    'journal_day',
+    {
+      outputSchema: outputSchemas.journal_day,
+      // Writes (it may create the page) but never changes an existing one, and the same date gives the same page.
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      title: 'Open or create a journal day page',
+      description:
+        'Finds the day page of a space\'s journal (daily notes), creating it when it does not exist. The page is `<journal folder>/YYYY-MM-DD.md`, titled with the date; a new one is made from the space\'s journal template ({{date}}, {{author}} filled in) or starts as the date heading. Idempotent: the same date always gives the same page. Then append to it with the ordinary tools: read_page + update_page (pass the page text with your note added, and baseRevision). Pass `date` (YYYY-MM-DD, a real calendar date) when you know the user\'s local day, for example from the conversation context; without it the day is today in UTC, which can be yesterday or tomorrow for the user. Fails when the space has no journal (a space admin turns it on in the space settings). `create: false` only looks the page up (found false when the day has no page yet). Creating needs a write-scoped token and an editor role. In a space set to review mode a missing day page is not created: the answer is status "proposed" with a proposalId, like create_page. Not available on a public site.',
+      inputSchema: {
+        space: z.string().describe('Space slug'),
+        date: z.string().optional().describe('Day, YYYY-MM-DD; default: today in UTC'),
+        create: z.boolean().optional().describe('Create the page when it does not exist (default true); false only looks it up'),
+      },
+    },
+    async ({ space, date, create }) => {
+      if (publicSpaceOf(actor) !== undefined) return errorResult(NOT_ON_PUBLIC_SITE);
+      const err = await checkSpaceRole(actor, space, 'viewer');
+      if (err) return errorResult(err);
+      const day = date ?? new Date().toISOString().slice(0, 10);
+      if (!isJournalDate(day)) return errorResult('date must be a real calendar date, YYYY-MM-DD');
+      const settings = await journal.getJournal(space);
+      if (!settings) return errorResult('the journal is off in this space: a space admin turns it on in the space settings');
+      const found = await journal.findDay(space, settings.folder, day);
+      if (found) {
+        const { entry, error } = await checkPageRole(actor, found.id, 'viewer');
+        if (error || !entry) return errorResult(error ?? 'page not found');
+        return structuredResult({ found: true, created: false, date: day, id: entry.id, space, path: entry.relPath, title: entry.title, url: pageUrl(space, entry.id) });
+      }
+      if (create === false) return structuredResult({ found: false, created: false, date: day, space, path: `${settings.folder}/${day}.md` });
+      if (!hasWriteScope) return errorResult('this action requires a token with write scope');
+      const roleErr = await checkSpaceRole(actor, space, 'editor');
+      if (roleErr) return errorResult(roleErr);
+      const agentErr = await checkAgentWriteAllowed(actor.user, space, settings.folder);
+      if (agentErr) return errorResult(agentErr);
+      // Agent write mode (migration 062): in a review space the new day page is proposed, as create_page does.
+      if ((await proposals.getAgentWriteMode(space)) === 'review') {
+        const sent = await proposals.submitProposal({
+          space,
+          parentPath: settings.folder,
+          title: day,
+          markdown: await journal.newDayMarkdown(actor.user, space, settings, day),
+          author: actor.user,
+          tokenId: actor.tokenId,
+          source: actor.tokenId === 'assistant' ? 'assistant' : 'mcp',
+        });
+        return structuredResult({ found: false, created: false, date: day, space, path: `${settings.folder}/${day}.md`, status: 'proposed', proposalId: sent.proposalId, message: proposals.PROPOSED_MESSAGE });
+      }
+      try {
+        const result = await journal.ensureDay(actor.user, space, day, { create: true });
+        const page = result.day!;
+        if (result.created) recordAudit(actor.user.id, 'page.created', page.id, { source: 'mcp', tool: 'journal_day' });
+        return structuredResult({ found: true, created: result.created, date: day, id: page.id, space, path: page.path, title: page.title, url: pageUrl(space, page.id) });
+      } catch (journalErr) {
+        if (journalErr instanceof HttpError) return errorResult(journalErr.message);
+        throw journalErr;
+      }
     },
   );
 

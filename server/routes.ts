@@ -70,6 +70,8 @@ import type {
   OrphansResponse,
 } from '../shared/contracts.js';
 import * as storage from './storage.js';
+import { effectiveNewPageMode, instanceNewPageMode } from './newPageMode.js';
+import { updateNewPageModeBodySchema } from '../shared/newPageMode.js';
 import * as collab from './collab.js';
 import { decodeScenePayload, extractScenePayload } from './confluenceWhiteboard.js';
 import * as tables from './tables/service.js';
@@ -120,6 +122,7 @@ import { buildSpaceZip } from './export/spaceZip.js';
 import * as importProgress from './spaceImportProgress.js';
 import * as pageAccess from './pageAccess.js';
 import { liveCopyContent, resolveCopyScope } from './copyScope.js';
+import { journalSettingsBySpace } from './journal.js';
 import { clearTemplateDescription, setTemplateDescription } from './templateMeta.js';
 import { recordPageChange, snapshotPageChange } from './pageChanges.js';
 import * as bootScan from './bootScan.js';
@@ -250,7 +253,7 @@ export function registerRoutes(app: FastifyInstance): void {
 
   /** Instance-wide config the client needs before it knows which space it's in. Any authenticated user (no space role check — this is instance-level, not space-scoped). */
   app.get('/api/config', async (): Promise<FolioConfig> => {
-    return { defaultRepoUrl: process.env.FOLIO_DEFAULT_REPO_URL || null, githubOAuth: isGitHubConnectEnabled() };
+    return { defaultRepoUrl: process.env.FOLIO_DEFAULT_REPO_URL || null, githubOAuth: isGitHubConnectEnabled(), newPageMode: instanceNewPageMode() };
   });
 
   /**
@@ -408,6 +411,8 @@ export function registerRoutes(app: FastifyInstance): void {
     const writingRulesSpaces = await storage.spacesWithWritingRules(memberSpaces.map((s) => s.slug));
     // Spaces whose agents propose instead of writing (migration 062): every member sees it, a banner needs it.
     const reviewSpaces = await proposals.reviewModeSpaces();
+    // Spaces with the journal on (migration 072): the sidebar shows the Today button for them.
+    const journalSpaces = await journalSettingsBySpace();
     // Same "only while actually conflicted" gate as buildAdminSpacesList —
     // this list is polled (Sidebar/ConflictBanner/SpaceSwitcher all share
     // the ['spaces'] query), so a `git grep` per space would be wasted work
@@ -423,6 +428,8 @@ export function registerRoutes(app: FastifyInstance): void {
         if (!adminSlugs.has(s.slug)) delete info.scanIgnore;
         info.agentRules = buildAgentRulesInfo(agentCounts.get(s.slug) ?? 0, adminSlugs.has(s.slug), writingRulesSpaces.has(s.slug));
         if (reviewSpaces.has(s.slug)) info.agentWriteMode = 'review';
+        const journalSettings = journalSpaces.get(s.slug);
+        if (journalSettings) info.journal = journalSettings;
         return info;
       }),
     );
@@ -801,6 +808,22 @@ export function registerRoutes(app: FastifyInstance): void {
     await storage.setSpaceAssetMode(space, body.assetMode);
     recordAudit(request.authUser!.id, 'space.asset_mode', space, { assetMode: body.assetMode });
     return { slug: space, assetMode: body.assetMode };
+  });
+
+  /**
+   * "Default mode for new pages": how a page the space's members create with «+» or from a template opens
+   * (reading | live | source), or null to follow the instance default (FOLIO_NEW_PAGE_MODE). Space admin; the mode
+   * only changes what the web app asks the editor to do, so it is token-usable like asset-mode.
+   */
+  app.patch('/api/spaces/:space/new-page-mode', async (request) => {
+    assertNotDemo('Changing the default mode for new pages');
+    const { space } = request.params as { space: string };
+    await session.requireSpaceRole(request, space, 'admin');
+    session.requireWriteScope(request);
+    const body = parseBody(updateNewPageModeBodySchema, request.body);
+    const previous = await storage.setSpaceNewPageMode(space, body.newPageMode);
+    recordAudit(request.authUser!.id, 'space.new_page_mode', space, { newPageMode: body.newPageMode, previous });
+    return { slug: space, newPageModeOverride: body.newPageMode, newPageMode: effectiveNewPageMode(body.newPageMode) };
   });
 
   /**

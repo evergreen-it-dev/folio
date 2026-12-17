@@ -52,6 +52,8 @@ const RULES: { test: RegExp; key: string; values?: (m: RegExpMatchArray) => Reco
   { test: /^setup has already been completed$/i, key: 'errors.setupDone' },
   { test: /signs? in with single sign-on/i, key: 'errors.ssoRequired' },
 
+  { test: /^the journal page of this day is in the trash/i, key: 'errors.journalDayInTrash' },
+
   // --- roles / scopes -----------------------------------------------------
   { test: /^requires (\w+)\+ role in this space$/i, key: 'errors.requiresRole', values: (m) => ({ role: m[1] }) },
   { test: /^requires (\w+)\+ role in this page's space$/i, key: 'errors.requiresRolePage', values: (m) => ({ role: m[1] }) },

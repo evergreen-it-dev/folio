@@ -158,6 +158,59 @@ Claude artifact, a Cursor canvas, any self-contained HTML. Code: `server/artifac
 - A new empty space gets three starter templates written from the server i18n
   bundles in the creator's language; a space cloned from Git gets none.
 
+### Journal (daily notes)
+
+- Per-space setting, off by default: `spaces.journal_folder` (NULL = off) and
+  `spaces.journal_template` (id of a page under `_templates/`, NULL = built-in
+  content `# YYYY-MM-DD`), migration 072. Changed by `PATCH
+  /api/spaces/:space/journal-settings` (space admin, cookie session only,
+  audited as `space.journal_settings`); `SpaceInfo.journal` carries it to every
+  member (the sidebar needs it). The folder is validated in
+  `server/journal.ts` (`normalizeJournalFolder`): relative, no `..`, no dot
+  folder (so not `.agent`), not under `_templates/`. The template must belong
+  to the space; a template that was deleted later is ignored (built-in
+  content). The trash snapshot of a space carries both columns and restore
+  writes them back (`restoreJournal`, a separate `UPDATE` after the space row
+  is inserted).
+- The day page is `<folder>/YYYY-MM-DD.md`, H1 = the date. Both the built-in
+  content and a template go through `storage.createPage` with `fileStem` = the
+  date and `exactName`: the file has exactly that name or the call fails with
+  409, never `-2` (`.mdx` in a folder of `.mdx` pages; the lookup accepts
+  both). A template contributes only its own document body (placeholders
+  filled, its H1 replaced by the date; a folder template's index page counts,
+  its subpages and properties are not copied), so a day is always one file; a
+  template the caller cannot read, or one deleted since, gives the built-in
+  content. The template must be a `doc` page of the space.
+- The folder must be one the scan indexes: no `assets` segment (the scan keeps
+  it for attachments), not under the space's `scan_ignore` entries, no dot
+  folder, at most 240 bytes per segment; `ensureDay` re-checks it (the ignore
+  list can change later) and removes a file the scan did not pick up.
+- A day whose page is in the trash answers 409 "restore it from the trash"
+  (translated by `errors.journalDayInTrash` on the client): a new page would
+  make the later restore land as `…-restored.md`, out of the journal.
+- Review mode: a proposal for a day that got a page meanwhile is accepted by
+  appending its text to that page (`proposals.applyAccepted` via
+  `journalDayAt`), never as `<date>-2.md`.
+- The built-in assistant's run body carries the user's local date
+  (`localDate`); it is written into the runtime context so the model passes
+  it as `date` to `journal_day`, whose own default stays the UTC day.
+- `ensureDay` (`server/journal.ts`) is get-or-create, serialized per
+  (space, date) inside the process; the two storage creators take the space
+  lock themselves and that lock is not re-entrant, so it cannot also wrap the
+  lookup. Two clients opening the same day get the same page and exactly one
+  `created: true`. The date comes from the client (its local day) and is only
+  checked to be a real calendar date; the MCP tool defaults to the UTC day.
+- REST: `GET /api/spaces/:space/journal?from=&to=` (viewer, at most 400 days,
+  only pages the caller may read), `POST /api/spaces/:space/journal/:date`
+  (editor, write scope). Both answer 400 while the journal is off. In a review
+  space an API token cannot POST (the review guard refuses every token write
+  that is not exempt); MCP `journal_day` proposes the page through
+  `proposals.submitProposal`, the same as `create_page`
+  (`REVIEW_QUEUED_TOOL_NAMES`).
+- Web: `web/src/app/journal/` (`JournalButton` = Today + calendar popover,
+  `JournalCalendar`, `dates.ts`), `JournalSettingsDialog` in the sidebar folder.
+  A viewer's Today opens an existing page and never creates one.
+
 ### Side-by-side comparison view
 
 - `/compare?items=<id>,<id>@<sha>,…` (`web/src/app/compare/`): up to five
@@ -309,6 +362,24 @@ Plain TypeScript with no DOM lives in `shared/` so both sides import it.
   ChatGPT HTML is converted to tight lists, fenced code, one bold pair and
   minimal escapes; a block paste on an empty line keeps one blank line on each
   side.
+- **How a page opens.** Every ordinary entry — the tree, a link, a bookmark,
+  a reload, a duplicate, a copy — opens in Reading. A document the person
+  created with «+» (sidebar, tree row) or from a template opens in the mode
+  their space asks for: `spaces.new_page_mode` (migration 071; NULL follows the
+  instance default, env `FOLIO_NEW_PAGE_MODE`, `reading` when unset or
+  invalid), reported as `SpaceInfo.newPageModeOverride` and the effective
+  `SpaceInfo.newPageMode` (`server/newPageMode.ts`; instance value also in
+  `/api/config`). With `live` or `source` the call site passes router state
+  `{startEditing, mode, selectTitle}` (`web/src/app/routes/newPage.ts`,
+  `useNewPageOpenState`, read once by `PageContent`, wiped from the history
+  entry — never the address, so a reload opens Reading), and `PageEditor`
+  focuses the view and selects the title text after `# ` once the document has
+  synced (`selectNewPageTitle` in `protected-title.ts`; never in front of the
+  marker). Must not widen: the agent section, the new-template dialog, the
+  welcome wizard (always Live edit, no selection), duplicate and copy-to pass
+  no mode (`newPage.callSites.test.ts`); pages made by agents, MCP and import
+  never go through the web client. The setting is part of a space's trash
+  snapshot and restored with it.
 - **Status tag**, `:status[Done]{color=green}`: a remark text directive.
   `shared/status.ts` holds the palette (grey, blue, green, yellow, red,
   purple; anything else is grey), the label escaping and the parser of the
@@ -706,7 +777,7 @@ PostgreSQL, not in Git.
 
 ### Agents
 
-- **MCP** at `/mcp`, 52 tools, each with explicit `title` and
+- **MCP** at `/mcp`, 53 tools, each with explicit `title` and
   `readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`
   annotations, plus a short `instructions` text on `initialize`. `search` and `fetch` are read-only twins of `search_pages` and `read_page` with the same access rules; they exist because ChatGPT deep research and company knowledge only accept tools with exactly those names. Ready-made client setups live in `integrations/` (placeholders only), and `.claude-plugin/marketplace.json` makes the Claude Code plugin installable from this repository. It accepts a
   personal access token (`folio_pat_…`) or an OAuth access token
@@ -856,6 +927,11 @@ PostgreSQL, not in Git.
 
 ## What must never break
 
+- A day page of the journal is `<folder>/YYYY-MM-DD.md`, titled with the ISO
+  date, and a day has one page: the same date asked twice, or by two clients at
+  once, returns the same id. Nothing may name a day page from a localized date.
+  The journal list reads `pages_index.path` with `COLLATE "C"` like the other
+  folder lookups.
 - Page writes (create, copy, duplicate, make template, from template) reindex
   only the paths they touched (a scoped scan); a full `scanSpace` remains the
   fallback and the boot/Git path. Folder-prefix lookups use byte-order range

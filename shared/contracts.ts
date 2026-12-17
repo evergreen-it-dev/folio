@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import type { AgentWriteMode } from './proposals.js';
+import type { NewPageMode } from './newPageMode.js';
+import type { JournalSettings } from './journal.js';
 
 /** Server port. Vite dev server (4871) proxies /api, /files and /collab here. */
 export const SERVER_PORT = 4870;
@@ -270,6 +272,12 @@ export interface SpaceInfo {
   agentRules?: { used: boolean; pages: number; path?: string; writingRules?: boolean };
   /** Migration 062: 'direct' (agents write at once) or 'review' (their Markdown edits wait for an editor). Absent means direct. */
   agentWriteMode?: AgentWriteMode;
+  /** Migration 071: the space's own default mode for a page just created with «+» or from a template; null/absent = follows the instance default. Every member sees it. */
+  newPageModeOverride?: NewPageMode | null;
+  /** The mode that actually applies to this space: the override, else the instance default (env FOLIO_NEW_PAGE_MODE). The client acts on this one. */
+  newPageMode?: NewPageMode;
+  /** Migration 072: the journal / daily notes of the space; absent while it is off. */
+  journal?: JournalSettings;
 }
 
 // ---------- scan settings (Obsidian vault compatibility, wave 1a) ----------
@@ -1986,6 +1994,8 @@ export interface FolioConfig {
   defaultRepoUrl: string | null;
   /** true when "Connect with GitHub" (OAuth App, github.com only) is configured on this instance — see server/auth/githubConnect.ts. */
   githubOAuth: boolean;
+  /** The instance default for how a new page opens (env FOLIO_NEW_PAGE_MODE); a space may override it. */
+  newPageMode: NewPageMode;
 }
 
 /** POST /api/git/branches — the branches of a remote repository for the create-space dialog. */
@@ -2802,6 +2812,8 @@ export const sendAssistantMessageBodySchema = z.object({
   currentPath: z.string().trim().max(1000).nullable().optional(),
   space: z.string().trim().max(200).nullable().optional(),
   pageId: z.string().trim().max(100).nullable().optional(),
+  /** The user's local date, YYYY-MM-DD (the journal's "today"); the model is told it. Anything else is ignored. */
+  localDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().catch(undefined),
 });
 export type SendAssistantMessageBody = z.infer<typeof sendAssistantMessageBodySchema>;
 

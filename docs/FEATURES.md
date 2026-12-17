@@ -39,6 +39,14 @@ Three modes, switched at the top right:
 
 A reader without edit rights sees Reading only.
 
+**A new page can open ready to type.** By default a page made with "+" or from
+a template opens in Reading like every other page. The instance
+(`FOLIO_NEW_PAGE_MODE=reading|live|source`) and each space (a space
+administrator's **Default mode for new pages…** in the space menu) can ask for
+Live edit or Source instead: the new page then opens in that mode with its
+placeholder title selected, so the first thing you type becomes the title. A
+link, a bookmark, a reload, a duplicate or a copy still opens in Reading.
+
 **What can be inserted** (with `/` or the toolbar): headings, lists (bulleted,
 numbered, checklist), a table, a code block, a **Mermaid diagram** (with a
 visual editor), an image, a link, a quote, **callouts** (`> [!NOTE]`, `tip`,
@@ -897,6 +905,35 @@ it exactly as they read a space with `instance` visibility.
   tree or in search, but links to them are resolved, counted in backlinks and
   reported when missing.
 
+### Journal (daily notes)
+
+A space can keep a daily journal. It is off by default: a space administrator
+turns it on in the space menu under **Journal…**, chooses the folder (default
+`journal`, a path inside the space) and, optionally, one of the space's page
+templates for new days.
+
+- The page of a day is `<folder>/YYYY-MM-DD.md` and is titled with the date, so
+  the files sort by date. Turning the journal off keeps the pages.
+- The sidebar shows **Today**: it opens today's page and creates it when it is
+  missing, from the template (`{{date}}` is the day, `{{author}}` the person)
+  or as the date heading. The date is the one on the person's own clock.
+- The chevron beside it opens a month calendar. Days that have a page are
+  marked, today is ringed, month arrows move through the year, and a click opens
+  the day. An editor opens any day and creates it; a viewer opens only days that
+  have a page. The grid works from the keyboard: the arrow keys move by a day or
+  a week, Home and End go to the ends of the week, Page Up and Page Down change
+  the month, Enter opens the day.
+- A right click on **Today**, or the **⋯** that shows on hover (always on touch
+  screens), opens a menu: **Open today**, **Calendar** and, for a space
+  administrator, **Journal settings…** and **Turn off journal**. Turning it off
+  asks first, removes the row, and leaves the day pages in the folder as
+  ordinary pages; turn it back on under **Journal…** in the space menu.
+- Journal pages are ordinary pages: they show in the tree, in search, in Git,
+  and follow the page access rules.
+- AI agents use the MCP tool `journal_day` to get today's page (or the page of a
+  date), then add to it with the usual edit tools. In a space set to review mode
+  the agent's new day page waits for an editor, like any page an agent creates.
+
 ## 9. Data tables
 
 A table is a small database inside the wiki.
@@ -1070,7 +1107,7 @@ work continues; come back and read on from where it stopped.
 ## 12. Integration for external tools (MCP)
 
 The `/mcp` endpoint with a personal access token (`folio_pat_…`), scopes
-`read` and `write`. 52 tools: listing spaces and trees, reading a page,
+`read` and `write`. 53 tools: listing spaces and trees, reading a page,
 search (plus `search` and `fetch` for ChatGPT deep research), creating and updating pages, resolving a Folio link, backlinks
 with context, a page's metadata (outline, tags, properties, links), a space's
 unresolved links and orphan pages, the link graph of a space or a page's neighbourhood, the rows of an Obsidian base (and creating or replacing one), publishing an interactive artifact, listing a space's templates and creating pages from them or saving a page as a template, checking a page against the space's writing rules, a space's tags and property keys, renaming a tag across a space, setting a page's properties, history and reading a page at a given

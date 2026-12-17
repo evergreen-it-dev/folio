@@ -215,6 +215,7 @@
     "admin": "Administrateur"
   },
   "errors": {
+    "journalDayInTrash": "La page du journal de ce jour est dans la corbeille. Restaurez-la d’abord depuis la corbeille.",
     "invalidCredentials": "E-mail ou mot de passe incorrect.",
     "authRequired": "Veuillez vous connecter — votre session a expiré.",
     "tooManyAttempts": "Trop de tentatives. Réessayez dans une minute.",
@@ -1022,6 +1023,8 @@
       "imageStorage": "Stockage des images",
       "scanSettings": "Indexation et fichiers…",
       "agentSettings": "Agents IA…",
+      "newPageMode": "Mode par défaut des nouvelles pages…",
+      "journal": "Journal…",
       "openRepo": "Ouvrir le dépôt",
       "connectGit": "Connecter Git",
       "gitToken": "Remplacer le jeton d’accès…",
@@ -1954,6 +1957,58 @@
     "saving": "Enregistrement…",
     "saveFailed": "Impossible d’enregistrer le paramètre"
   },
+  "newPageMode": {
+    "title": "Mode par défaut des nouvelles pages",
+    "intro": "Comment une page s’ouvre juste après sa création avec « + » ou à partir d’un modèle. Les liens, les favoris et les rechargements ouvrent toujours une page en Lecture.",
+    "instance": "Par défaut de l’instance ({{mode}})",
+    "reading": "Lecture",
+    "live": "Édition directe",
+    "source": "Source",
+    "note": "En Édition directe et en Source, la nouvelle page s’ouvre avec son titre sélectionné : ce que vous tapez le remplace.",
+    "save": "Enregistrer",
+    "saving": "Enregistrement…",
+    "saveFailed": "Impossible d’enregistrer le réglage"
+  },
+  "journal": {
+    "today": "Aujourd’hui",
+    "todayHint": "Ouvrir la page du journal d’aujourd’hui",
+    "calendar": "Calendrier du journal",
+    "calendarOpen": "Ouvrir le calendrier",
+    "calendarClose": "Fermer le calendrier",
+    "prev": "Mois précédent",
+    "next": "Mois suivant",
+    "goToday": "Aller à aujourd’hui",
+    "noEntryToday": "Il n’y a pas encore de page de journal pour aujourd’hui",
+    "noEntry": "Aucune entrée",
+    "hasEntry": "Contient une entrée",
+    "openFailed": "Impossible d’ouvrir la page du journal",
+    "loadFailed": "Impossible de charger le calendrier",
+    "offlineHint": "Nécessite une connexion au serveur",
+    "menu": {
+      "more": "Plus d’actions du journal",
+      "openToday": "Ouvrir aujourd’hui",
+      "calendar": "Calendrier",
+      "settings": "Réglages du journal…",
+      "turnOff": "Désactiver le journal",
+      "turnOffTitle": "Désactiver le journal ?",
+      "turnOffBody": "Désactiver le journal dans cet espace ? Les pages des jours restent dans le dossier {{folder}} comme des pages ordinaires ; vous pouvez réactiver le journal dans le menu de l’espace.",
+      "turnOffFailed": "Impossible de désactiver le journal"
+    },
+    "settings": {
+      "title": "Journal",
+      "intro": "Une page par jour, dans un dossier de cet espace, nommée AAAA-MM-JJ. Les personnes l’ouvrent avec le bouton Aujourd’hui ou depuis le calendrier ; les agents IA l’obtiennent avec l’outil journal_day et la complètent avec les outils de modification habituels.",
+      "enable": "Tenir un journal dans cet espace",
+      "folder": "Dossier",
+      "folderHint": "Un chemin dans l’espace. Les pages des jours s’appellent {{folder}}/YYYY-MM-DD.md. Désactiver le journal conserve les pages.",
+      "folderInvalid": "Utilisez un chemin dans l’espace, sans barre oblique initiale, sans « .. » et sans dossier commençant par un point.",
+      "template": "Modèle",
+      "templateNone": "Intégré : la date en titre",
+      "templateHint": "Un modèle de page de cet espace. {{date}}, {{author}} et {{title}} sont renseignés pour chaque jour.",
+      "save": "Enregistrer",
+      "saving": "Enregistrement…",
+      "saveFailed": "Impossible d’enregistrer le réglage"
+    }
+  },
   "verification": {
     "assign": "Propriétaire et relecture",
     "owner": "Propriétaire",
@@ -2862,6 +2917,7 @@
       "space_visibility": "Visibilité de l’espace modifiée",
       "space_public_settings": "Paramètres du site public modifiés",
       "space_asset_mode": "Mode de stockage des fichiers modifié",
+      "space_new_page_mode": "Mode par défaut des nouvelles pages modifié",
       "space_scan_settings": "Paramètres d’analyse modifiés",
       "space_git_token_set": "Jeton Git remplacé",
       "space_git_token_removed": "Jeton Git supprimé",

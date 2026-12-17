@@ -295,3 +295,27 @@ export function selectTitleOnDoubleClick(): Extension {
     },
   });
 }
+
+/**
+ * The selection a freshly created page opens with: the title's TEXT (after `# `, never in front of the marker, so
+ * Source view too keeps one marker). The title is the first non-empty line, as everywhere else. Null while that line
+ * is not an H1 (the document has not arrived, or it has no title yet).
+ */
+export function newPageTitleSelection(state: EditorState): { anchor: number; head: number } | null {
+  for (let n = 1; n <= state.doc.lines; n++) {
+    const line = state.doc.line(n);
+    if (line.text.trim() === '') continue;
+    const marker = /^#(?!#)[ \t]*/.exec(line.text);
+    return marker ? { anchor: line.from + marker[0].length, head: line.to } : null;
+  }
+  return null;
+}
+
+/** Selects the new page's title text and focuses the view (see newPageTitleSelection). False while there is no title to select. */
+export function selectNewPageTitle(view: EditorView): boolean {
+  const selection = newPageTitleSelection(view.state);
+  if (!selection) return false;
+  view.dispatch({ selection, scrollIntoView: true });
+  view.focus();
+  return true;
+}

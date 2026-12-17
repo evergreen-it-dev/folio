@@ -65,7 +65,7 @@ FolioはチームのためのLLM Wikiです。エージェントがMarkdownペ�
 
 [![evergreen-it-dev/folio MCP server](https://glama.ai/mcp/servers/evergreen-it-dev/folio/badges/score.svg)](https://glama.ai/mcp/servers/evergreen-it-dev/folio)
 
-**MCPサーバー。** `/mcp` で52のツールを提供します。スペースの一覧と検索、ページの読み取り・書き込み・移動、フォームの作成、データテーブルの照会と更新、ホワイトボードやObsidianのベースの作成と編集、インタラクティブなアーティファクトの公開、履歴やコメントの読み書き、リンクグラフの取得などが可能です。接続には個人アクセストークンを使うか、ベンダーのクラウドで動くクライアント(claude.ai、Claude Desktop、ChatGPT)ではOAuth 2.1を使います。ChatGPTのディープリサーチ用に `search` と `fetch` も用意しています。
+**MCPサーバー。** `/mcp` で53のツールを提供します。スペースの一覧と検索、ページの読み取り・書き込み・移動、フォームの作成、データテーブルの照会と更新、ホワイトボードやObsidianのベースの作成と編集、インタラクティブなアーティファクトの公開、履歴やコメントの読み書き、リンクグラフの取得などが可能です。接続には個人アクセストークンを使うか、ベンダーのクラウドで動くクライアント(claude.ai、Claude Desktop、ChatGPT)ではOAuth 2.1を使います。ChatGPTのディープリサーチ用に `search` と `fetch` も用意しています。
 
 ```bash
 claude mcp add folio --transport http https://wiki.example.com/mcp \

@@ -29,6 +29,7 @@ import * as notifications from './notifications/dispatch.js';
 import { spaceRoleSql } from './access/roleSql.js';
 import { parseOwner } from '../shared/verification.js';
 import * as storage from './storage.js';
+import { journalDayAt } from './journal.js';
 import type { PageIndexEntry } from './storage.js';
 
 /** Told to the agent (and to a model reading a tool result), so English. */
@@ -386,6 +387,19 @@ async function applyAccepted(reviewer: User, row: ProposalRow): Promise<string |
     return null;
   }
   const title = row.title ?? '';
+  // A journal day a person (or another agent) already made since the proposal was sent: the proposed text is added to that page, never a second `<date>-2.md`.
+  const day = await journalDayAt(space, row.parent_path, title);
+  if (day) {
+    const { icon, cover, body } = storage.splitLeadingFrontmatter(row.markdown);
+    const added = body.replace(/^\s*#\s+[^\n]*\n?/, '').trim();
+    if (added) {
+      const current = await storage.readFreshDocBody(day.id);
+      await collab.editDocBody(day.id, `${current.trimEnd()}\n\n${added}\n`, icon, cover);
+    }
+    gitSync.noteActivity(space);
+    recordAudit(reviewer.id, 'page.updated', day.id, { source: 'proposal', proposalId: row.id, authorId: row.author_id, tokenId: row.token_id });
+    return day.id;
+  }
   const meta = await storage.createPage({ space, parentPath: row.parent_path, title, kind: 'doc' });
   if (row.markdown.trim()) {
     const { icon, cover, body } = storage.splitLeadingFrontmatter(row.markdown);

@@ -18,6 +18,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router';
 import { Awareness } from 'y-protocols/awareness';
 import * as Y from 'yjs';
+import { EditorView } from '@codemirror/view';
 // Type-only: erased, so it does not pull the module in before i18next is ready.
 import type { EditorMode } from './index';
 
@@ -111,6 +112,7 @@ interface MountProps {
   lightFootprint?: boolean;
   slots?: boolean | 'by-mode';
   pagePath?: string;
+  selectTitle?: boolean;
 }
 
 function renderEditor(root: Root, queryClient: QueryClient, props: MountProps): void {
@@ -127,6 +129,7 @@ function renderEditor(root: Root, queryClient: QueryClient, props: MountProps): 
             collabUrl="ws://localhost/collab"
             readOnly={props.readOnly}
             defaultMode={props.mode}
+            selectTitle={props.selectTitle}
             underTitle={
               props.slots === 'by-mode'
                 ? ({ mode, startEditing }) => (
@@ -737,5 +740,89 @@ describe('PageEditor connection dot', () => {
 
   it('leaves the peer count out when there is nobody else on the page', () => {
     expect(statusBadge(mount())!.getAttribute('aria-label')).toBe('Collaboration: connected');
+  });
+});
+
+describe('PageEditor selects the title of a page the person just created', () => {
+  // jsdom has no layout: CodeMirror measures a selection through Range rects when it scrolls it into view.
+  beforeAll(() => {
+    const rect = { x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0, toJSON: () => ({}) };
+    Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+    Range.prototype.getBoundingClientRect = () => rect as DOMRect;
+  });
+  function liveSession(text: string) {
+    const doc = new Y.Doc();
+    const ytext = doc.getText('content');
+    ytext.insert(0, text);
+    const user = { name: 'Tester', color: '#123456', colorLight: '#12345633' };
+    return { doc, ytext, provider: { awareness: new Awareness(doc) }, undoManager: new Y.UndoManager(ytext), user };
+  }
+  const viewOf = (container: HTMLElement) => EditorView.findFromDOM(container.querySelector<HTMLElement>('.cm-editor')!)!;
+  const selected = (container: HTMLElement) => {
+    const view = viewOf(container);
+    const { from, to } = view.state.selection.main;
+    return view.state.sliceDoc(from, to);
+  };
+  const flush = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+  const clickMode = (container: HTMLElement, label: string) =>
+    act(() => modeButtons(container).find((button) => button.textContent === label)!.click());
+
+  it('selects the title text and focuses the editor', async () => {
+    collab.session = liveSession('# New page\n');
+    const container = mount({ mode: 'source', title: 'New page', selectTitle: true });
+    await flush();
+    expect(selected(container)).toBe('New page');
+    expect(viewOf(container).hasFocus).toBe(true);
+  });
+
+  it('a template body without a heading: the repair adds `# Title` and that title ends up selected', async () => {
+    const session = liveSession('Agenda.\n');
+    collab.session = session;
+    const container = mount({ mode: 'live', title: 'Tpl', selectTitle: true });
+    await flush();
+    expect(session.ytext.toString()).toBe('# Tpl\n\nAgenda.\n');
+    expect(selected(container)).toBe('Tpl');
+  });
+
+  it('a blank line above the heading does not matter: the first non-empty line is the title', async () => {
+    collab.session = liveSession('\n# Tabs\n\nBody.\n');
+    const container = mount({ mode: 'source', title: 'Tabs', selectTitle: true });
+    await flush();
+    expect(selected(container)).toBe('Tabs');
+  });
+
+  it('happens once per page: Reading and back to Live edit does not select the title again', async () => {
+    collab.session = liveSession('# New page\n\nBody\n');
+    const container = mount({ mode: 'live', title: 'New page', selectTitle: true });
+    await flush();
+    expect(selected(container)).toBe('New page');
+    await clickMode(container, 'Reading');
+    await clickMode(container, 'Live edit');
+    await flush();
+    expect(selected(container)).toBe('');
+  });
+
+  it('does not take focus from a field the person is typing in', async () => {
+    collab.session = liveSession('# New page\n');
+    const input = document.createElement('input');
+    document.body.append(input);
+    act(() => input.focus());
+    const container = mount({ mode: 'source', title: 'New page', selectTitle: true });
+    await flush();
+    expect(document.activeElement).toBe(input);
+    expect(selected(container)).toBe('');
+    input.remove();
+  });
+
+  it('does not select over text the person has already typed', async () => {
+    const session = liveSession('# New page\n');
+    collab.session = session;
+    const container = mount({ mode: 'source', title: 'New page' });
+    act(() => session.ytext.insert(10, '!'));
+    expect(session.undoManager.undoStack.length).toBeGreaterThan(0);
+    const again = mount({ mode: 'source', title: 'New page', selectTitle: true });
+    await flush();
+    expect(selected(again)).toBe('');
+    expect(container).not.toBe(again);
   });
 });
