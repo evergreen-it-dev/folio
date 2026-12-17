@@ -4,7 +4,14 @@
     "errorTitle": "No se pudo renderizar el diagrama",
     "staleVersion": "Hay una nueva versión de Folio disponible: recarga la página (⌘R)",
     "copySource": "Copiar el código del diagrama",
-    "copied": "Copiado"
+    "copied": "Copiado",
+    "zoomIn": "Acercar",
+    "zoomOut": "Alejar",
+    "zoomReset": "Ajustar el diagrama",
+    "fullscreen": "Abrir en pantalla completa",
+    "close": "Cerrar",
+    "viewerAria": "Visor de diagramas",
+    "hint": "Arrastra para mover, Ctrl/⌘ + rueda para acercar o alejar"
   },
   "board": {
     "loading": "Cargando pizarra…",
