@@ -927,6 +927,32 @@ PostgreSQL, not in Git.
 
 ## What must never break
 
+- An assistant conversation has at most one active run, enforced by the
+  database: the partial unique index `ai_runs_one_active_per_conversation`
+  (migration 073, `WHERE status = 'running'`) is the real guard, the in-memory
+  map in `runs.ts` only a fast path for one process. `startRun` saves the user
+  message and the `ai_runs` row in ONE transaction and turns the index's 23505
+  into the same 409 as the fast path; the final answer and the terminal state
+  of the run are also one transaction (`finishDone`, `finishCancelled`; a
+  failing terminal write is retried, then kept in a pending set retried on a
+  timer, dropped on a permanent error or after about 10 minutes). A live run
+  refreshes `ai_runs.heartbeat_at` every 15 s; a run whose process died is
+  released after its heartbeat goes stale (120 s, above the longest event-loop
+  stall seen): a periodic sweep marks stale `running` rows that no live run of
+  this process owns as `error`, and a start that hits the index does the same
+  for its conversation's row. A finishing write that finds its row no longer
+  `running` (released meanwhile) rolls its answer back and ends the run as an
+  error; one that finds its own earlier commit (`done`) reuses that answer.
+  A graceful shutdown aborts this process's live runs (they finish as
+  `cancelled` with their partial text) and marks what is left as `error`
+  (`markRunsInterrupted`). Boot recovery (`recoverAfterRestart`) releases only
+  rows with a stale heartbeat, but still assumes one process otherwise: owner
+  filtering belongs to the multi-replica stages. The cost of not releasing
+  fresh rows at boot: after a hard crash (OOM, `kill -9`) a conversation whose
+  run was live stays busy for up to 120 s; a graceful stop has no such delay. An
+  owner id on the row would let boot release its own rows at once.
+  Every run starts through `startRun`; never
+  insert into `ai_runs` or a user turn anywhere else.
 - A day page of the journal is `<folder>/YYYY-MM-DD.md`, titled with the ISO
   date, and a day has one page: the same date asked twice, or by two clients at
   once, returns the same id. Nothing may name a day page from a localized date.
