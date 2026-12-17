@@ -40,7 +40,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { GetPromptRequestSchema, ListPromptsRequestSchema, type CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import type { ApiTokenScope, PageMeta, SpaceRole, TableColumn, TableRow, User } from '../shared/contracts.js';
-import { tableColumnSchema, tableColumnTypeSchema, tableFilterRuleSchema, tableOptionSchema } from '../shared/contracts.js';
+import { tableColumnSchema, tableColumnTypeSchema, tableFilterRuleSchema, tableOptionSchema, uiLanguageSchema } from '../shared/contracts.js';
 import * as storage from './storage.js';
 import { resolveTextLanguage } from './serverText.js';
 import type { PageIndexEntry } from './storage.js';
@@ -56,6 +56,7 @@ import { canvasOutline } from '../shared/canvas/index.js';
 import { SEARCH_GRAMMAR_NOTE, searchPages, searchPublicSpace } from './search.js';
 import { getPublicSpace, isPublicPage, publicReadablePageIds } from './publicSites.js';
 import * as session from './auth/session.js';
+import * as authStore from './auth/store.js';
 import { recordAudit } from './audit.js';
 import { isAgentPath } from './agentPath.js';
 import * as proposals from './proposals.js';
@@ -73,8 +74,8 @@ import { outputSchemas } from './mcpOutputSchemas.js';
 import { queryBaseForAgent, AGENT_BASE_MAX_ROWS } from './bases/agent.js';
 import { baseAsMarkdown } from './bases/compact.js';
 import { applyBoardOps, boardOpSchema, type BoardOp } from './boardOps.js';
-import { HttpError } from './errors.js';
-import { assertDemoAgentRootIntact } from './demo.js';
+import { badRequest, HttpError } from './errors.js';
+import { assertDemoAgentRootIntact, assertNotDemo } from './demo.js';
 import { normalizeRenameTags, renameTag } from './tags.js';
 import { assertNoReservedKey, mergePropertyPatch, PropertiesConflictError, propertiesStoreOf, readPageProperties, savePageProperties } from './properties.js';
 import { listPropertySamples, readSpacePropertyTypes } from './propertyTypes.js';
@@ -84,6 +85,7 @@ import { BASE_MAX_BYTES } from '../shared/bases/types.js';
 import { createFormFromDefinition, FormConflictError, readFormDefinition, updateFormDefinition, type FormFieldInput } from './forms/service.js';
 import { convertCanvasPage } from './canvasToBoard.js';
 import { recordPageChange, snapshotPageChange } from './pageChanges.js';
+import { renamePageTitle } from './pageRename.js';
 import { liveCopyContent, resolveCopyScope } from './copyScope.js';
 import { clearTemplateDescription, setTemplateDescription } from './templateMeta.js';
 import { artifactCapabilitySchema, artifactOriginSchema, artifactPublishBodySchema, artifactTypeSchema } from '../shared/contracts.js';
@@ -140,6 +142,9 @@ export const MCP_WRITE_TOOL_NAMES: ReadonlySet<string> = new Set([
   'create_page',
   'update_page',
   'move_page',
+  'delete_page',
+  'rename_page',
+  'create_space',
   'create_page_from_template',
   'journal_day',
   'save_page_as_template',
@@ -162,6 +167,7 @@ export const MCP_WRITE_TOOL_NAMES: ReadonlySet<string> = new Set([
   'publish_artifact',
   'add_comment',
   'reply_comment',
+  'resolve_comment',
 ]);
 
 /**
@@ -638,6 +644,39 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
         // The scan-ignore list names folders of the repository: a settings detail for the space admin's UI, not for a token.
         .map((s) => ({ ...s, scanIgnore: undefined, myRole: memberships[s.slug] }));
       return structuredResult(spaces, { spaces });
+    },
+  );
+
+  server.registerTool(
+    'create_space',
+    {
+      outputSchema: outputSchemas.create_space,
+      annotations: WRITE_ADDITIVE,
+      title: 'Create a space',
+      description:
+        "Creates a new empty space with starter templates in the caller's language and makes the caller its admin. Requires a write-scoped token. Not available in public demo mode, on a public site, or in a space-confined assistant run.",
+      inputSchema: {
+        name: z.string().trim().min(1).max(200).describe('Display name of the new space'),
+      },
+    },
+    async ({ name }) => {
+      if (!hasWriteScope) return errorResult('this action requires a token with write scope');
+      if (publicSpaceOf(actor) !== undefined) return errorResult(NOT_ON_PUBLIC_SITE);
+      if (actor.confineSpace !== undefined) return errorResult('creating a space is not available in a space-confined run');
+      if (actor.user.disabled || session.isSystemUser(actor.user)) return errorResult('account cannot create a space');
+      try {
+        assertNotDemo('Creating a space');
+        const space = await storage.createSpace(name, actor.user.id, {
+          starterTemplates: true,
+          language: uiLanguageSchema.parse(resolveTextLanguage(actor.user.lang)),
+        });
+        await authStore.setMembership(space.slug, actor.user.id, 'admin');
+        recordAudit(actor.user.id, 'space.created', space.slug, { source: 'mcp', tool: 'create_space' });
+        return structuredResult({ ...space, scanIgnore: undefined, myRole: 'admin' });
+      } catch (err) {
+        if (err instanceof HttpError) return errorResult(err.message);
+        throw err;
+      }
     },
   );
 
@@ -1284,6 +1323,113 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
       } catch (moveErr) {
         if (moveErr instanceof HttpError) return errorResult(moveErr.message);
         throw moveErr;
+      }
+    },
+  );
+
+  server.registerTool(
+    'delete_page',
+    {
+      outputSchema: outputSchemas.delete_page,
+      annotations: WRITE_DELETES,
+      title: 'Delete a page',
+      description:
+        'Moves a page to the trash. A page with subpages requires includeChildren: true. Refused for the space root, when any page of the subtree is not editable by the caller, and in a space set to review mode. Requires a write-scoped token and an editor role on the page and its subpages.',
+      inputSchema: {
+        id: z.string().describe('Id of the page to delete'),
+        includeChildren: z
+          .boolean()
+          .optional()
+          .describe('Required and must be true when the page has subpages; moves the page and its whole subtree to the trash as one item'),
+      },
+    },
+    async ({ id, includeChildren }) => {
+      if (!hasWriteScope) return errorResult('this action requires a token with write scope');
+      if (publicSpaceOf(actor) !== undefined) return errorResult(NOT_ON_PUBLIC_SITE);
+      const { entry, error } = await checkPageRole(actor, id, 'editor');
+      if (error || !entry) return errorResult(error ?? 'page not found');
+      try {
+        if (entry.isIndex && entry.dirPath === '') return errorResult('cannot delete the space root');
+        assertDemoAgentRootIntact(actor.user, entry.relPath, 'Deleting the .agent folder');
+        let before = snapshotPageChange(entry);
+        let childrenCount = 0;
+        const trashItemId = await storage.deletePage(id, actor.user.id, async (fresh) => {
+          assertDemoAgentRootIntact(actor.user, fresh.relPath, 'Deleting the .agent folder');
+          await session.requireMayDelete(actor.user, fresh);
+          before = snapshotPageChange(fresh);
+          childrenCount = await storage.countPageChildren(fresh);
+          if (childrenCount > 0 && !includeChildren) {
+            throw badRequest(`this page has ${childrenCount} subpage${childrenCount === 1 ? '' : 's'}; pass includeChildren: true to delete it with its subpages`);
+          }
+        });
+        gitSync.recordEditor(entry.space, { name: actor.user.name, email: actor.user.email });
+        gitSync.noteActivity(entry.space);
+        if (trashItemId) await recordPageChange(actor.user.id, 'page.delete', id, entry.space, before, { ...before, trashItemId });
+        recordAudit(actor.user.id, 'page.deleted', id, { source: 'mcp', tool: 'delete_page', childrenCount });
+        return structuredResult({ ok: true, childrenCount, ...(trashItemId ? { trashItemId } : {}) });
+      } catch (err) {
+        if (err instanceof HttpError) return errorResult(err.message);
+        throw err;
+      }
+    },
+  );
+
+  server.registerTool(
+    'rename_page',
+    {
+      outputSchema: outputSchemas.page,
+      annotations: WRITE_OVERWRITES,
+      title: 'Rename a page',
+      description:
+        'Renames a page by changing either its title or its slug (file name), never both at once. Changing a document title also updates an auto-derived slug; changing a slug rewrites incoming links in one Git commit. Refused for the space root and in a space set to review mode. Requires a write-scoped token and an editor role on the page.',
+      inputSchema: {
+        id: z.string().describe('Id of the page to rename'),
+        title: z.string().optional().describe('New page title (trimmed, non-empty). Pass either title or slug, not both'),
+        slug: z.string().optional().describe('New slug or file name without extension. Rewrites incoming links in one Git commit. Pass either title or slug, not both'),
+      },
+    },
+    async ({ id, title, slug }) => {
+      if (!hasWriteScope) return errorResult('this action requires a token with write scope');
+      if (publicSpaceOf(actor) !== undefined) return errorResult(NOT_ON_PUBLIC_SITE);
+      if ((title !== undefined) === (slug !== undefined)) return errorResult('pass exactly one of title or slug');
+      const { entry, error } = await checkPageRole(actor, id, 'editor');
+      if (error || !entry) return errorResult(error ?? 'page not found');
+      try {
+        assertDemoAgentRootIntact(actor.user, entry.relPath, 'Renaming the .agent folder');
+        const before = snapshotPageChange(entry);
+        const author = { name: actor.user.name, email: actor.user.email };
+        if (title !== undefined) {
+          const cleanTitle = title.replace(/[\r\n]+/g, ' ').trim();
+          if (!cleanTitle) return errorResult('title must not be empty');
+          if (entry.isIndex && entry.dirPath === '') return errorResult('cannot rename the space root');
+          gitSync.recordEditor(entry.space, author);
+          const result = await renamePageTitle(entry, cleanTitle, actor.user, { refuseSpaceRoot: true, followFileName: true });
+          gitSync.noteActivity(entry.space);
+          const after = snapshotPageChange(await storage.requireEntry(id));
+          if (storage.isFreeNameKind(entry.kind)) {
+            if (before.path !== after.path) {
+              await recordPageChange(actor.user.id, 'page.slug', id, entry.space, before, after);
+              recordAudit(actor.user.id, 'page.slug_changed', id, { source: 'mcp', tool: 'rename_page' });
+            }
+          } else if (before.title !== after.title) {
+            await recordPageChange(actor.user.id, 'page.rename', id, entry.space, before, after);
+            recordAudit(actor.user.id, 'page.renamed', id, { source: 'mcp', tool: 'rename_page' });
+          }
+          return structuredResult(result);
+        }
+        if (!slug!.trim()) return errorResult('slug must not be empty');
+        if (entry.isIndex && entry.dirPath === '') return errorResult('cannot change the slug of the space root');
+        gitSync.recordEditor(entry.space, author);
+        const result = await collab.renamePageSlug(id, slug!, author);
+        const after = snapshotPageChange(await storage.requireEntry(id));
+        if (before.path !== after.path) {
+          await recordPageChange(actor.user.id, 'page.slug', id, entry.space, before, after);
+          recordAudit(actor.user.id, 'page.slug_changed', id, { source: 'mcp', tool: 'rename_page' });
+        }
+        return structuredResult(result);
+      } catch (err) {
+        if (err instanceof HttpError) return errorResult(err.message);
+        throw err;
       }
     },
   );
@@ -2515,6 +2661,38 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
       if (!comment) return errorResult('comment thread not found');
       recordAudit(actor.user.id, 'comment.created', entry.id, { source: 'mcp', tool: 'reply_comment', threadId, commentId: comment.id });
       return structuredResult({ comment: { id: comment.id, threadId, body: comment.body, createdAt: comment.createdAt } });
+    },
+  );
+
+  server.registerTool(
+    'resolve_comment',
+    {
+      outputSchema: outputSchemas.resolve_comment,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      title: 'Resolve or reopen a comment thread',
+      description:
+        'Marks an inline comment thread as resolved or reopens it (a thread id from list_comments). Requires a write-scoped token and either the thread starter or an editor of the page. Not available on a public site. Returns the updated thread.',
+      inputSchema: {
+        threadId: z.string().describe('Comment thread id, from list_comments'),
+        status: z.enum(['resolved', 'open']).describe('New status for the thread: "resolved" or "open"'),
+      },
+    },
+    async ({ threadId, status }) => {
+      if (!hasWriteScope) return errorResult('this action requires a token with write scope');
+      if (publicSpaceOf(actor) !== undefined) return errorResult(NOT_ON_PUBLIC_SITE);
+      const thread = await commentStore.getThread(threadId);
+      if (!thread) return errorResult('comment thread not found');
+      const { entry, error } = await checkPageRole(actor, thread.pageId, 'viewer');
+      if (error || !entry) return errorResult('comment thread not found');
+      const rights = await commentStore.commentRights(actor.user, entry);
+      if (!rights.canComment) return errorResult('commenting requires a signed-in account that can read the page');
+      if (thread.createdBy?.id !== actor.user.id && !rights.canModerate) {
+        return errorResult('only the thread starter or an editor of the page can resolve or reopen it');
+      }
+      const updated = await commentStore.setThreadStatus(threadId, status, actor.user.id);
+      if (!updated) return errorResult('comment thread not found');
+      recordAudit(actor.user.id, 'comment.thread_status', entry.id, { source: 'mcp', tool: 'resolve_comment', threadId, status });
+      return structuredResult({ thread: agentThread(updated) });
     },
   );
 

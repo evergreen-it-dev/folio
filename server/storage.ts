@@ -4387,10 +4387,11 @@ export async function writeTableDoc(id: string, doc: TableDoc): Promise<PageMeta
   return toPageMeta(entry);
 }
 
-export async function renameDocDirect(id: string, title: string): Promise<PageMeta> {
+export async function renameDocDirect(id: string, title: string, opts?: { refuseSpaceRoot?: boolean }): Promise<PageMeta> {
   const { entry, updated } = await withDocFileLock(id, async () => {
     const entry = await requireEntry(id);
     if (entry.kind !== 'doc') throw badRequest('page is not a document');
+    if (opts?.refuseSpaceRoot && entry.isIndex && entry.dirPath === '') throw badRequest('cannot rename the space root');
     const current = entry.body ?? (await readFreshDocBody(id));
     const updated = replaceFirstH1(current, title);
     await requireFileAtIndexedPath(entry.absPath);
@@ -4449,7 +4450,9 @@ export async function setBoardTitle(id: string, title: string): Promise<PageMeta
  * territory, not implemented here; this function only ever touches the file
  * directly, same caveat writeTableDoc already carries.
  */
-export async function renameTableFile(id: string, title: string): Promise<PageMeta> {
+export async function renameTableFile(id: string, title: string, opts?: { refuseSpaceRoot?: boolean }): Promise<PageMeta> {
+  const entry = await requireEntry(id);
+  if (opts?.refuseSpaceRoot && entry.isIndex && entry.dirPath === '') throw badRequest('cannot rename the space root');
   const doc = await readFreshTableDoc(id);
   return writeTableDoc(id, { ...doc, head: replaceFirstH1(doc.head, title) });
 }
@@ -5374,6 +5377,7 @@ export async function renamePageSlug(id: string, rawSlug: string): Promise<SlugR
   return withSpaceLock(stale.space, async () => {
     const entry = await requireEntry(id);
     if (entry.space !== stale.space) throw notFound('page');
+    if (entry.isIndex && entry.dirPath === '') throw badRequest('cannot change the slug of the space root');
     const space = entry.space;
     let srcAbs: string;
     let destAbs: string;
@@ -5756,6 +5760,19 @@ async function countTrashChildren(space: string, dirPath: string, selfIncluded =
   const rows = await query<{ path: string }>('SELECT path FROM pages_index WHERE space_slug = $1', [space]);
   const inSubtree = rows.filter((r) => r.path.startsWith(`${dirPath}/`)).length;
   return selfIncluded ? Math.max(0, inSubtree - 1) : inSubtree;
+}
+
+/** Subpages that `deletePage(entry.id)` would take along into the trash, using the same subtree rules and no space lock. */
+export async function countPageChildren(entry: PageIndexEntry): Promise<number> {
+  if (entry.isIndex) {
+    if (entry.dirPath === '') return 0;
+    return countTrashChildren(entry.space, posixParent(entry.relPath));
+  }
+  const stem = relPathStem(entry.relPath, entry.kind);
+  const candidate = path.join(path.dirname(entry.absPath), stem);
+  if (!(await isDirectory(candidate))) return 0;
+  const childDirRelPath = entry.dirPath ? `${entry.dirPath}/${stem}` : stem;
+  return countTrashChildren(entry.space, childDirRelPath, false);
 }
 
 /**

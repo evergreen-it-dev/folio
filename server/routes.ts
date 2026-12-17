@@ -75,7 +75,7 @@ import { updateNewPageModeBodySchema } from '../shared/newPageMode.js';
 import * as collab from './collab.js';
 import { decodeScenePayload, extractScenePayload } from './confluenceWhiteboard.js';
 import * as tables from './tables/service.js';
-import * as forms from './forms/service.js';
+import { renamePageTitle } from './pageRename.js';
 import { clampSearchLimit, clampSearchOffset, searchPages } from './search.js';
 import { buildPageDoc } from './pageDoc.js';
 import { publicUrlOrOrigin, requestOrigin } from './publicUrl.js';
@@ -1500,45 +1500,7 @@ export function registerRoutes(app: FastifyInstance): void {
     session.requireWriteScope(request);
     gitSync.recordEditor(entry.space, { name: request.authUser!.name, email: request.authUser!.email });
 
-    let result: PageMeta;
-    if (entry.kind === 'doc') {
-      result = (await collab.applyH1Rename(id, body.title)) ? storage.toPageMeta(await storage.requireEntry(id)) : await storage.renameDocDirect(id, body.title);
-      // Same rule as the live H1 edit: an auto-derived slug follows the title.
-      await collab.maybeAutoRenameSlug(id, entry.title ?? null, body.title, { name: request.authUser!.name, email: request.authUser!.email });
-      result = storage.toPageMeta(await storage.requireEntry(id));
-    } else if (entry.kind === 'table') {
-      // A table has an H1 too, but it lives in the `head` of a structured
-      // Y.Doc. applyH1Rename already knows how to update a live table without
-      // racing the CRDT; if the room is not open, only the H1 in the file is rewritten directly.
-      result = (await collab.applyH1Rename(id, body.title))
-        ? storage.toPageMeta(await storage.requireEntry(id))
-        : await storage.renameTableFile(id, body.title);
-    } else if (entry.kind === 'pdf' || entry.kind === 'office') {
-      // A pdf/office page's title IS its filename (server/storage.ts's
-      // titleFallback) — there is no separate title to edit; the slug-rename
-      // endpoint (which renames the file itself) is the only way to change
-      // what a pdf/office page is called.
-      throw badRequest('a pdf/office page has no separate title — use the slug rename to change its filename');
-    } else if (entry.kind === 'artifact') {
-      // An artifact's title lives in its artifact.yaml; the folder keeps its name (the slug rename moves it).
-      result = await setArtifactTitleIcon(id, { title: body.title }, request.authUser!);
-    } else if (storage.isFreeNameKind(entry.kind)) {
-      // A canvas / base is named by its file, as in Obsidian (owner, 16.10.2026): the new title IS the file name
-      // (any valid one — spaces, Unicode), so renaming it is a file rename with the links, sidecar and commit of one.
-      result = await collab.renamePageSlug(id, body.title, { name: request.authUser!.name, email: request.authUser!.email });
-    } else if (entry.kind === 'form') {
-      // Round FORMS: a form's title is a frontmatter field, not an H1 — no
-      // collab room to consult, always a direct write (storage.ts's own note).
-      result = await storage.renameFormDirect(id, body.title);
-      // Owner ask (22.09.2026): the paired table's title follows the form's
-      // — best-effort, see forms.renamePairedTableBestEffort's doc comment.
-      const formDoc = await storage.readFreshFormDoc(id);
-      await forms.renamePairedTableBestEffort(entry, formDoc.table, body.title.trim(), request.authUser!);
-    } else {
-      // Title only — the file itself (a board's slug) never moves; see
-      // setBoardTitle's doc comment for the link-breaking bug this replaced.
-      result = await storage.setBoardTitle(id, body.title);
-    }
+    const result = await renamePageTitle(entry, body.title, request.authUser!, { followFileName: true });
     gitSync.noteActivity(entry.space);
     const after = snapshotPageChange(await storage.requireEntry(id));
     // A canvas / base rename moved its file: it undoes as the slug change it is.

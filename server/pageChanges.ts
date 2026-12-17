@@ -13,7 +13,7 @@ import { docExtOf } from '../shared/mdx.js';
 import * as storage from './storage.js';
 import type { PageIndexEntry } from './storage.js';
 import * as collab from './collab.js';
-import * as forms from './forms/service.js';
+import { renamePageTitle } from './pageRename.js';
 import * as gitSync from './gitSync.js';
 import * as session from './auth/session.js';
 import * as trash from './trash/service.js';
@@ -120,29 +120,6 @@ export async function listPageChanges(actorId: string, space: string, limit = 10
   return rows.map(toInfo);
 }
 
-async function renamePage(entry: PageIndexEntry, title: string, actor: User): Promise<PageMeta> {
-  if (entry.kind === 'doc') {
-    return (await collab.applyH1Rename(entry.id, title))
-      ? storage.toPageMeta(await storage.requireEntry(entry.id))
-      : storage.renameDocDirect(entry.id, title);
-  }
-  if (entry.kind === 'table') {
-    return (await collab.applyH1Rename(entry.id, title))
-      ? storage.toPageMeta(await storage.requireEntry(entry.id))
-      : storage.renameTableFile(entry.id, title);
-  }
-  if (entry.kind === 'form') {
-    const result = await storage.renameFormDirect(entry.id, title);
-    // Undo must behave like the forward rename: the paired table's title
-    // follows too — best-effort, see forms.renamePairedTableBestEffort's
-    // doc comment.
-    const formDoc = await storage.readFreshFormDoc(entry.id);
-    await forms.renamePairedTableBestEffort(entry, formDoc.table, title.trim(), actor);
-    return result;
-  }
-  return storage.setBoardTitle(entry.id, title);
-}
-
 function requireSame(actual: string, expected: string): void {
   if (actual !== expected) throw conflict('page changed after this action; undo is no longer safe');
 }
@@ -215,7 +192,7 @@ export async function undoPageChange(actor: User, space: string, id: string, via
     case 'page.rename':
       if (!row.before_state) throw conflict('this change cannot be undone');
       requireSame(current.title, row.after_state.title);
-      page = await renamePage(entry, row.before_state.title, actor);
+      page = await renamePageTitle(entry, row.before_state.title, actor);
       break;
     case 'page.move':
       if (!row.before_state) throw conflict('this change cannot be undone');
