@@ -151,20 +151,46 @@ const WRITE_DEBOUNCE_MS = 800;
 
 interface DebouncedWriter {
   schedule(): void;
+  /** Runs `fn` now, or once more after the run in flight; resolves when that run has finished. */
   flush(): Promise<void>;
-  /** Cancels any pending timer WITHOUT running `fn` — unlike flush(), the scheduled write never happens. Used by reconcileLiveRoomsAfterReset below: a reset-to-remote just rewrote the file, and flushing a stale in-memory write over it would silently reintroduce whatever the reset just threw away. */
+  /** Cancels any pending timer and any follow-up queued behind the run in flight, WITHOUT running `fn`. Used by reconcileLiveRoomsAfterReset below: a reset-to-remote just rewrote the file, and flushing a stale in-memory write over it would silently reintroduce whatever the reset just threw away. */
   cancel(): void;
   /** Runs a scheduled write now, or waits for one already running, until neither is left — and unlike flush(), never writes when nothing is pending. Used by settleRoomsForSync below. */
   settle(): Promise<void>;
 }
 
-/** Debounces `fn`; `flush()` cancels any pending timer and runs `fn` immediately; `cancel()` cancels it and does NOT run `fn`. Exported for tests. */
+/** Debounces `fn` and never runs it twice at once: a request during a run queues exactly one more run after it. `cancel()` drops the timer and the queued run. Exported for tests. */
 export function createDebouncedWriter(fn: () => void | Promise<void>, ms: number): DebouncedWriter {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let inFlight: Promise<void> | undefined;
+  // Two overlapping saves of one room could land on disk in either order.
+  let dirty = false;
+  let followUp: { promise: Promise<void>; resolve: () => void; reject: (err: unknown) => void } | undefined;
   const run = (): Promise<void> => {
-    const p = Promise.resolve(fn()).finally(() => {
-      if (inFlight === p) inFlight = undefined;
+    if (inFlight) {
+      dirty = true;
+      if (!followUp) {
+        let resolve!: () => void;
+        let reject!: (err: unknown) => void;
+        const promise = new Promise<void>((res, rej) => {
+          resolve = res;
+          reject = rej;
+        });
+        followUp = { promise, resolve, reject };
+      }
+      return followUp.promise;
+    }
+    // A synchronous throw must still reach finally, or a queued follow-up would never settle.
+    const p = new Promise<void>((resolve) => resolve(fn())).finally(() => {
+      inFlight = undefined;
+      const waiting = followUp;
+      followUp = undefined;
+      if (dirty) {
+        dirty = false;
+        run().then(waiting?.resolve, waiting?.reject);
+      } else {
+        waiting?.resolve(); // cancel() dropped the follow-up
+      }
     });
     inFlight = p;
     return p;
@@ -200,6 +226,7 @@ export function createDebouncedWriter(fn: () => void | Promise<void>, ms: number
         clearTimeout(timer);
         timer = undefined;
       }
+      dirty = false;
     },
   };
 }
