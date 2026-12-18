@@ -35,7 +35,7 @@ export interface UserMenuProps {
   space?: string;
 }
 
-/** Sidebar-bottom user menu: avatar initials + name, opens to personal settings, the tools/administration sections (the latter instance-admin only), and sign-out. */
+/** Sidebar-bottom user menu: avatar initials + name, opens to the account section (personal settings, tokens, git, AI), administration (instance-admin only), and sign-out. */
 export function UserMenu({ space = '' }: UserMenuProps) {
   const { t } = useTranslation('app');
   const { user, logout } = useAuth();
@@ -77,23 +77,8 @@ export function UserMenu({ space = '' }: UserMenuProps) {
       >
         {(close) => (
           <div className="w-56">
-            {/* Round 22 (menu-reorg) set up three labeled sections; round 28
-                dissolved the first one. The personal section used to hold the
-                width/theme/language/username controls inline — four stacked
-                widgets inside a dropdown — and the owner asked for them in a
-                window of their own, so they now live in SettingsDialog and
-                this is the single item that opens it. It leads the menu
-                UNLABELED on purpose: a section heading over exactly one item
-                is noise, and it mirrors the Help/Sign-out group at the
-                bottom, which has always been an unlabeled group too.
-                The tools section (tokens/git) and the administration section
-                (instance-admin only, same gate Users already had) are
-                untouched. Import from Confluence still sits alongside Users/
-                Spaces in that last section VISUALLY while deliberately
-                keeping its own current (non-admin-gated) availability —
-                DEV-PLAN's own wording is "leave it with the present rights,
-                just regroup": it renders unconditionally, only the
-                heading+Users+Spaces above it are admin-only. */}
+            {/* Leading with a lone unlabeled "Settings" item above a divider made it read like a menu header; group it in Account with the other personal items. */}
+            <SectionLabel first>{t('auth.userMenu.sections.account')}</SectionLabel>
             <MenuItem
               icon={<SlidersHorizontal size={14} />}
               onSelect={() => {
@@ -103,8 +88,6 @@ export function UserMenu({ space = '' }: UserMenuProps) {
             >
               {t('auth.userMenu.settings')}
             </MenuItem>
-
-            <SectionLabel>{t('auth.userMenu.sections.tools')}</SectionLabel>
             <MenuItem
               icon={<KeyRound size={14} />}
               onSelect={() => {
@@ -227,6 +210,8 @@ export function UserMenu({ space = '' }: UserMenuProps) {
                 {t('trash.title')}
               </MenuItem>
             )}
+            {/* Import stays available to non-admins; separate it from Account when Administration is hidden. */}
+            {!user.isAdmin && <div role="separator" className="my-1 border-t border-neutral-200 dark:border-neutral-700" />}
             <MenuItem
               icon={<HardDriveDownload size={14} />}
               onSelect={() => {
@@ -237,7 +222,7 @@ export function UserMenu({ space = '' }: UserMenuProps) {
               {t('import.title')}
             </MenuItem>
 
-            <div className="border-t border-neutral-200 pt-1 dark:border-neutral-700">
+            <div className="mt-1 border-t border-neutral-200 pt-1 dark:border-neutral-700">
               <MenuItem
                 icon={<Compass size={14} />}
                 onSelect={() => {
@@ -328,10 +313,9 @@ export function UserMenu({ space = '' }: UserMenuProps) {
   );
 }
 
-/** Round 22 (menu-reorg): a section-grouping heading inside the user menu — a border-top divider + small caption, same visual language each individual field label here already used, just one level up (groups several items/controls, not one). */
-function SectionLabel({ children }: { children: ReactNode }) {
+function SectionLabel({ children, first = false }: { children: ReactNode; first?: boolean }) {
   return (
-    <div className="border-t border-neutral-200 px-2.5 pt-2 pb-1.5 dark:border-neutral-700">
+    <div className={first ? 'px-2.5 pt-1 pb-1.5' : 'mt-1 border-t border-neutral-200 px-2.5 pt-2 pb-1.5 dark:border-neutral-700'}>
       <div className="text-xs font-medium text-neutral-400 dark:text-neutral-500">{children}</div>
     </div>
   );

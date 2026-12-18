@@ -62,7 +62,7 @@
     },
     "userMenu": {
       "label": "User menu",
-      "settings": "Settings",
+      "settings": "Personal settings…",
       "users": "Users",
       "spaces": "Spaces",
       "assistantAnalytics": "Assistant analytics",
@@ -73,7 +73,7 @@
       "signOut": "Sign out",
       "reportProblem": "Report a problem",
       "sections": {
-        "tools": "Tools",
+        "account": "Account",
         "admin": "Administration"
       }
     }

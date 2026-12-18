@@ -62,7 +62,7 @@
     },
     "userMenu": {
       "label": "사용자 메뉴",
-      "settings": "설정",
+      "settings": "개인 설정…",
       "users": "사용자",
       "spaces": "스페이스",
       "assistantAnalytics": "AI 도우미 분석",
@@ -73,7 +73,7 @@
       "signOut": "로그아웃",
       "reportProblem": "문제 신고",
       "sections": {
-        "tools": "도구",
+        "account": "계정",
         "admin": "관리"
       }
     }

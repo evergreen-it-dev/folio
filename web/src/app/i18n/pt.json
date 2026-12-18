@@ -64,7 +64,7 @@
     },
     "userMenu": {
       "label": "Menu do usuário",
-      "settings": "Configurações",
+      "settings": "Configurações pessoais…",
       "users": "Usuários",
       "spaces": "Espaços",
       "assistantAnalytics": "Análises do assistente",
@@ -75,7 +75,7 @@
       "signOut": "Sair",
       "reportProblem": "Relatar um problema",
       "sections": {
-        "tools": "Ferramentas",
+        "account": "Conta",
         "admin": "Administração"
       }
     }

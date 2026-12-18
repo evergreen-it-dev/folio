@@ -145,7 +145,7 @@ describe('SentryHost', () => {
 describe('the user menu', () => {
   async function openMenu() {
     fireEvent.click(await screen.findByRole('button', { name: 'User menu' }));
-    await screen.findByRole('menuitem', { name: 'Settings' });
+    await screen.findByRole('menuitem', { name: 'Personal settings…' });
   }
   const menu = () =>
     wrap(
