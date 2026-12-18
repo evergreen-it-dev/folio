@@ -23,7 +23,7 @@ import { TEAMS_SESSION_TTL_MS, TEAMS_TOKEN_PREFIX } from './sessionTtl.js';
 import { isPublicPage, publicReadablePageIds } from '../publicSites.js';
 
 export const SESSION_COOKIE_NAME = 'folio_session';
-const PAT_PREFIX = 'folio_pat_';
+export const PAT_PREFIX = 'folio_pat_';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -366,8 +366,10 @@ export async function userForToken(token: string | undefined | null): Promise<Us
 
 function extractBearerPat(request: FastifyRequest): string | undefined {
   const header = request.headers.authorization;
-  if (!header?.startsWith('Bearer ')) return undefined;
-  const token = header.slice('Bearer '.length).trim();
+  if (!header) return undefined;
+  const match = /^Bearer\s+(\S+)$/i.exec(header.trim());
+  if (!match) return undefined;
+  const token = match[1];
   return token.startsWith(PAT_PREFIX) ? token : undefined;
 }
 

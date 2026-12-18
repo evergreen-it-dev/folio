@@ -866,8 +866,16 @@ PostgreSQL, not in Git.
 - **MCP** at `/mcp`, 57 tools, each with explicit `title` and
   `readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`
   annotations, plus a short `instructions` text on `initialize`. `search` and `fetch` are read-only twins of `search_pages` and `read_page` with the same access rules; they exist because ChatGPT deep research and company knowledge only accept tools with exactly those names. Ready-made client setups live in `integrations/` (placeholders only), and `.claude-plugin/marketplace.json` makes the Claude Code plugin installable from this repository. It accepts a
-  personal access token (`folio_pat_…`) or an OAuth access token
-  (`folio_oat_…`); the code is `server/mcpRoutes.ts`. Folio is its own OAuth
+  personal access token (`folio_pat_…`), a Folio OAuth access token
+  (`folio_oat_…`), or (opt-in, `server/mcpJwt.ts`) an external OIDC / RFC 9068
+  Bearer JWT verified against the configured issuer's JWKS
+  (`FOLIO_MCP_JWT_ISSUER` + `FOLIO_MCP_JWT_AUDIENCE`, mapped through
+  `user_identities(issuer, subject)` with optional verified-`email` +
+  allowlisted-domain + `already_linked`-guarded fallback; always granted
+  `read`+`write` scopes governed by Folio RBAC; returns 403 without
+  `WWW-Authenticate` when the account is missing or disabled, 503 on
+  JWKS/discovery outage, never accepted on REST); the mount is
+  `server/mcpRoutes.ts`. Folio is its own OAuth
   2.1 authorization server (`server/oauth/`, migration 034): discovery
   documents, dynamic client registration and Client ID Metadata Documents,
   authorization code with PKCE S256 only, consent on top of the cookie

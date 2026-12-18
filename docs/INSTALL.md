@@ -309,6 +309,22 @@ Provider notes:
   `groups` claim in the authorization server if you want it.
 - **Google**: see below.
 
+### External OIDC JWTs for `/mcp`
+
+To place an external OAuth 2.1 proxy in front of `/mcp` (forwarding an IdP access token as `Authorization: Bearer <jwt>`), set both `FOLIO_MCP_JWT_ISSUER` and `FOLIO_MCP_JWT_AUDIENCE`:
+
+| Setting | What it does |
+|---|---|
+| `FOLIO_MCP_JWT_ISSUER` | Exact `iss` claim expected on the JWT, for example `https://sso.example.com/realms/acme`. Must use `https://` (`http://` is accepted on loopback addresses `localhost`, `*.localhost`, `127.0.0.1`, `[::1]`, or with `FOLIO_OIDC_ALLOW_HTTP=1`). |
+| `FOLIO_MCP_JWT_AUDIENCE` | Comma- or space-separated allowed `aud` values, for example `folio-mcp`. Use a dedicated audience for Folio MCP rather than a general browser client id. Required whenever `FOLIO_MCP_JWT_ISSUER` is set. |
+| `FOLIO_MCP_JWT_JWKS_URI` | Optional explicit JWKS URL. When omitted, Folio discovers `jwks_uri` from `<issuer>/.well-known/openid-configuration` (verifying that the discovery `issuer` matches verbatim and refusing loopback `jwks_uri` for remote issuers). |
+| `FOLIO_MCP_JWT_SUBJECT_CLAIM` | JWT claim (supports dot paths) matched against `user_identities.subject` for the configured issuer (populated when a person signs in through OIDC SSO with the same issuer). Defaults to `sub`; any custom claim must match the exact subject value stored in `user_identities`. |
+| `FOLIO_MCP_JWT_ALLOWED_CLIENTS` | Optional comma- or space-separated list of allowed `azp` / `client_id` values to pin tokens to a specific proxy client. |
+| `FOLIO_MCP_JWT_EMAIL_MATCH` | `true`: when `(issuer, subject)` has no `user_identities` row, look up an existing Folio account by the standard OIDC `email` claim. Requires `email_verified: true` on the JWT (providers that omit `email_verified`, such as Entra ID, are refused), a non-empty `FOLIO_MCP_JWT_ALLOWED_DOMAINS`, and that the matched account is not already linked to another subject under this issuer. Never creates accounts. |
+| `FOLIO_MCP_JWT_ALLOWED_DOMAINS` | Comma- or space-separated email domains allowed for `FOLIO_MCP_JWT_EMAIL_MATCH` (also checked against Google `hd` when present). Required when `FOLIO_MCP_JWT_EMAIL_MATCH=true`. |
+
+Leave all `FOLIO_MCP_JWT_*` variables empty (or `FOLIO_MCP_JWT_EMAIL_MATCH=false`) to keep external JWT auth off; partial or unsafe configuration fails startup. External JWTs are accepted on `/mcp` only (never on `/api/*` or cookie-only admin routes), always receive `read` and `write` MCP scopes (`scope`/`scp` claims on the JWT are not inspected, while Folio's space/page RBAC and review mode still apply), and PATs (`folio_pat_*`) plus Folio's built-in OAuth tokens (`folio_oat_*`) keep working alongside them.
+
 ### Syncing groups from the identity provider
 
 Folio can put people into its [groups](FEATURES.md) according to the groups the
