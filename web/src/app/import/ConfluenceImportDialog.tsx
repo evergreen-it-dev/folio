@@ -187,9 +187,12 @@ export function ConfluenceImportDialog({ onClose, currentSpace }: ConfluenceImpo
     }
     setSubmitting(true);
     try {
+      const space = targetSpace.trim() || undefined;
       const base = {
         pageUrl: pageUrl.trim(),
-        targetSpace: targetSpace.trim() || undefined,
+        targetSpace: space,
+        // The server needs the intent: guessing it from whether the slug exists would reveal private spaces.
+        targetSpaceMode: space ? target : undefined,
         targetPath: target === 'existing' ? targetPath.trim() : '',
         includeChildren,
       };

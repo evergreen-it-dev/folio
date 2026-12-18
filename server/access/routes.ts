@@ -91,11 +91,13 @@ export async function applyAccessBulk(actor: User, body: AccessBulkBody): Promis
 
   for (const change of body.changes) {
     try {
-      if (!(await storage.spaceExists(change.space))) {
-        errors.push({ userId: change.userId, space: change.space, error: 'space not found' });
+      const administers = await session.canAdministerSpace(actor, change.space);
+      // One error for "no such space" and "a private space you cannot see", so the batch is no existence probe.
+      if (!(await storage.spaceExists(change.space)) || (!administers && !(await session.effectiveRole(actor, change.space)))) {
+        errors.push({ userId: change.userId, space: change.space, error: 'space not found or not administered' });
         continue;
       }
-      if (!(await session.canAdministerSpace(actor, change.space))) {
+      if (!administers) {
         errors.push({ userId: change.userId, space: change.space, error: 'requires instance admin, or admin role in this space' });
         continue;
       }
@@ -152,8 +154,7 @@ export async function applyAccessBulk(actor: User, body: AccessBulkBody): Promis
 // ---------------------------------------------------------------------------
 
 export async function updateSpaceVisibility(actor: User, space: string, visibility: SpaceVisibility): Promise<{ slug: string; visibility: SpaceVisibility }> {
-  if (!(await storage.spaceExists(space))) throw notFound('space');
-  if (!(await session.canAdministerSpace(actor, space))) throw forbidden('requires instance admin, or admin role in this space');
+  await session.requireSpaceAdministratorForUser(actor, space);
   await store.setSpaceVisibility(space, visibility);
   invalidatePublicSiteCache();
   recordAudit(actor.id, 'space.visibility', space, { visibility });
@@ -168,8 +169,7 @@ export async function updateSpaceVisibility(actor: User, space: string, visibili
 // ---------------------------------------------------------------------------
 
 export async function getSpaceAccessLog(actor: User, space: string): Promise<AccessLogEntry[]> {
-  if (!(await storage.spaceExists(space))) throw notFound('space');
-  if (!(await session.canAdministerSpace(actor, space))) throw forbidden('requires instance admin, or admin role in this space');
+  await session.requireSpaceAdministratorForUser(actor, space);
   return store.listAccessLogForSpace(space, ACCESS_LOG_LIMIT, resolveTextLanguage(actor.lang));
 }
 

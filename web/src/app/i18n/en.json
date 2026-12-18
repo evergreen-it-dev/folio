@@ -331,7 +331,10 @@
       "space": "You don't have access to the space “{{space}}”.",
       "restrictedPage": "This page is open only to specific people. Request access and its owner will get the request.",
       "restrictedPageAdmin": "This page is open only to specific people. As a Folio admin you can give yourself access (it's recorded in the access log).",
-      "generic": "You don't have access to this page."
+      "generic": "You don't have access to this page.",
+      "unknownTitle": "Not found or no access",
+      "unknownSpace": "The space “{{space}}” doesn't exist, or you don't have access to it.",
+      "unknownPage": "This page doesn't exist, or you don't have access to it."
     },
     "root": {
       "connectionError": "Could not reach the Folio server. Make sure the server is running, then reload the page.",
@@ -406,10 +409,10 @@
       "crashed": "This page could not be shown.",
       "chunkFailed": "Part of the app could not be loaded. Reload the page.",
       "loading": "Loading the page…",
-      "notFound": "This page wasn't found — it may have been deleted or moved.",
+      "notFound": "This page wasn't found — it may have been moved, renamed or deleted, or you may not have access to it.",
       "loadFailed": "Could not load the page",
       "gone": {
-        "title": "This page moved or was removed",
+        "title": "This page isn't available",
         "body": "This page wasn't found — it may have been moved, renamed or deleted. Search for it, or go to the start of the space.",
         "spaceHome": "Go to {{space}}",
         "searchLabel": "Search this space",

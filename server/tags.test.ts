@@ -277,7 +277,7 @@ describe('tag pages and the space-wide rename (real PG, real git)', () => {
   });
 
   it('guards: an outsider is refused, a missing space is 404, a path that is not .../pages is 404', async () => {
-    expect((await tagPages('work', outsiderAuth)).status).toBe(403);
+    expect((await tagPages('work', outsiderAuth)).status).toBe(404);
     const ghost = await app.inject({ method: 'GET', url: '/api/spaces/no-such-space/tags/work/pages', headers: editorAuth });
     expect(ghost.statusCode).toBe(404);
     const notPages = await app.inject({ method: 'GET', url: `/api/spaces/${slug}/tags/work/nonsense`, headers: editorAuth });
@@ -287,7 +287,7 @@ describe('tag pages and the space-wide rename (real PG, real git)', () => {
 
   it('rename is refused for a viewer, an outsider, a read-scope token, a bad body, and for the same tag', async () => {
     expect((await rename('work', 'x', viewerAuth)).statusCode).toBe(403);
-    expect((await rename('work', 'x', outsiderAuth)).statusCode).toBe(403);
+    expect((await rename('work', 'x', outsiderAuth)).statusCode).toBe(404);
     const readPat = await authStore.createApiToken(editor.id, 'read', ['read']);
     const refused = await app.inject({ method: 'POST', url: `/api/spaces/${slug}/tags/rename`, headers: { authorization: `Bearer ${readPat.token}` }, payload: { from: 'work', to: 'x' } });
     expect(refused.statusCode).toBe(403);

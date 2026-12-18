@@ -1546,6 +1546,9 @@ export type SaveConfluenceCredentialBody = z.infer<typeof saveConfluenceCredenti
  * 'basic' is the same as 'cloud' in saved credentials; the mapping lives in
  * one place on the server (confluenceImport.ts).
  */
+export const confluenceTargetSpaceModeSchema = z.enum(['existing', 'new']);
+export type ConfluenceTargetSpaceMode = z.infer<typeof confluenceTargetSpaceModeSchema>;
+
 export const confluenceImportRequestSchema = z
   .object({
     pageUrl: z.string().min(1),
@@ -1556,6 +1559,8 @@ export const confluenceImportRequestSchema = z
     /** Save the entered credentials for this host (works only together with auth). */
     save: z.boolean().optional(),
     targetSpace: z.string().optional(),
+    /** Explicit mode so existing-space imports never silently create a space and new-space imports never probe private slugs. */
+    targetSpaceMode: confluenceTargetSpaceModeSchema.optional(),
     targetPath: z.string().default(''),
     includeChildren: z.boolean().default(true),
   })
@@ -1645,8 +1650,10 @@ export const accessBulkChangeSchema = z.object({
   /** null = revoke */
   role: spaceRoleSchema.nullable(),
 });
+export const ACCESS_BULK_MAX_CHANGES = 100;
+
 export const accessBulkBodySchema = z.object({
-  changes: z.array(accessBulkChangeSchema).min(1),
+  changes: z.array(accessBulkChangeSchema).min(1).max(ACCESS_BULK_MAX_CHANGES),
   /** Round 27 §2.5: optional reason for a self-grant, shown in the access-log feed if provided. */
   reason: z.string().optional(),
 });
@@ -3238,11 +3245,16 @@ export interface NotificationListResponse {
 }
 
 /**
- * POST /api/access-requests — the requester asks for access to the space where they hit a 403. With `pageId` the
- * request is for one restricted page of that space and goes to the owners of its restrictions.
+ * POST /api/access-requests — the requester asks for access to a space (or one restricted page of it).
+ * Always answers 202 with an opaque `{ ok: true }` so unknown slugs/pages are indistinguishable from private ones
+ * (409 only when the caller already has access).
  */
 export const createAccessRequestBodySchema = z.object({ space: z.string().min(1), pageId: z.string().min(1).optional() });
 export type CreateAccessRequestBody = z.infer<typeof createAccessRequestBodySchema>;
+
+export interface CreateAccessRequestResponse {
+  ok: true;
+}
 
 /**
  * POST /api/access-requests/:id/decision — the administrator's decision.

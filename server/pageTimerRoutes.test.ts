@@ -217,11 +217,11 @@ describe('shared page timer over REST + /events (real PG, real sockets)', () => 
     expect((await post(url, tokenA, { action: 'add', ms: MIN })).statusCode).toBe(409);
   });
 
-  it('a viewer cannot change the timer; a stranger cannot even read it; an unknown page is 404', async () => {
+  it('a viewer cannot change the timer; for a stranger the page is as unknown (404) as a missing one', async () => {
     const url = `/api/pages/${pageId}/timer`;
     expect((await post(url, tokenB, { action: 'start', durationMs: MIN })).statusCode).toBe(403);
-    expect((await get(url, tokenStranger)).statusCode).toBe(403);
-    expect((await post(url, tokenStranger, { action: 'start', durationMs: MIN })).statusCode).toBe(403);
+    expect((await get(url, tokenStranger)).statusCode).toBe(404);
+    expect((await post(url, tokenStranger, { action: 'start', durationMs: MIN })).statusCode).toBe(404);
     expect((await get('/api/pages/does-not-exist/timer', tokenA)).statusCode).toBe(404);
     expect(((await get(url, tokenA)).json() as PageTimerResponse).timer).toBeNull();
   });
@@ -303,7 +303,7 @@ describe('shared page timer over REST + /events (real PG, real sockets)', () => 
     const b = await connect(tokenB);
     const n = await connect(tokenStranger);
     const url = `/api/spaces/${slug}/timer`;
-    expect((await get(url, tokenStranger)).statusCode).toBe(403);
+    expect((await get(url, tokenStranger)).statusCode).toBe(404);
     expect((await post(url, tokenB, { action: 'start', durationMs: MIN })).statusCode).toBe(403);
     expect((await get(url, tokenB)).json()).toMatchObject({ timer: null, canControl: false });
 

@@ -338,7 +338,10 @@
       "space": "No tienes acceso al espacio «{{space}}».",
       "restrictedPage": "Esta página está abierta solo a personas concretas. Solicita acceso y su propietario recibirá la solicitud.",
       "restrictedPageAdmin": "Esta página está abierta solo a personas concretas. Como administrador de Folio puedes darte acceso a ti mismo (queda registrado en el registro de accesos).",
-      "generic": "No tienes acceso a esta página."
+      "generic": "No tienes acceso a esta página.",
+      "unknownTitle": "No encontrado o sin acceso",
+      "unknownSpace": "El espacio «{{space}}» no existe o no tienes acceso a él.",
+      "unknownPage": "Esta página no existe o no tienes acceso a ella."
     },
     "root": {
       "connectionError": "No se pudo conectar con el servidor de Folio. Comprueba que el servidor esté en funcionamiento y recarga la página.",
@@ -413,10 +416,10 @@
       "crashed": "No se pudo mostrar esta página.",
       "chunkFailed": "No se pudo cargar una parte de la aplicación. Recarga la página.",
       "loading": "Cargando la página…",
-      "notFound": "No se encontró esta página: puede que se haya eliminado o movido.",
+      "notFound": "No se encontró esta página: puede que se haya movido, renombrado o eliminado, o que no tengas acceso a ella.",
       "loadFailed": "No se pudo cargar la página",
       "gone": {
-        "title": "Esta página se movió o se eliminó",
+        "title": "Esta página no está disponible",
         "body": "No se encontró esta página: puede que se haya movido, renombrado o eliminado. Búscala o ve al inicio del espacio.",
         "spaceHome": "Ir a {{space}}",
         "searchLabel": "Buscar en este espacio",

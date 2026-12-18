@@ -61,10 +61,10 @@ describe('POST /api/spaces/:space/sync — role gate', () => {
 
   const sync = (cookie?: string) => app.inject({ method: 'POST', url: `/api/spaces/${space}/sync`, headers: cookie ? { cookie } : {} });
 
-  it('401 without a session, 403 for a viewer and for a non-member, allowed for an editor and the admin', async () => {
+  it('401 without a session, 403 for a viewer, 404 for a non-member, allowed for an editor and the admin', async () => {
     expect((await sync()).statusCode).toBe(401);
     expect((await sync(cookies.viewer)).statusCode).toBe(403);
-    expect((await sync(cookies.outsider)).statusCode).toBe(403);
+    expect((await sync(cookies.outsider)).statusCode).toBe(404);
     expect((await sync(cookies.editor)).statusCode).toBe(200);
     expect((await sync(cookies.admin)).statusCode).toBe(200);
   });

@@ -281,7 +281,7 @@ describe('bases: a view over the pages the reader may open (real PG)', () => {
     expect(r.body.layout).toBe('list');
     expect(r.body.rows.map((x) => x.path)).toEqual(['projects/alpha.md']);
     const other = await send<BaseQueryResponse>('POST', `/api/spaces/${slug}/base/preview`, 'viewer', { source, pageId: ids['projects/secret.md'] });
-    expect(other.status).toBe(403);
+    expect(other.status).toBe(404);
   });
 
   it('file.folder shows the folder page title in the web answer; the path stays for agents and in filters', async () => {

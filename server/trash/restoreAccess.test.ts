@@ -219,7 +219,7 @@ describe('a restricted page keeps its restriction through the trash', () => {
         viewer: await probe(page.id, secret, viewerAuth),
       };
       expect(before.owner).toEqual({ page: 200, file: 200, inTree: true, inSearch: true });
-      for (const hidden of [before.editor, before.viewer]) expect(hidden).toEqual({ page: 403, file: 403, inTree: false, inSearch: false });
+      for (const hidden of [before.editor, before.viewer]) expect(hidden).toEqual({ page: 404, file: 404, inTree: false, inSearch: false });
       const accessBefore = await accessOf(page.id);
       expect(accessBefore).toEqual({ ownerId: owner.id, grants: [] });
 
@@ -246,7 +246,7 @@ describe('a restricted page keeps its restriction through the trash', () => {
         viewer: await probe(page.id, secret, viewerAuth),
       };
       expect(before.grantee).toEqual({ page: 200, file: 200, inTree: true, inSearch: true });
-      expect(before.editor.page).toBe(403);
+      expect(before.editor.page).toBe(404);
       const accessBefore = await accessOf(page.id);
       expect(accessBefore).toEqual({ ownerId: owner.id, grants: [{ userId: grantee.id, role: 'viewer' }] });
 
@@ -275,7 +275,7 @@ describe('a restricted page keeps its restriction through the trash', () => {
       expect(change).toBeDefined();
       expect((await inject('POST', `/api/spaces/${space}/changes/${change!.id}/undo`, ownerAuth)).statusCode).toBe(200);
 
-      expect((await probe(page.id, secret, editorAuth)).page).toBe(403);
+      expect((await probe(page.id, secret, editorAuth)).page).toBe(404);
       expect((await probe(page.id, secret, ownerAuth)).page).toBe(200);
       expect(await accessOf(page.id)).toEqual({ ownerId: owner.id, grants: [] });
     });
@@ -341,13 +341,13 @@ describe('a restricted page keeps its restriction through the trash', () => {
       await restrict(page.id, ownerAuth, [{ userId: grantee.id, role: 'editor' }]);
       const accessBefore = await accessOf(page.id);
       expect(accessBefore).toBeDefined();
-      expect((await probe(page.id, undefined, editorAuth)).page).toBe(403);
+      expect((await probe(page.id, undefined, editorAuth)).page).toBe(404);
 
       const itemId = await trash(page.id);
       expect((await restore(itemId, ownerAuth)).statusCode).toBe(200);
 
-      expect(await probe(page.id, undefined, editorAuth)).toMatchObject({ page: 403, file: 403, inTree: false });
-      expect(await probe(page.id, undefined, viewerAuth)).toMatchObject({ page: 403, file: 403, inTree: false });
+      expect(await probe(page.id, undefined, editorAuth)).toMatchObject({ page: 404, file: 404, inTree: false });
+      expect(await probe(page.id, undefined, viewerAuth)).toMatchObject({ page: 404, file: 404, inTree: false });
       expect(await probe(page.id, undefined, ownerAuth)).toMatchObject({ page: 200, file: 200, inTree: true });
       expect(await probe(page.id, undefined, granteeAuth)).toMatchObject({ page: 200, file: 200, inTree: true });
       expect(await accessOf(page.id)).toEqual(accessBefore);
@@ -397,7 +397,7 @@ describe('a restricted page keeps its restriction through the trash', () => {
       const before = await read();
       const accessBefore = await Promise.all(ids.map((id) => accessOf(id)));
       // Sanity of the fixture: the restricted ones are hidden, the open ones are not.
-      expect(before.editor.map((p) => p.page)).toEqual([200, 200, 403, 403]);
+      expect(before.editor.map((p) => p.page)).toEqual([200, 200, 404, 404]);
       expect(before.grantee.map((p) => p.page)).toEqual([200, 200, 200, 200]);
       expect(accessBefore.map((a) => a !== undefined)).toEqual([false, false, true, true]);
 
@@ -406,8 +406,8 @@ describe('a restricted page keeps its restriction through the trash', () => {
       expect((await restore(itemId, ownerAuth)).statusCode).toBe(200);
 
       // The leak in plain words.
-      expect((await probe(secretChild.id, secretWord, editorAuth)).page).toBe(403);
-      expect((await probe(deepGrand.id, deepWord, editorAuth)).page).toBe(403);
+      expect((await probe(secretChild.id, secretWord, editorAuth)).page).toBe(404);
+      expect((await probe(deepGrand.id, deepWord, editorAuth)).page).toBe(404);
       expect((await probe(deepGrand.id, deepWord, granteeAuth)).page).toBe(200);
       expect(await read()).toEqual(before);
       expect(await Promise.all(ids.map((id) => accessOf(id)))).toEqual(accessBefore);
@@ -422,8 +422,8 @@ describe('a restricted page keeps its restriction through the trash', () => {
       const child = await doc(dir, 'Open Kid', `body ${childWord}`);
       await restrict(parent.id, ownerAuth);
       const parentBefore = await probe(parent.id, parentWord, editorAuth);
-      expect(parentBefore.page).toBe(403);
-      expect((await probe(child.id, childWord, editorAuth)).page).toBe(403);
+      expect(parentBefore.page).toBe(404);
+      expect((await probe(child.id, childWord, editorAuth)).page).toBe(404);
 
       const itemId = await trash(parent.id);
       const seenByStranger = (await listTrash(otherAdminAuth)).items.find((i) => i.id === itemId);
@@ -433,7 +433,7 @@ describe('a restricted page keeps its restriction through the trash', () => {
 
       expect(await probe(parent.id, parentWord, editorAuth)).toEqual(parentBefore);
       expect((await probe(parent.id, parentWord, ownerAuth)).page).toBe(200);
-      expect((await probe(child.id, childWord, editorAuth)).page).toBe(403);
+      expect((await probe(child.id, childWord, editorAuth)).page).toBe(404);
       expect((await probe(child.id, childWord, ownerAuth)).page).toBe(200);
       expect(await accessOf(parent.id)).toEqual({ ownerId: owner.id, grants: [] });
       expect(await accessOf(child.id)).toBeUndefined();
@@ -453,8 +453,8 @@ describe('a restricted page keeps its restriction through the trash', () => {
       expect(listed.items.find((i) => i.id === itemId)?.title).toBe(`Parent ${tag}`);
       expect((await restore(itemId, otherAdminAuth)).statusCode).toBe(200);
 
-      expect((await probe(secretChild.id, secretWord, otherAdminAuth)).page).toBe(403); // the restoring admin gained nothing
-      expect((await probe(secretChild.id, secretWord, editorAuth)).page).toBe(403);
+      expect((await probe(secretChild.id, secretWord, otherAdminAuth)).page).toBe(404); // the restoring admin gained nothing
+      expect((await probe(secretChild.id, secretWord, editorAuth)).page).toBe(404);
       expect((await probe(secretChild.id, secretWord, granteeAuth)).page).toBe(200);
       expect((await probe(secretChild.id, secretWord, ownerAuth)).page).toBe(200);
       expect(await accessOf(secretChild.id)).toEqual(accessBefore);
@@ -546,9 +546,9 @@ describe('a restricted page keeps its restriction through the trash', () => {
       expect(res.body).not.toContain('restored-by-stranger');
       expect(res.body).not.toContain('Restored By Stranger');
 
-      expect((await probe(page.id, secret, otherAdminAuth)).page).toBe(403);
-      expect((await probe(page.id, secret, instAdminAuth)).page).toBe(403);
-      expect((await probe(page.id, secret, editorAuth)).page).toBe(403);
+      expect((await probe(page.id, secret, otherAdminAuth)).page).toBe(404);
+      expect((await probe(page.id, secret, instAdminAuth)).page).toBe(404);
+      expect((await probe(page.id, secret, editorAuth)).page).toBe(404);
       expect((await probe(page.id, secret, granteeAuth)).page).toBe(200);
       expect((await probe(page.id, secret, ownerAuth)).page).toBe(200);
       expect(await accessOf(page.id)).toEqual(accessBefore);
@@ -573,15 +573,15 @@ describe('a restricted page keeps its restriction through the trash', () => {
       const res = await restore(itemId, ownerAuth);
       expect(res.statusCode).toBe(200);
 
-      expect((await probe(page.id, secret, leaverAuth)).page).toBe(403);
-      expect((await probe(page.id, secret, editorAuth)).page).toBe(403);
-      expect((await probe(page.id, secret, viewerAuth)).page).toBe(403);
+      expect((await probe(page.id, secret, leaverAuth)).page).toBe(404);
+      expect((await probe(page.id, secret, editorAuth)).page).toBe(404);
+      expect((await probe(page.id, secret, viewerAuth)).page).toBe(404);
       expect((await probe(page.id, secret, granteeAuth)).page).toBe(200);
       expect((await probe(page.id, secret, ownerAuth)).page).toBe(200);
       expect(await accessOf(page.id)).toEqual({ ownerId: owner.id, grants: [{ userId: grantee.id, role: 'viewer' }] });
       // A person who is re-added later does not get the old grant back.
       await joinSpace(leaver, 'editor');
-      expect((await probe(page.id, secret, leaverAuth)).page).toBe(403);
+      expect((await probe(page.id, secret, leaverAuth)).page).toBe(404);
     });
 
     it('the owner left the space meanwhile: the restore works and the page stays hidden from everyone else; it is still theirs if they come back', async () => {
@@ -592,7 +592,7 @@ describe('a restricted page keeps its restriction through the trash', () => {
       const page = await doc('', 'Owner Leaves', `body ${secret}`);
       await restrict(page.id, leaverAuth);
       expect((await probe(page.id, secret, leaverAuth)).page).toBe(200);
-      expect((await probe(page.id, secret, otherAdminAuth)).page).toBe(403);
+      expect((await probe(page.id, secret, otherAdminAuth)).page).toBe(404);
 
       const itemId = await trash(page.id, leaverAuth);
       await authStore.removeMembership(space, leaver.id);
@@ -607,7 +607,7 @@ describe('a restricted page keeps its restriction through the trash', () => {
         ['instance admin', instAdminAuth],
         ['the former owner, no longer a member', leaverAuth],
       ] as const) {
-        expect((await probe(page.id, secret, auth)).page, who).toBe(403);
+        expect((await probe(page.id, secret, auth)).page, who).toBe(404);
       }
       expect(await accessOf(page.id)).toEqual({ ownerId: leaver.id, grants: [] });
       await joinSpace(leaver, 'editor');
@@ -627,8 +627,8 @@ describe('a restricted page keeps its restriction through the trash', () => {
       const res = await restore(itemId, otherAdminAuth);
       expect(res.statusCode).toBe(200);
 
-      expect((await probe(page.id, secret, editorAuth)).page).toBe(403);
-      expect((await probe(page.id, secret, ownerAuth)).page).toBe(403);
+      expect((await probe(page.id, secret, editorAuth)).page).toBe(404);
+      expect((await probe(page.id, secret, ownerAuth)).page).toBe(404);
       expect((await probe(page.id, secret, otherAdminAuth)).page).toBe(200);
       expect((await probe(page.id, secret, granteeAuth)).page).toBe(200);
       expect(await accessOf(page.id)).toEqual({ ownerId: otherAdmin.id, grants: [{ userId: grantee.id, role: 'viewer' }] });
@@ -646,7 +646,7 @@ describe('a restricted page keeps its restriction through the trash', () => {
       expect(res.renamed).toBe(true);
       expect(res.restoredPath).not.toBe(page.relPath);
 
-      expect((await probe(page.id, secret, editorAuth)).page).toBe(403);
+      expect((await probe(page.id, secret, editorAuth)).page).toBe(404);
       expect((await probe(squatter.id, undefined, editorAuth)).page).toBe(200);
       expect(await accessOf(squatter.id)).toBeUndefined();
       expect(await accessOf(page.id)).toEqual({ ownerId: owner.id, grants: [] });
@@ -672,7 +672,7 @@ describe('a restricted page keeps its restriction through the trash', () => {
       expect(restoredPdf).toBeDefined();
       const rule = await accessOf(restoredPdf!.id);
       expect(rule).toEqual(accessBefore ? { ownerId: accessBefore.ownerId, grants: accessBefore.grants } : undefined);
-      expect((await probe(restoredPdf!.id, undefined, editorAuth)).page).toBe(403);
+      expect((await probe(restoredPdf!.id, undefined, editorAuth)).page).toBe(404);
       expect((await probe(restoredPdf!.id, undefined, granteeAuth)).page).toBe(200);
     });
   });
@@ -755,14 +755,14 @@ describe('a restricted page keeps its restriction through the trash', () => {
       const openPage = await doc('', 'Open In Space', 'open body', spaceC);
       await restrict(page.id, ownerAuth, [{ userId: grantee.id, role: 'viewer' }]);
       const accessBefore = await accessOf(page.id);
-      expect((await probe(page.id, secret, editorAuth, spaceC)).page).toBe(403);
+      expect((await probe(page.id, secret, editorAuth, spaceC)).page).toBe(404);
 
       expect((await inject('DELETE', `/api/admin/spaces/${spaceC}`, instAdminAuth)).statusCode).toBe(200);
       const row = (await query<{ id: string }>(`SELECT id FROM trash_items WHERE kind = 'space' AND space_slug = $1`, [spaceC]))[0];
       const res = await restore(row.id, instAdminAuth);
       expect(res.statusCode).toBe(200);
 
-      expect((await probe(page.id, secret, editorAuth, spaceC)).page).toBe(403);
+      expect((await probe(page.id, secret, editorAuth, spaceC)).page).toBe(404);
       expect((await probe(page.id, secret, granteeAuth, spaceC)).page).toBe(200);
       expect((await probe(page.id, secret, ownerAuth, spaceC)).page).toBe(200);
       expect((await probe(openPage.id, undefined, editorAuth, spaceC)).page).toBe(200);

@@ -139,6 +139,7 @@ describe('ConfluenceImportDialog — saved credentials (round 22b)', () => {
     expect(postBody(fetchMock)).toEqual({
       pageUrl: 'https://tracker.example.com/wiki/pages/123',
       targetSpace: 'Test Space',
+      targetSpaceMode: 'new',
       targetPath: '',
       includeChildren: true,
       credentialId: 'cred1',
@@ -165,6 +166,7 @@ describe('ConfluenceImportDialog — saved credentials (round 22b)', () => {
     expect(postBody(fetchMock)).toEqual({
       pageUrl: 'https://acme.atlassian.net/wiki/pages/5',
       targetSpace: 'Test Space',
+      targetSpaceMode: 'new',
       targetPath: '',
       includeChildren: true,
       auth: { kind: 'basic', token: 'secret-token', email: 'me@acme.com' },
@@ -200,6 +202,7 @@ describe('ConfluenceImportDialog — saved credentials (round 22b)', () => {
     expect(postBody(fetchMock)).toEqual({
       pageUrl: 'https://tracker.example.com/wiki/pages/123',
       targetSpace: 'Test Space',
+      targetSpaceMode: 'new',
       targetPath: '',
       includeChildren: true,
       auth: { kind: 'pat', token: 'pat-secret' },
@@ -253,7 +256,7 @@ describe('ConfluenceImportDialog — current-space default, parent-page picker, 
     fireEvent.click(screen.getByRole('button', { name: 'Start import' }));
 
     await waitFor(() => expect(postBody(fetchMock)).toBeTruthy());
-    expect(postBody(fetchMock).targetSpace).toBe('Acme Handbook');
+    expect(postBody(fetchMock)).toMatchObject({ targetSpace: 'Acme Handbook', targetSpaceMode: 'new' });
   });
 
   it('defaults the import target to the space root, and picking a page sends its own directory as targetPath', async () => {
@@ -289,7 +292,7 @@ describe('ConfluenceImportDialog — current-space default, parent-page picker, 
     fireEvent.click(screen.getByRole('button', { name: 'Start import' }));
 
     await waitFor(() => expect(postBody(fetchMock)).toBeTruthy());
-    expect(postBody(fetchMock)).toMatchObject({ targetSpace: 'my-space', targetPath: 'guide' });
+    expect(postBody(fetchMock)).toMatchObject({ targetSpace: 'my-space', targetSpaceMode: 'existing', targetPath: 'guide' });
   });
 
   it('renders a human explanation instead of the raw HTTP status when the job fails with 401', async () => {

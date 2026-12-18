@@ -92,7 +92,7 @@ const { dirtyDocsReady, isDocDirty, markDocDirty, resetDirtyDocsForTests } = awa
 const { resetLocalPagesForTests } = await import('./localPages');
 const { resetOpenSessionsForTests } = await import('./openSessions');
 const { resetConnectivityForTests } = await import('./connectivity');
-const { requestSync, resetSyncEngineForTests } = await import('./syncEngine');
+const { pendingCount, requestManualSync, requestSync, resetSyncEngineForTests } = await import('./syncEngine');
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -145,7 +145,7 @@ describe('flushDirtyDoc', () => {
     expect(isDocDirty('p1')).toBe(false);
   });
 
-  it('opens no socket and stops retrying a page the server no longer has', async () => {
+  it('keeps the mark and the copy of a page the server answers 404 for, and pauses automatic retries', async () => {
     world.accepts = true;
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({ error: 'Not found' }), { status: 404, headers: { 'content-type': 'application/json' } }));
     vi.stubGlobal('fetch', fetchMock);
@@ -153,9 +153,27 @@ describe('flushDirtyDoc', () => {
     // Never connected: nothing reached the server, no headless session was created or torn down.
     expect(world.server.getText('content').toString()).toBe('# Page\n');
     expect(world.destroyed).toBe(0);
-    // The mark is dropped, so the 30 s retry timer has nothing to retry; the local copy is not deleted.
-    expect(isDocDirty('p1')).toBe(false);
+    // A 404 may be a revoked grant that comes back: the edit is still pending and its copy is kept,
+    // while the header badge drops the paused page so it does not stay stuck indefinitely.
+    expect(isDocDirty('p1')).toBe(true);
+    expect(pendingCount()).toBe(0);
     expect(world.cleared).toBe(0);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    // The next automatic run does not probe the paused page again.
+    await requestSync();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('flushes a paused page again on a manual sync once the server gives it back', async () => {
+    world.accepts = true;
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'Not found' }), { status: 404, headers: { 'content-type': 'application/json' } })));
+    await flushOnce();
+    expect(isDocDirty('p1')).toBe(true);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ id: 'p1', space: 'eng' }), { status: 200, headers: { 'content-type': 'application/json' } })));
+    const run = requestManualSync();
+    await vi.advanceTimersByTimeAsync(40_000);
+    await run;
+    expect(world.server.getText('content').toString()).toBe('# Page\ntyped offline\n');
+    expect(isDocDirty('p1')).toBe(false);
   });
 });

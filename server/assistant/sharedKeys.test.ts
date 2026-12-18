@@ -387,11 +387,11 @@ describe('shared Folio AI keys (real PG, fastify inject, mocked Cursor SDK)', ()
   // (c) Space route access
   // -------------------------------------------------------------------------
 
-  it('space key route: a plain member is 403, a space admin and an instance admin are in, an unknown space is 404', async () => {
+  it('space key route: a plain member is 403, an outsider 404, a space admin and an instance admin are in, an unknown space is 404', async () => {
     const url = `/api/spaces/${slug1}/assistant-key`;
     for (const [method, payload] of [['GET', undefined], ['PUT', { apiKey: 'good-x' }], ['DELETE', undefined]] as const) {
       expect((await req(method, url, memberCookie, payload)).statusCode, `member ${method}`).toBe(403);
-      expect((await req(method, url, outsiderCookie, payload)).statusCode, `outsider ${method}`).toBe(403);
+      expect((await req(method, url, outsiderCookie, payload)).statusCode, `outsider ${method}`).toBe(404);
     }
     // nothing changed by the refused PUT/DELETE
     expect((await sharedKeys.getDecryptedSpaceKey(slug1))?.apiKey).toBe('good-secret-space-key');
@@ -401,8 +401,8 @@ describe('shared Folio AI keys (real PG, fastify inject, mocked Cursor SDK)', ()
     expect((await req('PUT', url, ownerCookie, { apiKey: 'good-by-instance-admin' })).statusCode).toBe(200);
     expect((await sharedKeys.getSpaceKeyInfo(slug1)).updatedBy?.id).toBe(owner.id);
 
-    // a space admin of space 1 has nothing to say about space 2
-    expect((await req('GET', `/api/spaces/${slug2}/assistant-key`, spaceAdminCookie)).statusCode).toBe(403);
+    // a space admin of space 1 has nothing to say about space 2, where they have no role: the 404 of a missing space
+    expect((await req('GET', `/api/spaces/${slug2}/assistant-key`, spaceAdminCookie)).statusCode).toBe(404);
 
     for (const cookie of [spaceAdminCookie, ownerCookie, memberCookie]) {
       expect((await req('GET', `/api/spaces/no-such-space-${stamp}/assistant-key`, cookie)).statusCode).toBe(404);

@@ -66,6 +66,16 @@ const statusListeners = new Set<() => void>();
 let queryClient: QueryClient | null = null;
 let inFlight: Promise<void> | null = null;
 let again = false;
+/**
+ * Unsynced pages the server answered 404/410 for. A 404 also means "no access right now" (a revoked grant may come
+ * back), so the mark and the copy stay; only automatic retries stop until a manual sync or a new session.
+ */
+const unavailableDocs = new Set<string>();
+const unavailableListeners = new Set<() => void>();
+
+function emitUnavailable(): void {
+  for (const listener of [...unavailableListeners]) listener();
+}
 
 function setStatus(patch: Partial<SyncStatus>): void {
   status = { ...status, ...patch };
@@ -149,11 +159,11 @@ function collabUrl(): string {
 }
 
 /**
- * True when the server says this page does not exist any more (404/410 — the
- * page was deleted or moved to another space after the offline edit). Any
- * other answer, a failed request included, is "not known": flush as usual.
+ * True when the server will not give this page (404/410: deleted, moved to
+ * another space, or not readable by this account any more). Any other
+ * answer, a failed request included, is "not known": flush as usual.
  */
-async function isPageGone(pageId: string): Promise<boolean> {
+async function isPageUnavailable(pageId: string): Promise<boolean> {
   try {
     await api.getPage(pageId);
     return false;
@@ -164,16 +174,12 @@ async function isPageGone(pageId: string): Promise<boolean> {
 
 /** Load the local copy, connect, wait for the merge, delete the local copy. `false` = not this time. */
 async function flushDirtyDoc(pageId: string): Promise<boolean> {
-  // The server refuses a socket for a page it does not have (404 on the
-  // upgrade), and y-websocket answers a refused socket by reconnecting — so a
-  // dirty mark of a deleted page used to open a failing /collab socket every
-  // few seconds for 15 s out of every 30, on every page, forever. There is
-  // nothing to merge the copy into: drop the mark (the IndexedDB copy is left
-  // alone — it is not deleted, just no longer retried).
-  if (await isPageGone(pageId)) {
+  // y-websocket reconnects a refused socket, so probing first avoids a failing /collab loop every 30 s.
+  if (await isPageUnavailable(pageId)) {
     // eslint-disable-next-line no-console
-    console.warn(`[offline] page ${pageId} no longer exists on the server; its unsynced copy is no longer retried`);
-    markDocClean(pageId);
+    console.warn(`[offline] page ${pageId} is not available on the server; its unsynced copy is kept and paused until a manual sync`);
+    unavailableDocs.add(pageId);
+    emitUnavailable();
     return false;
   }
   const doc = new Y.Doc();
@@ -238,7 +244,7 @@ async function run(): Promise<void> {
   }
 
   for (const dirty of listDirtyDocs()) {
-    if (isSessionOpen(dirty.pageId)) continue;
+    if (isSessionOpen(dirty.pageId) || unavailableDocs.has(dirty.pageId)) continue;
     try {
       if (await flushDirtyDoc(dirty.pageId)) synced += 1;
     } catch (error) {
@@ -281,15 +287,24 @@ export function requestSync(): Promise<void> {
   return inFlight;
 }
 
+/** The "sync now" button: also retries the unsynced pages paused after a 404/410. */
+export function requestManualSync(): Promise<void> {
+  if (unavailableDocs.size > 0) {
+    unavailableDocs.clear();
+    emitUnavailable();
+  }
+  return requestSync();
+}
+
 /** Puts a `failed` page back in the queue — the author fixed what the server objected to (or wants to try anyway). */
 export async function retryLocalPage(id: string): Promise<void> {
   await updateLocalPage(id, { state: 'pending', error: undefined });
   await requestSync();
 }
 
-/** How many things on this device the server has not seen yet. */
+/** How many things on this device the server has not seen yet (excluding pages paused after 404/410). */
 export function pendingCount(): number {
-  return listLocalPages().length + listDirtyDocs().length;
+  return listLocalPages().length + listDirtyDocs().filter((d) => !unavailableDocs.has(d.pageId)).length;
 }
 
 export function usePendingCount(): number {
@@ -297,9 +312,11 @@ export function usePendingCount(): number {
     (listener) => {
       const offPages = subscribeLocalPages(listener);
       const offDirty = subscribeDirtyDocs(listener);
+      unavailableListeners.add(listener);
       return () => {
         offPages();
         offDirty();
+        unavailableListeners.delete(listener);
       };
     },
     pendingCount,
@@ -310,6 +327,10 @@ export function usePendingCount(): number {
 /** Wires the engine to the connectivity store and a retry timer. Idempotent per client; returns the stop function. */
 export function startSyncEngine(client: QueryClient): () => void {
   queryClient = client;
+  if (unavailableDocs.size > 0) {
+    unavailableDocs.clear();
+    emitUnavailable();
+  }
   let last = getConnectivity();
   const off = subscribeConnectivity(() => {
     const now = getConnectivity();
@@ -336,4 +357,6 @@ export function resetSyncEngineForTests(): void {
   inFlight = null;
   again = false;
   queryClient = null;
+  unavailableDocs.clear();
+  unavailableListeners.clear();
 }

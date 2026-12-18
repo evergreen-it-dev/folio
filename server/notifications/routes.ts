@@ -19,6 +19,7 @@ import {
   markNotificationsReadBodySchema,
   type AccessRequestSummary,
   type CreateAccessRequestBody,
+  type CreateAccessRequestResponse,
   type DecideAccessRequestBody,
   type MarkNotificationsReadBody,
   type NotificationListResponse,
@@ -27,7 +28,8 @@ import {
 import * as storage from '../storage.js';
 import * as session from '../auth/session.js';
 import { applyAccessBulk } from '../access/routes.js';
-import { badRequest, conflict, forbidden, notFound } from '../errors.js';
+import { badRequest, conflict, forbidden, notFound, tooManyRequests } from '../errors.js';
+import { rateLimited, retryAfterSeconds } from '../rateLimit.js';
 import { isAgentPath } from '../agentPath.js';
 import * as pageAccess from '../pageAccess.js';
 import * as authStore from '../auth/store.js';
@@ -45,16 +47,32 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 // POST /api/access-requests — "let me into this space".
 // ---------------------------------------------------------------------------
 
+/** Per requester: bounds both slug probing and notification spam. */
+const ACCESS_REQUEST_RATE = { bucket: 'access-request', max: 10, windowMs: 15 * 60_000 };
+
+// Off the response path: avoid waiting on recipient lookup and notification delivery before answering;
+// residual DB-query timing differences are bounded by the per-user rate limit.
+function deliverInBackground(resolveRecipients: () => Promise<string[]>, accessRequestId: string): void {
+  void resolveRecipients()
+    .then((userIds) => dispatch.deliver(userIds, 'access_request', accessRequestId))
+    .catch((err) => {
+      // eslint-disable-next-line no-console
+      console.error(`[access-request] could not notify about request ${accessRequestId}:`, err);
+    });
+}
+
 /**
  * Idempotent: a repeated click (or a second tab) returns THE SAME live
  * request, does not breed a row and does not wake the administrators twice.
  * The "no live request" check is made both before the insert (the usual
  * path) and after a unique violation (a race of two tabs) — the index here is
  * not a failure but the database's regular answer to concurrency.
+ * `undefined` when there is nothing to request (unknown space or page): the route answers it exactly like a created
+ * request, so the endpoint never tells an unknown slug from a private one. 409 only when access is already there.
  */
-export async function createAccessRequest(actor: User, body: CreateAccessRequestBody): Promise<AccessRequestSummary> {
+export async function createAccessRequest(actor: User, body: CreateAccessRequestBody): Promise<AccessRequestSummary | undefined> {
   const space = body.space;
-  if (!(await storage.spaceExists(space))) throw notFound('space');
+  if (!(await storage.spaceExists(space))) return undefined;
   if (body.pageId) return createPageAccessRequest(actor, space, body.pageId);
 
   // Access is already there (explicit membership, or the space is visible to
@@ -76,8 +94,7 @@ export async function createAccessRequest(actor: User, body: CreateAccessRequest
     return (await store.getAccessRequestSummary(raced.id))!;
   }
 
-  const recipients = await store.listAccessRequestRecipients(space, actor.id);
-  await dispatch.deliver(recipients, 'access_request', created.id);
+  deliverInBackground(() => store.listAccessRequestRecipients(space, actor.id), created.id);
 
   return (await store.getAccessRequestSummary(created.id))!;
 }
@@ -86,15 +103,14 @@ export async function createAccessRequest(actor: User, body: CreateAccessRequest
  * "Let me into this page": for a person who HAS a role in the space but is shut out by a page restricted to named
  * people. Goes to the owners of the restrictions on the page's chain (store.listPageRequestRecipients), not to the
  * space's admins — a space admin has no say over a page they were not given (there is no admin bypass). Idempotent per
- * (person, page) like the space request; a person with no space role must ask for the space first (400, and nothing
- * about the page is revealed to them).
+ * (person, page) like the space request; a person with no space role must ask for the space first (a no-op here,
+ * and nothing about the page is revealed to them).
  */
-async function createPageAccessRequest(actor: User, space: string, pageId: string): Promise<AccessRequestSummary> {
-  const spaceRole = await session.effectiveRole(actor, space);
-  if (!spaceRole) throw badRequest('request access to the space first');
-  const entry = await storage.getEntry(pageId);
+async function createPageAccessRequest(actor: User, space: string, pageId: string): Promise<AccessRequestSummary | undefined> {
+  if (!(await session.effectiveRole(actor, space))) return undefined;
+  const entry = pageId.startsWith('dir:') ? undefined : await storage.getEntry(pageId);
   // `.agent/**` is invisible to non-admins, so it is "not found" for them whatever the restrictions say.
-  if (!entry || entry.space !== space || (isAgentPath(entry.relPath) && !(await session.canAdministerSpace(actor, space)))) throw notFound('page');
+  if (!entry || entry.space !== space || (isAgentPath(entry.relPath) && !(await session.canAdministerSpace(actor, space)))) return undefined;
   if (session.roleAtLeast(await session.effectivePageRole(actor, entry), 'viewer')) throw conflict('you already have access to this page');
 
   const existing = await store.findPendingAccessRequest(space, actor.id, pageId);
@@ -109,19 +125,16 @@ async function createPageAccessRequest(actor: User, space: string, pageId: strin
     if (!raced) throw err;
     return (await store.getAccessRequestSummary(raced.id))!;
   }
-  await dispatch.deliver(await store.listPageRequestRecipients(space, pageId, actor.id), 'access_request', created.id);
+  deliverInBackground(() => store.listPageRequestRecipients(space, pageId, actor.id), created.id);
   return (await store.getAccessRequestSummary(created.id))!;
 }
 
 /**
- * GET /api/pages/:id/access-request — whether the caller has a live request for this page (the "no access" screen
- * shows "request sent" instead of the button). Needs a role in the page's space, so it says nothing to an outsider.
+ * GET /api/pages/:id/access-request — kept for older clients, always `pending: false`: a real answer would tell
+ * whether the opaque POST above created a request, i.e. whether that id is a restricted page.
  */
-export async function getPageAccessRequestState(actor: User, pageId: string): Promise<{ pending: boolean }> {
-  const entry = await storage.getEntry(pageId);
-  if (!entry) throw notFound('page');
-  if (!(await session.effectiveRole(actor, entry.space))) throw forbidden('requires a role in this space');
-  return { pending: Boolean(await store.findPendingAccessRequest(entry.space, actor.id, pageId)) };
+export function getPageAccessRequestState(): { pending: boolean } {
+  return { pending: false };
 }
 
 // ---------------------------------------------------------------------------
@@ -237,19 +250,24 @@ export async function decideAccessRequest(actor: User, id: string, body: DecideA
 // ---------------------------------------------------------------------------
 
 export function registerNotificationRoutes(app: FastifyInstance): void {
-  app.post('/api/access-requests', async (request, reply) => {
+  app.post('/api/access-requests', async (request, reply): Promise<CreateAccessRequestResponse> => {
     session.requireCookieAuth(request);
     session.requireWriteScope(request);
+    const actor = request.authUser!;
+    const { bucket, max, windowMs } = ACCESS_REQUEST_RATE;
+    if (rateLimited(bucket, actor.id, max, windowMs)) {
+      reply.header('Retry-After', String(retryAfterSeconds(bucket, actor.id, windowMs)));
+      throw tooManyRequests('too many access requests, try again later');
+    }
     const body = parseBody(createAccessRequestBodySchema, request.body);
-    const created = await createAccessRequest(request.authUser!, body);
-    reply.status(201);
-    return { request: created };
+    await createAccessRequest(actor, body);
+    reply.status(202);
+    return { ok: true };
   });
 
   app.get('/api/pages/:id/access-request', async (request) => {
     session.requireCookieAuth(request);
-    const { id } = request.params as { id: string };
-    return getPageAccessRequestState(request.authUser!, id);
+    return getPageAccessRequestState();
   });
 
   app.get('/api/notifications', async (request) => {

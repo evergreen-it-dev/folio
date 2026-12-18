@@ -187,11 +187,11 @@ describe('PUT /api/spaces/:space/git/token (real PG + real git over http with au
     });
   });
 
-  it('is for a space admin with a browser session only: 401, 403 for an editor and an instance admin who is not a member, 403 for the admin’s write token', async () => {
+  it('is for a space admin with a browser session only: 401, 403 for an editor, 404 for an instance admin who is not a member, 403 for the admin’s write token', async () => {
     const { space } = await connectedSpace('Token Gate');
     expect((await putToken(space, 'tok-other', {})).statusCode).toBe(401);
     expect((await putToken(space, 'tok-other', { cookie: editorCookie })).statusCode).toBe(403);
-    expect((await putToken(space, 'tok-other', { cookie: instanceAdminCookie })).statusCode).toBe(403);
+    expect((await putToken(space, 'tok-other', { cookie: instanceAdminCookie })).statusCode).toBe(404);
     const pat = await putToken(space, 'tok-other', { authorization: `Bearer ${adminPat}` });
     expect(pat.statusCode).toBe(403);
     expect(pat.json().error).toMatch(/not available via API token/);

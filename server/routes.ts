@@ -683,10 +683,10 @@ export function registerRoutes(app: FastifyInstance): void {
   app.post('/api/spaces/:space/sync', async (request) => {
     assertNotDemoAccount(request.authUser!, 'Syncing a space with git');
     const { space } = request.params as { space: string };
-    if (!(await storage.spaceExists(space))) throw notFound('space');
     // 16.10.2026 (owner): "Sync now" is for anyone who may edit the space — it only commits, pulls and pushes,
     // which the scheduler does anyway. Destructive git actions (reset to remote, connect git) stay space-admin.
-    if (!(await session.canAdministerSpace(request.authUser!, space))) await session.requireSpaceRole(request, space, 'editor');
+    // requireSpaceRole 404s both an unknown and an unreadable space, so non-admins learn nothing about existence.
+    if (!((await session.canAdministerSpace(request.authUser!, space)) && (await storage.spaceExists(space)))) await session.requireSpaceRole(request, space, 'editor');
     session.requireWriteScope(request);
     const user = request.authUser!;
     gitSync.recordEditor(space, { name: user.name, email: user.email });
@@ -700,9 +700,9 @@ export function registerRoutes(app: FastifyInstance): void {
   app.post('/api/spaces/:space/git/resolve-conflict', async (request): Promise<ResolveGitConflictResponse> => {
     assertNotDemoAccount(request.authUser!, 'Resolving a git conflict');
     const { space } = request.params as { space: string };
-    if (!(await storage.spaceExists(space))) throw notFound('space');
     // A token acts only through its own role in the space: no instance-admin bypass.
-    if (request.tokenScopes !== undefined || !(await session.canAdministerSpace(request.authUser!, space))) await session.requireSpaceRole(request, space, 'editor');
+    const adminBypass = request.tokenScopes === undefined && (await session.canAdministerSpace(request.authUser!, space)) && (await storage.spaceExists(space));
+    if (!adminBypass) await session.requireSpaceRole(request, space, 'editor');
     session.requireWriteScope(request);
     if (request.tokenScopes !== undefined) await proposals.assertTokenMayWriteDirect(space, 'resolving a git conflict');
     const user = request.authUser!;
@@ -731,8 +731,7 @@ export function registerRoutes(app: FastifyInstance): void {
     assertNotDemoAccount(request.authUser!, 'Resetting a space to the remote');
     session.requireCookieAuth(request);
     const { space } = request.params as { space: string };
-    if (!(await storage.spaceExists(space))) throw notFound('space');
-    if (!(await session.canAdministerSpace(request.authUser!, space))) throw forbidden('requires space admin or instance admin');
+    await session.requireSpaceAdministrator(request, space);
     session.requireWriteScope(request);
     const user = request.authUser!;
     gitSync.recordEditor(space, { name: user.name, email: user.email });
@@ -955,6 +954,16 @@ export function registerRoutes(app: FastifyInstance): void {
       await proposals.assertTokenMayWriteDirect(body.space, 'creating this page over the REST API');
     }
 
+    // Decode BEFORE creating anything or looking up body.id: garbage must be a 400 with no page left behind, and
+    // the same 400 whether or not that id belongs to someone else's page.
+    // Only doc and board rooms are seeded from a Y.Doc; for any other kind `ydocState` is ignored.
+    const clientState =
+      body.ydocState !== undefined && (body.kind === 'doc' || body.kind === 'board') ? collab.decodeClientState(body.kind, body.ydocState) : undefined;
+    if (body.kind === 'base' && body.base !== undefined) {
+      const parsed = parseBaseConfig(body.base);
+      if (parsed.error) throw badRequest(`not a valid base: ${parsed.error.message}`);
+    }
+
     if (body.id !== undefined) {
       const existing = await storage.getEntry(body.id);
       if (existing) {
@@ -967,14 +976,6 @@ export function registerRoutes(app: FastifyInstance): void {
       }
     }
 
-    // Decode BEFORE creating anything: garbage must be a 400 with no page left behind.
-    // Only doc and board rooms are seeded from a Y.Doc; for any other kind `ydocState` is ignored.
-    const clientState =
-      body.ydocState !== undefined && (body.kind === 'doc' || body.kind === 'board') ? collab.decodeClientState(body.kind, body.ydocState) : undefined;
-    if (body.kind === 'base' && body.base !== undefined) {
-      const parsed = parseBaseConfig(body.base);
-      if (parsed.error) throw badRequest(`not a valid base: ${parsed.error.message}`);
-    }
     const meta = await storage.createPage(
       body,
       body.kind === 'base' ? { baseSource: body.base } : clientState && { docBody: clientState.docBody, boardSvg: clientState.boardSvg },
@@ -1167,8 +1168,9 @@ export function registerRoutes(app: FastifyInstance): void {
    */
   app.get('/api/pages/:id/my-role', { preHandler: bindOfflineReaderAccount }, async (request) => {
     const { id } = request.params as { id: string };
-    const entry = await storage.requireEntry(id);
-    const role = await session.effectivePageRole(request.authUser!, entry);
+    // An unknown id answers like a hidden page (`role: null`), never 404, so this is no existence probe.
+    const entry = await storage.getEntry(id);
+    const role = entry ? await session.effectivePageRole(request.authUser!, entry) : undefined;
     return { role: role ?? null };
   });
 
@@ -1843,11 +1845,20 @@ export function registerRoutes(app: FastifyInstance): void {
       if (request.tokenScopes !== undefined) await proposals.assertTokenMayWriteDirect(slug, 'importing from Confluence');
     };
 
-    // targetSpace is EITHER an existing space's slug ("existing space" mode) OR the desired NAME of a space that
-    // doesn't exist yet ("new space" mode, created below with the caller as its admin, same as POST /api/spaces).
-    // Only an EXISTING target needs the editor+ and review checks; anyone may create a new space.
-    const existing = body.targetSpace ? await confluenceImport.findTargetSpace(body.targetSpace) : undefined;
-    if (existing) await mayImportInto(existing);
+    // targetSpaceMode 'existing': targetSpace names a space the caller edits (404 for unknown and unreadable alike),
+    // never created. 'new': the desired NAME of a space created below with the caller as its admin, never matched
+    // against existing slugs. Absent (older clients): an existing space only when the caller can see it, otherwise
+    // a new one, so a private slug is never confirmed. Anyone may create a new space.
+    if (body.targetSpaceMode === 'existing' && !body.targetSpace) throw badRequest('targetSpace is required for an existing space');
+    let existing: string | undefined;
+    if (body.targetSpace && body.targetSpaceMode === 'existing') {
+      existing = (await confluenceImport.findTargetSpace(body.targetSpace)) ?? body.targetSpace;
+      await mayImportInto(existing);
+    } else if (body.targetSpace && body.targetSpaceMode === undefined) {
+      const found = await confluenceImport.findTargetSpace(body.targetSpace);
+      if (found && (await session.effectiveRole(user, found))) existing = found;
+      if (existing) await mayImportInto(existing);
+    }
 
     // Round 22b: credentialId (a saved Confluence credential) or a raw `auth`, which `save` persists for next time,
     // only once every check below has passed.
@@ -1863,13 +1874,7 @@ export function registerRoutes(app: FastifyInstance): void {
     confluenceImport.resolveImportTarget(body.pageUrl, auth);
     const toSave = body.save && body.auth ? confluenceImport.credentialToSave(body.pageUrl, body.auth) : undefined;
 
-    let targetSpace = body.targetSpace;
-    if (targetSpace) {
-      const resolved = await confluenceImport.resolveOrCreateTargetSpace(targetSpace, user.id);
-      // A space created by someone else since the lookup above.
-      if (!resolved.isNew && resolved.slug !== existing) await mayImportInto(resolved.slug);
-      targetSpace = resolved.slug;
-    }
+    const targetSpace = existing ?? (body.targetSpace ? await confluenceImport.createTargetSpace(body.targetSpace, user.id) : undefined);
     if (toSave) await userConfluenceCredentials.saveCredential(user.id, toSave.host, toSave.kind, toSave.token, { email: toSave.email });
 
     const job = confluenceImport.startImportJob(

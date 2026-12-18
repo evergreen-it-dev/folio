@@ -26,6 +26,7 @@ beforeAll(async () => {
 });
 
 afterEach(() => {
+  auth.role = undefined;
   cleanup();
   vi.unstubAllGlobals();
   vi.resetModules();
@@ -39,8 +40,10 @@ vi.mock('./PageContent', () => ({
 
 // NoAccess asks AuthProvider for the caller's role in the space; the real
 // answer needs the whole auth bootstrap. No role = a non-member.
+const auth = vi.hoisted(() => ({ role: undefined as string | undefined }));
 vi.mock('../auth/AuthProvider', () => ({
-  useSpaceRole: () => undefined,
+  useSpaceRole: () => auth.role,
+  useAuthOptional: () => ({ user: { isAdmin: false } }),
 }));
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -130,7 +133,8 @@ describe('SpaceHome', () => {
     expect(screen.queryByText(/Space "repo-space" not found/)).toBeNull();
   });
 
-  it('still says the space is missing when the TREE endpoint also 404s', async () => {
+  it('still says the space is missing to a member when the TREE endpoint also 404s', async () => {
+    auth.role = 'viewer';
     stub({
       resolve: () => jsonResponse({ error: 'space not found' }, 404),
       tree: () => jsonResponse({ error: 'space not found' }, 404),
@@ -141,6 +145,18 @@ describe('SpaceHome', () => {
     expect(screen.getByText('404')).toBeTruthy();
     expect(screen.queryByText(/access/i)).toBeNull();
     expect(screen.queryByRole('button', { name: 'Request access' })).toBeNull();
+  });
+
+  it('without a role, a 404 from both endpoints is "not found or no access" with a request button', async () => {
+    stub({
+      resolve: () => jsonResponse({ error: 'space not found' }, 404),
+      tree: () => jsonResponse({ error: 'space not found' }, 404),
+    });
+    renderHome();
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Not found or no access' })).toBeTruthy());
+    expect(screen.getByText(/The space “repo-space” doesn't exist, or you don't have access to it/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Request access' })).toBeTruthy();
+    expect(screen.queryByText(/Space "repo-space" not found/)).toBeNull();
   });
 
   it('shows the "no access" screen with a request button on 403 — not a 404, no raw English error', async () => {

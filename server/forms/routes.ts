@@ -77,7 +77,8 @@ export function registerPublicFormRoutes(app: FastifyInstance): void {
     let guestShareId: string | undefined;
     if (authed) {
       const role = await session.effectiveRole(authed, entry.space);
-      if (!session.roleAtLeast(role, 'viewer')) throw forbidden('requires viewer+ role in this space to submit this form');
+      // No role in the space: the same 404 as an unknown form, so the id is no existence probe.
+      if (!session.roleAtLeast(role, 'viewer')) throw notFound('form');
       const scopes = resolved?.tokenScopes;
       if (scopes !== undefined) {
         if (!scopes.includes('write')) throw forbidden('this action requires a token with write scope');
@@ -86,13 +87,10 @@ export function registerPublicFormRoutes(app: FastifyInstance): void {
       submitterLabel = authed.name;
     } else {
       const form = await storage.readFreshFormDoc(id);
-      if (!form.public) throw forbidden('this form does not accept anonymous submissions');
-      if (!body.shareToken) throw forbidden('a share token is required for an anonymous submission');
+      // Every anonymous refusal is the 404 of an unknown form: a 403 would confirm the form id exists.
+      if (!form.public || !body.shareToken) throw notFound('form');
       const share = await shares.resolveShareToken(body.shareToken);
-      // Deliberately 403 here (not 404, unlike the read-side share routes'
-      // own "don't help a prober" rule) — this id came from the URL path, not
-      // from the token, so there's nothing to hide about it existing.
-      if (!share || share.pageId !== id) throw forbidden('invalid or expired share token for this form');
+      if (!share || share.pageId !== id) throw notFound('form');
       const limit = checkAnonymousSubmitRateLimit(body.shareToken, request.ip);
       if (limit.limited) {
         reply.header('Retry-After', String(limit.retryAfterSeconds ?? 60));

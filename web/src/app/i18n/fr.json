@@ -338,7 +338,10 @@
       "space": "Vous n’avez pas accès à l’espace « {{space}} ».",
       "restrictedPage": "Cette page n’est ouverte qu’à certaines personnes. Demandez l’accès et son propriétaire recevra la demande.",
       "restrictedPageAdmin": "Cette page n’est ouverte qu’à certaines personnes. En tant qu’administrateur Folio, vous pouvez vous donner l’accès (cela est consigné dans le journal d’accès).",
-      "generic": "Vous n’avez pas accès à cette page."
+      "generic": "Vous n’avez pas accès à cette page.",
+      "unknownTitle": "Introuvable ou accès refusé",
+      "unknownSpace": "L’espace « {{space}} » n’existe pas, ou vous n’y avez pas accès.",
+      "unknownPage": "Cette page n’existe pas, ou vous n’y avez pas accès."
     },
     "root": {
       "connectionError": "Impossible de joindre le serveur Folio. Vérifiez que le serveur est en marche, puis rechargez la page.",
@@ -413,10 +416,10 @@
       "crashed": "Cette page n’a pas pu être affichée.",
       "chunkFailed": "Une partie de l’application n’a pas pu être chargée. Rechargez la page.",
       "loading": "Chargement de la page…",
-      "notFound": "Cette page est introuvable — elle a peut-être été supprimée ou déplacée.",
+      "notFound": "Cette page est introuvable — elle a peut-être été déplacée, renommée ou supprimée, ou vous n’y avez pas accès.",
       "loadFailed": "Impossible de charger la page",
       "gone": {
-        "title": "Cette page a été déplacée ou supprimée",
+        "title": "Cette page n’est pas disponible",
         "body": "Cette page est introuvable — elle a peut-être été déplacée, renommée ou supprimée. Recherchez-la ou accédez à l’accueil de l’espace.",
         "spaceHome": "Aller à {{space}}",
         "searchLabel": "Rechercher dans cet espace",

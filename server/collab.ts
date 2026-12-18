@@ -3292,22 +3292,6 @@ export function attachToServer(httpServer: HttpServer): void {
         return;
       }
 
-      // The room name is a page id — there is no legitimate room for an unknown one.
-      const entry = await storage.getEntry(docName);
-      if (!entry) {
-        rejectUpgrade(socket, 404, 'Not Found');
-        return;
-      }
-      // A pdf/office page is read-only content, never a Yjs document — there
-      // is nothing for a room to hold (bindState below no-ops for it too,
-      // this just refuses the connection outright instead of opening a
-      // socket that would never do anything).
-      // A canvas likewise: Folio shows it, never edits it.
-      if (entry.kind === 'pdf' || entry.kind === 'office' || entry.kind === 'canvas' || entry.kind === 'base' || entry.kind === 'artifact') {
-        rejectUpgrade(socket, 400, 'Bad Request');
-        return;
-      }
-
       // Raw upgrade request: never passes through Fastify/@fastify/cookie, so the
       // session cookie is parsed by hand here (session.parseCookieHeader).
       //
@@ -3321,6 +3305,14 @@ export function attachToServer(httpServer: HttpServer): void {
       // an open-ended real-time stream, so it stays cookie-only.
       const cookieToken = session.upgradeSessionToken(req);
       const user = await session.userForToken(cookieToken);
+      // An unknown page and one the caller may not open answer alike (401 anonymous, 404 signed in), so the
+      // room name is no existence probe. 'dir:' ids are synthetic folder nodes, never a room.
+      const deny = () => rejectUpgrade(socket, user ? 404 : 401, user ? 'Not Found' : 'Unauthorized');
+      const entry = docName.startsWith('dir:') ? undefined : await storage.getEntry(docName);
+      if (!entry) {
+        deny();
+        return;
+      }
 
       let role: Awaited<ReturnType<typeof session.effectiveRole>>;
       let guestIdentity: { name: string; email: string } | undefined;
@@ -3354,9 +3346,9 @@ export function attachToServer(httpServer: HttpServer): void {
         // it was created for), never a whole space. Wrong page, wrong/
         // unknown/revoked token, or no token at all all fail the same way
         // — no distinguishing "valid token, wrong page" from "no token" for
-        // an unauthenticated caller (403 instead of 401 only when there IS a
-        // session, just one this page doesn't recognize — a real, if
-        // uninformative, authorization failure rather than "log in").
+        // an unauthenticated caller (404 instead of 401 only when there IS a
+        // session, just one this page doesn't recognize — the same answer as
+        // an unknown page id, see deny above).
         //
         // R23 tail (child navigation in the public share): an includeChildren
         // token ALSO opens the rooms of the pages it collates — as VIEWER
@@ -3394,13 +3386,19 @@ export function attachToServer(httpServer: HttpServer): void {
           granted = true;
         }
         if (!granted) {
-          rejectUpgrade(socket, user ? 403 : 401, user ? 'Forbidden' : 'Unauthorized');
+          deny();
           return;
         }
       }
 
       if (!session.roleAtLeast(role, 'viewer')) {
-        rejectUpgrade(socket, 403, 'Forbidden');
+        deny();
+        return;
+      }
+      // A pdf/office/canvas/base/artifact page is never a Yjs document: nothing for a room to hold. Checked only
+      // once access is established, so the kind of a page the caller cannot open is not revealed either.
+      if (entry.kind === 'pdf' || entry.kind === 'office' || entry.kind === 'canvas' || entry.kind === 'base' || entry.kind === 'artifact') {
+        rejectUpgrade(socket, 400, 'Bad Request');
         return;
       }
 

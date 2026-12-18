@@ -4,20 +4,25 @@ import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import { useDebouncedValue, useDocumentTitle } from '../hooks';
+import { useAuthOptional } from '../auth/AuthProvider';
+import { GiveMyselfAccessButton, RequestPageAccessButton } from '../notifications/PageAccessActions';
 import '../i18n/register';
 
 export interface PageGoneProps {
   /** The space of the address, when known: the way back to its start and the scope of the search. */
   space?: string;
+  /** The id that answered 404: a restricted page answers the same way, so the screen offers the page-level request. */
+  pageId?: string;
 }
 
 /**
- * A page address that points at nothing (never a blank screen): the page was moved, renamed, deleted, or the
- * instance was reset since the link was made. Says so, offers a search of the space and the way back to its
- * start. Rights stay out of it: a 403 is NoAccess's job, and a thing that does not exist cannot be asked for.
+ * A page address that answers 404 to a member of its space (never a blank screen): the page was moved, renamed,
+ * deleted, or is restricted to people the caller is not one of — the server does not say which. Offers a search of
+ * the space, the page-level request (or an instance admin's self-grant) and the way back to the space's start.
  */
-export function PageGone({ space }: PageGoneProps) {
+export function PageGone({ space, pageId }: PageGoneProps) {
   const { t } = useTranslation('app');
+  const isInstanceAdmin = useAuthOptional()?.user.isAdmin === true;
   useDocumentTitle(t('routes.notFound.title'));
   const [text, setText] = useState('');
   const q = useDebouncedValue(text.trim(), 250);
@@ -56,6 +61,8 @@ export function PageGone({ space }: PageGoneProps) {
           </ul>
         )}
       </div>
+      {pageId && isInstanceAdmin && <GiveMyselfAccessButton pageId={pageId} />}
+      {pageId && !isInstanceAdmin && space && <RequestPageAccessButton space={space} pageId={pageId} />}
       <Link to={space ? `/s/${encodeURIComponent(space)}` : '/'} className="text-sm text-blue-600 underline underline-offset-2 dark:text-blue-400">
         {space ? t('routes.page.gone.spaceHome', { space }) : t('admin.backHome')}
       </Link>

@@ -175,9 +175,9 @@ describe('graph view: ACL-filtered space and local graphs (real PG)', () => {
     expect(JSON.stringify(g)).not.toContain('Rules');
   });
 
-  it('an outsider gets 403 for the space graph and for a page graph', async () => {
-    expect((await get(`/api/spaces/${slug}/graph`, 'outsider')).status).toBe(403);
-    expect((await get(`/api/pages/${ids['hub.md']}/graph`, 'outsider')).status).toBe(403);
+  it('an outsider gets the 404 of a missing space or page for the space graph and for a page graph', async () => {
+    expect((await get(`/api/spaces/${slug}/graph`, 'outsider')).status).toBe(404);
+    expect((await get(`/api/pages/${ids['hub.md']}/graph`, 'outsider')).status).toBe(404);
     expect((await get(`/api/spaces/no-such-space-${Date.now()}/graph`, 'editor')).status).toBe(404);
   });
 
@@ -206,8 +206,8 @@ describe('graph view: ACL-filtered space and local graphs (real PG)', () => {
     expect(nodePaths(await local('lonely.md', 'orphans=0'))).toEqual(['lonely.md']);
     // Options work here too: hub's ghost, file and tag.
     expect(nodePaths(await local('hub.md', 'direction=out&tags=1&files=1&unresolved=1'))).toEqual(['a.md', 'b.md', 'file:assets/pic.png', 'ghost:Ghost.md', 'hub.md', 'tag:team', 'tag:team/x']);
-    // A page the caller cannot open: 403; a .agent page: 404 (as everywhere).
-    expect((await get(`/api/pages/${ids['restricted.md']}/graph`, 'editor')).status).toBe(403);
+    // A page the caller cannot open and a .agent page: 404 (as everywhere).
+    expect((await get(`/api/pages/${ids['restricted.md']}/graph`, 'editor')).status).toBe(404);
     expect((await get(`/api/pages/${ids['.agent/rules.md']}/graph`, 'editor')).status).toBe(404);
   });
 

@@ -265,7 +265,7 @@ describe('files of a space: index, resolution, route (real PG)', () => {
       ]);
     });
 
-    it('filters by folder prefix and a case-insensitive substring, pages with limit/offset, and answers 403 outside the space', async () => {
+    it('filters by folder prefix and a case-insensitive substring, pages with limit/offset, and answers 404 outside the space', async () => {
       expect((await get(`/api/spaces/${s.slug}/files?prefix=assets`, ownerAuth)).body.files.map((f) => f.path)).toEqual([
         'assets/Deep/Photo.JPG',
         'assets/secret.png',
@@ -279,7 +279,7 @@ describe('files of a space: index, resolution, route (real PG)', () => {
       expect(page2.body.files.map((f) => f.path)).toEqual(['assets/shared.png', 'assets/unused.png']);
 
       const outsider = await authStore.createUser({ email: `files-out-${Date.now()}@example.com`, name: 'Out', passwordHash: 'x', isAdmin: false });
-      expect((await get(`/api/spaces/${s.slug}/files`, await cookie(outsider))).status).toBe(403);
+      expect((await get(`/api/spaces/${s.slug}/files`, await cookie(outsider))).status).toBe(404);
       expect((await get(`/api/spaces/no-such-space-${Date.now()}/files`, ownerAuth)).status).toBe(404);
     });
 

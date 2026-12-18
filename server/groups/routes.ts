@@ -45,7 +45,6 @@ import { parseBody } from '../validate.js';
 import { assertNotDemoAccount } from '../demo.js';
 import * as authStore from '../auth/store.js';
 import * as session from '../auth/session.js';
-import * as storage from '../storage.js';
 import * as groupStore from './store.js';
 import type { StoredGroup } from './store.js';
 
@@ -228,8 +227,7 @@ export async function managesAnyActiveGroup(actor: User): Promise<boolean> {
 // --- a group's role in a space ----------------------------------------------------
 
 async function requireSpaceAdministration(actor: User, space: string): Promise<void> {
-  if (!(await storage.spaceExists(space))) throw notFound('space');
-  if (!(await session.canAdministerSpace(actor, space))) throw forbidden('requires instance admin, or admin role in this space');
+  await session.requireSpaceAdministratorForUser(actor, space);
 }
 
 export async function listSpaceGroupsFor(space: string): Promise<SpaceGroupMemberInfo[]> {

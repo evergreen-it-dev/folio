@@ -196,14 +196,14 @@ describe('F-01: GET /files/:space/* follows page access and the share boundary',
     it('a viewer cannot read the file of a page that page access hides from them (same verdict as the page API)', async () => {
       expect(await session.effectivePageRole((await authStore.findUserById(owner.id))!, secret)).toBe('editor');
       const res = await get(`/files/${space}/${secret.relPath}`, viewerCookie);
-      expect(res.statusCode).toBe(403);
+      expect(res.statusCode).toBe(404);
       expect(res.body).not.toContain('Salary table text.');
-      expect((await get(`/files/${space}/${privateBoard.relPath}`, viewerCookie)).statusCode).toBe(403);
+      expect((await get(`/files/${space}/${privateBoard.relPath}`, viewerCookie)).statusCode).toBe(404);
     });
 
     it('nor an attachment only that hidden page references', async () => {
       const res = await get(`/files/${space}/secret/chart.png`, viewerCookie);
-      expect(res.statusCode).toBe(403);
+      expect(res.statusCode).toBe(404);
       expect(res.body).not.toContain('SECRET-CHART');
     });
 
@@ -251,9 +251,9 @@ describe('F-01: GET /files/:space/* follows page access and the share boundary',
       }
     });
 
-    it('no session is 401; a session without a role in the space is 403', async () => {
+    it('no session is 401; a session without a role in the space is 404, as for a missing space', async () => {
       expect((await get(`/files/${space}/guide/diagram.png`)).statusCode).toBe(401);
-      expect((await get(`/files/${space}/guide/diagram.png`, outsiderCookie)).statusCode).toBe(403);
+      expect((await get(`/files/${space}/guide/diagram.png`, outsiderCookie)).statusCode).toBe(404);
     });
   });
 
@@ -525,12 +525,12 @@ describe('F-01: GET /files/:space/* follows page access and the share boundary',
       expect(header(head, 'x-content-type-options')).toBe('nosniff');
     });
 
-    it('refusals carry no file headers: 401, 403 and 404 answer plain JSON errors', async () => {
+    it('refusals carry no file headers: 401 and 404 answer plain JSON errors', async () => {
       await putFile('safe/hidden-by-name.png', PNG);
       const refusals = [
         { res: await app.inject({ method: 'GET', url: `/files/${space}/safe/shot.png` }), status: 401 }, // no session
-        { res: await fetchFile('safe/shot.png', { cookie: outsiderCookie }), status: 403 }, // no role in the space
-        { res: await fetchFile(secret.relPath), status: 403 }, // hidden page
+        { res: await fetchFile('safe/shot.png', { cookie: outsiderCookie }), status: 404 }, // no role in the space
+        { res: await fetchFile(secret.relPath), status: 404 }, // hidden page
         { res: await fetchFile('safe/does-not-exist.png'), status: 404 },
         { res: await fetchFile('.git/config', { cookie: ownerCookie }), status: 404 }, // never served
         { res: await fetchFile('safe/%2e%2e/%2e%2e/package.json', { cookie: ownerCookie }), status: 404 },

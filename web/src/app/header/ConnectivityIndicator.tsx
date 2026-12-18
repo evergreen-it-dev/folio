@@ -6,7 +6,7 @@ import { useOutsideClick } from '../hooks';
 import { useConnectivity } from '../offline/connectivity';
 import { useDirtyDocs } from '../offline/dirtyDocs';
 import { useLocalPages } from '../offline/localPages';
-import { requestSync, retryLocalPage, usePendingCount, useSyncStatus } from '../offline/syncEngine';
+import { requestManualSync, retryLocalPage, usePendingCount, useSyncStatus } from '../offline/syncEngine';
 import '../i18n/register';
 
 /**
@@ -122,7 +122,7 @@ export function ConnectivityIndicator() {
             <button
               type="button"
               disabled={connectivity === 'offline' || sync.running}
-              onClick={() => void requestSync()}
+              onClick={() => void requestManualSync()}
               className="mt-3 inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
             >
               <RefreshCw size={12} aria-hidden="true" className={sync.running ? 'animate-spin' : undefined} />
