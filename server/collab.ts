@@ -338,6 +338,37 @@ async function closingRoomSaved(docName: string): Promise<void> {
   }
 }
 
+/** Spaces whose files a reset is rewriting (withSpaceSavesPaused): nesting count, and the rooms whose save was refused meanwhile. */
+const pausedSpaces = new Map<string, { count: number; refused: Set<string> }>();
+
+/**
+ * Runs `fn` while no room save of a document or table in `space` writes: a
+ * retry or a debounced save firing meanwhile returns false and runs again after.
+ * Call after flushAll: saves already running finish before `fn` starts.
+ */
+export async function withSpaceSavesPaused<T>(space: string, fn: () => Promise<T>): Promise<T> {
+  const pause = pausedSpaces.get(space) ?? { count: 0, refused: new Set<string>() };
+  pause.count += 1;
+  pausedSpaces.set(space, pause);
+  try {
+    await Promise.all([...writers.values()].map((w) => w.settle().catch(() => undefined)));
+    return await fn();
+  } finally {
+    pause.count -= 1;
+    if (pause.count === 0) {
+      pausedSpaces.delete(space);
+      // A long pause may have used up a room's retries: its writer would otherwise wait for the next edit.
+      for (const name of pause.refused) writers.get(name)?.schedule();
+    }
+  }
+}
+
+/** Waits for a room of `id` that is opening (seed in flight) or closing (final save running), so a direct file write is not overwritten by it. */
+export async function roomSettled(id: string): Promise<void> {
+  await seedingPromises.get(id)?.catch(() => undefined);
+  await closingRoomSaved(id);
+}
+
 /**
  * Room state a closing save wrote to the file but could not store (its snapshot
  * step failed), by page: the next open resumes it, so a client reconnecting
@@ -391,12 +422,12 @@ export async function persistDoc(docName: string, ydoc: Y.Doc): Promise<boolean>
   // this branch is the ORIGINAL doc-kind path, unchanged.
   if (isTableEntry(current)) {
     try {
-      await persistTableDoc(docName, ydoc, current);
+      return await persistTableDoc(docName, ydoc, current);
     } catch (err) {
       // eslint-disable-next-line no-console
       console.error(`[collab] failed to persist table ${docName}:`, err);
+      return false;
     }
-    return true;
   }
   if (isBoardEntry(current)) {
     try {
@@ -426,78 +457,118 @@ export async function persistDoc(docName: string, ydoc: Y.Doc): Promise<boolean>
         return true;
       }
     }
-    // Snapshot, file, marker: a save cut anywhere leaves a file the next open recognizes as this room's own write (docFileWins).
     const titleBefore = current.title ?? null;
-    const pending = docHash(newBody);
-    const unmarked = unmarkedWrites.get(ydoc);
-    // A closing room or a shutdown is never retried: its last text goes to the file even unrecorded, and that file wins on the next open.
-    const lastChance = shuttingDown || closingDocs.has(ydoc);
-    let snapshotStored = true;
-    try {
-      await storeSnapshot(docName, ydoc, { marker: unmarked, pending });
-      unmarkedWrites.delete(ydoc);
-      unstoredStates.delete(docName);
-    } catch (err) {
-      snapshotStored = false;
-      // eslint-disable-next-line no-console
-      console.error(`[collab] failed to store the snapshot of page ${docName}; ${lastChance ? 'writing its file anyway, the room is closing' : 'not writing its file, retrying'}:`, err);
-      if (!lastChance) return false;
-    }
-    let written: boolean;
-    let markErr: unknown;
-    try {
+    const space = current.space;
+    return await persistInOrder(docName, ydoc, {
+      label: 'page',
+      space,
+      pending: docHash(newBody),
       // Nothing written when the text is what the file already says: that is a
       // room closing on a page nobody edited (writeState flushes every room).
-      ({ written } = await storage.writeDocBodyIfChanged(docName, newBody));
-    } catch (err) {
-      if (!(err instanceof storage.FileWrittenError)) {
-        // The stored snapshot and its pending hash make the next open keep the room state over the older file.
-        // eslint-disable-next-line no-console
-        console.error(`[collab] failed to write page ${docName} to its file — keeping the room state in ydoc_state and retrying:`, err);
-        return false;
-      }
-      written = true;
-      markErr = err;
-    }
-    if (written) {
-      gitSync.noteActivity(current.space); // starts/resets the ~90s quiet-period auto-commit
-      // Title edited in the H1 (the usual way a new page gets its name): follow
-      // with the slug while it is still the auto-derived one — see maybeAutoRenameSlug.
-      // Fire-and-forget: it flushes this room, which would wait on this very save.
-      const titleAfter = storage.extractH1(newBody);
-      if (titleAfter && titleAfter !== titleBefore) {
-        void maybeAutoRenameSlug(docName, titleBefore, titleAfter, gitSync.authorFor(current.space));
-      }
-    }
-    if (!snapshotStored) {
-      unstoredStates.set(docName, yEngineFor(ydoc).encodeStateAsUpdate(ydoc));
-      return false;
-    }
-    if (markErr) indexBehind.add(ydoc);
-    else if (written) indexBehind.delete(ydoc);
-    else if (indexBehind.has(ydoc)) {
-      // The file already holds this text but its index update failed last time; a retry would otherwise never redo it.
-      try {
-        await storage.patchEntryContent(await storage.requireEntry(docName), newBody);
-        indexBehind.delete(ydoc);
-      } catch (err) {
-        markErr = err;
-      }
-    }
-    markErr ??= await markFileWritten(docName, pending).then(() => undefined, (err: unknown) => err);
-    if (markErr) {
-      // The file holds `pending` but the marker does not: the next snapshot step promotes it.
-      unmarkedWrites.set(ydoc, pending);
-      // eslint-disable-next-line no-console
-      console.error(`[collab] wrote page ${docName} but could not record it; retrying:`, markErr);
-      return false;
-    }
-    return true;
+      writeFile: async () => (await storage.writeDocBodyIfChanged(docName, newBody)).written,
+      reindex: async () => storage.patchEntryContent(await storage.requireEntry(docName), newBody),
+      onWritten: () => {
+        // Title edited in the H1 (the usual way a new page gets its name): follow
+        // with the slug while it is still the auto-derived one — see maybeAutoRenameSlug.
+        // Fire-and-forget: it flushes this room, which would wait on this very save.
+        const titleAfter = storage.extractH1(newBody);
+        if (titleAfter && titleAfter !== titleBefore) {
+          void maybeAutoRenameSlug(docName, titleBefore, titleAfter, gitSync.authorFor(space));
+        }
+      },
+    });
   } catch (err) {
     // eslint-disable-next-line no-console
     console.error(`[collab] failed to persist page ${docName}:`, err);
     return false;
   }
+}
+
+/** What persistInOrder needs from a document or table save. */
+interface PersistSteps {
+  /** `page` or `table`, for the logs. */
+  label: string;
+  space: string;
+  /** Hash of the file about to be written; null: a file with no hash (never recognized as an own write). */
+  pending: string | null;
+  /** The file step: true when the file was written, false when it already held this content. Throws storage.FileWrittenError when a database update after the rename failed. */
+  writeFile: () => Promise<boolean>;
+  /** Redoes the index update a FileWrittenError left behind, when the file is found unchanged. */
+  reindex: () => Promise<unknown>;
+  /** Runs after an effective write, before the marker step. */
+  onWritten?: () => void;
+}
+
+/**
+ * Snapshot, file, marker: a save cut anywhere leaves a file the next open
+ * recognizes as this room's own write (docFileWins, bindTableState).
+ * `false`: the writer retries.
+ */
+async function persistInOrder(docName: string, ydoc: Y.Doc, steps: PersistSteps): Promise<boolean> {
+  const { label, pending } = steps;
+  // A closing room or a shutdown is never retried: its last state goes to the file even unrecorded, and that file wins on the next open.
+  const lastChance = shuttingDown || closingDocs.has(ydoc);
+  // A reset is rewriting this space's files; a closing room cannot retry, so it still writes.
+  const pause = lastChance ? undefined : pausedSpaces.get(steps.space);
+  if (pause) {
+    pause.refused.add(docName);
+    return false;
+  }
+  const unmarked = unmarkedWrites.get(ydoc);
+  let snapshotStored = true;
+  try {
+    await storeSnapshot(docName, ydoc, { marker: unmarked, pending });
+    unmarkedWrites.delete(ydoc);
+    unstoredStates.delete(docName);
+  } catch (err) {
+    snapshotStored = false;
+    // eslint-disable-next-line no-console
+    console.error(`[collab] failed to store the snapshot of ${label} ${docName}; ${lastChance ? 'writing its file anyway, the room is closing' : 'not writing its file, retrying'}:`, err);
+    if (!lastChance) return false;
+  }
+  let written: boolean;
+  let markErr: unknown;
+  try {
+    written = await steps.writeFile();
+  } catch (err) {
+    if (!(err instanceof storage.FileWrittenError)) {
+      // The stored snapshot and its pending hash make the next open keep the room state over the older file.
+      // eslint-disable-next-line no-console
+      console.error(`[collab] failed to write ${label} ${docName} to its file — keeping the room state in ydoc_state and retrying:`, err);
+      if (!snapshotStored) unstoredStates.set(docName, yEngineFor(ydoc).encodeStateAsUpdate(ydoc));
+      return false;
+    }
+    written = true;
+    markErr = err;
+  }
+  if (written) {
+    gitSync.noteActivity(steps.space); // starts/resets the ~90s quiet-period auto-commit
+    steps.onWritten?.();
+  }
+  if (!snapshotStored) {
+    unstoredStates.set(docName, yEngineFor(ydoc).encodeStateAsUpdate(ydoc));
+    return false;
+  }
+  if (markErr) indexBehind.add(ydoc);
+  else if (written) indexBehind.delete(ydoc);
+  else if (indexBehind.has(ydoc)) {
+    // The file already holds this content but its index update failed last time; a retry would otherwise never redo it.
+    try {
+      await steps.reindex();
+      indexBehind.delete(ydoc);
+    } catch (err) {
+      markErr = err;
+    }
+  }
+  if (pending !== null) markErr ??= await markFileWritten(docName, pending).then(() => undefined, (err: unknown) => err);
+  if (markErr) {
+    // The file holds `pending` but the marker does not: the next snapshot step promotes it.
+    if (pending !== null) unmarkedWrites.set(ydoc, pending);
+    // eslint-disable-next-line no-console
+    console.error(`[collab] wrote ${label} ${docName} but could not record it; retrying:`, markErr);
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -540,6 +611,21 @@ export function fileBodyHash(fileBody: string): string {
 /** The hash a document's marker and pending hash hold: its body as a file holds it, frontmatter excluded. */
 export function docHash(body: string): string {
   return fileBodyHash(storage.docFileBody(normalizeEol(body)));
+}
+
+/**
+ * A table's marker and pending hash: its canonical form, so page fields written
+ * outside the room (order, icon, properties) do not change it. `undefined` for
+ * a file that does not parse, which matches nothing.
+ */
+export function tableHash(text: string): string | undefined {
+  const parsed = parseTableFile(text);
+  return isTableParseError(parsed) ? undefined : tableDocHash(parsed);
+}
+
+/** tableHash of a file already parsed into `parsed`. */
+export function tableDocHash(parsed: TableDoc): string {
+  return fileBodyHash(serializeTableFile(parsed));
 }
 
 /**
@@ -1599,13 +1685,19 @@ function tableWriteRefusal(docName: string, ydoc: Y.Doc, doc: TableDoc | undefin
  */
 const GIT_CONFLICT_MARKER_RE = /^(<<<<<<<|>>>>>>>) /m;
 
-/** Table-kind branch of persistDoc: structured Y.Doc -> TableDoc -> storage.writeTableDoc. */
-async function persistTableDoc(docName: string, ydoc: Y.Doc, entry: TableEntry): Promise<void> {
+/** Table-kind branch of persistDoc: structured Y.Doc -> TableDoc -> storage.writeTableDoc. `false`: retry. */
+async function persistTableDoc(docName: string, ydoc: Y.Doc, entry: TableEntry): Promise<boolean> {
   const { raw, doc: file } = await readTableFileState(entry);
   if (raw !== undefined && GIT_CONFLICT_MARKER_RE.test(raw)) {
     // eslint-disable-next-line no-console
     console.error(`[collab] refusing to persist table ${docName}: its file has unresolved git conflict markers.`);
-    return;
+    return true;
+  }
+  if (raw !== undefined && !file) {
+    // A stored snapshot may carry the seeded flag, which the seatbelt trusts: a file that no longer parses waits for a fix instead.
+    // eslint-disable-next-line no-console
+    console.error(`[collab] refusing to persist table ${docName}: its file does not parse.`);
+    return true;
   }
 
   let doc: TableDoc | undefined;
@@ -1624,7 +1716,7 @@ async function persistTableDoc(docName: string, ydoc: Y.Doc, entry: TableEntry):
         (materializeError ? ` (${String(materializeError)})` : '') +
         ' Refusing the write rather than replacing real data with a doc that cannot be trusted.',
     );
-    return;
+    return true;
   }
 
   if (isOverHardRowLimit(doc.rows.length)) {
@@ -1637,21 +1729,43 @@ async function persistTableDoc(docName: string, ydoc: Y.Doc, entry: TableEntry):
   // the auto-commit timer. The snapshot still gets stored — the CRDT moved
   // even when its serialization didn't.
   // Compared as the whole file would be written (order/icon and the page's own properties included, storage.composeTableFile).
+  const serialized = serializeTableFile(doc);
   const fresh = (await storage.getEntry(docName)) ?? entry;
-  const changed = raw === undefined || storage.composeTableFile(doc, fresh, raw) !== raw;
-  // File first, snapshot second (tables do not follow persistDoc's snapshot-file-marker order yet).
-  if (changed) await storage.writeTableDoc(docName, doc);
-  await storeSnapshot(docName, ydoc);
-  if (changed) gitSync.noteActivity(entry.space);
+  const changed = raw === undefined || storage.withTablePageFields(serialized, fresh.explicitOrder, fresh.icon, raw) !== raw;
+
+  return persistInOrder(docName, ydoc, {
+    label: 'table',
+    space: entry.space,
+    // A table whose serialization does not parse back has no hash: null, never matched.
+    pending: tableHash(serialized) ?? null,
+    writeFile: async () => {
+      if (!changed) return false;
+      await storage.writeTableDoc(docName, doc);
+      return true;
+    },
+    reindex: async () => storage.indexTableDoc(await storage.requireEntry(docName), doc),
+  });
 }
 
-/** Table-kind branch of bindState: restore the snapshot, then let the FILE win, by key. */
-async function bindTableState(docName: string, ydoc: Y.Doc, entry: TableEntry): Promise<void> {
-  const snapshot = await loadSnapshot(docName).catch((err) => {
-    // eslint-disable-next-line no-console
-    console.error(`[collab] failed to load snapshot for table ${docName}:`, err);
+/** The hash of the file the room would write now; `undefined` when it holds no writable table. */
+function roomTableHash(ydoc: Y.Doc): string | undefined {
+  try {
+    return tableHash(serializeTableFile(withSerializableProse(tableDocFromYDoc(ydoc))));
+  } catch {
     return undefined;
-  });
+  }
+}
+
+/**
+ * Table-kind branch of bindState: restore the snapshot; a file that is the
+ * room's own write (marker or pending hash) keeps the stored state, any other
+ * file wins, by key. Returns true when the stored state is newer than the file.
+ */
+async function bindTableState(docName: string, ydoc: Y.Doc, entry: TableEntry): Promise<boolean> {
+  const kept = unstoredStates.get(docName);
+  // A load error fails the open, as for documents: seeding from the file would overwrite a newer stored state.
+  const row = kept ? undefined : await loadSnapshotRow(docName);
+  const snapshot = kept ?? row?.snapshot;
   // yEngineFor, not the plain ESM `Y` import — see its doc comment up top.
   if (snapshot) yEngineFor(ydoc).applyUpdate(ydoc, snapshot);
 
@@ -1667,7 +1781,20 @@ async function bindTableState(docName: string, ydoc: Y.Doc, entry: TableEntry): 
       `[collab] table ${docName} could not be parsed (${error ?? 'unknown error'}) — ` +
         'leaving the Y.Doc unseeded; the write seatbelt will refuse to overwrite it.',
     );
-    return;
+    return false;
+  }
+
+  const fileHash = tableDocHash(parsed);
+  // Only a seeded state can be the writer's: persistTableDoc refuses an unseeded one.
+  const own = !kept && isTableYDocSeeded(ydoc);
+  const ownMarker = own && fileHash === row?.fileBodySha256;
+  const ownPending = own && !ownMarker && fileHash === row?.pendingFileSha256;
+  if (ownPending) await promoteOpenedPending(docName, ydoc, fileHash);
+  if (ownMarker || ownPending) {
+    if (roomTableHash(ydoc) === fileHash) return false;
+    // eslint-disable-next-line no-console
+    console.warn(`[collab] table ${docName}: stored room state is newer than its file; keeping it and rewriting the file`);
+    return true;
   }
 
   const roots = tableRoots(ydoc);
@@ -1680,10 +1807,29 @@ async function bindTableState(docName: string, ydoc: Y.Doc, entry: TableEntry): 
     roots.meta.set(TABLE_SEEDED_KEY, true);
   }, TABLE_SEED_ORIGIN);
 
-  await storeSnapshot(docName, ydoc).catch((err) => {
+  await adoptOpenedFile(docName, ydoc, fileHash);
+  return false;
+}
+
+/** The room's own write whose marker step never ran: promoted on open; on failure the writer's first snapshot step promotes it. */
+async function promoteOpenedPending(docName: string, ydoc: Y.Doc, fileHash: string): Promise<void> {
+  await markFileWritten(docName, fileHash).catch((err) => {
     // eslint-disable-next-line no-console
-    console.error(`[collab] failed to store snapshot for table ${docName}:`, err);
+    console.error(`[collab] failed to promote the pending file hash of ${docName} on open:`, err);
+    unmarkedWrites.set(ydoc, fileHash);
   });
+}
+
+/** An open that adopts the file records it as the marker, so a later cut save is not mistaken for an outside edit; on failure the writer's first snapshot step stores it. */
+async function adoptOpenedFile(docName: string, ydoc: Y.Doc, fileHash: string): Promise<void> {
+  await storeSnapshot(docName, ydoc, { marker: fileHash, pending: null }).then(
+    () => unstoredStates.delete(docName),
+    (err) => {
+      // eslint-disable-next-line no-console
+      console.error(`[collab] failed to store the snapshot of ${docName} on open:`, err);
+      unmarkedWrites.set(ydoc, fileHash);
+    },
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -2476,7 +2622,7 @@ export async function bindState(docName: string, ydoc: Y.Doc): Promise<void> {
     // Round 26 table branch. Same three guarantees as the doc branch below —
     // awaited seeding, snapshot-first restore, file-wins reconciliation — but
     // over the structured Y.Doc, and reconciling BY KEY (spec §6 rule 4).
-    await bindTableState(docName, ydoc, entry);
+    snapshotAheadOfFile = await bindTableState(docName, ydoc, entry);
   } else if (isBoardEntry(entry)) {
     // Round 29 board branch — see the "BOARD COLLAB" section below.
     await bindBoardState(docName, ydoc, entry);
@@ -2485,17 +2631,6 @@ export async function bindState(docName: string, ydoc: Y.Doc): Promise<void> {
     // A load error fails the open (ensureDocSeeded drops the room): seeding from the file would overwrite a newer stored state.
     const row = kept ? undefined : await loadSnapshotRow(docName);
     const snapshot = kept ?? row?.snapshot;
-    // An adopted file whose marker could not be stored: the writer's first snapshot step stores it.
-    const adopt = async (fileHash: string): Promise<void> => {
-      await storeSnapshot(docName, ydoc, { marker: fileHash, pending: null }).then(
-        () => unstoredStates.delete(docName),
-        (err) => {
-          // eslint-disable-next-line no-console
-          console.error(`[collab] failed to store the snapshot of ${docName} on open:`, err);
-          unmarkedWrites.set(ydoc, fileHash);
-        },
-      );
-    };
 
     if (snapshot) {
       // yEngineFor, not the plain ESM `Y` import directly — see its doc comment up top.
@@ -2530,14 +2665,7 @@ export async function bindState(docName: string, ydoc: Y.Doc): Promise<void> {
         // A kept state is not in the row: a file equal to its text is adopted below, without a replace.
         const ownMarker = !kept && fileHash === row?.fileBodySha256;
         const ownPending = !kept && !ownMarker && fileHash === row?.pendingFileSha256;
-        if (ownPending) {
-          // The room's own write whose marker step never ran.
-          await markFileWritten(docName, fileHash).catch((err) => {
-            // eslint-disable-next-line no-console
-            console.error(`[collab] failed to promote the pending file hash of ${docName} on open:`, err);
-            unmarkedWrites.set(ydoc, fileHash);
-          });
-        }
+        if (ownPending) await promoteOpenedPending(docName, ydoc, fileHash);
         if (ownMarker || ownPending) {
           if (fileMoved) {
             // The snapshot is newer than the file (the file still holds exactly what
@@ -2562,8 +2690,8 @@ export async function bindState(docName: string, ydoc: Y.Doc): Promise<void> {
               ytext.insert(0, fileBody);
             });
           }
-          // Not a file this room wrote: adopt it, so a later cut save is not mistaken for an outside edit.
-          await adopt(fileHash);
+          // Not a file this room wrote: adopt it.
+          await adoptOpenedFile(docName, ydoc, fileHash);
         }
       }
     } else if (ytext.length === 0) {
@@ -2573,7 +2701,7 @@ export async function bindState(docName: string, ydoc: Y.Doc): Promise<void> {
       if (ytext.length === 0 && body) {
         ydoc.transact(() => ytext.insert(0, body));
       }
-      await adopt(docHash(body));
+      await adoptOpenedFile(docName, ydoc, docHash(body));
     }
   }
 
@@ -2596,7 +2724,7 @@ export async function bindState(docName: string, ydoc: Y.Doc): Promise<void> {
     failures += 1;
     if (failures > PERSIST_MAX_RETRIES) {
       // eslint-disable-next-line no-console
-      console.error(`[collab] giving up writing page ${docName} after ${failures} attempts; its state stays in ydoc_state`);
+      console.error(`[collab] giving up writing page ${docName} after ${failures} attempts; the next edit or the room's close retries it`);
       // The next edit starts a fresh round of attempts.
       failures = 0;
       return;

@@ -187,6 +187,8 @@ export function applyTablePatch(doc: TableDoc, patch: TableDocPatch): TableDoc {
  * calls editTableDoc in a state where it's documented to throw.
  */
 async function applyPatch(pageId: string, patch: TableDocPatch): Promise<TableDoc> {
+  // A room opening or closing would write its state over a direct file write: wait for it, then look again.
+  if (!collab.isLiveTable(pageId)) await collab.roomSettled(pageId);
   if (collab.isLiveTable(pageId)) {
     return collab.editTableDoc(pageId, patch);
   }

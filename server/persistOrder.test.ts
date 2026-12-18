@@ -1,5 +1,5 @@
 /**
- * Persist order of a document room (snapshot, file, marker), against real PG
+ * Persist order of a document or table room (snapshot, file, marker), against real PG
  * and real files. Database cuts are a `query` spy that rejects matching
  * statements; a file-step failure is a read-only page directory.
  */
@@ -13,6 +13,10 @@ import * as db from './db/pool.js';
 import * as storage from './storage.js';
 import * as collab from './collab.js';
 import * as gitSync from './gitSync.js';
+import * as git from './git.js';
+import * as tables from './tables/service.js';
+import { isTableParseError, parseTableFile, serializeTableFile } from '../shared/tables/index.js';
+import type { TableColumn, TableDoc } from '../shared/contracts.js';
 
 const SNAPSHOT_STEP = /INSERT INTO ydoc_state/;
 const MARKER_STEP = /SET file_body_sha256 = pending_file_sha256/;
@@ -461,24 +465,25 @@ describe('marker and pending bookkeeping', () => {
   });
 });
 
+type Persistence = { writeState: (name: string, doc: Y.Doc) => Promise<void> };
+const YCjs = createRequire(import.meta.url)('yjs') as typeof Y;
+const yws = createRequire(import.meta.url)('y-websocket/bin/utils') as { docs: Map<string, Y.Doc>; getPersistence: () => Persistence };
+
+/** What y-websocket's closeConn does for a room's last connection: start the final save, drop the room at once. */
+function closeRoom(id: string): Promise<void> {
+  const room = yws.docs.get(id)!;
+  const saving = yws.getPersistence().writeState(id, room);
+  yws.docs.delete(id);
+  return saving;
+}
+
+async function liveRoom(id: string): Promise<Y.Doc> {
+  await collab.ensureDocSeeded(id);
+  return yws.docs.get(id)!;
+}
+
 describe('room lifecycle', () => {
-  type Persistence = { writeState: (name: string, doc: Y.Doc) => Promise<void> };
-  const YCjs = createRequire(import.meta.url)('yjs') as typeof Y;
-  const yws = createRequire(import.meta.url)('y-websocket/bin/utils') as { docs: Map<string, Y.Doc>; getPersistence: () => Persistence };
   beforeAll(() => collab.initCollab());
-
-  /** What y-websocket's closeConn does for a room's last connection: start the final save, drop the room at once. */
-  function closeRoom(id: string): Promise<void> {
-    const room = yws.docs.get(id)!;
-    const saving = yws.getPersistence().writeState(id, room);
-    yws.docs.delete(id);
-    return saving;
-  }
-
-  async function liveRoom(id: string): Promise<Y.Doc> {
-    await collab.ensureDocSeeded(id);
-    return yws.docs.get(id)!;
-  }
 
   it('a closing room writes its file even when the snapshot step fails, and the next open resumes that state', async () => {
     const id = await newPage('Closing', '# Closing\n\nbase\n');
@@ -648,6 +653,773 @@ describe('room lifecycle', () => {
 
     const room = await liveRoom(id);
     expect(room.getText('content').toString()).toBe('# Load Cut\n\nfile\nnewer stored state\n');
+    await closeRoom(id);
+  });
+});
+
+// ===========================================================================
+// Tables
+// ===========================================================================
+
+const TABLE_COLUMNS: TableColumn[] = [
+  { id: 'owner', name: 'Owner', type: 'text' },
+  { id: 'goal', name: 'Goal', type: 'longtext' },
+];
+
+function tableFixture(id: string): TableDoc {
+  return {
+    meta: { id, version: 1, rowIds: 'column' },
+    head: '# Plan\n\n',
+    tail: '',
+    columns: TABLE_COLUMNS.map((c) => ({ ...c })),
+    views: [],
+    rows: [
+      { id: 'r0000001', values: { owner: 'sk', goal: 'Ship it' } },
+      { id: 'r0000002', values: { owner: 'va', goal: 'Review it' } },
+    ],
+  };
+}
+
+async function newTable(title: string): Promise<string> {
+  const page = await storage.createPage({ space, parentPath: '', title, kind: 'table', columns: TABLE_COLUMNS });
+  await storage.writeTableDoc(page.id, tableFixture(page.id));
+  return page.id;
+}
+
+async function tableFile(id: string): Promise<string> {
+  return fs.readFile((await storage.requireEntry(id)).absPath, 'utf8');
+}
+
+async function tableOnDisk(id: string): Promise<TableDoc> {
+  const parsed = parseTableFile(await tableFile(id));
+  if (isTableParseError(parsed)) throw new Error(parsed.message);
+  return parsed;
+}
+
+/** Writes the table file as an outside tool would. */
+async function editTableOutside(id: string, edit: (doc: TableDoc) => void): Promise<void> {
+  const doc = await tableOnDisk(id);
+  edit(doc);
+  await fs.writeFile((await storage.requireEntry(id)).absPath, serializeTableFile(doc), 'utf8');
+}
+
+function owners(room: Y.Doc): unknown[] {
+  return collab.tableDocFromYDoc(room).rows.map((r) => r.values.owner);
+}
+
+function setOwner(room: Y.Doc, index: number, owner: string): void {
+  room.transact(() => collab.tableRoots(room).rows.get(index).set('owner', owner));
+}
+
+/** Runs the save the room's writer has scheduled on its own, if any; writes nothing otherwise. */
+async function settleScheduled(id: string, room: Y.Doc): Promise<void> {
+  yws.docs.set(id, room);
+  try {
+    await collab.settleRoomsForSync(space);
+  } finally {
+    yws.docs.delete(id);
+  }
+}
+
+describe('table save order', () => {
+  it('stores the snapshot with the pending table hash before writing the file, then promotes it to the marker', async () => {
+    const id = await newTable('Table Ordered');
+    const room = await reopen(id);
+    setOwner(room, 0, 'typed');
+    const before = await tableFile(id);
+    const seenAtSnapshot: Array<{ file: string; pending: string | null }> = [];
+    vi.spyOn(db, 'query').mockImplementation((async (sql: string, params?: unknown[]) => {
+      const rows = await realQuery(sql, params);
+      if (SNAPSHOT_STEP.test(sql)) seenAtSnapshot.push({ file: await tableFile(id), pending: (await hashes(id)).pending });
+      return rows;
+    }) as never);
+
+    expect(await collab.persistDoc(id, room)).toBe(true);
+    restoreDatabase();
+    const after = await tableFile(id);
+    expect(seenAtSnapshot).toEqual([{ file: before, pending: collab.tableHash(after) }]);
+    expect((await tableOnDisk(id)).rows[0].values.owner).toBe('typed');
+    expect(await hashes(id)).toEqual({ marker: collab.tableHash(after), pending: null });
+  });
+
+  it('writes no file and changes no hash while every query fails from the snapshot step on, and the retry finishes once the database is back', async () => {
+    const id = await newTable('Table Outage');
+    const room = await reopen(id);
+    const before = { file: await tableFile(id), hashes: await hashes(id) };
+    setOwner(room, 0, 'during outage');
+
+    cutDatabase(SNAPSHOT_STEP, { from: true });
+    expect(await collab.persistDoc(id, room)).toBe(false);
+    restoreDatabase();
+    expect(await tableFile(id)).toBe(before.file);
+    expect(await hashes(id)).toEqual(before.hashes);
+
+    yws.docs.set(id, room);
+    try {
+      cutDatabase(SNAPSHOT_STEP, { from: true });
+      await collab.flushDoc(id);
+      restoreDatabase();
+      expect(await tableFile(id)).toBe(before.file);
+      await vi.advanceTimersByTimeAsync(3_000);
+      await collab.settleRoomsForSync(space);
+      expect((await tableOnDisk(id)).rows[0].values.owner).toBe('during outage');
+      expect(await hashes(id)).toEqual({ marker: collab.tableHash(await tableFile(id)), pending: null });
+    } finally {
+      yws.docs.delete(id);
+    }
+  });
+
+  it('a failed file write returns false, leaves the previous file intact, keeps the room state in ydoc_state and is retried', async () => {
+    const id = await newTable('Table Disk Full');
+    const room = await reopen(id);
+    const before = await tableFile(id);
+    setOwner(room, 0, 'typed');
+    expect(await withFileStepFailing(id, () => collab.persistDoc(id, room))).toBe(false);
+    expect(await tableFile(id)).toBe(before);
+    expect((await fs.readdir(path.dirname((await storage.requireEntry(id)).absPath))).filter((n) => n.endsWith('.tmp'))).toEqual([]);
+    const stored = new Y.Doc();
+    Y.applyUpdate(stored, (await collab.loadSnapshot(id))!);
+    expect(owners(stored)).toEqual(['typed', 'va']);
+
+    yws.docs.set(id, room);
+    try {
+      await withFileStepFailing(id, () => collab.flushDoc(id));
+      expect(await tableFile(id)).toBe(before);
+      await vi.advanceTimersByTimeAsync(3_000);
+      await collab.settleRoomsForSync(space);
+      expect((await tableOnDisk(id)).rows[0].values.owner).toBe('typed');
+    } finally {
+      yws.docs.delete(id);
+    }
+  });
+
+  it('a file write cut after the snapshot step keeps the room state on reopen, with no reconcile from the file, and rewrites the file', async () => {
+    const id = await newTable('Table Own Write');
+    const room = await reopen(id);
+    setOwner(room, 0, 'room only');
+    expect(await withFileStepFailing(id, () => collab.persistDoc(id, room))).toBe(false);
+
+    const reopened = await reopen(id);
+    expect(owners(reopened)).toEqual(['room only', 'va']);
+    await settleScheduled(id, reopened);
+    expect((await tableOnDisk(id)).rows[0].values.owner).toBe('room only');
+  });
+
+  it('writes no table file when only the snapshot step fails', async () => {
+    const id = await newTable('Table Snapshot Cut');
+    const room = await reopen(id);
+    const before = await tableFile(id);
+    setOwner(room, 0, 'typed');
+    cutDatabase(SNAPSHOT_STEP);
+    expect(await collab.persistDoc(id, room)).toBe(false);
+    restoreDatabase();
+    expect(await tableFile(id)).toBe(before);
+  });
+
+  it('a table file edited outside that matches neither hash wins by key over a cut save', async () => {
+    const id = await newTable('Table Outside');
+    const room = await reopen(id);
+    setOwner(room, 0, 'room only');
+    expect(await withFileStepFailing(id, () => collab.persistDoc(id, room))).toBe(false);
+    await editTableOutside(id, (doc) => (doc.rows[1].values.owner = 'outside'));
+
+    const reopened = await reopen(id);
+    expect(owners(reopened)).toEqual(['sk', 'outside']);
+    expect(await hashes(id)).toEqual({ marker: collab.tableHash(await tableFile(id)), pending: null });
+  });
+
+  it('a table file written whose marker step failed is recognized by its pending hash on reopen and promoted, keeping a newer stored state', async () => {
+    const id = await newTable('Table Marker Cut');
+    const room = await reopen(id);
+    const marker = (await hashes(id)).marker;
+    setOwner(room, 0, 'typed');
+    cutDatabase(MARKER_STEP);
+    expect(await collab.persistDoc(id, room)).toBe(false);
+    restoreDatabase();
+    const written = collab.tableHash(await tableFile(id));
+    expect(await hashes(id)).toEqual({ marker, pending: written });
+    // A snapshot write without a file in hand keeps both hashes.
+    setOwner(room, 1, 'later');
+    await collab.storeSnapshot(id, room);
+
+    const reopened = await reopen(id);
+    expect(owners(reopened)).toEqual(['typed', 'later']);
+    expect(await hashes(id)).toEqual({ marker: written, pending: null });
+    await settleScheduled(id, reopened);
+    expect((await tableOnDisk(id)).rows.map((r) => r.values.owner)).toEqual(['typed', 'later']);
+  });
+
+  it('a snapshot row without a pending hash is decided by its marker alone; with neither hash the table file wins', async () => {
+    const id = await newTable('Table Legacy');
+    const stored = new Y.Doc();
+    stored.transact(() => {
+      collab.seedTableYDoc(stored, { ...tableFixture(id), rows: [{ id: 'r0000001', values: { owner: 'newer', goal: 'Ship it' } }, tableFixture(id).rows[1]] });
+      collab.tableRoots(stored).meta.set('seeded', true);
+    });
+    await collab.storeSnapshot(id, stored, { marker: collab.tableHash(await tableFile(id)) });
+    await realQuery('UPDATE ydoc_state SET pending_file_sha256 = NULL WHERE page_id = $1', [id]);
+    expect(owners(await reopen(id))).toEqual(['newer', 'va']);
+
+    await collab.storeSnapshot(id, stored);
+    await realQuery('UPDATE ydoc_state SET file_body_sha256 = NULL, pending_file_sha256 = NULL WHERE page_id = $1', [id]);
+    expect(owners(await reopen(id))).toEqual(['sk', 'va']);
+  });
+
+  it('a table file that does not parse is never overwritten by a room restored from a seeded snapshot', async () => {
+    const id = await newTable('Table Broken File');
+    const room = await reopen(id);
+    setOwner(room, 0, 'saved');
+    expect(await collab.persistDoc(id, room)).toBe(true);
+    const broken = `---\nfolio: table\nversion: 1\nid: ${id}\ncolumns: []\n---\n\n# Broken\n\nno markers here at all\n`;
+    await fs.writeFile((await storage.requireEntry(id)).absPath, broken, 'utf8');
+    const before = await collab.loadSnapshotRow(id);
+
+    const reopened = await reopen(id);
+    expect(collab.isTableYDocSeeded(reopened)).toBe(true); // the restored snapshot carries the flag
+    setOwner(reopened, 0, 'typed');
+    expect(await collab.persistDoc(id, reopened)).toBe(true);
+    expect(await tableFile(id)).toBe(broken);
+    expect(await collab.loadSnapshotRow(id)).toEqual(before);
+  });
+
+  it('a file with an empty id cell is never recognized as an own write: the file wins by key over a cut save', async () => {
+    const id = await newTable('Table Empty Id');
+    const noId = tableFixture(id);
+    noId.rows[0].id = '';
+    await fs.writeFile((await storage.requireEntry(id)).absPath, serializeTableFile(noId), 'utf8');
+    const room = await reopen(id);
+    setOwner(room, 0, 'typed');
+    expect(await withFileStepFailing(id, () => collab.persistDoc(id, room))).toBe(false);
+    expect(owners(await reopen(id))).toEqual(['sk', 'va']);
+  });
+
+  it('the pending hash is the canonical one: a padded cell written with a cut marker step still counts as an own write', async () => {
+    const id = await newTable('Table Padded Pending');
+    const room = await reopen(id);
+    setOwner(room, 1, '  padded  ');
+    cutDatabase(MARKER_STEP);
+    expect(await collab.persistDoc(id, room)).toBe(false);
+    restoreDatabase();
+    setOwner(room, 0, 'later');
+    expect(await withFileStepFailing(id, () => collab.persistDoc(id, room))).toBe(false);
+    expect(owners(await reopen(id))).toEqual(['later', '  padded  ']);
+  });
+
+  it('a promoted written hash is forgotten after a successful table save', async () => {
+    const id = await newTable('Table Forget');
+    const room = await reopen(id);
+    setOwner(room, 0, 'one');
+    cutDatabase(MARKER_STEP);
+    expect(await collab.persistDoc(id, room)).toBe(false);
+    restoreDatabase();
+    setOwner(room, 0, 'two');
+    expect(await collab.persistDoc(id, room)).toBe(true);
+    setOwner(room, 0, 'three');
+    expect(await withFileStepFailing(id, () => collab.persistDoc(id, room))).toBe(false);
+    expect(owners(await reopen(id))).toEqual(['three', 'va']);
+  });
+
+  it('a failed pending promotion on table open is remembered, so the first save promotes it', async () => {
+    const id = await newTable('Table Promote Cut');
+    const first = await reopen(id);
+    setOwner(first, 0, 'one');
+    cutDatabase(MARKER_STEP);
+    expect(await collab.persistDoc(id, first)).toBe(false);
+    const room = await reopen(id);
+    restoreDatabase();
+    setOwner(room, 0, 'two');
+    expect(await withFileStepFailing(id, () => collab.persistDoc(id, room))).toBe(false);
+    expect(owners(await reopen(id))).toEqual(['two', 'va']);
+  });
+
+  it('an exception before the snapshot step makes a table save return false', async () => {
+    const id = await newTable('Table Throws');
+    const room = await reopen(id);
+    setOwner(room, 0, 'typed');
+    vi.spyOn(storage, 'withTablePageFields').mockImplementation(() => {
+      throw new Error('compose failed (test)');
+    });
+    expect(await collab.persistDoc(id, room)).toBe(false);
+  });
+
+  it('an unchanged table save notes no activity and keeps the file as it is', async () => {
+    const id = await newTable('Table Unchanged');
+    const room = await reopen(id);
+    const abs = (await storage.requireEntry(id)).absPath;
+    const mtime = (await fs.stat(abs)).mtimeMs;
+    const noted = vi.spyOn(gitSync, 'noteActivity').mockImplementation(() => undefined);
+    expect(await collab.persistDoc(id, room)).toBe(true);
+    expect(noted).not.toHaveBeenCalled();
+    expect((await fs.stat(abs)).mtimeMs).toBe(mtime);
+  });
+
+  it('a clean table file equal to the stored state schedules no save on open', async () => {
+    const id = await newTable('Table Clean Open');
+    await reopen(id);
+    const room = await reopen(id);
+    let snapshots = 0;
+    vi.spyOn(db, 'query').mockImplementation((async (sql: string, params?: unknown[]) => {
+      if (SNAPSHOT_STEP.test(sql)) snapshots += 1;
+      return realQuery(sql, params);
+    }) as never);
+    await settleScheduled(id, room);
+    expect(snapshots).toBe(0);
+  });
+
+  it('refusals (git conflict markers, the table seatbelt) store nothing, write nothing and are not retried', async () => {
+    const id = await newTable('Table Refusals');
+    const seeded = new Y.Doc();
+    seeded.transact(() => {
+      collab.seedTableYDoc(seeded, tableFixture(id));
+      collab.tableRoots(seeded).meta.set('seeded', true);
+    });
+    setOwner(seeded, 0, 'typed');
+    const abs = (await storage.requireEntry(id)).absPath;
+    const conflicted = `${await tableFile(id)}<<<<<<< ours\nmine\n=======\ntheirs\n>>>>>>> theirs\n`;
+    await fs.writeFile(abs, conflicted, 'utf8');
+    expect(await collab.persistDoc(id, seeded)).toBe(true);
+    expect(await tableFile(id)).toBe(conflicted);
+    expect(await collab.loadSnapshotRow(id)).toBeUndefined();
+
+    await storage.writeTableDoc(id, tableFixture(id));
+    const clean = await tableFile(id);
+    const unseeded = new Y.Doc();
+    unseeded.transact(() => collab.seedTableYDoc(unseeded, tableFixture(id)));
+    setOwner(unseeded, 0, 'typed');
+    expect(await collab.persistDoc(id, unseeded)).toBe(true);
+    expect(await tableFile(id)).toBe(clean);
+    expect(await collab.loadSnapshotRow(id)).toBeUndefined();
+  });
+});
+
+describe('the table hash', () => {
+  const ALL_COLUMNS: TableColumn[] = [
+    { id: 'text_c', name: 'Text', type: 'text' },
+    { id: 'longtext_c', name: 'Longtext', type: 'longtext' },
+    { id: 'number_c', name: 'Number', type: 'number', precision: 1 },
+    { id: 'date_c', name: 'Date', type: 'date' },
+    { id: 'checkbox_c', name: 'Done', type: 'checkbox' },
+    { id: 'select_c', name: 'Select', type: 'select', multiple: true, options: [{ value: 'Discovery', color: 'blue' }, { value: 'Delivery, extra', color: 'green' }] },
+    { id: 'status_c', name: 'Status', type: 'status', options: [{ value: 'IN PROG', color: 'blue' }, { value: 'DONE', color: 'green' }] },
+    { id: 'user_c', name: 'Owner', type: 'user' },
+    { id: 'link_c', name: 'Link', type: 'link' },
+  ];
+
+  function codecDoc(overrides: Partial<TableDoc> = {}): TableDoc {
+    return {
+      meta: { id: '01JCXYZ8Q0W3M4E5R6', version: 1, rowIds: 'column' },
+      head: '\n# Weekly plan\n\nText above the table.\n\n',
+      tail: '\nText below the table.\n',
+      columns: ALL_COLUMNS,
+      views: [{ id: 'all', name: 'All entries', columns: { hidden: [], order: [], width: {} }, sort: [], filter: { op: 'and', rules: [] }, frozen: 0, rowHeight: 'short' }],
+      rows: [
+        {
+          id: 'r7k2mq4a',
+          values: {
+            text_c: 'Hello | world',
+            longtext_c: 'line one\nline two',
+            number_c: -1234.5,
+            date_c: '2026-08-26',
+            checkbox_c: true,
+            select_c: ['Discovery', 'Delivery, extra'],
+            status_c: 'IN PROG',
+            user_c: 'sk',
+            link_c: '[Folio](https://example.com/folio)',
+          },
+        },
+        { id: 'r7k2mq4b', values: { text_c: null, longtext_c: null, number_c: null, date_c: null, checkbox_c: false, select_c: [], status_c: null, user_c: null, link_c: null } },
+      ],
+      ...overrides,
+    };
+  }
+
+  /** The whole file a save writes for `doc`, with page fields the codec does not know. */
+  function writtenFile(doc: TableDoc): string {
+    const prev = storage.composeTableFile(doc, { explicitOrder: undefined, icon: undefined }, undefined).replace(/^---\n/, '---\nreviewed: true\n');
+    return storage.composeTableFile(doc, { explicitOrder: 4, icon: 'star' }, prev);
+  }
+
+  it('the hash of a serialized doc equals the hash of the file written from it, for the codec fixtures', () => {
+    const fixtures = [
+      codecDoc(),
+      codecDoc({ head: '', tail: '' }),
+      codecDoc({ rows: [] }),
+      codecDoc({ meta: { id: '01JCXYZ8Q0W3M4E5R6', version: 1, rowIds: 'none' } }),
+    ];
+    for (const doc of fixtures) {
+      const file = writtenFile(doc);
+      expect(file).toContain('reviewed: true');
+      expect(collab.tableHash(file)).toBeDefined();
+      expect(collab.tableHash(file)).toBe(collab.tableHash(serializeTableFile(doc)));
+    }
+  });
+
+  it('is stable for a room doc whose cells hold padding spaces, <br/> in a long text and empty labels', () => {
+    const room = new Y.Doc();
+    room.transact(() =>
+      collab.seedTableYDoc(
+        room,
+        codecDoc({
+          rows: [
+            {
+              id: 'r7k2mq4c',
+              values: {
+                text_c: '  padded  ',
+                longtext_c: `${'a long line of text '.repeat(20)}<br/>after the break `,
+                number_c: 1,
+                date_c: null,
+                checkbox_c: false,
+                select_c: [],
+                status_c: null,
+                user_c: ' ',
+                link_c: '[](https://example.com/empty)',
+              },
+            },
+          ],
+        }),
+      ),
+    );
+    const doc = collab.tableDocFromYDoc(room);
+    const file = writtenFile(doc);
+    expect(collab.tableHash(file)).toBeDefined();
+    expect(collab.tableHash(file)).toBe(collab.tableHash(serializeTableFile(doc)));
+    // A second save from the file's own parse gives the same hash.
+    const reparsed = parseTableFile(file);
+    if (isTableParseError(reparsed)) throw new Error(reparsed.message);
+    expect(collab.tableHash(writtenFile(reparsed))).toBe(collab.tableHash(file));
+  });
+
+
+  it('is undefined for a file that does not parse', () => {
+    expect(collab.tableHash('# not a table\n')).toBeUndefined();
+  });
+});
+
+describe('a table open that adopts the file records it, so a later cut save still wins', () => {
+  async function typeFailReopen(id: string, room: Y.Doc, owner: string): Promise<unknown[]> {
+    setOwner(room, 0, owner);
+    expect(await withFileStepFailing(id, () => collab.persistDoc(id, room))).toBe(false);
+    return owners(await reopen(id));
+  }
+
+  it('first seed from the file', async () => {
+    const id = await newTable('Table Seed');
+    const room = await reopen(id);
+    expect(await hashes(id)).toEqual({ marker: collab.tableHash(await tableFile(id)), pending: null });
+    expect(await typeFailReopen(id, room, 'typed')).toEqual(['typed', 'va']);
+  });
+
+  it('a reconcile after an outside edit', async () => {
+    const id = await newTable('Table Reconciled');
+    await collab.persistDoc(id, await reopen(id));
+    await editTableOutside(id, (doc) => (doc.rows[1].values.owner = 'outside'));
+    const room = await reopen(id);
+    expect(await hashes(id)).toEqual({ marker: collab.tableHash(await tableFile(id)), pending: null });
+    expect(await typeFailReopen(id, room, 'typed')).toEqual(['typed', 'outside']);
+  });
+
+  it('the open-time snapshot write failed: the first save promotes the adopted file', async () => {
+    const id = await newTable('Table Open Cut');
+    await collab.persistDoc(id, await reopen(id));
+    await editTableOutside(id, (doc) => (doc.rows[1].values.owner = 'outside'));
+    cutDatabase(SNAPSHOT_STEP);
+    const room = await reopen(id);
+    restoreDatabase();
+    expect(owners(room)).toEqual(['sk', 'outside']);
+    expect(await typeFailReopen(id, room, 'typed')).toEqual(['typed', 'outside']);
+  });
+
+  it('order, icon and properties written outside the room do not make the file look edited', async () => {
+    const id = await newTable('Table Page Fields');
+    const room = await reopen(id);
+    setOwner(room, 0, 'saved');
+    expect(await collab.persistDoc(id, room)).toBe(true);
+    await storage.setTableOrder(await storage.requireEntry(id), 7);
+    await storage.setTableIcon(await storage.requireEntry(id), 'star');
+    await storage.rewriteTableFormFrontmatter(id, (raw) => raw.replace(/^---\n/, '---\nreviewed: true\n'));
+    const file = await tableFile(id);
+    expect(file).toMatch(/order: 7/);
+    expect(file).toMatch(/icon: star/);
+    expect(file).toMatch(/reviewed: true/);
+
+    setOwner(room, 0, 'typed');
+    expect(await withFileStepFailing(id, () => collab.persistDoc(id, room))).toBe(false);
+    const reopened = await reopen(id);
+    expect(owners(reopened)).toEqual(['typed', 'va']);
+    await settleScheduled(id, reopened);
+    const rewritten = await tableFile(id);
+    expect((await tableOnDisk(id)).rows[0].values.owner).toBe('typed');
+    expect(rewritten).toMatch(/order: 7/);
+    expect(rewritten).toMatch(/reviewed: true/);
+  });
+});
+
+describe('table page fields are written atomically', () => {
+  it('setTableOrder and setTableIcon go through a temp file: a directory refusing new files fails them and leaves the file intact', async () => {
+    const id = await newTable('Table Atomic Fields');
+    const before = await tableFile(id);
+    await expect(withFileStepFailing(id, async () => storage.setTableOrder(await storage.requireEntry(id), 9))).rejects.toThrow();
+    await expect(withFileStepFailing(id, async () => storage.setTableIcon(await storage.requireEntry(id), 'star'))).rejects.toThrow();
+    expect(await tableFile(id)).toBe(before);
+  });
+});
+
+describe('the table index update after the file write fails', () => {
+  it('still notes the activity, returns false, and a next save cut at the file step keeps its room state', async () => {
+    const id = await newTable('Table Index Cut');
+    const noted = vi.spyOn(gitSync, 'noteActivity').mockImplementation(() => undefined);
+    const room = await reopen(id);
+    setOwner(room, 0, 'first');
+    cutDatabase(INDEX_AFTER_WRITE);
+    expect(await collab.persistDoc(id, room)).toBe(false);
+    restoreDatabase();
+    expect(noted).toHaveBeenCalledWith(space);
+    expect((await tableOnDisk(id)).rows[0].values.owner).toBe('first');
+
+    setOwner(room, 1, 'second');
+    expect(await withFileStepFailing(id, () => collab.persistDoc(id, room))).toBe(false);
+    expect(owners(await reopen(id))).toEqual(['first', 'second']);
+  });
+
+  it('a retry brings the index up to date though the file is unchanged', async () => {
+    const id = await newTable('Table Index Retry');
+    const room = await reopen(id);
+    setOwner(room, 0, 'zanzibar');
+    cutDatabase(INDEX_AFTER_WRITE);
+    expect(await collab.persistDoc(id, room)).toBe(false);
+    restoreDatabase();
+    const plainText = async (): Promise<string> => (await realQuery<{ plain_text: string }>('SELECT plain_text FROM pages_index WHERE id = $1', [id]))[0].plain_text;
+    expect(await plainText()).not.toContain('zanzibar');
+    expect(await collab.persistDoc(id, room)).toBe(true);
+    expect(await plainText()).toContain('zanzibar');
+  });
+
+  it('an index catch-up that fails again returns false again', async () => {
+    const id = await newTable('Table Index Twice');
+    const room = await reopen(id);
+    setOwner(room, 0, 'typed');
+    cutDatabase(INDEX_AFTER_WRITE);
+    expect(await collab.persistDoc(id, room)).toBe(false);
+    expect(await collab.persistDoc(id, room)).toBe(false);
+    restoreDatabase();
+  });
+
+  it('a table write outside a room still throws, as a FileWrittenError', async () => {
+    const id = await newTable('Table Direct');
+    cutDatabase(INDEX_AFTER_WRITE);
+    const edited = tableFixture(id);
+    edited.rows[0].values.owner = 'direct';
+    await expect(storage.writeTableDoc(id, edited)).rejects.toBeInstanceOf(storage.FileWrittenError);
+    restoreDatabase();
+    expect((await tableOnDisk(id)).rows[0].values.owner).toBe('direct');
+  });
+});
+
+describe('table room lifecycle', () => {
+  beforeAll(() => collab.initCollab());
+
+  it('an open whose table snapshot cannot be loaded fails, leaves no room, and a later open resumes the stored state', async () => {
+    const id = await newTable('Table Load Cut');
+    const stored = new Y.Doc();
+    stored.transact(() => {
+      collab.seedTableYDoc(stored, { ...tableFixture(id), rows: [{ id: 'r0000001', values: { owner: 'stored', goal: 'Ship it' } }, tableFixture(id).rows[1]] });
+      collab.tableRoots(stored).meta.set('seeded', true);
+    });
+    await collab.storeSnapshot(id, stored, { marker: collab.tableHash(await tableFile(id)), pending: null });
+    const before = await collab.loadSnapshotRow(id);
+
+    cutDatabase(/SELECT snapshot, file_body_sha256/);
+    await expect(collab.ensureDocSeeded(id)).rejects.toThrow('database cut');
+    restoreDatabase();
+    expect(yws.docs.has(id)).toBe(false);
+    expect(await collab.loadSnapshotRow(id)).toEqual(before);
+
+    const room = await liveRoom(id);
+    expect(owners(room)).toEqual(['stored', 'va']);
+    await closeRoom(id);
+  });
+
+  it('a closing table room writes its file even when the snapshot step fails, and the next open resumes it without doubling', async () => {
+    const id = await newTable('Table Closing');
+    const room = await liveRoom(id);
+    const before = await hashes(id);
+    setOwner(room, 0, 'last words');
+    (collab.tableRoots(room).rows.get(0).get('goal') as Y.Text).insert('Ship it'.length, ' now');
+    const client = new Y.Doc();
+    Y.applyUpdate(client, YCjs.encodeStateAsUpdate(room));
+    cutDatabase(SNAPSHOT_STEP);
+    await closeRoom(id);
+    restoreDatabase();
+    expect((await tableOnDisk(id)).rows[0].values.owner).toBe('last words');
+    expect(await hashes(id)).toEqual(before);
+
+    setOwner(client, 1, 'typed while offline');
+    const fresh = await liveRoom(id);
+    YCjs.applyUpdate(fresh, Y.encodeStateAsUpdate(client, YCjs.encodeStateVector(fresh)));
+    Y.applyUpdate(client, YCjs.encodeStateAsUpdate(fresh, Y.encodeStateVector(client)));
+    expect(owners(fresh)).toEqual(['last words', 'typed while offline']);
+    expect(collab.tableDocFromYDoc(fresh).rows[0].values.goal).toBe('Ship it now');
+    expect(collab.tableDocFromYDoc(client)).toEqual(collab.tableDocFromYDoc(fresh));
+    expect(await hashes(id)).toEqual({ marker: collab.tableHash(await tableFile(id)), pending: null });
+    await closeRoom(id);
+  });
+});
+
+describe('room saves paused around a reset', () => {
+  beforeAll(() => collab.initCollab());
+
+  /** resetSpaceToRemote with git stubbed: the "reset" writes `content` to the page's file, and a retry of the room's save fires right then. */
+  async function resetWithRetryInside(id: string, room: Y.Doc, content: string): Promise<void> {
+    const entry = await storage.requireEntry(id);
+    vi.spyOn(git, 'hasRemote').mockResolvedValue(true);
+    vi.spyOn(git, 'aheadBehind').mockResolvedValue({ ahead: 0, behind: 0 });
+    vi.spyOn(git, 'resetToRemote').mockImplementation((async () => {
+      await fs.writeFile(entry.absPath, content, 'utf8');
+      await collab.persistDoc(id, room);
+      return { backupRef: null, changed: [path.posix.join(storage.getRootPath(space), entry.relPath)] };
+    }) as never);
+    expect((await gitSync.resetSpaceToRemote(space)).status).toBe('clean');
+  }
+
+  it('a document save firing during the reset does not undo it', async () => {
+    const id = await newPage('Reset Doc', '# Reset Doc\n\nbase\n');
+    const room = await liveRoom(id);
+    room.getText('content').insert(room.getText('content').length, 'room text\n');
+    await collab.flushDoc(id);
+    const abs = (await storage.requireEntry(id)).absPath;
+    const remote = (await fs.readFile(abs, 'utf8')).replace('room text\n', 'remote text\n');
+
+    await resetWithRetryInside(id, room, remote);
+    expect(await storage.readFreshDocBody(id)).toBe('# Reset Doc\n\nbase\nremote text\n');
+    expect(room.getText('content').toString()).toBe('# Reset Doc\n\nbase\nremote text\n');
+    await closeRoom(id);
+    expect(await storage.readFreshDocBody(id)).toBe('# Reset Doc\n\nbase\nremote text\n');
+  });
+
+  it('a save already running when the pause starts finishes before the paused work reads the files', async () => {
+    const id = await newPage('Pause Running', '# Pause Running\n\nbase\n');
+    const room = await liveRoom(id);
+    room.getText('content').insert(room.getText('content').length, 'typed\n');
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let atSnapshotStep = false;
+    vi.spyOn(db, 'query').mockImplementation((async (sql: string, params?: unknown[]) => {
+      if (SNAPSHOT_STEP.test(sql)) {
+        atSnapshotStep = true;
+        await gate;
+      }
+      return realQuery(sql, params);
+    }) as never);
+    const saving = collab.flushDoc(id);
+    while (!atSnapshotStep) await new Promise((resolve) => setImmediate(resolve));
+    let seen = '';
+    const paused = collab.withSpaceSavesPaused(space, async () => {
+      seen = await storage.readFreshDocBody(id);
+    });
+    for (const until = Date.now() + 100; Date.now() < until; ) await new Promise((resolve) => setImmediate(resolve));
+    release();
+    await paused;
+    await saving;
+    restoreDatabase();
+    expect(seen).toBe('# Pause Running\n\nbase\ntyped\n');
+    await closeRoom(id);
+  });
+
+  it('an edit refused during a pause longer than the retry budget reaches the file as soon as the pause ends', async () => {
+    const id = await newPage('Long Pause', '# Long Pause\n\nbase\n');
+    const room = await liveRoom(id);
+    const gaveUp = (): boolean => vi.mocked(console.error).mock.calls.some((c) => String(c[0]).includes(`giving up writing page ${id}`));
+    await collab.withSpaceSavesPaused(space, async () => {
+      room.getText('content').insert(room.getText('content').length, 'typed during the pause\n');
+      // Each refused save arms the next retry only once its own database reads are done: real time for those, fake time for the backoff.
+      for (let i = 0; i < 200 && !gaveUp(); i++) {
+        await vi.advanceTimersByTimeAsync(60_000);
+        for (const until = Date.now() + 10; Date.now() < until; ) await new Promise((resolve) => setImmediate(resolve));
+      }
+      expect(gaveUp()).toBe(true);
+    });
+    expect(await storage.readFreshDocBody(id)).toBe('# Long Pause\n\nbase\n');
+    await vi.advanceTimersByTimeAsync(1_000);
+    await collab.settleRoomsForSync(space);
+    expect(await storage.readFreshDocBody(id)).toBe('# Long Pause\n\nbase\ntyped during the pause\n');
+    await closeRoom(id);
+  });
+
+  it('a table save firing during the reset does not undo it', async () => {
+    const id = await newTable('Reset Table');
+    const room = await liveRoom(id);
+    setOwner(room, 0, 'room value');
+    await collab.flushDoc(id);
+    const remote = tableFixture(id);
+    remote.rows[0].values.owner = 'remote value';
+
+    await resetWithRetryInside(id, room, serializeTableFile(remote));
+    expect((await tableOnDisk(id)).rows[0].values.owner).toBe('remote value');
+    expect(owners(room)).toEqual(['remote value', 'va']);
+    await closeRoom(id);
+    expect((await tableOnDisk(id)).rows[0].values.owner).toBe('remote value');
+  });
+});
+
+describe('a direct table write and a closing room', () => {
+  beforeAll(() => collab.initCollab());
+
+  it('a REST or MCP table patch waits for the closing room\'s final save instead of being overwritten by it', async () => {
+    const id = await newTable('Table Patch Closing');
+    const room = await liveRoom(id);
+    setOwner(room, 1, 'room value');
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    vi.spyOn(db, 'query').mockImplementation((async (sql: string, params?: unknown[]) => {
+      if (SNAPSHOT_STEP.test(sql)) await gate;
+      return realQuery(sql, params);
+    }) as never);
+    const closing = closeRoom(id);
+    const patching = tables.updateRowCells(id, 'r0000001', { owner: 'via api' });
+    for (const until = Date.now() + 200; Date.now() < until; ) await new Promise((resolve) => setImmediate(resolve));
+    release();
+    await closing;
+    await patching;
+    restoreDatabase();
+    expect((await tableOnDisk(id)).rows.map((r) => r.values.owner)).toEqual(['via api', 'room value']);
+  });
+});
+
+describe('a closing save whose snapshot step and file write both fail', () => {
+  beforeAll(() => collab.initCollab());
+
+  it('keeps the room state in memory: the next open backs it up before the file wins', async () => {
+    const id = await newPage('Both Cut', '# Both Cut\n\nbase\n');
+    const room = await liveRoom(id);
+    room.getText('content').insert(room.getText('content').length, 'last words\n');
+    cutDatabase(SNAPSHOT_STEP);
+    await withFileStepFailing(id, () => closeRoom(id));
+    restoreDatabase();
+    expect(await storage.readFreshDocBody(id)).toBe('# Both Cut\n\nbase\n');
+
+    const reopened = await liveRoom(id);
+    expect(reopened.getText('content').toString()).toBe('# Both Cut\n\nbase\n');
+    const saved = await realQuery<{ body: string }>('SELECT body FROM page_text_backups WHERE page_id = $1', [id]);
+    expect(saved.map((b) => b.body)).toEqual(['# Both Cut\n\nbase\nlast words\n']);
+    await closeRoom(id);
+  });
+});
+
+describe('the shutdown flush of a table', () => {
+  beforeAll(() => collab.initCollab());
+
+  it('writes the file even when the snapshot step fails', async () => {
+    const id = await newTable('Table Shutdown');
+    const room = await liveRoom(id);
+    setOwner(room, 0, 'last words');
+    cutDatabase(SNAPSHOT_STEP);
+    try {
+      await collab.flushAll({ shutdown: true });
+    } finally {
+      collab.setShuttingDownForTests(false);
+      restoreDatabase();
+    }
+    expect((await tableOnDisk(id)).rows[0].values.owner).toBe('last words');
     await closeRoom(id);
   });
 });

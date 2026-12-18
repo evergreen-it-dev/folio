@@ -323,20 +323,22 @@ export async function resetSpaceToRemote(space: string, requestedBy?: GitIdentit
       // Land every pending editor write on disk FIRST: it then goes into the
       // backup branch instead of being written over the reset file afterwards.
       await collab.flushAll();
-      const { backupRef, changed } = await git.resetToRemote(dir, branch, askpass, space);
-
-      const affectedPageIds: string[] = [];
-      for (const repoRelPath of changed) {
-        const relPath = relPathUnderRoot(rootPath, repoRelPath);
-        if (relPath === null) continue; // outside this space's rootPath — not one of its pages
-        const id = await storageMod.getEntryIdByExactPath(space, relPath);
-        if (id) affectedPageIds.push(id);
-      }
-      if (affectedPageIds.length > 0) {
-        await collab.reconcileLiveRoomsAfterReset(affectedPageIds);
-      }
-
-      await storageMod.scanSpace(space);
+      // Until the open rooms hold the reset files, a save firing meanwhile would write their old state back over them.
+      const { backupRef, changed } = await collab.withSpaceSavesPaused(space, async () => {
+        const reset = await git.resetToRemote(dir, branch, askpass, space);
+        const affectedPageIds: string[] = [];
+        for (const repoRelPath of reset.changed) {
+          const relPath = relPathUnderRoot(rootPath, repoRelPath);
+          if (relPath === null) continue; // outside this space's rootPath — not one of its pages
+          const id = await storageMod.getEntryIdByExactPath(space, relPath);
+          if (id) affectedPageIds.push(id);
+        }
+        if (affectedPageIds.length > 0) {
+          await collab.reconcileLiveRoomsAfterReset(affectedPageIds);
+        }
+        await storageMod.scanSpace(space);
+        return reset;
+      });
 
       const ab = await git.aheadBehind(dir, branch);
       await setSpaceStatus(space, { status: 'clean', lastSyncAt: true, lastError: null }, actor);

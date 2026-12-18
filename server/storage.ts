@@ -4243,11 +4243,12 @@ export async function setBoardIcon(entry: PageIndexEntry, icon: string | undefin
 export async function setTableOrder(entry: PageIndexEntry, order: number): Promise<void> {
   if (entry.kind !== 'table') throw badRequest('page is not a data table');
   if (order === entry.explicitOrder) return;
+  // The index row inside the lock: a table save composes the file from it (writeTableDoc).
   await withDocFileLock(entry.id, async () => {
     const raw = await fs.readFile(entry.absPath, 'utf8');
-    await fs.writeFile(entry.absPath, withTablePageFields(raw, order, entry.icon), 'utf8');
+    await writeFileAtomic(entry.absPath, withTablePageFields(raw, order, entry.icon));
+    await query('UPDATE pages_index SET sort_order = $2 WHERE id = $1', [entry.id, order]);
   });
-  await query('UPDATE pages_index SET sort_order = $2 WHERE id = $1', [entry.id, order]);
   entry.order = order;
   entry.explicitOrder = order;
 }
@@ -4256,11 +4257,12 @@ export async function setTableOrder(entry: PageIndexEntry, order: number): Promi
 export async function setTableIcon(entry: PageIndexEntry, icon: string | undefined): Promise<void> {
   if (entry.kind !== 'table') throw badRequest('page is not a data table');
   if (icon === entry.icon) return;
+  // The index row inside the lock, as setTableOrder.
   await withDocFileLock(entry.id, async () => {
     const raw = await fs.readFile(entry.absPath, 'utf8');
-    await fs.writeFile(entry.absPath, withTablePageFields(raw, entry.explicitOrder, icon), 'utf8');
+    await writeFileAtomic(entry.absPath, withTablePageFields(raw, entry.explicitOrder, icon));
+    await query('UPDATE pages_index SET icon = $2 WHERE id = $1', [entry.id, icon ?? null]);
   });
-  await query('UPDATE pages_index SET icon = $2 WHERE id = $1', [entry.id, icon ?? null]);
   entry.icon = icon;
 }
 
@@ -4418,14 +4420,25 @@ export async function readFreshTableDoc(id: string): Promise<TableDoc> {
  * position in the sidebar or its icon.
  */
 export async function writeTableDoc(id: string, doc: TableDoc): Promise<PageMeta> {
-  const entry = await requireEntry(id);
-  if (entry.kind !== 'table') throw badRequest('page is not a data table');
   // Under the page's file lock: a properties save (rewriteTableFormFrontmatter) between the read and the write would be lost.
-  await withDocFileLock(id, async () => {
+  // The entry too: its order/icon are the row as the last writer of this file left it (setTableOrder/setTableIcon).
+  const entry = await withDocFileLock(id, async () => {
+    const entry = await requireEntry(id);
+    if (entry.kind !== 'table') throw badRequest('page is not a data table');
     const prev = await fs.readFile(entry.absPath, 'utf8').catch(() => undefined);
-    await fs.writeFile(entry.absPath, composeTableFile(doc, entry, prev), 'utf8');
+    await writeFileAtomic(entry.absPath, composeTableFile(doc, entry, prev));
+    return entry;
   });
+  try {
+    return await indexTableDoc(entry, doc);
+  } catch (err) {
+    throw new FileWrittenError(err);
+  }
+}
 
+/** writeTableDoc's index half: the row's title, text and search vector for `doc`. */
+export async function indexTableDoc(entry: PageIndexEntry, doc: TableDoc): Promise<PageMeta> {
+  const id = entry.id;
   const title = extractH1(doc.head) ?? titleFallback(entry.relPath, 'table');
   const updatedAt = new Date().toISOString();
   const plainText = tableDocToPlainText(doc);
