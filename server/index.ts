@@ -388,6 +388,8 @@ async function shutdown(signal: string): Promise<void> {
   shuttingDown = true;
   app.log.info(`received ${signal}, flushing collab writes and pending git syncs before shutdown`);
   stopAllPeriodicFetch();
+  // Release this process's live assistant runs first: a conversation must not stay blocked until a heartbeat goes stale.
+  await assistantRuns.markRunsInterrupted(3_000).catch(() => {});
   try {
     await collab.flushAll();
     await flushAllPendingSyncs();

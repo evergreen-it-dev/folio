@@ -4,7 +4,15 @@
     "errorTitle": "다이어그램을 그리지 못했습니다",
     "staleVersion": "새 버전의 Folio가 있습니다. 페이지를 새로고침해 주세요 (⌘R)",
     "copySource": "다이어그램 소스 복사",
-    "copied": "복사됨"
+    "copied": "복사됨",
+    "zoomIn": "확대",
+    "zoomOut": "축소",
+    "zoomReset": "다이어그램 맞추기",
+    "fullscreen": "전체 화면으로 열기",
+    "close": "닫기",
+    "viewerAria": "다이어그램 뷰어",
+    "toolbarAria": "다이어그램 컨트롤",
+    "hint": "끌어서 이동, Ctrl/⌘ + 휠로 확대/축소"
   },
   "board": {
     "loading": "화이트보드 불러오는 중…",

@@ -39,7 +39,7 @@ export const pageMetaOutput = z.looseObject({
 const commentPersonOutput = z.looseObject({ name: z.string(), username: z.string().nullable().describe('Handle used in @mentions') }).nullable().describe('null when the account was deleted');
 
 const commentThreadOutput = z.looseObject({
-  id: z.string().describe('Thread id — pass it to reply_comment'),
+  id: z.string().describe('Thread id — pass it to reply_comment or resolve_comment'),
   status: z.string().describe('open or resolved'),
   quotedText: z.string().nullable().describe('The text of the page the thread is attached to; null for a board thread (see target)'),
   target: z.looseObject({ kind: z.string(), elementId: z.string().optional(), rowId: z.string().optional(), columnId: z.string().optional(), label: z.string().optional() }).optional().describe('Board and table threads: the element (kind board_element) or the cell (kind table_cell: rowId and columnId) the thread is about, and what it looked like'),
@@ -152,6 +152,17 @@ export const outputSchemas = {
         }),
       )
       .describe('Spaces the caller can see'),
+  },
+  create_space: {
+    slug: z.string().describe('Space slug'),
+    name: z.string().describe('Space name'),
+    pageCount: z.number().describe('Number of pages in the space'),
+    myRole: z.string().describe("The caller's role in the new space (admin)"),
+  },
+  delete_page: {
+    ok: z.boolean().describe('Always true on success'),
+    childrenCount: z.number().describe('Number of subpages moved to the trash along with the page (0 for a single page)'),
+    trashItemId: z.string().describe('Id of the trash record created for this deletion'),
   },
   list_tree: { tree: z.array(treeNodeOutput).describe('Top-level pages of the space; each carries its children') },
   read_page: {
@@ -397,6 +408,7 @@ export const outputSchemas = {
     instructions: z.string().describe('How to apply the rules to the page'),
   },
   add_comment: { thread: commentThreadOutput.describe('The new thread') },
+  resolve_comment: { thread: commentThreadOutput.describe('The updated thread') },
   reply_comment: {
     comment: z.looseObject({
       id: z.string().describe('Comment id'),

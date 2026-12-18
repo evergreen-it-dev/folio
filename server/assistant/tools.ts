@@ -38,8 +38,10 @@ const MAX_TOOL_RESPONSE_CHARS = 120_000;
  * MCP tools the assistant is not offered. `search` and `fetch` exist only because ChatGPT deep research accepts tools
  * with exactly those names; they are thin wrappers over `search_pages` / `read_page` (same checks), so the model
  * would get duplicates, and a bare `fetch` reads like a web fetch to a model that has no URL tool.
+ * `create_space` is for external MCP clients only: a new space is an instance-level decision (storage, sharing,
+ * access) that the built-in assistant must not take on its own, in any run mode or runtime.
  */
-export const MCP_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set(['search', 'fetch']);
+export const MCP_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set(['search', 'fetch', 'create_space']);
 
 /**
  * `publish_artifact` (21.10.2026) is offered to the assistant, but without the inputs that make Folio fetch something

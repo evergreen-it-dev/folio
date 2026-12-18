@@ -4,7 +4,7 @@ The current state of Folio, for whoever picks the work up next — a person or
 an agent. It describes what exists now. It is rewritten with every public
 update rather than appended to, so there is no history to dig through.
 
-Version: **0.4.10**.
+Version: **0.4.11**.
 
 ## What Folio is
 
@@ -464,6 +464,14 @@ the same files.
   is parsed again and only Folio's keys may differ; if anything else moved,
   the block is rewritten from the parsed data without losing a key. A block
   that cannot be parsed is not touched.
+- **A file the scan rewrites** (an id stamped into a document or a board that
+  had none) is indexed with its post-write mtime and size, so the next boot
+  skips it; `updatedAt` still comes from the mtime before the stamp, because
+  stamping an id is not an edit. The scan reports `idsStamped`; at boot and
+  when a space is created from a repository, Folio commits those stamps at
+  once as `Folio <folio@instance>` (`folio: stamp page ids (N pages)`, under
+  the space lock, not pushed) instead of leaving them for the next quiet
+  commit to credit to whoever edited last.
 - **Light footprint.** A space with a root path (`isLightFootprintSpace`)
   never gets an `id` written into its files, neither on a scan nor on create
   or save. The id lives in the index, found again through the mechanism that
@@ -777,7 +785,7 @@ PostgreSQL, not in Git.
 
 ### Agents
 
-- **MCP** at `/mcp`, 53 tools, each with explicit `title` and
+- **MCP** at `/mcp`, 57 tools, each with explicit `title` and
   `readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`
   annotations, plus a short `instructions` text on `initialize`. `search` and `fetch` are read-only twins of `search_pages` and `read_page` with the same access rules; they exist because ChatGPT deep research and company knowledge only accept tools with exactly those names. Ready-made client setups live in `integrations/` (placeholders only), and `.claude-plugin/marketplace.json` makes the Claude Code plugin installable from this repository. It accepts a
   personal access token (`folio_pat_…`) or an OAuth access token
@@ -927,6 +935,32 @@ PostgreSQL, not in Git.
 
 ## What must never break
 
+- An assistant conversation has at most one active run, enforced by the
+  database: the partial unique index `ai_runs_one_active_per_conversation`
+  (migration 073, `WHERE status = 'running'`) is the real guard, the in-memory
+  map in `runs.ts` only a fast path for one process. `startRun` saves the user
+  message and the `ai_runs` row in ONE transaction and turns the index's 23505
+  into the same 409 as the fast path; the final answer and the terminal state
+  of the run are also one transaction (`finishDone`, `finishCancelled`; a
+  failing terminal write is retried, then kept in a pending set retried on a
+  timer, dropped on a permanent error or after about 10 minutes). A live run
+  refreshes `ai_runs.heartbeat_at` every 15 s; a run whose process died is
+  released after its heartbeat goes stale (120 s, above the longest event-loop
+  stall seen): a periodic sweep marks stale `running` rows that no live run of
+  this process owns as `error`, and a start that hits the index does the same
+  for its conversation's row. A finishing write that finds its row no longer
+  `running` (released meanwhile) rolls its answer back and ends the run as an
+  error; one that finds its own earlier commit (`done`) reuses that answer.
+  A graceful shutdown aborts this process's live runs (they finish as
+  `cancelled` with their partial text) and marks what is left as `error`
+  (`markRunsInterrupted`). Boot recovery (`recoverAfterRestart`) releases only
+  rows with a stale heartbeat, but still assumes one process otherwise: owner
+  filtering belongs to the multi-replica stages. The cost of not releasing
+  fresh rows at boot: after a hard crash (OOM, `kill -9`) a conversation whose
+  run was live stays busy for up to 120 s; a graceful stop has no such delay. An
+  owner id on the row would let boot release its own rows at once.
+  Every run starts through `startRun`; never
+  insert into `ai_runs` or a user turn anywhere else.
 - A day page of the journal is `<folder>/YYYY-MM-DD.md`, titled with the ISO
   date, and a day has one page: the same date asked twice, or by two clients at
   once, returns the same id. Nothing may name a day page from a localized date.

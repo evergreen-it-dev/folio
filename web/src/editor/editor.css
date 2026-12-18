@@ -1287,12 +1287,13 @@ html[data-theme='dark'] .folio-editor .cm-md-callout.cm-md-callout-c-red {
 
 /* The window inside which the diagram can be dragged and zoomed
    (mermaid-widgets.tsx). overflow: hidden, not auto: the transform itself
-   moves it now, and the window's own scroll would only argue with it. */
+   moves it now, and the window's own scroll would only argue with it.
+   No overscroll-behavior: contain here — Chromium treats overflow: hidden as
+   a scroll container and blocks plain wheel scroll chaining to the editor. */
 .folio-editor .cm-md-mermaid__host {
   display: flex;
   justify-content: center;
   overflow: hidden;
-  overscroll-behavior: contain;
   cursor: grab;
   touch-action: pan-y;
 }

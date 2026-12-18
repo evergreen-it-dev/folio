@@ -1004,7 +1004,12 @@ async function fileIdIsOwn(fileId: string, space: string, relPath: string): Prom
   return adoptAcrossSpaces(fileId);
 }
 
-async function indexDocFile(space: string, relPath: string, abs: string, mtime: Date, isIndex: boolean, size: number): Promise<PageIndexEntry | null> {
+/** Set by an indexer that wrote the file it indexes (an id stamped into a file without one), so the scan stores the post-write mtime/size. */
+interface RewriteMark {
+  rewritten: boolean;
+}
+
+async function indexDocFile(space: string, relPath: string, abs: string, mtime: Date, isIndex: boolean, size: number, mark?: RewriteMark): Promise<PageIndexEntry | null> {
   let raw: string;
   try {
     raw = await fs.readFile(abs, 'utf8');
@@ -1074,6 +1079,7 @@ async function indexDocFile(space: string, relPath: string, abs: string, mtime: 
     // index or a second instance on the same files gives this page the same id (see "Stable page ids").
     id = takeIdClaim(abs) ?? (await getEntryIdByExactPath(space, relPath)) ?? (await freeStableId(space, relPath));
     await persistDocFrontmatter(abs, { id, order: explicitOrder, status: explicitStatus, icon, cover }, body, { raw });
+    if (mark) mark.rewritten = true;
   }
   return {
     id,
@@ -1096,7 +1102,7 @@ async function indexDocFile(space: string, relPath: string, abs: string, mtime: 
   };
 }
 
-async function indexBoardFile(space: string, relPath: string, abs: string, mtime: Date): Promise<PageIndexEntry | null> {
+async function indexBoardFile(space: string, relPath: string, abs: string, mtime: Date, mark?: RewriteMark): Promise<PageIndexEntry | null> {
   let raw: string;
   try {
     raw = await fs.readFile(abs, 'utf8');
@@ -1110,7 +1116,8 @@ async function indexBoardFile(space: string, relPath: string, abs: string, mtime
   let id = header.id;
   if (!id) {
     id = (await getEntryIdByExactPath(space, relPath)) ?? (await freeStableId(space, relPath));
-    await fs.writeFile(abs, withBoardId(raw, id), 'utf8');
+    await writeFileAtomic(abs, withBoardId(raw, id));
+    if (mark) mark.rewritten = true;
   }
   return {
     id,
@@ -1798,6 +1805,8 @@ async function indexFormFile(space: string, relPath: string, abs: string, mtime:
 export interface ScanStats {
   filesRead: number;
   filesSkipped: number;
+  /** Files the scan wrote an id into (a doc or board that had none). Their stored mtime/size are the post-write ones. */
+  idsStamped: number;
   /**
    * Markdown-like files Folio does not index (`.markdown`). A Docusaurus `docs/`
    * written in MDX once connected as a space of zero pages with no word about
@@ -1922,6 +1931,7 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
   const readPaths: string[] = [];
   let filesRead = 0;
   let filesSkipped = 0;
+  let idsStamped = 0;
   let skippedUnsupported = 0;
   let failedFiles = 0;
   let lastFailure: unknown = null;
@@ -2051,13 +2061,14 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
     // file keeps its existing row: it was already added to `stillPresent`
     // above, so the cleanup below won't delete what it failed to refresh.
     let entry: PageIndexEntry | null;
+    const mark: RewriteMark = { rewritten: false };
     try {
       entry = isTable
         ? await indexTableFile(space, relPath, abs, stat.mtime)
         : isForm
           ? await indexFormFile(space, relPath, abs, stat.mtime)
           : isMd
-            ? await indexDocFile(space, relPath, abs, stat.mtime, isIndex, stat.size)
+            ? await indexDocFile(space, relPath, abs, stat.mtime, isIndex, stat.size, mark)
             : isPdf
               ? await indexPdfFile(space, relPath, abs, stat.mtime)
               : isOffice
@@ -2066,12 +2077,19 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
                   ? await indexCanvasFile(space, relPath, abs, stat.mtime)
                 : isBase
                   ? await indexBaseFile(space, relPath, abs, stat.mtime)
-                  : await indexBoardFile(space, relPath, abs, stat.mtime);
+                  : await indexBoardFile(space, relPath, abs, stat.mtime, mark);
       if (entry) {
         // Page access that travelled with a trash item (see RestoredAccess): by id first, then by the path the file landed on.
         const rule = restoredAccess ? (restoredAccess.byId.get(entry.id) ?? restoredAccess.byPath.get(entry.relPath)) : undefined;
         const give = rule && !appliedRules.has(rule) ? rule : undefined;
-        await upsertPagesIndexRow(entry, stat.mtime, stat.size, give);
+        // Stamping an id rewrote the file: index it with the bytes now on disk (else the next boot reads it again), but keep
+        // `updatedAt` from the original mtime - stamping an id is not an edit of the page.
+        let indexedStat = stat;
+        if (mark.rewritten) {
+          idsStamped++;
+          indexedStat = (await fs.stat(abs).catch(() => null)) ?? stat;
+        }
+        await upsertPagesIndexRow(entry, indexedStat.mtime, indexedStat.size, give);
         if (give) appliedRules.add(give);
       }
     } catch (err) {
@@ -2334,7 +2352,7 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
     });
   }
 
-  const stats: ScanStats = { filesRead, filesSkipped, skippedUnsupported, indexedFiles, durationMs: Date.now() - startedAt };
+  const stats: ScanStats = { filesRead, filesSkipped, idsStamped, skippedUnsupported, indexedFiles, durationMs: Date.now() - startedAt };
   // eslint-disable-next-line no-console
   console.log(`[scan] ${space}: ${filesRead} read, ${filesSkipped} unchanged, ${stats.durationMs}ms`);
   if (skippedUnsupported > 0) {
@@ -2366,7 +2384,27 @@ export async function prepareSpacesRegistry(): Promise<string[]> {
  * own scan does.
  */
 export async function scanSpaceForBoot(slug: string): Promise<ScanStats> {
-  return withSpaceLock(slug, () => scanSpace(slug));
+  return withSpaceLock(slug, async () => {
+    const stats = await scanSpace(slug);
+    await commitStampedIds(slug, stats);
+    return stats;
+  });
+}
+
+/**
+ * Commits the ids a scan stamped into files, at once, as Folio itself (the system author of the other
+ * lifecycle commits). Left in the tree they would be swept into the next quiet-period commit and credited to
+ * whoever edited last - thousands of id stamps under one person's name. The caller holds the space lock. Like
+ * gitSync.commitNow it never pushes. A failure is logged, never thrown: the ids are on disk and indexed either way.
+ */
+async function commitStampedIds(space: string, stats: Pick<ScanStats, 'idsStamped'>): Promise<void> {
+  if (stats.idsStamped <= 0) return;
+  try {
+    await git.commitAll(repoDir(space), `folio: stamp page ids (${stats.idsStamped} pages)`, { name: 'Folio', email: 'folio@instance' });
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.error(`[scan] ${space}: could not commit the stamped page ids:`, err);
+  }
 }
 
 /** Registry + every space's pages, in the foreground. Kept for callers outside the boot path (tests, tooling). */
@@ -3734,10 +3772,11 @@ async function finishSpaceFromRepo(
   });
 
   opts.onProgress?.({ phase: 'scanning', percent: 60, processedFiles: 0, totalFiles: 0 });
-  await scanSpace(slug, ({ processedFiles, totalFiles }) => {
+  const scanned = await scanSpace(slug, ({ processedFiles, totalFiles }) => {
     const ratio = totalFiles > 0 ? processedFiles / totalFiles : 1;
     opts.onProgress?.({ phase: 'scanning', percent: 60 + Math.round(ratio * 36), processedFiles, totalFiles });
   });
+  await withSpaceLock(slug, () => commitStampedIds(slug, scanned));
   opts.onProgress?.({ phase: 'finalizing', percent: 98 });
   const info = await getSpaceInfo(slug);
   if (!info) throw new Error('internal: space created but not indexed');
@@ -4387,10 +4426,11 @@ export async function writeTableDoc(id: string, doc: TableDoc): Promise<PageMeta
   return toPageMeta(entry);
 }
 
-export async function renameDocDirect(id: string, title: string): Promise<PageMeta> {
+export async function renameDocDirect(id: string, title: string, opts?: { refuseSpaceRoot?: boolean }): Promise<PageMeta> {
   const { entry, updated } = await withDocFileLock(id, async () => {
     const entry = await requireEntry(id);
     if (entry.kind !== 'doc') throw badRequest('page is not a document');
+    if (opts?.refuseSpaceRoot && entry.isIndex && entry.dirPath === '') throw badRequest('cannot rename the space root');
     const current = entry.body ?? (await readFreshDocBody(id));
     const updated = replaceFirstH1(current, title);
     await requireFileAtIndexedPath(entry.absPath);
@@ -4450,6 +4490,7 @@ export async function setBoardTitle(id: string, title: string): Promise<PageMeta
  * directly, same caveat writeTableDoc already carries.
  */
 export async function renameTableFile(id: string, title: string): Promise<PageMeta> {
+  await requireEntry(id);
   const doc = await readFreshTableDoc(id);
   return writeTableDoc(id, { ...doc, head: replaceFirstH1(doc.head, title) });
 }
@@ -5374,6 +5415,7 @@ export async function renamePageSlug(id: string, rawSlug: string): Promise<SlugR
   return withSpaceLock(stale.space, async () => {
     const entry = await requireEntry(id);
     if (entry.space !== stale.space) throw notFound('page');
+    if (entry.isIndex && entry.dirPath === '') throw badRequest('cannot change the slug of the space root');
     const space = entry.space;
     let srcAbs: string;
     let destAbs: string;
@@ -5756,6 +5798,19 @@ async function countTrashChildren(space: string, dirPath: string, selfIncluded =
   const rows = await query<{ path: string }>('SELECT path FROM pages_index WHERE space_slug = $1', [space]);
   const inSubtree = rows.filter((r) => r.path.startsWith(`${dirPath}/`)).length;
   return selfIncluded ? Math.max(0, inSubtree - 1) : inSubtree;
+}
+
+/** Subpages that `deletePage(entry.id)` would take along into the trash, using the same subtree rules and no space lock. */
+export async function countPageChildren(entry: PageIndexEntry): Promise<number> {
+  if (entry.isIndex) {
+    if (entry.dirPath === '') return 0;
+    return countTrashChildren(entry.space, posixParent(entry.relPath));
+  }
+  const stem = relPathStem(entry.relPath, entry.kind);
+  const candidate = path.join(path.dirname(entry.absPath), stem);
+  if (!(await isDirectory(candidate))) return 0;
+  const childDirRelPath = entry.dirPath ? `${entry.dirPath}/${stem}` : stem;
+  return countTrashChildren(entry.space, childDirRelPath, false);
 }
 
 /**

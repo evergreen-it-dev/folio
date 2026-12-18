@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { buildFolioMcpServer, MCP_WRITE_TOOL_NAMES } from '../../../mcp.js';
 import { createApprovalStore } from './approvals.js';
 import { createHardening, isDeleteTool } from './hardened.js';
 import { detectPromptInjection } from './injection.js';
@@ -115,6 +118,34 @@ describe('createLoopGuard', () => {
     for (let i = 0; i < 2; i += 1) guard.note('b', { y: 1 }, false, 'ok');
     expect(guard.note('b', { y: 1 }, false, 'ok')).toMatchObject({ action: 'hint' });
     expect(guard.stopped).toBe(false);
+  });
+  it('classifies every MCP write tool as a write and every read tool (including resolve_folio_url) as a read (001-AC24)', async () => {
+    const server = buildFolioMcpServer({
+      user: { id: 'u1', email: 'alice@example.com', name: 'Alice', username: 'alice', isAdmin: false, disabled: false, createdAt: '' },
+      scopes: ['read', 'write'],
+      tokenId: 't1',
+    });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'loop-guard-test', version: '0.0.0' });
+    await Promise.all([server.connect(st), client.connect(ct)]);
+    try {
+      const { tools } = await client.listTools();
+      for (const tool of tools) {
+        const guard = createLoopGuard({ repeatThreshold: 2 });
+        guard.note(tool.name, { x: 1 }, false, 'ok');
+        const second = guard.note(tool.name, { x: 1 }, false, 'ok');
+        if (MCP_WRITE_TOOL_NAMES.has(tool.name)) {
+          // A successful write resets the repeat counter, so repeating it never triggers a loop hint.
+          expect(second, `${tool.name} should be treated as a write`).toBeNull();
+        } else {
+          // A read tool does not reset the counter, so two identical calls trip repeatThreshold: 2.
+          expect(second?.action, `${tool.name} should be treated as a read`).toBe('hint');
+        }
+      }
+    } finally {
+      await client.close();
+      await server.close();
+    }
   });
 });
 

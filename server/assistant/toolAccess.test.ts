@@ -344,13 +344,16 @@ describe('assistant tools only return what the user may read (real PG, in-proces
     const names = Object.keys((await tools(bob, 'agent')).tools);
     expect(names.sort()).toEqual(
       [
-        'add_comment', 'board_ops', 'check_page_writing_rules', 'convert_canvas_to_board', 'create_board', 'create_form', 'create_page', 'create_page_from_template', 'create_template', 'folio_table_add_column', 'folio_table_create', 'folio_table_delete',
+        'add_comment', 'board_ops', 'check_page_writing_rules', 'convert_canvas_to_board', 'create_board', 'create_form', 'create_page', 'create_page_from_template', 'create_template', 'delete_page', 'folio_table_add_column', 'folio_table_create', 'folio_table_delete',
         'folio_table_delete_column', 'folio_table_delete_view', 'folio_table_insert', 'folio_table_list', 'folio_table_query', 'folio_table_save_view', 'folio_table_schema',
         'folio_table_update', 'folio_table_update_column', 'get_backlinks', 'get_graph', 'get_page_metadata', 'get_skill', 'journal_day', 'list_comments', 'list_orphans', 'list_properties', 'list_skills', 'list_spaces', 'list_tags',
-        'list_templates', 'list_tree', 'list_unresolved_links', 'move_page', 'page_at_sha', 'page_history', 'publish_artifact', 'query_base', 'read_page', 'read_skill', 'rename_tag', 'reply_comment', 'report_unanswered_question',
-        'resolve_folio_url', 'save_base', 'save_page_as_template', 'search_pages', 'set_page_properties', 'update_board', 'update_form', 'update_page',
+        'list_templates', 'list_tree', 'list_unresolved_links', 'move_page', 'page_at_sha', 'page_history', 'publish_artifact', 'query_base', 'read_page', 'read_skill', 'rename_page', 'rename_tag', 'reply_comment', 'report_unanswered_question',
+        'resolve_comment', 'resolve_folio_url', 'save_base', 'save_page_as_template', 'search_pages', 'set_page_properties', 'update_board', 'update_form', 'update_page',
       ].sort(),
     );
+    // create_space is for external MCP clients only: the assistant never gets it, in either mode.
+    expect(Object.keys((await tools(bob, 'agent')).tools)).not.toContain('create_space');
+    expect(Object.keys((await tools(bob, 'ask')).tools)).not.toContain('create_space');
     // publish_artifact is offered, but without the two inputs that make Folio fetch or embed something foreign: no `url`, no `embedCode`.
     const publish = (await tools(bob, 'agent')).tools.publish_artifact as unknown as { inputSchema: { properties: Record<string, unknown>; required?: string[] }; description: string };
     expect(Object.keys(publish.inputSchema.properties)).toEqual(expect.arrayContaining(['space', 'id', 'html', 'text', 'files', 'sourceCode', 'origin', 'sourceUrl']));
@@ -391,7 +394,8 @@ describe('assistant tools only return what the user may read (real PG, in-proces
     const askNames = Object.keys((await tools(bob, 'ask')).tools).sort();
     expect(agentNames.filter((name) => !MCP_WRITE_TOOL_NAMES.has(name))).toEqual(askNames);
     for (const name of MCP_WRITE_TOOL_NAMES) {
-      expect(agentNames, name).toContain(name);
+      // create_space is a write tool for external MCP clients only; the assistant is never offered it (MCP_ONLY_TOOL_NAMES).
+      if (name !== 'create_space') expect(agentNames, name).toContain(name);
       expect(askNames, name).not.toContain(name);
     }
     // Reading a form, a table's views, a base and the tags stays available in Ask.

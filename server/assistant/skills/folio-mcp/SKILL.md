@@ -61,6 +61,13 @@ audit of the current user of the session, without a separate token.
 | `board_ops` | Align/distribute/move/automatically lay out the elements of an EXISTING board by their ids (from `read_page`), keeping labels and arrows — for "make it tidy", "align it" |
 | `create_page` | Create a page (`doc` by default, or `kind: 'table'` with a starting schema of columns) |
 | `update_page` | Replace the markdown body of a document (NOT for `board`/`table`) |
+| `move_page` | Move a page and its subpages into another folder of the same space |
+| `rename_page` | Rename a page by `title` or by `slug` (pass one, not both; refused on the space root and in review mode) |
+| `delete_page` | Move a page to the trash (`includeChildren: true` required when it has subpages; refused on the space root and in review mode). Ask first |
+| `create_space` | Create a new empty space (caller becomes admin; off in demo mode and in space-confined runs) |
+| `add_comment` | Start an inline comment thread on a document quote, board element or table cell |
+| `reply_comment` | Reply to a comment thread |
+| `resolve_comment` | Resolve or reopen a comment thread (`status`: `resolved` or `open`; thread starter or page editor) |
 | `create_page_from_template` | Copy a template (`templateId` from `list_templates`, any kind, its subpages along) under `parentPath` of `space`, optional `title`; `{{date}}`, `{{author}}`, `{{title}}` in its documents are filled in. Returns the new page and its `url` |
 | `save_page_as_template` | Copy an existing page (`id`) into `_templates/` so it can be reused; optional `title`, `description`, `includeChildren` (default true). The original stays. Returns the template and its `id` |
 | `create_template` | A new document template in `_templates/` (`space`, `title`, optional `description`, `markdown` with `{{date}}`/`{{author}}`/`{{title}}`). To make a template of an existing page use `save_page_as_template` |
@@ -95,12 +102,14 @@ audit of the current user of the session, without a separate token.
 | Artifact (interactive HTML page) | `publish_artifact` | `publish_artifact` with its `id` (replaced whole), `set_page_properties` |
 | Page from a template | `create_page_from_template` | then `update_page` to fill it |
 | Template | `create_template`, `save_page_as_template` | — |
-| Any page | — | `set_page_properties` (properties), `rename_tag` (a tag across the space) |
+| Any page | — | `move_page`, `rename_page`, `delete_page`, `set_page_properties` (properties), `rename_tag` (a tag across the space) |
+| Space | `create_space` | — |
+| Comments | `add_comment`, `reply_comment` | `resolve_comment` |
 
 An Obsidian canvas is read-only (`read_page` gives its outline); offer
 `convert_canvas_to_board` when the user wants to edit it. PDF and Office files
-are uploaded by the user in the web app. Renaming, moving and deleting pages
-are done by the user in the web app (no tool for them).
+are uploaded by the user in the web app. Permanent deletion, trash restore and
+space rename/delete stay in the web app (no tool for them).
 
 ## Artifacts
 
@@ -161,9 +170,9 @@ A template is a page under the space's `_templates/` folder; `list_tree` and
 - **A bulk update of a table by a filter requires `limit`** — it is a
   deliberate safeguard against an unlimited group edit; `folio_table_update`
   without `rowId` and without `limit` with a filter returns an error.
-- The title of a page is the first H1 of the body, not a separate field: to
-  rename a page, change the H1 through `update_page`, do not look for a
-  separate "title" parameter in the write.
+- To rename a page (any kind) or change its slug, call `rename_page` with
+  `title` or `slug` (not both); use `update_page` only to edit a document's
+  Markdown body (where the first H1 is the document title).
 - The frontmatter (`id`, `slug`, `order`, `icon`, `cover`, `labels`,
   `status`) is serialized by the server itself; the agent does not write it
   into the markdown by hand (see the `folio-content` skill).

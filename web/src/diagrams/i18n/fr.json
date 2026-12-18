@@ -4,7 +4,15 @@
     "errorTitle": "Échec du rendu du diagramme",
     "staleVersion": "Une nouvelle version de Folio est disponible — veuillez recharger la page (⌘R)",
     "copySource": "Copier la source du diagramme",
-    "copied": "Copié"
+    "copied": "Copié",
+    "zoomIn": "Zoom avant",
+    "zoomOut": "Zoom arrière",
+    "zoomReset": "Ajuster le diagramme",
+    "fullscreen": "Ouvrir en plein écran",
+    "close": "Fermer",
+    "viewerAria": "Visionneuse de diagramme",
+    "toolbarAria": "Commandes du diagramme",
+    "hint": "Faire glisser pour déplacer, Ctrl/⌘ + molette pour zoomer"
   },
   "board": {
     "loading": "Chargement du tableau blanc…",

@@ -35,16 +35,33 @@ describe('diagrams i18n bundles', () => {
     expect(i18next.getFixedT('en', 'diagrams')('board.save.saving')).toBe('Saving…');
   });
 
-  it('resolves real translations, not just placeholder keys, in every language', () => {
+  it('resolves real translations, not just placeholder keys, in every language (001-AC9)', () => {
     const en = i18next.getFixedT('en', 'diagrams');
     expect(en('board.save.saving')).toBe('Saving…');
     expect(en('board.loadFailed')).toBe("Couldn't load the board — saving is disabled");
     expect(en('board.sessionExpired')).toBe('Session expired — please log in again');
     expect(en('board.invalidLink')).toBe('This link is no longer valid');
+    expect(en('mermaid.zoomIn')).toBe('Zoom in');
+    expect(en('mermaid.fullscreen')).toBe('Open full screen');
 
+    const checkedKeys = [
+      'board.save.saving',
+      'board.loadFailed',
+      'board.sessionExpired',
+      'board.invalidLink',
+      'mermaid.zoomIn',
+      'mermaid.zoomOut',
+      'mermaid.zoomReset',
+      'mermaid.fullscreen',
+      'mermaid.close',
+      'mermaid.viewerAria',
+      'mermaid.toolbarAria',
+      'mermaid.hint',
+    ];
     for (const lang of LANGUAGES.filter((code) => code !== 'en')) {
       const t = i18next.getFixedT(lang, 'diagrams');
-      for (const key of ['board.save.saving', 'board.loadFailed', 'board.sessionExpired', 'board.invalidLink']) {
+      for (const key of checkedKeys) {
+        expect(t(key), `${lang}:${key}`).not.toBe('');
         expect(t(key), `${lang}:${key}`).not.toBe(key);
         expect(t(key), `${lang}:${key}`).not.toBe(en(key));
       }
@@ -58,7 +75,8 @@ describe('diagrams i18n bundles', () => {
 
   it('falls back to the standalone language when a language has no bundle registered', () => {
     const fallback = i18next.getFixedT(STANDALONE_LANGUAGE, 'diagrams')('board.loading');
-    expect(i18next.getFixedT('fr', 'diagrams')('board.loading')).toBe(fallback);
+    expect(LANGUAGES).not.toContain('xx');
+    expect(i18next.getFixedT('xx', 'diagrams')('board.loading')).toBe(fallback);
     expect(fallback).toBe('Loading board…');
   });
 });

@@ -5,16 +5,34 @@
  * is edited, and click-to-edit made it impossible to simply grab and look
  * closer. Now the press pans, Ctrl/Cmd+wheel zooms, and the editor is behind
  * a DOUBLE click (or the pencil, which was always there).
- *
- * `../diagrams` is mocked: rendering real mermaid needs a layout engine jsdom
- * does not have, and none of it decides what a click does.
  */
+import { act } from 'react';
 import { EditorState, type StateEffect } from '@codemirror/state';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import type { EditorView } from '@codemirror/view';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { MermaidBlockProps } from '../diagrams';
 
-vi.mock('../diagrams', () => ({ MermaidBlock: () => null }));
+const mermaidRenderMock = vi.fn(async (id: string, code: string) => ({
+  svg: `<svg id="${id}" data-code="${code.replace(/"/g, '&quot;')}"></svg>`,
+  bindFunctions: undefined,
+}));
+const mermaidBlockSpy = vi.fn((_props: MermaidBlockProps) => null);
+
+vi.mock('mermaid', () => ({
+  default: {
+    initialize: vi.fn(),
+    render: mermaidRenderMock,
+  },
+}));
+
+vi.mock('../diagrams', async () => {
+  const actual = await vi.importActual<typeof import('../diagrams')>('../diagrams');
+  return {
+    ...actual,
+    MermaidBlock: (props: MermaidBlockProps) => mermaidBlockSpy(props),
+  };
+});
 
 const { blockAnchorField, editorServicesFacet } = await import('./editor-services');
 const { MermaidWidget } = await import('./mermaid-widgets');
@@ -22,14 +40,34 @@ const { MermaidWidget } = await import('./mermaid-widgets');
 const DOC = ['```mermaid', 'flowchart TD', '  A --> B', '```', '', 'after'].join('\n');
 
 interface Harness {
+  widget: InstanceType<typeof MermaidWidget>;
   dom: HTMLElement;
   host: HTMLElement;
+  fullscreen: HTMLButtonElement;
   pencil: HTMLElement;
   tools: string[];
   stage: HTMLElement;
   opened: Array<{ code: string }>;
   effects: Array<StateEffect<unknown>>;
   selections: number[];
+}
+
+const mountedWidgets: Array<{ widget: InstanceType<typeof MermaidWidget>; dom: HTMLElement }> = [];
+
+beforeAll(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+});
+
+beforeEach(() => {
+  mermaidBlockSpy.mockClear();
+  mermaidRenderMock.mockClear();
+});
+
+async function flushReact() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+  });
 }
 
 function mount(doc = DOC): Harness {
@@ -61,14 +99,23 @@ function mount(doc = DOC): Harness {
     },
   } as unknown as EditorView;
 
-  const dom = new MermaidWidget('flowchart TD\n  A --> B').toDOM(view);
+  const widget = new MermaidWidget('flowchart TD\n  A --> B');
+  let dom!: HTMLElement;
+  act(() => {
+    dom = widget.toDOM(view);
+  });
   document.body.append(dom);
+  mountedWidgets.push({ widget, dom });
+
+  const buttons = [...dom.querySelectorAll<HTMLButtonElement>('.cm-md-blocktools button')];
   return {
+    widget,
     dom,
     host: dom.querySelector<HTMLElement>('.cm-md-mermaid__host')!,
-    // The pencil is the LAST tool — the zoom trio sits before it.
-    pencil: [...dom.querySelectorAll<HTMLElement>('.cm-md-blocktools button')].at(-1)!,
-    tools: [...dom.querySelectorAll<HTMLElement>('.cm-md-blocktools button')].map((b) => b.getAttribute('aria-label') ?? ''),
+    // Fullscreen sits right before the pencil, which stays the LAST tool.
+    fullscreen: buttons.at(-2)!,
+    pencil: buttons.at(-1)!,
+    tools: buttons.map((b) => b.getAttribute('aria-label') ?? ''),
     stage: dom.querySelector<HTMLElement>('.cm-md-mermaid__stage')!,
     opened,
     effects,
@@ -83,8 +130,15 @@ const dblclick = (node: EventTarget): boolean =>
 const pointerdown = (node: EventTarget): boolean =>
   node.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 }));
 
-afterEach(() => {
+afterEach(async () => {
+  act(() => {
+    for (const { widget, dom } of mountedWidgets.splice(0)) {
+      widget.destroy(dom);
+    }
+  });
+  await flushReact();
   document.body.innerHTML = '';
+  document.body.style.overflow = '';
 });
 
 describe('MermaidWidget in live mode', () => {
@@ -133,14 +187,14 @@ describe('MermaidWidget in live mode', () => {
     expect(page.opened).toEqual([]);
   });
 
-  it('offers three zoom tools before the pencil', () => {
+  it('001-AC8: offers zoom trio, fullscreen, and pencil last (5 distinct tools)', () => {
     const page = mount();
 
     // Labels are translated (the suite runs in whatever language i18n booted
-    // in), so this asserts the SHAPE of the toolbar; which button edits is
-    // covered by the pencil test above.
-    expect(page.tools).toHaveLength(4);
-    expect(new Set(page.tools).size).toBe(4);
+    // in), so this asserts the SHAPE of the toolbar; fullscreen and pencil are
+    // covered by their dedicated tests.
+    expect(page.tools).toHaveLength(5);
+    expect(new Set(page.tools).size).toBe(5);
   });
 
   it('zoom buttons scale the stage, and fit puts it back', () => {
@@ -170,5 +224,71 @@ describe('MermaidWidget in live mode', () => {
     page.host.dispatchEvent(zoomed);
     expect(zoomed.defaultPrevented).toBe(true);
     expect(page.stage.style.transform).not.toContain('scale(1)');
+  });
+
+  // 001-AC5, 001-AC8
+  it('001-AC8: mounts MermaidBlock with interactive={false} to avoid duplicate inline controls', async () => {
+    mount();
+    await flushReact();
+
+    expect(mermaidBlockSpy).toHaveBeenCalled();
+    expect(mermaidBlockSpy.mock.calls.at(-1)![0]).toMatchObject({
+      code: 'flowchart TD\n  A --> B',
+      interactive: false,
+    });
+  });
+
+  // 001-AC5, 001-AC8
+  it('001-AC5 001-AC8: fullscreen button opens the lightbox dialog without double-opening and closes cleanly', async () => {
+    const page = mount();
+    await flushReact();
+
+    act(() => {
+      click(page.fullscreen);
+    });
+    await flushReact();
+    expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+
+    // Clicking fullscreen again while open must not mount a second dialog.
+    act(() => {
+      click(page.fullscreen);
+    });
+    await flushReact();
+    expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+
+    // Closing via Escape unmounts the portal cleanly.
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+    });
+    await flushReact();
+    expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(0);
+  });
+
+  // 001-AC8
+  it('001-AC8: destroy detaches zoom/pan listeners and unmounts an open lightbox', async () => {
+    const page = mount();
+    await flushReact();
+
+    act(() => {
+      click(page.fullscreen);
+    });
+    await flushReact();
+    expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+
+    act(() => {
+      page.widget.destroy(page.dom);
+    });
+    await flushReact();
+
+    // Open lightbox was unmounted.
+    expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(0);
+
+    // Zoom/pan listeners were detached: Ctrl+wheel and pointerdown no longer fire.
+    const transformBefore = page.stage.style.transform;
+    const ctrlWheel = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -200, ctrlKey: true });
+    page.host.dispatchEvent(ctrlWheel);
+    expect(ctrlWheel.defaultPrevented).toBe(false);
+    expect(page.stage.style.transform).toBe(transformBefore);
+    expect(pointerdown(page.host)).toBe(true);
   });
 });

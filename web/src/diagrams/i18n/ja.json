@@ -4,7 +4,15 @@
     "errorTitle": "図の描画に失敗しました",
     "staleVersion": "Folioの新しいバージョンがあります。ページを再読み込みしてください（⌘R）",
     "copySource": "図のソースをコピー",
-    "copied": "コピーしました"
+    "copied": "コピーしました",
+    "zoomIn": "拡大",
+    "zoomOut": "縮小",
+    "zoomReset": "図に合わせる",
+    "fullscreen": "全画面で開く",
+    "close": "閉じる",
+    "viewerAria": "図ビューアー",
+    "toolbarAria": "図の操作",
+    "hint": "ドラッグで移動、Ctrl/⌘ + ホイールで拡大縮小"
   },
   "board": {
     "loading": "ボードを読み込み中…",

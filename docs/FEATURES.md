@@ -51,7 +51,8 @@ link, a bookmark, a reload, a duplicate or a copy still opens in Reading.
 numbered, checklist), a table, a code block, a **Mermaid diagram** (with a
 visual editor), an image, a link, a quote, **callouts** (`> [!NOTE]`, `tip`,
 `important`, `warning`), a collapsible details block, emoji, a divider, and
-`::pagetree` — a live tree of child pages right in the text.
+`::pagetree` — a live tree of child pages right in the text. A Mermaid diagram
+can be zoomed, panned and opened in a full-screen viewer.
 
 **Obsidian markup is read, not written.** A vault's notes look right in Folio:
 the files are never changed, Folio only draws what is already in the text, in
@@ -1107,8 +1108,8 @@ work continues; come back and read on from where it stopped.
 ## 12. Integration for external tools (MCP)
 
 The `/mcp` endpoint with a personal access token (`folio_pat_…`), scopes
-`read` and `write`. 53 tools: listing spaces and trees, reading a page,
-search (plus `search` and `fetch` for ChatGPT deep research), creating and updating pages, resolving a Folio link, backlinks
+`read` and `write`. 57 tools: listing and creating spaces, listing trees, reading, creating, updating, moving, renaming and deleting pages,
+search (plus `search` and `fetch` for ChatGPT deep research), resolving a Folio link, backlinks
 with context, a page's metadata (outline, tags, properties, links), a space's
 unresolved links and orphan pages, the link graph of a space or a page's neighbourhood, the rows of an Obsidian base (and creating or replacing one), publishing an interactive artifact, listing a space's templates and creating pages from them or saving a page as a template, checking a page against the space's writing rules, a space's tags and property keys, renaming a tag across a space, setting a page's properties, history and reading a page at a given
 commit, working with whiteboards (and converting an Obsidian canvas into one), a full set of operations on data tables (rows, columns, views), and building forms with the table their answers go to.

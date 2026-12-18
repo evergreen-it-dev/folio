@@ -2863,10 +2863,13 @@ export async function editDocBody(id: string, rawMarkdown: string, overrideIcon?
 }
 
 /** Same idea as applyMarkdownUpdate, for H1-only renames. Returns false if no live doc is open. */
-export async function applyH1Rename(id: string, title: string): Promise<boolean> {
+export async function applyH1Rename(id: string, title: string, opts?: { refuseSpaceRoot?: boolean }): Promise<boolean> {
   const doc = docs.get(id);
   const entry = await storage.getEntry(id);
   if (!doc || !entry) return false;
+  if (opts?.refuseSpaceRoot && entry.isIndex && entry.dirPath === '') {
+    throw badRequest('cannot rename the space root');
+  }
 
   // Round 26: a table's H1 lives in the `head` Y.Text (the prose above the
   // table), not in a `content` Y.Text — everything else about the rename is

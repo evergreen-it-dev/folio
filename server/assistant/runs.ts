@@ -41,7 +41,8 @@ import type {
   User,
 } from '../../shared/contracts.js';
 import { conflict } from '../errors.js';
-import { query, queryOne } from '../db/pool.js';
+import type { PoolClient } from 'pg';
+import { getPool, query, queryOne, withTransaction } from '../db/pool.js';
 import * as assistantStore from './store.js';
 import type { AssistantConversationRow } from './store.js';
 import { AssistantRunCancelledError } from './cursorRuntime.js';
@@ -78,6 +79,8 @@ interface RunState {
   abort: AbortController;
   cancel?: () => Promise<void>;
   pingTimer?: NodeJS.Timeout;
+  /** Refreshes ai_runs.heartbeat_at while the run is live (stops at the terminal state, or when its final write is pending). */
+  heartbeatTimer?: NodeJS.Timeout;
   lastPersist: number;
   donePromise: Promise<void>;
   resolveDone: () => void;
@@ -106,6 +109,12 @@ const RETAIN_MS = 15 * 60_000;
 // real subscriber never needs faster than 15s to stay alive through a proxy.
 const PING_INTERVAL_MS = Number(process.env.ASSISTANT_RUN_PING_INTERVAL_MS) || 15_000;
 const PERSIST_THROTTLE_MS = 5_000;
+/** A live run refreshes ai_runs.heartbeat_at this often (overridable for tests only). */
+const HEARTBEAT_INTERVAL_MS = Number(process.env.ASSISTANT_RUN_HEARTBEAT_MS) || 15_000;
+/** A `running` row whose heartbeat is older than this belongs to a process that is gone: a start in its conversation may release it. */
+export const STALE_RUN_HEARTBEAT_MS = Number(process.env.ASSISTANT_RUN_STALE_MS) || 120_000;
+/** Backoff between tries of a terminal write that failed (so three tries in all). */
+const FINAL_WRITE_BACKOFF_MS = [100, 300];
 // Owner report (22.09.2026, "it writes one letter at a time"): the Cursor SDK's own
 // onDelta fires per-token; without this, every token became its own NDJSON
 // write AND its own client re-render. 75ms sits in the 50-100ms range that
@@ -163,7 +172,10 @@ interface RawRunRow {
   finished_at: Date | null;
 }
 
-async function dbInsertRun(row: {
+/** The partial unique index of migration 073: at most one `running` run per conversation. */
+export const ACTIVE_RUN_INDEX = 'ai_runs_one_active_per_conversation';
+
+async function dbInsertRun(client: PoolClient, row: {
   id: string;
   conversationId: string;
   userId: string;
@@ -172,7 +184,7 @@ async function dbInsertRun(row: {
   pageId: string | null;
   userMessageId: string;
 }): Promise<void> {
-  await query(
+  await client.query(
     `INSERT INTO ai_runs (id, conversation_id, user_id, run_mode, status, space, page_id, user_message_id)
      VALUES ($1, $2, $3, $4, 'running', $5, $6, $7)`,
     [row.id, row.conversationId, row.userId, row.runMode, row.space, row.pageId, row.userMessageId],
@@ -186,24 +198,160 @@ async function dbPersistProgress(runId: string, progress: { text: string; stepSt
   );
 }
 
-async function dbFinishRun(
-  runId: string,
-  final: { status: 'done' | 'error' | 'cancelled'; text: string; messageId: string | null; error: string | null; timing: RunTimingSnapshot | null },
-): Promise<void> {
-  await query(
-    `UPDATE ai_runs SET status = $2, text = $3, message_id = $4, error = $5, timing = $6::jsonb, finished_at = now(), updated_at = now() WHERE id = $1`,
+type Runner = { query: (text: string, params?: unknown[]) => Promise<{ rowCount: number | null }> };
+const poolRunner: Runner = { query: (text, params) => getPool().query(text, params) };
+
+type FinalWrite = { status: 'done' | 'error' | 'cancelled'; text: string; messageId: string | null; error: string | null; timing: RunTimingSnapshot | null };
+
+/** The terminal write is conditional on `running`; returns how many rows it changed (0: the row was already settled, by this run's own earlier commit or by someone else). */
+async function dbFinishRun(client: Runner, runId: string, final: FinalWrite): Promise<number> {
+  const res = await client.query(
+    `UPDATE ai_runs SET status = $2, text = $3, message_id = $4, error = $5, timing = $6::jsonb, finished_at = now(), updated_at = now() WHERE id = $1 AND status = 'running'`,
     [runId, final.status, final.text, final.messageId, final.error, final.timing ? JSON.stringify(final.timing) : null],
   );
+  return res.rowCount ?? 0;
+}
+
+/** Thrown inside a finishing transaction when the run's row was no longer `running`: the transaction rolls back (no answer is left behind) and the write is not retried. */
+class RunSettledElsewhere extends Error {
+  constructor(
+    readonly status: string,
+    readonly messageId: string | null,
+  ) {
+    super('the run was released before it finished');
+  }
+}
+
+const RELEASED_MESSAGE = 'the run was released before it finished';
+
+/** The finishing write of a run: `final` plus the row check. Inside a transaction, a row that is no longer `running` aborts it. */
+async function finishInTransaction(client: PoolClient, runId: string, final: FinalWrite): Promise<void> {
+  if ((await dbFinishRun(client, runId, final)) > 0) return;
+  const row = await client.query<{ status: string; message_id: string | null }>('SELECT status, message_id FROM ai_runs WHERE id = $1', [runId]);
+  throw new RunSettledElsewhere(row.rows[0]?.status ?? 'missing', row.rows[0]?.message_id ?? null);
+}
+
+/** Errors that a retry cannot cure (SQLSTATE class 22 data exception, 23 integrity violation). */
+function isPermanentDbError(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && (code.startsWith('22') || code.startsWith('23'));
+}
+
+/** Terminal writes that kept failing: retried on the maintenance timer until they land, they hit a permanent error, or MAX_PENDING_ATTEMPTS pass (the stale sweep releases the row anyway). */
+const pendingFinals = new Map<string, { final: FinalWrite; attempts: number }>();
+const MAX_PENDING_ATTEMPTS = 40;
+/** How long the inline first try of an error write may hold back the client's event. */
+const INLINE_WRITE_TIMEOUT_MS = 2_500;
+let maintenanceTimer: NodeJS.Timeout | undefined;
+
+/** One process-wide timer (started by the first run): retries pending terminal writes and releases abandoned rows. */
+function ensureMaintenanceTimer(): void {
+  if (maintenanceTimer) return;
+  maintenanceTimer = setInterval(() => {
+    void flushPendingFinals();
+    void sweepStaleRuns();
+  }, HEARTBEAT_INTERVAL_MS);
+  maintenanceTimer.unref?.();
+}
+
+async function flushPendingFinals(): Promise<void> {
+  for (const [runId, entry] of [...pendingFinals]) {
+    try {
+      await dbFinishRun(poolRunner, runId, entry.final);
+      pendingFinals.delete(runId);
+    } catch (err) {
+      entry.attempts += 1;
+      if (isPermanentDbError(err) || entry.attempts >= MAX_PENDING_ATTEMPTS) {
+        pendingFinals.delete(runId);
+        console.error(`assistant run ${runId}: giving up the pending terminal write (${isPermanentDbError(err) ? 'permanent error' : 'too many tries'}):`, err instanceof Error ? err.message : err);
+      } else {
+        console.warn(`assistant run ${runId}: pending terminal write still failing:`, err instanceof Error ? err.message : err);
+      }
+    }
+  }
+}
+
+/** Marks `running` rows with a stale heartbeat as errors, except runs this process is really running. Covers a crashed process, whoever it was. */
+async function sweepStaleRuns(): Promise<number> {
+  try {
+    const live = [...runsById.values()].filter((r) => r.status === 'running').map((r) => r.id);
+    const rows = await query<{ id: string }>(
+      `UPDATE ai_runs SET status = 'error', error = $3, finished_at = now(), updated_at = now()
+        WHERE status = 'running' AND heartbeat_at < now() - make_interval(secs => $1) AND id <> ALL($2::uuid[]) RETURNING id`,
+      [STALE_RUN_HEARTBEAT_MS / 1000, live, ABANDONED_MESSAGE],
+    );
+    if (rows.length > 0) console.warn(`assistant runs: released ${rows.length} abandoned run(s): ${rows.map((r) => r.id).join(', ')}`);
+    return rows.length;
+  } catch (err) {
+    console.warn('assistant runs: stale sweep failed:', err instanceof Error ? err.message : err);
+    return 0;
+  }
+}
+
+const ABANDONED_MESSAGE = 'the run was abandoned (its server stopped sending heartbeats)';
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** Runs `write` (a whole transaction or one statement), retrying a transient failure with a short backoff. Throws the last error; a settled-elsewhere marker or a permanent error is not retried. */
+async function withFinalRetry<T>(write: () => Promise<T>): Promise<T> {
+  for (let i = 0; ; i++) {
+    try {
+      return await write();
+    } catch (err) {
+      if (err instanceof RunSettledElsewhere || isPermanentDbError(err) || i >= FINAL_WRITE_BACKOFF_MS.length) throw err;
+      await sleep(FINAL_WRITE_BACKOFF_MS[i]!);
+    }
+  }
+}
+
+/**
+ * One try now, but never longer than INLINE_WRITE_TIMEOUT_MS (a black-holed database must not hold back the error event, settle or stop).
+ * When it fails or times out, retries with backoff and then the pending set run in the background; a permanent error is only logged.
+ */
+async function persistErrorFinal(run: RunState, final: FinalWrite): Promise<void> {
+  const attempt = dbFinishRun(poolRunner, run.id, final).then(() => null);
+  let timer: NodeJS.Timeout | undefined;
+  const timedOut = new Promise<Error>((resolve) => {
+    timer = setTimeout(() => resolve(new Error('the terminal write timed out')), INLINE_WRITE_TIMEOUT_MS);
+    timer.unref?.();
+  });
+  let failure: unknown = null;
+  try {
+    failure = await Promise.race([attempt.catch((e: unknown) => e), timedOut]);
+  } finally {
+    clearTimeout(timer);
+  }
+  if (!failure) return;
+  if (isPermanentDbError(failure)) {
+    console.error(`assistant run ${run.id}: terminal write rejected, not retried:`, failure instanceof Error ? failure.message : failure);
+    return;
+  }
+  console.warn(`assistant run ${run.id}: failed to persist terminal error:`, failure instanceof Error ? failure.message : failure);
+  void withFinalRetry(() => dbFinishRun(poolRunner, run.id, final)).catch((err) => {
+    if (isPermanentDbError(err)) {
+      console.error(`assistant run ${run.id}: terminal write rejected, not retried:`, err instanceof Error ? err.message : err);
+      return;
+    }
+    pendingFinals.set(run.id, { final, attempts: 0 });
+    ensureMaintenanceTimer();
+  });
+}
+
+/** Test hook: how many terminal writes are waiting for a retry. */
+export function pendingFinalCount(): number {
+  return pendingFinals.size;
 }
 
 async function dbGetRun(runId: string): Promise<RawRunRow | undefined> {
   return queryOne<RawRunRow>('SELECT * FROM ai_runs WHERE id = $1', [runId]);
 }
 
-/** Boot recovery (server/index.ts, after runMigrations): a `running` row means the process died mid-run — there is no in-memory RunState to resume it into, so it is lost. Marked `error` so the conversation doesn't look stuck forever. */
+/** Boot recovery (server/index.ts, after runMigrations): a `running` row whose heartbeat is stale means its process died mid-run — there is no in-memory RunState to resume it into, so it is lost. Marked `error` so the conversation doesn't look stuck forever. A row with a fresh heartbeat may belong to another live process (a rolling update) and is left alone; the stale sweep releases it if that process dies too. */
 export async function recoverAfterRestart(): Promise<number> {
   const rows = await query<{ id: string }>(
-    `UPDATE ai_runs SET status = 'error', error = 'server restarted', finished_at = now(), updated_at = now() WHERE status = 'running' RETURNING id`,
+    `UPDATE ai_runs SET status = 'error', error = 'server restarted', finished_at = now(), updated_at = now()
+      WHERE status = 'running' AND heartbeat_at < now() - make_interval(secs => $1) RETURNING id`,
+    [STALE_RUN_HEARTBEAT_MS / 1000],
   );
   if (rows.length > 0) {
     console.warn(`assistant runs: marked ${rows.length} orphaned running run(s) as error after restart: ${rows.map((r) => r.id).join(', ')}`);
@@ -289,27 +437,71 @@ export interface StartRunInput {
  * routes already did this before touching the conversation; this keeps the
  * guarantee for any other caller of the RunManager.
  */
+const RUN_IN_PROGRESS_MESSAGE = 'This assistant conversation is already processing a message';
+
+/**
+ * Marks the conflicting `running` row as an error when no live run of this process is behind it and either its heartbeat is stale
+ * or this process already knows the run is over (its final write is still pending). True when the start may be tried again.
+ */
+async function releaseStaleRun(conversationId: string): Promise<boolean> {
+  const row = await queryOne<{ id: string }>(`SELECT id FROM ai_runs WHERE conversation_id = $1 AND status = 'running'`, [conversationId]);
+  if (!row) return true; // it finished between the violation and now: just try again
+  const local = runsById.get(row.id);
+  if (local && local.status === 'running') return false;
+  const released = local
+    ? await query<{ id: string }>(
+        `UPDATE ai_runs SET status = 'error', error = $2, finished_at = now(), updated_at = now() WHERE id = $1 AND status = 'running' RETURNING id`,
+        [row.id, local.error ?? RELEASED_MESSAGE],
+      )
+    : await query<{ id: string }>(
+        `UPDATE ai_runs SET status = 'error', error = $3, finished_at = now(), updated_at = now()
+          WHERE id = $1 AND status = 'running' AND heartbeat_at < now() - make_interval(secs => $2) RETURNING id`,
+        [row.id, STALE_RUN_HEARTBEAT_MS / 1000, ABANDONED_MESSAGE],
+      );
+  if (released.length > 0) console.warn(`assistant runs: released abandoned run ${row.id} of conversation ${conversationId}`);
+  return released.length > 0;
+}
+
+function isActiveRunViolation(err: unknown): boolean {
+  const e = err as { code?: string; constraint?: string } | null;
+  return e?.code === '23505' && e.constraint === ACTIVE_RUN_INDEX;
+}
+
 export async function startRun(input: StartRunInput): Promise<{ runId: string; conversationId: string }> {
   await authorizeAssistantNavigation(input.user, input);
   if (input.publicSpace && input.runMode !== 'ask') throw conflict('a public-site assistant run is Ask-only');
   const conversationId = input.conversation.id;
-  if (activeByConversation.has(conversationId)) throw conflict('This assistant conversation is already processing a message');
+  if (activeByConversation.has(conversationId)) throw conflict(RUN_IN_PROGRESS_MESSAGE);
 
   const runId = randomUUID();
   // Reserve the slot synchronously (before the first await) so two concurrent
   // POSTs for the same conversation can't both pass the check above.
   activeByConversation.set(conversationId, runId);
   try {
-    const userMessage = await assistantStore.insertMessage(conversationId, 'user', input.displayMessage ?? input.message);
-    await dbInsertRun({
-      id: runId,
-      conversationId,
-      userId: input.user.id,
-      runMode: input.runMode,
-      space: input.space ?? null,
-      pageId: input.pageId ?? null,
-      userMessageId: userMessage.id,
-    });
+    for (let attempt = 0; ; attempt++) {
+      try {
+        // The user's message and the run row are one unit: either both exist or neither. The unique index
+        // (migration 073) is the real "one active run per conversation" guard; the in-memory check above is a fast path.
+        await withTransaction(async (client) => {
+          const userMessage = await assistantStore.insertMessage(conversationId, 'user', input.displayMessage ?? input.message, client);
+          await dbInsertRun(client, {
+            id: runId,
+            conversationId,
+            userId: input.user.id,
+            runMode: input.runMode,
+            space: input.space ?? null,
+            pageId: input.pageId ?? null,
+            userMessageId: userMessage.id,
+          });
+        });
+        break;
+      } catch (err) {
+        if (!isActiveRunViolation(err)) throw err;
+        // A row nobody will finish (its process died, or its final write never landed) must not block the conversation forever.
+        if (attempt === 0 && (await releaseStaleRun(conversationId))) continue;
+        throw conflict(RUN_IN_PROGRESS_MESSAGE);
+      }
+    }
   } catch (err) {
     activeByConversation.delete(conversationId);
     throw err;
@@ -364,6 +556,14 @@ export async function startRun(input: StartRunInput): Promise<{ runId: string; c
   runsById.set(runId, run);
   run.pingTimer = setInterval(() => pingAll(run), PING_INTERVAL_MS);
   run.pingTimer.unref?.();
+  ensureMaintenanceTimer();
+  run.heartbeatTimer = setInterval(() => {
+    if (run.status !== 'running') return;
+    void query(`UPDATE ai_runs SET heartbeat_at = now() WHERE id = $1 AND status = 'running'`, [run.id]).catch((err) => {
+      console.warn(`assistant run ${run.id}: heartbeat failed:`, err instanceof Error ? err.message : err);
+    });
+  }, HEARTBEAT_INTERVAL_MS);
+  run.heartbeatTimer.unref?.();
   emit(run, { type: 'status', status: 'starting' });
   console.log(`assistant run ${runId}: started (conversation ${conversationId}, mode ${input.runMode})`);
 
@@ -413,9 +613,13 @@ function logTiming(run: RunState, event: string, fields: Record<string, unknown>
   console.log('assistant run timing', JSON.stringify({ event, runId: run.id, ...fields }));
 }
 
-/** Final timing summary: logged as one line and returned for ai_runs.timing. */
-function finishTiming(run: RunState, outcome: 'done' | 'error' | 'cancelled'): RunTimingSnapshot {
-  const snapshot = run.timing.snapshot();
+/** The timing summary to persist with the terminal write — taken before the write, logged by `logTimingSummary` once the outcome is known. */
+function snapshotTiming(run: RunState): RunTimingSnapshot {
+  return run.timing.snapshot();
+}
+
+/** Final timing summary, one structured line per run. */
+function logTimingSummary(run: RunState, snapshot: RunTimingSnapshot, outcome: 'done' | 'error' | 'cancelled'): void {
   logTiming(run, 'summary', {
     mode: run.runMode,
     model: run.model,
@@ -434,7 +638,6 @@ function finishTiming(run: RunState, outcome: 'done' | 'error' | 'cancelled'): R
     outputTokens: snapshot.outputTokens,
     tools: snapshot.tools.map((t) => `${t.tool}:${t.ms}${t.ok ? '' : ':err'}`),
   });
-  return snapshot;
 }
 
 function maybePersist(run: RunState): void {
@@ -568,13 +771,29 @@ async function finishDone(run: RunState, replyText: string): Promise<void> {
   run.deltaBatcher.flush();
   // The saved message reads like the live bubble did (paragraph gaps between turns) when the SDK's result is the same words.
   replyText = reconcileFinalText(run.text, replyText);
-  const saved = await assistantStore.insertMessage(run.conversationId, 'assistant', replyText);
+  const timing = snapshotTiming(run);
+  // The answer and the terminal state of the run are one unit: a crash cannot leave a `done` run without its answer, or an answer with a run still `running`.
+  let saved: assistantStore.AssistantMessageRow;
+  try {
+    saved = await withFinalRetry(() =>
+      withTransaction(async (client) => {
+        const message = await assistantStore.insertMessage(run.conversationId, 'assistant', replyText, client);
+        await finishInTransaction(client, run.id, { status: 'done', text: replyText, messageId: message.id, error: null, timing });
+        return message;
+      }),
+    );
+  } catch (err) {
+    // The row is `done` with a message: an earlier try of this very write committed although its client saw an error. Take that answer, never a second one.
+    const stored = err instanceof RunSettledElsewhere && err.status === 'done' && err.messageId ? await assistantStore.findMessageById(err.messageId) : null;
+    if (!stored) throw err instanceof RunSettledElsewhere ? new Error(RELEASED_MESSAGE) : err;
+    saved = stored;
+    replyText = stored.content;
+  }
   run.status = 'done';
   run.text = replyText;
   run.messageId = saved.id;
   run.finishedAt = new Date().toISOString();
-  const timing = finishTiming(run, 'done');
-  await dbFinishRun(run.id, { status: 'done', text: replyText, messageId: saved.id, error: null, timing });
+  logTimingSummary(run, timing, 'done');
   console.log(`assistant run ${run.id}: done (conversation ${run.conversationId})`);
   emit(run, { type: 'complete', conversationId: run.conversationId, message: serializeMessage(saved) });
   settle(run);
@@ -582,14 +801,25 @@ async function finishDone(run: RunState, replyText: string): Promise<void> {
 
 async function finishCancelled(run: RunState): Promise<void> {
   run.deltaBatcher.flush();
-  if (run.text.trim()) {
-    const saved = await assistantStore.insertMessage(run.conversationId, 'assistant', run.text);
-    run.messageId = saved.id;
+  const timing = snapshotTiming(run);
+  let messageId: string | null;
+  try {
+    messageId = await withFinalRetry(() =>
+      withTransaction(async (client) => {
+        const saved = run.text.trim() ? await assistantStore.insertMessage(run.conversationId, 'assistant', run.text, client) : null;
+        await finishInTransaction(client, run.id, { status: 'cancelled', text: run.text, messageId: saved?.id ?? null, error: null, timing });
+        return saved?.id ?? null;
+      }),
+    );
+  } catch (err) {
+    // An earlier try of this write committed although its client saw an error: keep that outcome.
+    if (err instanceof RunSettledElsewhere && err.status === 'cancelled') messageId = err.messageId;
+    else throw err instanceof RunSettledElsewhere ? new Error(RELEASED_MESSAGE) : err;
   }
+  run.messageId = messageId;
   run.status = 'cancelled';
   run.finishedAt = new Date().toISOString();
-  const timing = finishTiming(run, 'cancelled');
-  await dbFinishRun(run.id, { status: 'cancelled', text: run.text, messageId: run.messageId, error: null, timing });
+  logTimingSummary(run, timing, 'cancelled');
   console.log(`assistant run ${run.id}: cancelled (conversation ${run.conversationId})`);
   emit(run, { type: 'stopped', conversationId: run.conversationId });
   settle(run);
@@ -598,13 +828,13 @@ async function finishCancelled(run: RunState): Promise<void> {
 async function finishError(run: RunState, err: unknown): Promise<void> {
   run.deltaBatcher.flush();
   const message = err instanceof Error ? err.message : String(err);
+  const timing = snapshotTiming(run);
+  // One try inline; a failing write goes on in the background (retries, then the pending set) and never holds back the event.
+  await persistErrorFinal(run, { status: 'error', text: run.text, messageId: null, error: message, timing });
   run.status = 'error';
   run.error = message;
   run.finishedAt = new Date().toISOString();
-  const timing = finishTiming(run, 'error');
-  await dbFinishRun(run.id, { status: 'error', text: run.text, messageId: null, error: message, timing }).catch((dbErr) => {
-    console.warn(`assistant run ${run.id}: failed to persist terminal error:`, dbErr instanceof Error ? dbErr.message : dbErr);
-  });
+  logTimingSummary(run, timing, 'error');
   console.warn(`assistant run ${run.id}: provider failed (conversation ${run.conversationId}): ${message}`);
   emit(run, { type: 'error', code: 'ASSISTANT_PROVIDER_FAILED', ...providerErrorFields(message) });
   settle(run);
@@ -614,6 +844,7 @@ function settle(run: RunState): void {
   // Whatever ended the run (done, error, timeout, stop), a request still waiting for the user is denied and can no longer be answered.
   run.approvals.close();
   if (run.pingTimer) clearInterval(run.pingTimer);
+  if (run.heartbeatTimer) clearInterval(run.heartbeatTimer);
   run.deltaBatcher.dispose(); // each finish* already flushed; this only guards a path that somehow didn't
   if (activeByConversation.get(run.conversationId) === run.id) activeByConversation.delete(run.conversationId);
   run.resolveDone();
@@ -654,6 +885,15 @@ export async function stop(runId: string, userId: string): Promise<boolean> {
     run.abort.abort();
     await run.cancel?.().catch(() => undefined);
     await run.donePromise;
+  } else {
+    // Terminal in memory, but its row may still say `running` (the final write failed): write the state now instead of leaving the conversation blocked.
+    const final: FinalWrite = pendingFinals.get(run.id)?.final ?? { status: run.status as FinalWrite['status'], text: run.text, messageId: run.messageId, error: run.error, timing: null };
+    try {
+      await dbFinishRun(poolRunner, run.id, final);
+      pendingFinals.delete(run.id);
+    } catch (err) {
+      console.warn(`assistant run ${run.id}: stop could not write the terminal state:`, err instanceof Error ? err.message : err);
+    }
   }
   return true;
 }
@@ -679,4 +919,42 @@ export function getActiveRunForConversation(conversationId: string): AssistantRu
   if (!runId) return null;
   const run = runsById.get(runId);
   return run && run.status === 'running' ? toRunInfo(run) : null;
+}
+
+/**
+ * Graceful shutdown, bounded by `timeoutMs` so a slow database cannot hold it: this process's live runs are aborted first and given a moment
+ * to finish as `cancelled` with their partial text; whatever is still `running` afterwards is marked `error`, so no conversation stays
+ * blocked until a heartbeat goes stale.
+ */
+export async function markRunsInterrupted(timeoutMs = 3_000): Promise<number> {
+  const deadline = Date.now() + timeoutMs;
+  const left = () => Math.max(0, deadline - Date.now());
+  const live = [...runsById.values()].filter((r) => r.status === 'running');
+  for (const r of live) {
+    abortRun(r);
+  }
+  const settled = Promise.all(live.map((r) => r.donePromise));
+  await Promise.race([settled, sleepUnref(Math.floor(left() * 0.6))]);
+  for (const r of live) if (r.heartbeatTimer) clearInterval(r.heartbeatTimer);
+  const ids = [...live.filter((r) => r.status === 'running').map((r) => r.id), ...pendingFinals.keys()];
+  if (ids.length > 0) {
+    const write = query<{ id: string }>(
+      `UPDATE ai_runs SET status = 'error', error = 'server restarted', finished_at = now(), updated_at = now() WHERE id = ANY($1::uuid[]) AND status = 'running' RETURNING id`,
+      [ids],
+    ).then((rows) => rows.length);
+    await Promise.race([write, sleepUnref(left()).then(() => 0)]).catch(() => 0);
+  }
+  return live.length;
+}
+
+function abortRun(run: RunState): void {
+  run.abort.abort();
+  void run.cancel?.().catch(() => undefined);
+}
+
+function sleepUnref(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const t = setTimeout(resolve, ms);
+    t.unref?.();
+  });
 }
