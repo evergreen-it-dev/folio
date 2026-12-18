@@ -261,19 +261,36 @@ document when the room is open, so it appears in every open tab at once.
   pure deletes are invisible in state vectors, so a fresh sync step 1 after them
   confirms them. Unconfirmed edits turn the header badge into "Not saved" and
   `beforeunload` asks before the tab closes.
-- *Server.* A failed write of the page file keeps the room's state in
-  `ydoc_state`, is retried with backoff while the room is open, and the next
-  open resumes the newer snapshot instead of the older file.
-  `ydoc_state.file_body_sha256` records the hash of the body the room last
-  wrote; a file that still hashes to it has not changed, so a differing
-  snapshot is newer and wins (a NULL hash keeps the old rule: the file wins).
-  Files are written atomically (temporary file, then rename); the temporary
-  files are excluded from every `git add -A` and orphans are removed by a scan.
-  A live room never holds `\r`: CRLF and CR become LF wherever text enters a
-  `Y.Text`. Before the server replaces all of a live room's text (a file changed
-  while closed, a REST or MCP body write, "Take the version from Git") the old
-  text goes to `page_text_backups` (migration 035, no foreign key on purpose, so
-  a backup outlives its page; pruned by age at boot and daily).
+- *Server.* A room saves a document or a data table in three steps
+  (`persistInOrder` in `collab.ts`): the snapshot with the hash of the file it
+  is about to write (`ydoc_state.pending_file_sha256`, migration 074), the file,
+  then the marker (`file_body_sha256` takes the pending hash). On open, a file
+  whose hash equals the marker or the pending hash is the room's own write, so a
+  differing snapshot is newer and wins; any other file is an outside edit and
+  wins (a document by a whole-body replace with a backup, a table reconciled by
+  key; with neither hash, the file wins). The hash of a document excludes its
+  frontmatter; the hash of a table is that of `serializeTableFile` after a
+  parse, so order, icon and properties written outside the room do not count,
+  and a table whose canonical form does not parse back gets no hash. A failed
+  snapshot step writes no file and the save is retried with backoff (up to 8
+  times, then on the next edit or the close) while the room is open; only the
+  final save of a closing room and the shutdown flush write the file anyway, and
+  keep the state in memory for a reopen in the same process. A database failure
+  after the file's rename is a `FileWrittenError`: the next save, or the next
+  open, promotes the written hash, and the index update is redone. A snapshot
+  that cannot be loaded fails the open instead of seeding from the file. A
+  reopen waits for the closing room's final save. Taking the version from Git
+  (`resetSpaceToRemote`) flushes every room, closing ones included, then pauses
+  the live saves of the space (`withSpaceSavesPaused`); a final save that starts
+  during the pause still writes. A room never runs two saves at once
+  (`createDebouncedWriter`). Boards keep their own path and store no hash. Files
+  are written atomically (temporary file, then rename); the temporary files are
+  excluded from every `git add -A` and orphans are removed by a scan. A live
+  room never holds `\r`: CRLF and CR become LF wherever text enters a `Y.Text`.
+  Before the server replaces all of a live room's text (a file changed while
+  closed, a REST or MCP body write, "Take the version from Git") the old text
+  goes to `page_text_backups` (migration 035, no foreign key on purpose, so a
+  backup outlives its page; pruned by age at boot and daily).
 
 **Whiteboard reactions** (`web/src/diagrams/reactionsModel.ts`,
 `BoardReactions.tsx`) live in a dedicated root of the board's `Y.Doc`,
@@ -978,6 +995,12 @@ PostgreSQL, not in Git.
 - The collaborative-editing snapshot is not a cache. Deleting it or dropping
   sockets to force a reload duplicates content in clients that still hold the
   old document.
+- A document or data-table room's save stores its snapshot, with the pending
+  file hash, before it writes the file, and promotes that hash to the marker
+  after. A file such a room writes is known to `ydoc_state` by one of the two
+  hashes, except the final save of a closing room or a shutdown whose snapshot
+  step failed, and a table whose canonical form does not parse back (no hash:
+  the file wins by key).
 - Whatever Folio writes into a Markdown table must remain a valid GFM table
   that GitHub and GitLab render without debris.
 - The tree signal carries no titles, paths or page ids, and goes only to

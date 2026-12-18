@@ -4,6 +4,10 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ## [Unreleased]
 
+### Fixed
+
+- A page or a data table whose save is cut by a database failure, before, during or after the file write, keeps its latest text on the next open instead of taking its own file for an outside edit; the file of a data table is also written atomically and a failed table save is retried, as for pages (migration 074). Two saves of one page no longer run at once, a page reopened while it is still closing waits for its last save, and taking the version from Git no longer lets a pending save write the old text back. One limit stays: if both the database and the disk fail on the last save of a page that is closing and the server then restarts, that save is lost. This is stage 1, item 1 of the plan for running several replicas (#39). Contributed by Damien Degois ([@babs](https://github.com/babs)).
+
 ## [0.4.11] - 2026-12-18
 
 The journal (daily notes), zoom and full screen for Mermaid diagrams, four new MCP tools, a default mode for new pages, and one active assistant run per conversation. Three migrations (071 to 073) run on start.
