@@ -391,7 +391,7 @@ async function shutdown(signal: string): Promise<void> {
   // Release this process's live assistant runs first: a conversation must not stay blocked until a heartbeat goes stale.
   await assistantRuns.markRunsInterrupted(3_000).catch(() => {});
   try {
-    await collab.flushAll();
+    await collab.flushAll({ shutdown: true });
     await flushAllPendingSyncs();
     // Round 19: removes every cached GET /api/git/tree shallow clone's temp
     // dir under os.tmpdir() rather than leaving them for the next boot.

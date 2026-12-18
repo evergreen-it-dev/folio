@@ -4113,13 +4113,29 @@ export async function writeDocBodyIfChanged(
     const next = mergeFrontmatter(raw, { id: docFileId(entry.space, entry.id), order: entry.explicitOrder, status: entry.explicitStatus, icon, cover }, markdown);
     if (raw !== undefined && sameDocText(next, raw)) return { meta: toPageMeta(entry), written: false };
     await writeFileAtomic(entry.absPath, next);
-    if (icon !== entry.icon || cover !== entry.cover) {
-      await query('UPDATE pages_index SET icon = $2, cover = $3 WHERE id = $1', [id, icon ?? null, cover ?? null]);
-      entry.icon = icon;
-      entry.cover = cover;
+    try {
+      if (icon !== entry.icon || cover !== entry.cover) {
+        await query('UPDATE pages_index SET icon = $2, cover = $3 WHERE id = $1', [id, icon ?? null, cover ?? null]);
+        entry.icon = icon;
+        entry.cover = cover;
+      }
+      return { meta: await patchEntryContent(entry, markdown), written: true };
+    } catch (err) {
+      throw new FileWrittenError(err);
     }
-    return { meta: await patchEntryContent(entry, markdown), written: true };
   });
+}
+
+/**
+ * The file reached disk, but a database update after it in the same storage
+ * call failed. A live room treats it as a written file whose marker is not
+ * stored yet (collab.ts persistDoc); any other caller sees an ordinary error.
+ */
+export class FileWrittenError extends Error {
+  constructor(cause: unknown) {
+    super(`file written, but the index update after it failed: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    this.name = 'FileWrittenError';
+  }
 }
 
 /**

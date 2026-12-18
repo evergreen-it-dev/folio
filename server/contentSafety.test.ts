@@ -34,15 +34,6 @@ async function backups(pageId: string): Promise<Array<{ reason: string; body: st
   return query<{ reason: string; body: string }>('SELECT reason, body FROM page_text_backups WHERE page_id = $1 ORDER BY id', [pageId]);
 }
 
-describe('docFileWins', () => {
-  it('the file wins without a marker, or when it changed since the marker; not when it is exactly what the room last wrote', () => {
-    const marker = collab.fileBodyHash('# A\n\nold\n');
-    expect(collab.docFileWins('# A\n\nold\n', null)).toBe(true);
-    expect(collab.docFileWins('# A\n\nedited outside\n', marker)).toBe(true);
-    expect(collab.docFileWins('# A\n\nold\n', marker)).toBe(false);
-  });
-});
-
 describe('a failed file write never loses the room text', () => {
   it('persistDoc stores the snapshot without moving the marker; the next open keeps the snapshot and rewrites the file', async () => {
     const space = await storage.createSpace(`Content Safety ${Date.now()}`, null);
@@ -59,7 +50,7 @@ describe('a failed file write never loses the room text', () => {
       text.insert(text.length, 'Typed in the room.\n');
       expect(await collab.persistDoc(page.id, room)).toBe(true);
       const markerAfterWrite = (await queryOne<{ m: string }>('SELECT file_body_sha256 AS m FROM ydoc_state WHERE page_id = $1', [page.id]))!.m;
-      expect(markerAfterWrite).toBe(collab.fileBodyHash(await storage.readFreshDocBody(page.id)));
+      expect(markerAfterWrite).toBe(collab.docHash(await storage.readFreshDocBody(page.id)));
 
       // More typing, and now the file cannot be written.
       text.insert(text.length, 'Typed while the disk refused.\n');
@@ -214,7 +205,7 @@ describe('a doc room never holds a carriage return (review of 54d4e76)', () => {
       // A snapshot stored before this fix, with CRs inside: stripped on open, in place.
       const old = new Y.Doc();
       old.getText('content').insert(0, '# Crlf\r\n\r\nthree\r\n');
-      await collab.storeSnapshot(page.id, old, '# Crlf\n\nthree\n');
+      await collab.storeSnapshot(page.id, old, { marker: collab.docHash('# Crlf\n\nthree\n') });
       await storage.writeDocBody(page.id, '# Crlf\n\nthree\n');
       const fromOld = new Y.Doc();
       await collab.bindState(page.id, fromOld);

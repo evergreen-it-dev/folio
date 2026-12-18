@@ -984,7 +984,7 @@ export function registerRoutes(app: FastifyInstance): void {
     // not fail a create whose file already exists — the page is correct, the room would
     // just seed from the file instead of resuming from the client's history.
     if (clientState) {
-      await collab.storeClientSnapshot(meta.id, clientState.snapshot).catch((err) => {
+      await collab.storeClientSnapshot(meta.id, clientState.snapshot, clientState.docBody).catch((err) => {
         // eslint-disable-next-line no-console
         console.error(`[offline] created page ${meta.id} but could not store the client's Y.Doc snapshot; the room will seed from the file:`, err);
       });
