@@ -16,6 +16,7 @@ import type { FastifyInstance } from 'fastify';
 import { submitFormBodySchema, type SubmitFormResponse } from '../../shared/contracts.js';
 import { badRequest, forbidden, notFound, tooManyRequests } from '../errors.js';
 import * as storage from '../storage.js';
+import { isAgentPath } from '../agentPath.js';
 import * as session from '../auth/session.js';
 import * as shares from '../shares.js';
 import * as gitSync from '../gitSync.js';
@@ -78,6 +79,11 @@ export function registerPublicFormRoutes(app: FastifyInstance): void {
     if (authed) {
       const role = await session.effectiveRole(authed, entry.space);
       if (!session.roleAtLeast(role, 'viewer')) throw forbidden('requires viewer+ role in this space to submit this form');
+      // Page gate, same as session.requirePageRole(viewer): a `.agent/**` form 404s for anyone who can't administer the
+      // space (a 403 would reveal the page); otherwise the caller needs read access to this very page. The responses
+      // table's role is deliberately NOT required: people may submit without seeing the responses.
+      if (isAgentPath(entry.relPath) && !(await session.canAdministerSpace(authed, entry.space))) throw notFound('page');
+      if (!session.roleAtLeast(await session.effectivePageRole(authed, entry), 'viewer')) throw forbidden('requires viewer+ role on this page');
       const scopes = resolved?.tokenScopes;
       if (scopes !== undefined) {
         if (!scopes.includes('write')) throw forbidden('this action requires a token with write scope');

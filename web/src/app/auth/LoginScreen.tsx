@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { KeyRound } from 'lucide-react';
-import type { DemoInfo, SsoDiscoverResult, SsoProviderPublic } from '@shared/contracts';
-import { track } from '../../analytics';
+import { ArrowRight, BookOpen, KeyRound, User } from 'lucide-react';
+import type { DemoAccount, DemoInfo, SsoDiscoverResult, SsoProviderPublic } from '@shared/contracts';
+import { track, trackOnce } from '../../analytics';
 import { api, ApiError } from '../api';
 import { useApiErrorText } from '../errorText';
 import { LabeledInput } from '../ui/LabeledInput';
@@ -116,22 +116,69 @@ function GoogleIcon() {
   );
 }
 
-/** Single sign-on button: Google's mark for the `google` provider, a key for any other. */
+/** The Folio mark: three overlapping circles. */
+function FolioMark() {
+  return (
+    <span aria-hidden="true" className="relative inline-block h-[26px] w-7">
+      <span className="absolute left-[7px] top-0 h-3.5 w-3.5 rounded-full bg-[#e05a6b]" />
+      <span className="absolute left-0 top-[11px] h-3.5 w-3.5 rounded-full bg-[#4fb3c8]" />
+      <span className="absolute left-3.5 top-[11px] h-3.5 w-3.5 rounded-full bg-[#f2b84b]" />
+    </span>
+  );
+}
+
+const DARK_CARD =
+  'flex items-center gap-3.5 rounded-xl bg-[#141414] px-4 py-3.5 text-white no-underline hover:bg-black dark:bg-white dark:text-neutral-900 dark:hover:bg-neutral-200';
+
+/** Single sign-on button: Google's mark for the `google` provider, a key for any other. Led by a dark card; `primary` is the compact inline variant of an enforced domain. */
 function SsoButton({ provider, href, primary }: { provider: SsoProviderPublic; href: string; primary?: boolean }) {
   const { t } = useTranslation('app');
+  const google = provider.slug === 'google';
+  const label = google ? t('auth.login.google') : t('auth.login.continueWith', { name: provider.name });
+  if (primary) {
+    return (
+      <a
+        href={href}
+        className="flex items-center justify-center gap-2 rounded-md bg-neutral-900 px-3 py-2 text-sm font-medium text-white hover:bg-neutral-800 dark:bg-white dark:text-neutral-900 dark:hover:bg-neutral-200"
+      >
+        {google ? <GoogleIcon /> : <KeyRound size={16} aria-hidden="true" />}
+        {label}
+      </a>
+    );
+  }
   return (
-    <a
-      href={href}
-      className={
-        primary
-          ? 'flex items-center justify-center gap-2 rounded-md bg-neutral-900 px-3 py-2 text-sm font-medium text-white hover:bg-neutral-800 dark:bg-white dark:text-neutral-900 dark:hover:bg-neutral-200'
-          : 'flex items-center justify-center gap-2 rounded-md border border-neutral-300 bg-white px-3 py-2 text-sm font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800'
-      }
-    >
-      {provider.slug === 'google' ? <GoogleIcon /> : <KeyRound size={16} aria-hidden="true" />}
-      {provider.slug === 'google' ? t('auth.login.google') : t('auth.login.continueWith', { name: provider.name })}
+    <a href={href} className={`${DARK_CARD} min-h-[60px]`}>
+      <span
+        aria-hidden="true"
+        className={`flex h-9 w-9 flex-none items-center justify-center rounded-full text-neutral-900 ${google ? 'bg-white' : 'bg-[#4fb3c8]'}`}
+      >
+        {google ? <GoogleIcon /> : <KeyRound size={18} />}
+      </span>
+      <span className="flex-1 text-base font-semibold">{label}</span>
+      <ArrowRight size={20} aria-hidden="true" />
     </a>
   );
+}
+
+/** Where the public Handbook site lives on a demo server (opensource/demo/README.md). */
+const HANDBOOK_SLUG = 'folio-handbook';
+
+/** True once GET /api/public/spaces/<slug> answers: the server has a published Handbook, so the demo card may link to it. */
+function usePublishedHandbook(enabled: boolean): boolean {
+  const [published, setPublished] = useState(false);
+  useEffect(() => {
+    if (!enabled) return;
+    let cancelled = false;
+    fetch(`/api/public/spaces/${HANDBOOK_SLUG}`)
+      .then((res) => {
+        if (!cancelled && res && res.ok) setPublished(true);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [enabled]);
+  return published;
 }
 
 /**
@@ -191,143 +238,235 @@ export function LoginScreen({ onDone, google, ssoProviders, demo }: LoginScreenP
     },
   });
   const demoAccounts = demo?.accounts ?? [];
+  const isDemo = demoAccounts.length > 0;
+  const [emailOpen, setEmailOpen] = useState(false);
+  // The demo leads with one click; the email form stays behind a link until asked for, an SSO error is on screen, or a sign-in failed.
+  const showForm = !isDemo || emailOpen || local || Boolean(ssoErrorKey) || login.isError;
+  const handbookPublished = usePublishedHandbook(isDemo);
+
+  useEffect(() => {
+    if (isDemo) trackOnce('demo_login_screen_view', 'login');
+  }, [isDemo]);
+
+  /** One click fills the form (so a failure is visible next to the fields) and signs in. */
+  const signInAs = (account: DemoAccount) => {
+    track('demo_login_card_click', { account: account.email.split('@')[0] ?? 'demo' });
+    setEmail(account.email);
+    setPassword(account.password);
+    login.mutate({ email: account.email, password: account.password });
+  };
+  const [mainAccount, ...otherAccounts] = demoAccounts;
+
+  const providerList = topProviders.length > 0 && !local && (
+    <>
+      <div className="flex flex-col gap-2">
+        {topProviders.map((p) => (
+          <SsoButton key={p.slug} provider={p} href={ssoStartUrl(p.slug, routed?.provider?.slug === p.slug ? email : undefined, p.kind)} />
+        ))}
+      </div>
+      <div className="my-6 flex items-center gap-3 text-xs text-neutral-500 dark:text-neutral-500">
+        <div className="h-px flex-1 bg-neutral-200 dark:bg-neutral-800" />
+        {t('auth.login.orWithEmail')}
+        <div className="h-px flex-1 bg-neutral-200 dark:bg-neutral-800" />
+      </div>
+    </>
+  );
+  // With a provider or the demo card above, the form's own button is the quiet one; the form leads (dark button) only when nothing else does.
+  const submitLeads = (topProviders.length === 0 || local) && !isDemo;
+
+  const emailForm = (
+    <form
+      className="flex flex-col gap-3.5"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (enforced && routed?.provider) {
+          window.location.assign(ssoStartUrl(routed.provider.slug, email, routed.provider.kind));
+          return;
+        }
+        login.mutate({ email, password });
+      }}
+    >
+      <LabeledInput
+        label="Email"
+        type="email"
+        required
+        // No autofocus on the demo: the one-click button is the lead there, and a focused field pops the keyboard up on a phone.
+        autoFocus={!isDemo}
+        autoComplete="username"
+        value={email}
+        onChange={(e) => setEmail(e.target.value)}
+      />
+      {enforced && routed?.provider ? (
+        <div className="flex flex-col gap-2">
+          <p className="text-sm text-neutral-600 dark:text-neutral-400">{t('auth.login.ssoEnforced', { name: routed.provider.name })}</p>
+          <SsoButton provider={routed.provider} href={ssoStartUrl(routed.provider.slug, email, routed.provider.kind)} primary />
+        </div>
+      ) : (
+        <>
+          {routed?.provider && !local && (
+            <p className="text-xs text-neutral-500 dark:text-neutral-400">{t('auth.login.ssoAvailable', { name: routed.provider.name })}</p>
+          )}
+          <LabeledInput
+            label={t('auth.password')}
+            type="password"
+            required
+            autoComplete="current-password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
+        </>
+      )}
+      {login.isError && !enforced && (
+        <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+          {/* QA-3 #9: this used to be `error instanceof ApiError ?
+              error.message : t(...)` — the server's own English
+              ("invalid email or password") under a Ukrainian sign-in
+              heading. errorText() localizes what the server said and
+              keeps this key as the fallback. */}
+          {errorText(login.error, 'auth.login.failed')}
+        </p>
+      )}
+      {login.isError && login.error instanceof ApiError && (login.error.body as { code?: string } | undefined)?.code === 'sso_required' && routed?.provider && (
+        <SsoButton provider={routed.provider} href={ssoStartUrl(routed.provider.slug, email, routed.provider.kind)} primary />
+      )}
+      {!enforced && (
+        <button
+          type="submit"
+          disabled={login.isPending}
+          className={
+            submitLeads
+              ? 'mt-1 h-11 rounded-[10px] bg-[#141414] px-3 text-sm font-semibold text-white hover:bg-black disabled:opacity-50 dark:bg-white dark:text-neutral-900 dark:hover:bg-neutral-200'
+              : 'mt-1 h-11 rounded-[10px] border border-neutral-900 bg-white px-3 text-sm font-semibold text-neutral-900 hover:bg-neutral-100 disabled:opacity-50 dark:border-neutral-200 dark:bg-transparent dark:text-neutral-100 dark:hover:bg-neutral-800'
+          }
+        >
+          {login.isPending ? t('auth.login.loggingIn') : t('auth.login.submit')}
+        </button>
+      )}
+    </form>
+  );
+
+  const notices = (
+    <>
+      {ssoErrorKey && (
+        <p role="alert" className="mb-4 text-sm text-red-600 dark:text-red-400">
+          {t(ssoErrorKey)}
+        </p>
+      )}
+      {local && (
+        <p className="mb-4 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
+          {t('auth.login.breakGlass')}
+        </p>
+      )}
+    </>
+  );
 
   return (
-    <div className="relative flex h-full overflow-y-auto bg-white p-4 dark:bg-neutral-950">
+    <div className="relative flex h-full overflow-y-auto bg-white p-5 dark:bg-neutral-950">
       <LoginLanguageSwitcher />
       {/* m-auto (not items-center on the parent): centers a short screen, yet lets a tall one (demo cards on a phone) scroll from its top. */}
-      <div className="m-auto w-full max-w-sm">
-        <h1 className="mb-1 text-xl font-semibold text-neutral-900 dark:text-neutral-100">{t('auth.login.title')}</h1>
-        <p className="mb-6 text-sm text-neutral-500 dark:text-neutral-400">{t('auth.login.subtitle')}</p>
-        {ssoErrorKey && (
-          <p role="alert" className="mb-4 text-sm text-red-600 dark:text-red-400">
-            {t(ssoErrorKey)}
-          </p>
-        )}
-        {local && (
-          <p className="mb-4 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
-            {t('auth.login.breakGlass')}
-          </p>
-        )}
-        {topProviders.length > 0 && !local && (
+      <main className="m-auto w-full max-w-[420px] py-12">
+        {isDemo && mainAccount ? (
           <>
-            <div className="mb-4 flex flex-col gap-2">
-              {topProviders.map((p) => (
-                <SsoButton key={p.slug} provider={p} href={ssoStartUrl(p.slug, routed?.provider?.slug === p.slug ? email : undefined, p.kind)} />
-              ))}
+            <div className="mb-4 flex items-center gap-2 text-[13px] text-neutral-600 dark:text-neutral-400">
+              <span aria-hidden="true" className="h-2 w-2 rounded-full bg-[#2f9e6b]" />
+              {t('auth.demo.badge')}
             </div>
-            <div className="mb-4 flex items-center gap-3 text-xs text-neutral-400 dark:text-neutral-600">
-              <div className="h-px flex-1 bg-neutral-200 dark:bg-neutral-800" />
-              {t('auth.login.orDivider')}
-              <div className="h-px flex-1 bg-neutral-200 dark:bg-neutral-800" />
+            <h1 className="m-0 text-[30px] font-bold leading-[1.15] tracking-tight text-neutral-900 sm:text-[32px] dark:text-neutral-100">{t('auth.demo.title')}</h1>
+            <p className="mb-0 mt-3 text-base leading-normal text-neutral-600 dark:text-neutral-400">{t('auth.demo.subtitle')}</p>
+            <div className="mt-7">{notices}</div>
+            <button
+              type="button"
+              disabled={login.isPending}
+              onClick={() => signInAs(mainAccount)}
+              className={`${DARK_CARD} min-h-16 w-full text-left disabled:opacity-60`}
+            >
+              <span aria-hidden="true" className="flex h-10 w-10 flex-none items-center justify-center rounded-full bg-[#e8a87c] text-neutral-900">
+                <User size={20} />
+              </span>
+              <span className="flex flex-1 flex-col gap-0.5">
+                <span className="text-base font-semibold">{t('auth.demo.continue')}</span>
+                <span className="text-[13px] text-neutral-300 dark:text-neutral-600">
+                  {t('auth.demo.signedInAs', { name: mainAccount.name })}
+                  {mainAccount.description ? ` · ${mainAccount.description}` : ''}
+                </span>
+              </span>
+              <ArrowRight size={20} aria-hidden="true" />
+            </button>
+            {otherAccounts.length > 0 && (
+              <ul className="mt-2 flex flex-col gap-2">
+                {otherAccounts.map((account) => (
+                  <li key={account.email}>
+                    <button
+                      type="button"
+                      disabled={login.isPending}
+                      aria-label={t('auth.demo.signInAs', { name: account.name })}
+                      onClick={() => signInAs(account)}
+                      className="w-full rounded-[10px] border border-neutral-300 bg-white px-3.5 py-2.5 text-left hover:bg-neutral-50 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-900 dark:hover:bg-neutral-800"
+                    >
+                      <span className="block truncate text-sm font-medium text-neutral-900 dark:text-neutral-100">{account.name}</span>
+                      {account.description && <span className="mt-0.5 block text-xs text-neutral-600 dark:text-neutral-400">{account.description}</span>}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="mb-0 mt-2.5 text-[13px] text-neutral-600 dark:text-neutral-400">
+              {demo?.resetHours === 24 ? t('auth.demo.freshDaily') : t('auth.demo.freshRegular')}
+            </p>
+            {handbookPublished && (
+              <>
+                <div className="my-6 flex items-center gap-3 text-xs text-neutral-500">
+                  <div className="h-px flex-1 bg-neutral-200 dark:bg-neutral-800" />
+                  {t('auth.login.orDivider')}
+                  <div className="h-px flex-1 bg-neutral-200 dark:bg-neutral-800" />
+                </div>
+                <a
+                  href={`/public/${HANDBOOK_SLUG}`}
+                  className="flex min-h-[48px] items-center gap-3 rounded-[10px] border border-neutral-200 px-3.5 py-3 no-underline hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+                >
+                  <BookOpen size={20} className="flex-none text-neutral-600 dark:text-neutral-400" aria-hidden="true" />
+                  <span className="flex flex-1 flex-col gap-0.5">
+                    <span className="text-sm font-medium text-neutral-900 dark:text-neutral-100">{t('auth.demo.handbook')}</span>
+                    <span className="text-xs text-neutral-600 dark:text-neutral-400">{t('auth.demo.handbookHint')}</span>
+                  </span>
+                </a>
+              </>
+            )}
+            {showForm ? (
+              <div className="mt-6">
+                {providerList}
+                {emailForm}
+              </div>
+            ) : (
+              <p className="mb-0 mt-6 text-[13px] text-neutral-600 dark:text-neutral-400">
+                {t('auth.demo.haveAccount')}{' '}
+                <button
+                  type="button"
+                  onClick={() => setEmailOpen(true)}
+                  className="cursor-pointer border-0 bg-transparent p-0 text-[13px] text-neutral-900 underline dark:text-neutral-100"
+                >
+                  {t('auth.demo.logInWithEmail')}
+                </button>
+              </p>
+            )}
+          </>
+        ) : (
+          <>
+            <div className="mb-5 flex items-center gap-2.5">
+              <FolioMark />
+              <span className="text-[17px] font-semibold text-neutral-900 dark:text-neutral-100">Folio</span>
             </div>
+            <h1 className="m-0 text-[30px] font-bold leading-[1.15] tracking-tight text-neutral-900 sm:text-[32px] dark:text-neutral-100">{t('auth.login.title')}</h1>
+            <p className="mb-0 mt-3 text-base leading-normal text-neutral-600 dark:text-neutral-400">{t('auth.login.subtitle')}</p>
+            <div className="mt-7">
+              {notices}
+              {providerList}
+              {emailForm}
+            </div>
+            {!local && <p className="mb-0 mt-5 text-[13px] text-neutral-600 dark:text-neutral-400">{t('auth.login.invite')}</p>}
           </>
         )}
-        <form
-          className="flex flex-col gap-3"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (enforced && routed?.provider) {
-              window.location.assign(ssoStartUrl(routed.provider.slug, email, routed.provider.kind));
-              return;
-            }
-            login.mutate({ email, password });
-          }}
-        >
-          <LabeledInput
-            label="Email"
-            type="email"
-            required
-            autoFocus
-            autoComplete="username"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-          />
-          {enforced && routed?.provider ? (
-            <div className="flex flex-col gap-2">
-              <p className="text-sm text-neutral-600 dark:text-neutral-400">{t('auth.login.ssoEnforced', { name: routed.provider.name })}</p>
-              <SsoButton provider={routed.provider} href={ssoStartUrl(routed.provider.slug, email, routed.provider.kind)} primary />
-            </div>
-          ) : (
-            <>
-              {routed?.provider && !local && (
-                <p className="text-xs text-neutral-500 dark:text-neutral-400">{t('auth.login.ssoAvailable', { name: routed.provider.name })}</p>
-              )}
-              <LabeledInput
-                label={t('auth.password')}
-                type="password"
-                required
-                autoComplete="current-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-              />
-            </>
-          )}
-          {login.isError && !enforced && (
-            <p role="alert" className="text-sm text-red-600 dark:text-red-400">
-              {/* QA-3 #9: this used to be `error instanceof ApiError ?
-                  error.message : t(...)` — the server's own English
-                  ("invalid email or password") under a Ukrainian sign-in
-                  heading. errorText() localizes what the server said and
-                  keeps this key as the fallback. */}
-              {errorText(login.error, 'auth.login.failed')}
-            </p>
-          )}
-          {login.isError && login.error instanceof ApiError && (login.error.body as { code?: string } | undefined)?.code === 'sso_required' && routed?.provider && (
-            <SsoButton provider={routed.provider} href={ssoStartUrl(routed.provider.slug, email, routed.provider.kind)} primary />
-          )}
-          {!enforced && (
-            <button
-              type="submit"
-              disabled={login.isPending}
-              className="mt-2 rounded-md bg-neutral-900 px-3 py-2 text-sm font-medium text-white disabled:opacity-50 dark:bg-white dark:text-neutral-900"
-            >
-              {login.isPending ? t('auth.login.loggingIn') : t('auth.login.submit')}
-            </button>
-          )}
-        </form>
-        {demoAccounts.length > 0 && (
-          <section aria-labelledby="demo-accounts-heading" className="mt-8 border-t border-neutral-200 pt-6 dark:border-neutral-800">
-            <h2 id="demo-accounts-heading" className="text-sm font-semibold text-neutral-900 dark:text-neutral-100">
-              {t('auth.demo.heading')}
-            </h2>
-            <p className="mb-3 mt-1 text-xs text-neutral-500 dark:text-neutral-400">{t('auth.demo.hint')}</p>
-            <ul className="flex flex-col gap-2">
-              {demoAccounts.map((account) => (
-                <li key={account.email}>
-                  {/* One click fills the form (so a failure is visible next to the fields) and signs in. */}
-                  <button
-                    type="button"
-                    disabled={login.isPending}
-                    aria-label={t('auth.demo.signInAs', { name: account.name })}
-                    onClick={() => {
-                      setEmail(account.email);
-                      setPassword(account.password);
-                      login.mutate({ email: account.email, password: account.password });
-                    }}
-                    className="w-full rounded-md border border-neutral-300 bg-white px-3 py-2 text-left hover:bg-neutral-50 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-900 dark:hover:bg-neutral-800"
-                  >
-                    <span className="flex items-center justify-between gap-2">
-                      <span className="truncate text-sm font-medium text-neutral-900 dark:text-neutral-100">{account.name}</span>
-                      {account.role && (
-                        <span className="shrink-0 rounded bg-neutral-100 px-1.5 py-0.5 text-xs text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">
-                          {account.role}
-                        </span>
-                      )}
-                    </span>
-                    {account.description && (
-                      <span className="mt-0.5 block text-xs text-neutral-500 dark:text-neutral-400">{account.description}</span>
-                    )}
-                  </button>
-                </li>
-              ))}
-            </ul>
-            <p className="mt-3 text-xs text-neutral-500 dark:text-neutral-400">
-              {demo?.resetHours ? t('auth.demo.note', { count: demo.resetHours }) : t('auth.demo.noteNoInterval')}
-            </p>
-          </section>
-        )}
-      </div>
+      </main>
     </div>
   );
 }

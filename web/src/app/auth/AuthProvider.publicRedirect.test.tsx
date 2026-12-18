@@ -64,7 +64,7 @@ function renderAt(path: string) {
   );
 }
 
-const LOGIN_TITLE = 'Log in to Folio';
+const LOGIN_TITLE = 'Welcome back';
 
 describe('AuthProvider: anonymous visitor on an internal link', () => {
   it('goes to the public site\'s page when the space is published, keeping the query', async () => {

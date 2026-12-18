@@ -12,8 +12,8 @@
     "name": "Nome",
     "password": "Senha",
     "login": {
-      "title": "Entrar no Folio",
-      "subtitle": "Entre para continuar.",
+      "title": "Bem-vindo de volta",
+      "subtitle": "Entre na wiki da sua equipe. Aqui, pessoas e agentes de IA trabalham nas mesmas páginas.",
       "failed": "Não foi possível entrar",
       "loggingIn": "Entrando…",
       "submit": "Entrar",
@@ -39,20 +39,27 @@
         "provider": "Este método de login não está disponível.",
         "replay": "Esta resposta de login já foi usada. Entre novamente.",
         "generic": "Não foi possível entrar. Tente novamente."
-      }
+      },
+      "orWithEmail": "ou com e-mail",
+      "invite": "Ainda não tem conta? Peça um convite ao administrador deste Folio."
     },
     "demo": {
-      "heading": "Demo pública — entrar como…",
-      "hint": "Escolha uma conta para entrar com um clique.",
-      "note_one": "Os dados são redefinidos a cada hora; não guarde nada privado.",
-      "note_other": "Os dados são redefinidos a cada {{count}} horas; não guarde nada privado.",
-      "note_many": "Os dados são redefinidos a cada {{count}} horas; não guarde nada privado.",
-      "noteNoInterval": "Os dados são redefinidos regularmente; não guarde nada privado.",
       "signInAs": "Entrar como {{name}}",
       "banner_one": "Demo pública · login compartilhado · dados redefinidos a cada hora · não informe dados pessoais nem chaves de API",
       "banner_other": "Demo pública · login compartilhado · dados redefinidos a cada {{count}} horas · não informe dados pessoais nem chaves de API",
       "banner_many": "Demo pública · login compartilhado · dados redefinidos a cada {{count}} horas · não informe dados pessoais nem chaves de API",
-      "bannerNoInterval": "Demo pública · login compartilhado · dados redefinidos regularmente · não informe dados pessoais nem chaves de API"
+      "bannerNoInterval": "Demo pública · login compartilhado · dados redefinidos regularmente · não informe dados pessoais nem chaves de API",
+      "badge": "Demo pública do Folio",
+      "title": "Experimente a demo do Folio",
+      "subtitle": "Sem cadastro. Uma wiki de equipe pronta está esperando: abra uma página e edite.",
+      "continue": "Continuar com a conta de demo",
+      "signedInAs": "Você entra como {{name}}",
+      "freshDaily": "Ela recomeça do zero todos os dias, então clique à vontade.",
+      "freshRegular": "Ela é restaurada com regularidade, então clique à vontade.",
+      "handbook": "Ler o Folio Handbook",
+      "handbookHint": "Uma wiki publicada como site, sem login",
+      "haveAccount": "Tem sua própria conta aqui?",
+      "logInWithEmail": "Entrar com e-mail"
     },
     "setup": {
       "title": "Primeira execução",
@@ -64,7 +71,7 @@
     },
     "userMenu": {
       "label": "Menu do usuário",
-      "settings": "Configurações",
+      "settings": "Configurações pessoais…",
       "users": "Usuários",
       "spaces": "Espaços",
       "assistantAnalytics": "Análises do assistente",
@@ -75,7 +82,7 @@
       "signOut": "Sair",
       "reportProblem": "Relatar um problema",
       "sections": {
-        "tools": "Ferramentas",
+        "account": "Conta",
         "admin": "Administração"
       }
     }
@@ -3035,6 +3042,14 @@
     "revokedCount_one": "{{count}} dispositivo desconectado",
     "revokedCount_other": "{{count}} dispositivos desconectados",
     "revokedCount_many": "{{count}} dispositivos desconectados"
+  },
+  "whatsNew": {
+    "title": "Suas configurações mudaram de lugar",
+    "banner": "As configurações pessoais agora estão na seção Conta do menu com o seu nome.",
+    "gotIt": "Entendi",
+    "pins": {
+      "accountMenu": "configurações pessoais — em Conta"
+    }
   },
   "teams": {
     "connecting": "Fazendo login com o Microsoft Teams…",

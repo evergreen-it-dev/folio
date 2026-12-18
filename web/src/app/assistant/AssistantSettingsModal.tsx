@@ -22,7 +22,7 @@ const SETTINGS_PREFIX_KEY = ['assistant', 'settings'] as const;
 
 /**
  * «Folio AI» settings — Cursor key, the other providers (Claude API key and the optional ones the server lists), model choice. Personal-key connection + model choice, opened both
- * from UserMenu's tools section and from AssistantPanel's own "not
+ * from UserMenu's account section and from AssistantPanel's own "not
  * configured" plate. Ported from a sibling project's account/cursor-page.tsx,
  * trimmed to Folio's slimmer contract: no system-access matrix,
  * personalization or explain-mode toggle — those aren't in this round's

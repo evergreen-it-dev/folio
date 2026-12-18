@@ -170,7 +170,7 @@ describe('PublicSiteView', () => {
     expect(document.querySelector('footer')).toBeNull();
 
     // Nothing here is a login wall, and no request went to a session route.
-    expect(screen.queryByText('Log in to Folio')).toBeNull();
+    expect(screen.queryByText('Welcome back')).toBeNull();
     expect(screen.queryByLabelText('Email')).toBeNull();
     for (const [url] of fetchMock.mock.calls) expect(String(url).startsWith('/api/public/')).toBe(true);
   });

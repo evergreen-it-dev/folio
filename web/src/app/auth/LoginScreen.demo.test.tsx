@@ -39,45 +39,90 @@ function renderLogin(props: { demo?: DemoInfo; onDone?: () => void }) {
   );
 }
 
-describe('LoginScreen: public-demo block', () => {
-  it('renders no demo block on an ordinary instance (no `demo`)', () => {
+const trackMock = vi.hoisted(() => vi.fn());
+const trackOnceMock = vi.hoisted(() => vi.fn());
+vi.mock('../../analytics', async (importOriginal) => ({ ...(await importOriginal<typeof import('../../analytics')>()), track: trackMock, trackOnce: trackOnceMock }));
+
+describe('LoginScreen: public demo', () => {
+  beforeEach(() => {
+    trackMock.mockClear();
+    trackOnceMock.mockClear();
+  });
+
+  it('an ordinary instance shows no demo block and the form leads', () => {
+    stubLogin();
     renderLogin({});
-    expect(screen.queryByText(/Public demo/)).toBeNull();
-    expect(screen.queryByRole('region')).toBeNull();
+    expect(screen.queryByText('Try the Folio demo')).toBeNull();
+    expect(screen.getByLabelText('Email')).toBeTruthy();
+    expect(trackOnceMock).not.toHaveBeenCalled();
   });
 
-  it('renders no block when demo mode lists no accounts', () => {
-    renderLogin({ demo: { accounts: [], resetHours: 6 } });
-    expect(screen.queryByText(/Public demo/)).toBeNull();
+  it('demo mode with no accounts is an ordinary screen', () => {
+    stubLogin();
+    renderLogin({ demo: { accounts: [], resetHours: 24 } });
+    expect(screen.queryByText('Try the Folio demo')).toBeNull();
+    expect(screen.getByLabelText('Email')).toBeTruthy();
   });
 
-  it('lists the accounts with role, description and the reset note', () => {
+  it('leads with the demo account button and hides the email form until asked', () => {
+    stubLogin();
     renderLogin({ demo: DEMO });
-    expect(screen.getByText('Public demo — sign in as…')).toBeTruthy();
-    expect(screen.getByText('Dana Editor')).toBeTruthy();
-    expect(screen.getByText('Editor in Engineering and Product')).toBeTruthy();
-    expect(screen.getByText('Vik Viewer')).toBeTruthy();
-    expect(screen.getByText("Data resets every 6 hours; don't store anything private.")).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Try the Folio demo');
+    expect(screen.getByText('Continue with the demo account')).toBeTruthy();
+    expect(screen.getByText(/You sign in as Dana Editor/).textContent).toContain('Editor in Engineering and Product');
+    expect(screen.queryByLabelText('Email')).toBeNull();
+    expect(trackOnceMock).toHaveBeenCalledWith('demo_login_screen_view', 'login');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Log in with email' }));
+    const email = screen.getByLabelText('Email') as HTMLInputElement;
+    expect(email).toBeTruthy();
+    expect(document.activeElement).not.toBe(email); // no autofocus on the demo
+    // The dark demo card leads, so the form's Log in button is the outlined one.
+    const submit = screen.getByRole('button', { name: 'Log in' });
+    expect(submit.className).toContain('border-neutral-900');
+    expect(submit.className).not.toContain('bg-[#141414]');
   });
 
-  it('drops the number when the reset interval is unknown', () => {
-    renderLogin({ demo: { ...DEMO, resetHours: null } });
-    expect(screen.getByText("Data is reset regularly; don't store anything private.")).toBeTruthy();
+  it('says the demo starts fresh every day when it resets every 24 hours', () => {
+    stubLogin();
+    renderLogin({ demo: { ...DEMO, resetHours: 24 } });
+    expect(screen.getByText('It starts fresh every day, so click around freely.')).toBeTruthy();
   });
 
-  it('a click fills the email and password and signs in with that account', async () => {
+  it('lists the other accounts below the main button', () => {
+    stubLogin();
+    renderLogin({ demo: DEMO });
+    expect(screen.getByRole('button', { name: 'Sign in as Vik Viewer' })).toBeTruthy();
+    expect(screen.getByText('Read-only access')).toBeTruthy();
+  });
+
+  it('shows the Handbook card only when the server has the public site', async () => {
+    const fetchFn = vi.fn().mockResolvedValue({ ok: true, status: 200, json: () => Promise.resolve({}) });
+    vi.stubGlobal('fetch', fetchFn);
+    renderLogin({ demo: DEMO });
+    const link = await screen.findByRole('link', { name: /Read the Folio Handbook/ });
+    expect(link.getAttribute('href')).toBe('/public/folio-handbook');
+    expect(fetchFn).toHaveBeenCalledWith('/api/public/spaces/folio-handbook');
+    cleanup();
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 404 }));
+    renderLogin({ demo: DEMO });
+    await Promise.resolve();
+    expect(screen.queryByRole('link', { name: /Read the Folio Handbook/ })).toBeNull();
+  });
+
+  it('a click on the main button fills the email and password, signs in and reports the click', async () => {
     const fetchFn = stubLogin();
     const onDone = vi.fn();
     renderLogin({ demo: DEMO, onDone });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in as Dana Editor' }));
+    fireEvent.click(screen.getByText('Continue with the demo account'));
 
-    expect((screen.getByLabelText('Email') as HTMLInputElement).value).toBe('editor@demo.example');
-    expect((screen.getByLabelText('Password') as HTMLInputElement).value).toBe('demo-pass-1');
+    expect(trackMock).toHaveBeenCalledWith('demo_login_card_click', { account: 'editor' });
     await waitFor(() => expect(onDone).toHaveBeenCalled());
-    const [url, init] = fetchFn.mock.calls[0] as [string, { body: string }];
-    expect(url).toBe('/api/auth/login');
-    expect(JSON.parse(init.body)).toEqual({ email: 'editor@demo.example', password: 'demo-pass-1' });
+    const call = fetchFn.mock.calls.find(([url]) => url === '/api/auth/login') as unknown as [string, { body: string }];
+    expect(JSON.parse(call[1].body)).toEqual({ email: 'editor@demo.example', password: 'demo-pass-1' });
+    expect(trackMock).toHaveBeenCalledWith('demo_login', { account: 'editor' });
   });
 });
 

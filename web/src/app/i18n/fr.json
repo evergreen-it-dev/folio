@@ -12,8 +12,8 @@
     "name": "Nom",
     "password": "Mot de passe",
     "login": {
-      "title": "Se connecter à Folio",
-      "subtitle": "Connectez-vous pour continuer.",
+      "title": "Bon retour",
+      "subtitle": "Connectez-vous au wiki de votre équipe. Ici, les personnes et les agents IA travaillent sur les mêmes pages.",
       "failed": "Connexion impossible",
       "loggingIn": "Connexion…",
       "submit": "Se connecter",
@@ -39,20 +39,27 @@
         "provider": "Cette méthode de connexion n’est pas disponible.",
         "replay": "Cette réponse de connexion a déjà été utilisée. Veuillez vous reconnecter.",
         "generic": "Connexion impossible. Veuillez réessayer."
-      }
+      },
+      "orWithEmail": "ou avec un e-mail",
+      "invite": "Pas encore de compte ? Demandez une invitation à l'administrateur de ce Folio."
     },
     "demo": {
-      "heading": "Démo publique — se connecter en tant que…",
-      "hint": "Choisissez un compte pour vous connecter en un clic.",
-      "note_one": "Les données sont réinitialisées toutes les heures ; ne stockez rien de privé.",
-      "note_other": "Les données sont réinitialisées toutes les {{count}} heures ; ne stockez rien de privé.",
-      "note_many": "Les données sont réinitialisées toutes les {{count}} heures ; ne stockez rien de privé.",
-      "noteNoInterval": "Les données sont réinitialisées régulièrement ; ne stockez rien de privé.",
       "signInAs": "Se connecter en tant que {{name}}",
       "banner_one": "Démo publique · connexion partagée · données réinitialisées toutes les heures · ne saisissez ni données personnelles ni clés API",
       "banner_other": "Démo publique · connexion partagée · données réinitialisées toutes les {{count}} heures · ne saisissez ni données personnelles ni clés API",
       "banner_many": "Démo publique · connexion partagée · données réinitialisées toutes les {{count}} heures · ne saisissez ni données personnelles ni clés API",
-      "bannerNoInterval": "Démo publique · connexion partagée · données réinitialisées régulièrement · ne saisissez ni données personnelles ni clés API"
+      "bannerNoInterval": "Démo publique · connexion partagée · données réinitialisées régulièrement · ne saisissez ni données personnelles ni clés API",
+      "badge": "Démo publique de Folio",
+      "title": "Essayez la démo de Folio",
+      "subtitle": "Sans inscription. Un wiki d'équipe prêt à l'emploi vous attend : ouvrez une page et modifiez-la.",
+      "continue": "Continuer avec le compte de démo",
+      "signedInAs": "Vous vous connectez en tant que {{name}}",
+      "freshDaily": "Elle repart de zéro chaque jour, alors cliquez librement.",
+      "freshRegular": "Elle est réinitialisée régulièrement, alors cliquez librement.",
+      "handbook": "Lire le Folio Handbook",
+      "handbookHint": "Un wiki publié comme site web, sans connexion",
+      "haveAccount": "Vous avez votre propre compte ici ?",
+      "logInWithEmail": "Se connecter avec un e-mail"
     },
     "setup": {
       "title": "Premier lancement",
@@ -64,7 +71,7 @@
     },
     "userMenu": {
       "label": "Menu utilisateur",
-      "settings": "Paramètres",
+      "settings": "Paramètres personnels…",
       "users": "Utilisateurs",
       "spaces": "Espaces",
       "assistantAnalytics": "Statistiques de l’assistant",
@@ -75,7 +82,7 @@
       "signOut": "Se déconnecter",
       "reportProblem": "Signaler un problème",
       "sections": {
-        "tools": "Outils",
+        "account": "Compte",
         "admin": "Administration"
       }
     }
@@ -3035,6 +3042,14 @@
     "revokedCount_one": "{{count}} appareil déconnecté",
     "revokedCount_other": "{{count}} appareils déconnectés",
     "revokedCount_many": "{{count}} appareils déconnectés"
+  },
+  "whatsNew": {
+    "title": "Vos paramètres ont changé de place",
+    "banner": "Les paramètres personnels se trouvent désormais dans la section Compte du menu à votre nom.",
+    "gotIt": "Compris",
+    "pins": {
+      "accountMenu": "paramètres personnels — dans Compte"
+    }
   },
   "teams": {
     "connecting": "Connexion avec Microsoft Teams…",

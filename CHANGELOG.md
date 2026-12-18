@@ -4,6 +4,14 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ## [Unreleased]
 
+### Changed
+
+- **Personal settings are grouped under Account in the user menu.** The menu now opens with an **Account** section holding **Personal settings…**, API tokens, Git access and the AI settings (the Tools heading is gone), and Import from Confluence is separated from it for members who do not see Administration (#77 by Damien Degois ([@babs](https://github.com/babs))). A one-time hint next to the user menu button tells everyone where their settings went; it goes away with "Got it", Esc or when the menu is opened, and is not shown in the Teams tab.
+
+### Security
+
+- Submitting a form now requires access to the form's page, not only to its space. Before, a space member could submit to a form on a page restricted from them, or under `.agent/`, and the answer was written to the form's table.
+
 ## [0.4.11] - 2026-12-18
 
 The journal (daily notes), zoom and full screen for Mermaid diagrams, four new MCP tools, a default mode for new pages, and one active assistant run per conversation. Three migrations (071 to 073) run on start.

@@ -12,8 +12,8 @@
     "name": "이름",
     "password": "비밀번호",
     "login": {
-      "title": "Folio 로그인",
-      "subtitle": "계속하려면 로그인해 주세요.",
+      "title": "다시 오신 것을 환영합니다",
+      "subtitle": "팀 위키에 로그인하세요. 여기서는 사람과 AI 에이전트가 같은 페이지에서 함께 일합니다.",
       "failed": "로그인할 수 없습니다",
       "loggingIn": "로그인 중…",
       "submit": "로그인",
@@ -39,18 +39,26 @@
         "provider": "이 로그인 방법을 사용할 수 없습니다.",
         "replay": "이미 사용한 로그인 응답입니다. 다시 로그인해 주세요.",
         "generic": "로그인하지 못했습니다. 다시 시도해 주세요."
-      }
+      },
+      "orWithEmail": "또는 이메일로",
+      "invite": "아직 계정이 없나요? 이 Folio의 관리자에게 초대를 요청하세요."
     },
     "demo": {
-      "heading": "공개 데모 — 로그인 계정 선택",
-      "hint": "계정을 선택하면 한 번의 클릭으로 로그인할 수 있습니다.",
-      "note_one": "데이터는 매시간 초기화됩니다. 개인 정보를 저장하지 마세요.",
-      "note_other": "데이터는 {{count}}시간마다 초기화됩니다. 개인 정보를 저장하지 마세요.",
-      "noteNoInterval": "데이터는 정기적으로 초기화됩니다. 개인 정보를 저장하지 마세요.",
       "signInAs": "{{name}} 계정으로 로그인",
       "banner_one": "공개 데모 · 공용 로그인 · 매시간 데이터 초기화 · 개인 정보나 API 키를 입력하지 마세요",
       "banner_other": "공개 데모 · 공용 로그인 · {{count}}시간마다 데이터 초기화 · 개인 정보나 API 키를 입력하지 마세요",
-      "bannerNoInterval": "공개 데모 · 공용 로그인 · 정기적인 데이터 초기화 · 개인 정보나 API 키를 입력하지 마세요"
+      "bannerNoInterval": "공개 데모 · 공용 로그인 · 정기적인 데이터 초기화 · 개인 정보나 API 키를 입력하지 마세요",
+      "badge": "Folio 공개 데모",
+      "title": "Folio 데모 체험하기",
+      "subtitle": "가입이 필요 없습니다. 준비된 팀 위키가 기다리고 있어요. 페이지를 열어 직접 편집해 보세요.",
+      "continue": "데모 계정으로 계속하기",
+      "signedInAs": "{{name}} 계정으로 로그인합니다",
+      "freshDaily": "매일 처음 상태로 돌아가니 마음껏 눌러 보세요.",
+      "freshRegular": "정기적으로 초기화되니 마음껏 눌러 보세요.",
+      "handbook": "Folio Handbook 읽기",
+      "handbookHint": "웹사이트로 공개된 위키, 로그인 없이 볼 수 있어요",
+      "haveAccount": "여기에 본인 계정이 있나요?",
+      "logInWithEmail": "이메일로 로그인"
     },
     "setup": {
       "title": "처음 시작하기",
@@ -62,7 +70,7 @@
     },
     "userMenu": {
       "label": "사용자 메뉴",
-      "settings": "설정",
+      "settings": "개인 설정…",
       "users": "사용자",
       "spaces": "스페이스",
       "assistantAnalytics": "AI 도우미 분석",
@@ -73,7 +81,7 @@
       "signOut": "로그아웃",
       "reportProblem": "문제 신고",
       "sections": {
-        "tools": "도구",
+        "account": "계정",
         "admin": "관리"
       }
     }
@@ -3016,6 +3024,14 @@
     "confirmEverywhere": "이 계정으로 로그인한 모든 브라우저를 로그아웃하고 열린 페이지의 연결을 해제합니다.",
     "revokedCount_one": "기기 {{count}}개를 로그아웃했습니다",
     "revokedCount_other": "기기 {{count}}개를 로그아웃했습니다"
+  },
+  "whatsNew": {
+    "title": "설정 위치가 바뀌었어요",
+    "banner": "개인 설정은 이제 내 이름 메뉴의 ‘계정’ 섹션에 있습니다.",
+    "gotIt": "확인",
+    "pins": {
+      "accountMenu": "개인 설정 — 계정 안"
+    }
   },
   "teams": {
     "connecting": "Microsoft Teams로 로그인하는 중…",

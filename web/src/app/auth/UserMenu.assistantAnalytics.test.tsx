@@ -68,7 +68,7 @@ function renderMenu() {
 
 async function openMenu() {
   fireEvent.click(await screen.findByRole('button', { name: 'User menu' }));
-  await screen.findByRole('menuitem', { name: 'Settings' });
+  await screen.findByRole('menuitem', { name: 'Personal settings…' });
 }
 
 describe('UserMenu: Assistant analytics item', () => {
@@ -98,6 +98,7 @@ describe('UserMenu: Assistant analytics item', () => {
     await openMenu();
     expect(await screen.findByRole('menuitem', { name: 'Assistant analytics' })).toBeTruthy();
     expect(screen.getByRole('menuitem', { name: 'Users' })).toBeTruthy();
+    expect(screen.queryByRole('separator')).toBeNull();
     expect(accessCalls()).toBe(0);
   });
 });

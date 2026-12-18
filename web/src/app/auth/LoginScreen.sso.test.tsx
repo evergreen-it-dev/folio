@@ -133,3 +133,28 @@ describe('LoginScreen: single sign-on returns to the page the person opened', ()
     expect(screen.getByRole('link', { name: 'Continue with Google' }).getAttribute('href')).toBe(`/api/auth/oidc/google/start?returnTo=${encodeURIComponent(DEEP)}`);
   });
 });
+
+describe('LoginScreen: layout', () => {
+  it('with a provider, its button comes before the email form', () => {
+    stubFetch({ provider: null, enforced: false });
+    renderLogin();
+    const button = screen.getByText('Continue with Google');
+    const email = screen.getByLabelText('Email');
+    expect(button.compareDocumentPosition(email) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText('or with email')).toBeTruthy();
+  });
+
+  it('without providers, the form leads and there is no divider', () => {
+    stubFetch({ provider: null, enforced: false });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <LoginScreen onDone={() => {}} />
+      </QueryClientProvider>,
+    );
+    expect(screen.queryByText(/Continue with/)).toBeNull();
+    expect(screen.queryByText('or with email')).toBeNull();
+    expect(screen.getByLabelText('Email')).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Welcome back');
+  });
+});

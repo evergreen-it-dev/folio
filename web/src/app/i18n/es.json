@@ -12,8 +12,8 @@
     "name": "Nombre",
     "password": "Contraseña",
     "login": {
-      "title": "Iniciar sesión en Folio",
-      "subtitle": "Inicia sesión para continuar.",
+      "title": "Te damos la bienvenida",
+      "subtitle": "Inicia sesión en la wiki de tu equipo. Aquí las personas y los agentes de IA trabajan en las mismas páginas.",
       "failed": "No se pudo iniciar sesión",
       "loggingIn": "Iniciando sesión…",
       "submit": "Iniciar sesión",
@@ -39,20 +39,27 @@
         "provider": "Este método de inicio de sesión no está disponible.",
         "replay": "Esta respuesta de inicio de sesión ya se usó. Inicia sesión de nuevo.",
         "generic": "No se pudo iniciar sesión. Inténtalo de nuevo."
-      }
+      },
+      "orWithEmail": "o con correo electrónico",
+      "invite": "¿Aún no tienes cuenta? Pide una invitación al administrador de este Folio."
     },
     "demo": {
-      "heading": "Demo pública: inicia sesión como…",
-      "hint": "Elige una cuenta para iniciar sesión con un solo clic.",
-      "note_one": "Los datos se restablecen cada hora; no guardes nada privado.",
-      "note_other": "Los datos se restablecen cada {{count}} horas; no guardes nada privado.",
-      "note_many": "Los datos se restablecen cada {{count}} horas; no guardes nada privado.",
-      "noteNoInterval": "Los datos se restablecen con regularidad; no guardes nada privado.",
       "signInAs": "Iniciar sesión como {{name}}",
       "banner_one": "Demo pública · acceso compartido · los datos se restablecen cada hora · no ingreses datos personales ni claves de API",
       "banner_other": "Demo pública · acceso compartido · los datos se restablecen cada {{count}} horas · no ingreses datos personales ni claves de API",
       "banner_many": "Demo pública · acceso compartido · los datos se restablecen cada {{count}} horas · no ingreses datos personales ni claves de API",
-      "bannerNoInterval": "Demo pública · acceso compartido · los datos se restablecen con regularidad · no ingreses datos personales ni claves de API"
+      "bannerNoInterval": "Demo pública · acceso compartido · los datos se restablecen con regularidad · no ingreses datos personales ni claves de API",
+      "badge": "Demo pública de Folio",
+      "title": "Prueba la demo de Folio",
+      "subtitle": "Sin registro. Te espera una wiki de equipo lista: abre una página y edítala.",
+      "continue": "Continuar con la cuenta de demo",
+      "signedInAs": "Entras como {{name}}",
+      "freshDaily": "Empieza de cero cada día, así que explora con libertad.",
+      "freshRegular": "Se restablece con regularidad, así que explora con libertad.",
+      "handbook": "Leer el Folio Handbook",
+      "handbookHint": "Una wiki publicada como sitio web, sin iniciar sesión",
+      "haveAccount": "¿Tienes tu propia cuenta aquí?",
+      "logInWithEmail": "Inicia sesión con correo"
     },
     "setup": {
       "title": "Primer uso",
@@ -64,7 +71,7 @@
     },
     "userMenu": {
       "label": "Menú de usuario",
-      "settings": "Configuración",
+      "settings": "Configuración personal…",
       "users": "Usuarios",
       "spaces": "Espacios",
       "assistantAnalytics": "Analítica del asistente",
@@ -75,7 +82,7 @@
       "signOut": "Cerrar sesión",
       "reportProblem": "Informar de un problema",
       "sections": {
-        "tools": "Herramientas",
+        "account": "Cuenta",
         "admin": "Administración"
       }
     }
@@ -3035,6 +3042,14 @@
     "revokedCount_one": "Se cerró la sesión de {{count}} dispositivo",
     "revokedCount_other": "Se cerró la sesión de {{count}} dispositivos",
     "revokedCount_many": "Se cerró la sesión de {{count}} dispositivos"
+  },
+  "whatsNew": {
+    "title": "Tus ajustes han cambiado de sitio",
+    "banner": "Los ajustes personales ahora están en la sección Cuenta del menú con tu nombre.",
+    "gotIt": "Entendido",
+    "pins": {
+      "accountMenu": "ajustes personales — en Cuenta"
+    }
   },
   "teams": {
     "connecting": "Iniciando sesión con Microsoft Teams…",

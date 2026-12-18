@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect } from 'react';
 import type { ComponentProps, ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -96,8 +96,10 @@ export function AuthProvider({ children }: AuthProviderProps) {
   // reconcileLanguageFromProfile's own doc comment for why this is a no-op
   // in every other case.
   // Optional analytics: the server offers a key only when the operator switched it on (server/analytics.ts).
+  // A layout effect: it must run before the passive effects of the screen below (the login screen reports its own
+  // view on mount), or that first event would be dropped because analytics had not started yet.
   const analytics = data?.analytics;
-  useEffect(() => {
+  useLayoutEffect(() => {
     initAnalytics(analytics);
   }, [analytics]);
 

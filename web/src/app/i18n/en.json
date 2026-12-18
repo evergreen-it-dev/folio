@@ -12,8 +12,8 @@
     "name": "Name",
     "password": "Password",
     "login": {
-      "title": "Log in to Folio",
-      "subtitle": "Log in to continue.",
+      "title": "Welcome back",
+      "subtitle": "Log in to your team's wiki. People and AI agents work on the same pages here.",
       "failed": "Could not log in",
       "loggingIn": "Logging in…",
       "submit": "Log in",
@@ -39,18 +39,26 @@
         "provider": "This sign-in method isn't available.",
         "replay": "This sign-in response was already used. Please sign in again.",
         "generic": "Could not sign in. Please try again."
-      }
+      },
+      "orWithEmail": "or with email",
+      "invite": "No account yet? Ask the admin of this Folio for an invitation."
     },
     "demo": {
-      "heading": "Public demo — sign in as…",
-      "hint": "Pick an account to sign in with one click.",
-      "note_one": "Data resets every hour; don't store anything private.",
-      "note_other": "Data resets every {{count}} hours; don't store anything private.",
-      "noteNoInterval": "Data is reset regularly; don't store anything private.",
       "signInAs": "Sign in as {{name}}",
       "banner_one": "Public demo · shared login · data resets every hour · don't enter personal data or API keys",
       "banner_other": "Public demo · shared login · data resets every {{count}} hours · don't enter personal data or API keys",
-      "bannerNoInterval": "Public demo · shared login · data is reset regularly · don't enter personal data or API keys"
+      "bannerNoInterval": "Public demo · shared login · data is reset regularly · don't enter personal data or API keys",
+      "badge": "Folio public demo",
+      "title": "Try the Folio demo",
+      "subtitle": "No sign-up. A ready team wiki is waiting: open a page and edit it.",
+      "continue": "Continue with the demo account",
+      "signedInAs": "You sign in as {{name}}",
+      "freshDaily": "It starts fresh every day, so click around freely.",
+      "freshRegular": "It is reset regularly, so click around freely.",
+      "handbook": "Read the Folio Handbook",
+      "handbookHint": "A wiki published as a website, no sign-in",
+      "haveAccount": "Have your own account here?",
+      "logInWithEmail": "Log in with email"
     },
     "setup": {
       "title": "First run",
@@ -62,7 +70,7 @@
     },
     "userMenu": {
       "label": "User menu",
-      "settings": "Settings",
+      "settings": "Personal settings…",
       "users": "Users",
       "spaces": "Spaces",
       "assistantAnalytics": "Assistant analytics",
@@ -73,7 +81,7 @@
       "signOut": "Sign out",
       "reportProblem": "Report a problem",
       "sections": {
-        "tools": "Tools",
+        "account": "Account",
         "admin": "Administration"
       }
     }
@@ -1321,8 +1329,8 @@
       "noMemberships": "No explicit access yet.",
       "addSpace": "Add",
       "recentChanges": "Recent changes",
-      "changeFailed": "Could not change the access"
-      ,"person": "Person",
+      "changeFailed": "Could not change the access",
+      "person": "Person",
       "access": "Access",
       "status": "Status",
       "actions": "Actions",
@@ -1515,7 +1523,9 @@
     }
   },
   "assistant": {
-    "menu": { "label": "Folio AI" },
+    "menu": {
+      "label": "Folio AI"
+    },
     "writingRules": {
       "action": "Check against writing rules",
       "noRules": "This space has no writing rules yet. A space admin can create them in the .agent section of the sidebar.",
@@ -1529,7 +1539,13 @@
     "settings": {
       "title": "Folio AI",
       "source": "Key source",
-      "sources": { "personal": "My key", "space": "Shared key of this space", "instance": "Shared key of this instance", "environment": "Server key", "none": "Not configured" },
+      "sources": {
+        "personal": "My key",
+        "space": "Shared key of this space",
+        "instance": "Shared key of this instance",
+        "environment": "Server key",
+        "none": "Not configured"
+      },
       "keyName": "Key name",
       "connected": "Connected",
       "personalDisabled": "This instance uses a shared Folio AI key managed by an administrator.",
@@ -1568,7 +1584,13 @@
       "checkOk": "{{provider}} confirmed the key.",
       "checkFailed": "{{provider}} didn't confirm the key. Check it or create a new one.",
       "checkError": "Couldn't check the key.",
-      "names": { "cursor": "Cursor", "anthropic": "Claude (API key)", "minimax": "MiniMax", "codex": "Codex (ChatGPT)", "openai": "OpenAI-compatible" },
+      "names": {
+        "cursor": "Cursor",
+        "anthropic": "Claude (API key)",
+        "minimax": "MiniMax",
+        "codex": "Codex (ChatGPT)",
+        "openai": "OpenAI-compatible"
+      },
       "minimax": {
         "name": "MiniMax",
         "keyLabel": "MiniMax API key",
@@ -1712,8 +1734,14 @@
       "sendFailed": "Couldn't send the message. Try again or check your connections in settings.",
       "placeholder": "Ask about Folio…",
       "send": "Send",
-      "modes": { "ask": "Ask", "agent": "Agent" },
-      "modeHints": { "ask": "Read-only", "agent": "Can make allowed changes" },
+      "modes": {
+        "ask": "Ask",
+        "agent": "Agent"
+      },
+      "modeHints": {
+        "ask": "Read-only",
+        "agent": "Can make allowed changes"
+      },
       "routeVia": "{{model}} · via {{host}}",
       "modelDiffers": "This chat uses {{current}}. Start a new chat to use {{selected}}.",
       "routeViaHint": "This server receives your messages and the page content the assistant reads",
@@ -1876,9 +1904,18 @@
     "loadFailed": "Could not load the proposal",
     "decideFailed": "Could not save the decision",
     "decided": "Decision saved.",
-    "kind": {"update": "Edit", "create": "New page"},
-    "source": {"mcp": "external agent", "rest": "API token", "assistant": "Folio AI"},
-    "status": {"stale": "Page changed since"},
+    "kind": {
+      "update": "Edit",
+      "create": "New page"
+    },
+    "source": {
+      "mcp": "external agent",
+      "rest": "API token",
+      "assistant": "Folio AI"
+    },
+    "status": {
+      "stale": "Page changed since"
+    },
     "meta": "Proposed by {{name}} via {{source}}, {{date}}",
     "staleNotice": "The page has changed since this edit was proposed. The differences below are against the text the page has now. Accepting replaces the page text with the proposed one.",
     "staleAgain": "The page changed again while you were looking. The differences were reloaded; check them and accept once more.",
@@ -1902,8 +1939,14 @@
   "agentSettings": {
     "title": "AI agents",
     "intro": "What happens when an AI agent (an external client over MCP or the API, or Folio AI) edits a page of this space.",
-    "direct": {"label": "Edit at once", "hint": "The default. The agent's edit goes into the page right away, as a person's edit does."},
-    "review": {"label": "Send edits for review", "hint": "An agent's edit to a Markdown page does not change the page until an editor accepts it. You and the other editors see it under \u201cOn review\u201d, with the differences."},
+    "direct": {
+      "label": "Edit at once",
+      "hint": "The default. The agent's edit goes into the page right away, as a person's edit does."
+    },
+    "review": {
+      "label": "Send edits for review",
+      "hint": "An agent's edit to a Markdown page does not change the page until an editor accepts it. You and the other editors see it under “On review”, with the differences."
+    },
     "scopeNote": "In review mode only Markdown pages are covered. Whiteboards, data tables, forms, bases, page properties, tags and artifacts cannot be changed by an agent at all while the mode is on; its comments still go through at once. People typing in the browser are never queued.",
     "gitNote": "git push is not covered: whoever can push to the space's Git remote can still change files directly. That is controlled by the access rights on the remote itself.",
     "save": "Save",
@@ -1962,43 +2005,73 @@
       "saveFailed": "Could not save the setting"
     }
   },
-  "verification": {"assign": "Owner and review", "owner": "Owner", "noOwner": "No owner", "unknownOwner": "@{{name}} (no such person)", "verifiedOn": "Verified", "reviewBy": "Next review", "mark": "Mark as verified", "saveFailed": "Could not save", "invalid": "Ignored, not a valid date: {{keys}}", "treeOverdue": "Review overdue", "state": {"unverified": "Not verified"}, "badge": {"verified": "Verified {{date}} {{owner}}", "changed": "Changed after verification", "overdue": "Review overdue ({{days}} d)"}},
+  "verification": {
+    "assign": "Owner and review",
+    "owner": "Owner",
+    "noOwner": "No owner",
+    "unknownOwner": "@{{name}} (no such person)",
+    "verifiedOn": "Verified",
+    "reviewBy": "Next review",
+    "mark": "Mark as verified",
+    "saveFailed": "Could not save",
+    "invalid": "Ignored, not a valid date: {{keys}}",
+    "treeOverdue": "Review overdue",
+    "state": {
+      "unverified": "Not verified"
+    },
+    "badge": {
+      "verified": "Verified {{date}} {{owner}}",
+      "changed": "Changed after verification",
+      "overdue": "Review overdue ({{days}} d)"
+    }
+  },
   "notifications": {
     "untitledPage": "Untitled page",
     "someone": "Someone",
-    "comment": {"mention": "{{name}} mentioned you in a comment on “{{page}}”", "reply": "{{name}} replied in a thread on “{{page}}”", "generic": "New activity on “{{page}}”"},
-    "proposal": {"pending": "{{name}} proposed an edit to \u201c{{page}}\u201d", "pendingCreate": "{{name}} proposed a new page \u201c{{page}}\u201d", "accepted": "{{name}} accepted your edit to \u201c{{page}}\u201d", "rejected": "{{name}} rejected your edit to \u201c{{page}}\u201d"},
-    "review": {"due": "“{{page}}” is overdue for review (due {{date}})"},
+    "comment": {
+      "mention": "{{name}} mentioned you in a comment on “{{page}}”",
+      "reply": "{{name}} replied in a thread on “{{page}}”",
+      "generic": "New activity on “{{page}}”"
+    },
+    "proposal": {
+      "pending": "{{name}} proposed an edit to “{{page}}”",
+      "pendingCreate": "{{name}} proposed a new page “{{page}}”",
+      "accepted": "{{name}} accepted your edit to “{{page}}”",
+      "rejected": "{{name}} rejected your edit to “{{page}}”"
+    },
+    "review": {
+      "due": "“{{page}}” is overdue for review (due {{date}})"
+    },
     "bell": "Notifications",
     "bellUnread": "Notifications ({{count}} unread)",
     "empty": "No notifications yet.",
     "decideFailed": "Could not save the decision",
     "request": {
-      "asks": "{{name}} is asking for access to \u201c{{space}}\u201d",
-      "asksPage": "{{name}} is asking for access to the page \u201c{{page}}\u201d in \u201c{{space}}\u201d",
-      "stillRestricted": "Access granted, but a restriction on a page above this one is owned by somebody else \u2014 its owner has to open it too.",
+      "asks": "{{name}} is asking for access to “{{space}}”",
+      "asksPage": "{{name}} is asking for access to the page “{{page}}” in “{{space}}”",
+      "stillRestricted": "Access granted, but a restriction on a page above this one is owned by somebody else — its owner has to open it too.",
       "roleLabel": "Role",
       "approve": "Grant access",
       "deny": "Deny",
       "someone": "An administrator",
-      "approvedBy": "{{name}} granted access \u2014 {{role}}",
+      "approvedBy": "{{name}} granted access — {{role}}",
       "deniedBy": "{{name}} denied the request"
     },
     "decision": {
-      "approved": "Access to \u201c{{space}}\u201d granted \u2014 {{role}}",
-      "denied": "Access to \u201c{{space}}\u201d was denied",
-      "approvedPage": "Access to the page \u201c{{page}}\u201d granted \u2014 {{role}}",
-      "deniedPage": "Access to the page \u201c{{page}}\u201d was denied"
+      "approved": "Access to “{{space}}” granted — {{role}}",
+      "denied": "Access to “{{space}}” was denied",
+      "approvedPage": "Access to the page “{{page}}” granted — {{role}}",
+      "deniedPage": "Access to the page “{{page}}” was denied"
     },
     "requestAccess": {
       "action": "Request access",
-      "sending": "Sending\u2026",
-      "sent": "Request sent \u2014 the space administrators will see it.",
-      "already": "You already have access to this space \u2014 try reloading the page.",
-      "pageSent": "Request sent \u2014 the page owner will see it.",
-      "pageAlready": "You already have access to this page \u2014 try reloading.",
+      "sending": "Sending…",
+      "sent": "Request sent — the space administrators will see it.",
+      "already": "You already have access to this space — try reloading the page.",
+      "pageSent": "Request sent — the page owner will see it.",
+      "pageAlready": "You already have access to this page — try reloading.",
       "selfGrant": "Give myself access",
-      "selfGranting": "Opening\u2026",
+      "selfGranting": "Opening…",
       "selfGrantFailed": "Could not give you access",
       "failed": "Could not send the request"
     }
@@ -2951,6 +3024,14 @@
     "confirmEverywhere": "Every browser signed in to this account will be signed out and its open pages disconnected.",
     "revokedCount_one": "{{count}} device signed out",
     "revokedCount_other": "{{count}} devices signed out"
+  },
+  "whatsNew": {
+    "title": "Your settings moved",
+    "banner": "Personal settings are now in the Account section of the menu under your name.",
+    "gotIt": "Got it",
+    "pins": {
+      "accountMenu": "personal settings — in Account"
+    }
   },
   "teams": {
     "connecting": "Signing in with Microsoft Teams…",

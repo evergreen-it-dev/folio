@@ -93,10 +93,10 @@ function renderMenu() {
   );
 }
 
-/** Waits for the auth gate to resolve, then opens the menu and its "Settings" item. */
+/** Waits for the auth gate to resolve, then opens the menu and its "Personal settings…" item. */
 async function openSettings() {
   fireEvent.click(await screen.findByRole('button', { name: 'User menu' }));
-  fireEvent.click(await screen.findByRole('menuitem', { name: 'Settings' }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Personal settings…' }));
   return screen.getByRole('dialog', { name: 'Personal settings' });
 }
 
@@ -109,7 +109,7 @@ describe('SettingsDialog (round 28)', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'User menu' }));
     expect(screen.queryByLabelText('Name')).toBeNull();
     expect(screen.queryByLabelText('Username (@…)')).toBeNull();
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Settings' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Personal settings…' }));
 
     const dialog = screen.getByRole('dialog', { name: 'Personal settings' });
     expect(dialog).toBeTruthy();
@@ -212,6 +212,24 @@ describe('SettingsDialog (round 28)', () => {
 
     await waitFor(() => expect(screen.getByRole('status').textContent).toBe("Couldn't save the name"));
     expect(input.value).toBe('Anna Lee');
+  });
+
+  it('groups Personal settings… under the leading Account section and separates Import for non-admins', async () => {
+    stubApi();
+    renderMenu();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'User menu' }));
+    const accountHeading = await screen.findByText('Account');
+    const settingsItem = screen.getByRole('menuitem', { name: 'Personal settings…' });
+    const tokensItem = screen.getByRole('menuitem', { name: 'API tokens' });
+    const importItem = screen.getByRole('menuitem', { name: 'Import from Confluence' });
+    const separator = screen.getByRole('separator');
+
+    expect(accountHeading.parentElement?.className).not.toContain('border-t');
+    expect(accountHeading.compareDocumentPosition(settingsItem) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(settingsItem.compareDocumentPosition(tokensItem) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(tokensItem.compareDocumentPosition(separator) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(separator.compareDocumentPosition(importItem) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('keeps the username 409 path working now that the field lives in the dialog', async () => {
