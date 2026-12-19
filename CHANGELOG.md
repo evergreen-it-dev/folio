@@ -4,6 +4,10 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ## [Unreleased]
 
+### Added
+
+- **External OIDC / RFC 9068 Bearer JWT authentication on `/mcp`.** When `FOLIO_MCP_JWT_ISSUER` and `FOLIO_MCP_JWT_AUDIENCE` are set, `/mcp` accepts asymmetric JWT access tokens issued by an external identity provider (for deployments behind an external OAuth 2.1 proxy) alongside PATs and Folio's built-in OAuth tokens. Tokens are verified against the issuer's JWKS (auto-discovered or via `FOLIO_MCP_JWT_JWKS_URI`, with optional `FOLIO_MCP_JWT_ALLOWED_CLIENTS` pinning) and mapped to existing Folio users via `user_identities(issuer, subject)` (`FOLIO_MCP_JWT_SUBJECT_CLAIM`, default `sub`) or opt-in verified `email` matching (`FOLIO_MCP_JWT_EMAIL_MATCH=true` + `FOLIO_MCP_JWT_ALLOWED_DOMAINS`, refusing accounts already linked to another subject under the same issuer). External JWTs work on `/mcp` only (never on `/api/*`), receive `read` and `write` scopes governed by Folio RBAC and review mode, return `403` without `WWW-Authenticate` for missing or disabled accounts, and `503` on JWKS outages.
+
 ## [0.4.12] - 2026-12-19
 
 Personal settings under Account, spaces and pages no longer revealed to people without access, ordered page and table saves, and a safer form submit. Two migrations (074 and 075) run on start.

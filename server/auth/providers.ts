@@ -678,6 +678,15 @@ export async function userHasIdentityForProvider(userId: string, providerId: str
   return row?.exists ?? false;
 }
 
+/** True when `userId` is already linked to any subject under `issuer` (prevents email-fallback takeover across accounts of the same IdP). */
+export async function userHasIdentityForIssuer(userId: string, issuer: string): Promise<boolean> {
+  const row = await queryOne<{ exists: boolean }>(
+    'SELECT EXISTS(SELECT 1 FROM user_identities WHERE user_id = $1 AND issuer = $2) AS exists',
+    [userId, issuer],
+  );
+  return row?.exists ?? false;
+}
+
 export async function listIdentitiesForUser(userId: string): Promise<UserIdentity[]> {
   const rows = await query<IdentityRow>('SELECT * FROM user_identities WHERE user_id = $1 ORDER BY created_at', [userId]);
   return rows.map(rowToIdentity);

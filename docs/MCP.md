@@ -28,7 +28,7 @@ Codex, n8n, Open WebUI, ChatGPT and Claude are in
 
 Four access rules:
 
-- `/mcp` accepts a personal access token or an OAuth access token (see below); a session cookie is rejected there with 401. An OAuth access token works only on `/mcp`, not on the REST API.
+- `/mcp` accepts a personal access token, a Folio OAuth access token (see below), or an opt-in external OIDC JWT; a session cookie is rejected there with 401. OAuth access tokens and external JWTs work only on `/mcp`, not on the REST API.
 - Administrative routes (`/api/admin/*`, `/api/access/*`, `/api/invites`) and
   changes to page access are cookie-only. So are these space routes:
   `PATCH /api/spaces/:space/agent-settings`,
@@ -112,6 +112,17 @@ How it is built (for client authors):
 | Audience | the `resource` parameter (RFC 8707) must be `https://<host>/mcp`; tokens are bound to it |
 
 Clients are public (no client secret). Redirect URIs must be `https`, or `http` on `localhost`, `127.0.0.1` or `[::1]` (any port), and must match what the client registered exactly. Set `PUBLIC_URL` on the instance: the metadata documents and the token audience are built from it.
+
+## External OIDC JWTs (behind an MCP auth proxy)
+
+If you place an external OAuth 2.1 proxy in front of `/mcp` and keep Folio private, Folio can also accept an OIDC / RFC 9068 Bearer JWT issued by your identity provider and forwarded by the proxy.
+
+Enable it by setting both `FOLIO_MCP_JWT_ISSUER` and `FOLIO_MCP_JWT_AUDIENCE` (see [docs/INSTALL.md](INSTALL.md#external-oidc-jwts-for-mcp)).
+
+- Folio verifies the asymmetric JWS signature against the issuer's JWKS (discovered from `<issuer>/.well-known/openid-configuration`, or set explicitly with `FOLIO_MCP_JWT_JWKS_URI`), exact `iss`, `aud`, `exp`/`nbf`, and optionally `azp`/`client_id` (`FOLIO_MCP_JWT_ALLOWED_CLIENTS`).
+- The verified token maps to an existing, enabled Folio user via `(issuer, sub)` in `user_identities` (`FOLIO_MCP_JWT_SUBJECT_CLAIM` defaults to `sub`). Optional email matching (`FOLIO_MCP_JWT_EMAIL_MATCH=true`) uses the standard OIDC `email` claim only when `email_verified: true`, the domain is allowlisted in `FOLIO_MCP_JWT_ALLOWED_DOMAINS`, and the account is not already linked to a different subject under this issuer. It never creates accounts.
+- Just like Folio's built-in OAuth tokens, external JWTs work on `/mcp` only (never on the REST API or cookie-only admin routes). Verified external JWTs are granted both `read` and `write` MCP scopes (`scope`/`scp` claims on the JWT are not inspected); actions still follow the resolved user's space and page rights, `.agent` admin rules and review mode.
+- A valid JWT whose Folio account does not exist or is disabled receives HTTP `403` without a `WWW-Authenticate` header, so upstream proxies and MCP clients do not loop on re-authentication. A JWKS or discovery outage answers `503` with `Retry-After: 5`.
 
 ## MCP tools
 
