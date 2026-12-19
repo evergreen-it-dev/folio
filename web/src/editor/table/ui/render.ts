@@ -12,7 +12,7 @@ import {
   type GfmTable,
 } from '../model/gfm-table';
 import type { TableHost } from '../host';
-import { readRange, inRange } from './selection';
+import { readRange, writeRange, inRange } from './selection';
 import { findCell, isLiveWrite, isOwnWrite, setRendering } from './edit';
 import { buildBar, syncPinned } from './panel';
 import { mountControls } from './controls';
@@ -46,6 +46,12 @@ export function render(wrap: HTMLElement, host: TableHost, source: string): void
   guardWidgetPress(wrap);
   const table = parseGfmTable(source);
   const previous = drawn.get(wrap);
+  // Insertions and deletions can change which cells occupy these coordinates.
+  if (previous && (previous.rows.length !== table?.rows.length || previous.header.length !== table.header.length)) {
+    writeRange(host, wrap, null);
+    delete wrap.dataset.anchorRow;
+    delete wrap.dataset.anchorCol;
+  }
   if (table) drawn.set(wrap, table);
   else drawn.delete(wrap);
 

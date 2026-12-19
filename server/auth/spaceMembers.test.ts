@@ -76,10 +76,10 @@ describe('space members API', () => {
     const boss = await newUser('boss2', true);
     expect(await session.effectiveRole(boss.user, space)).toBeUndefined();
     expect(await session.canAdministerSpace(boss.user, space)).toBe(true);
-    await expect(session.requireSpaceRole({ authUser: boss.user } as never, space, 'viewer')).rejects.toMatchObject({ status: 403 });
+    await expect(session.requireSpaceRole({ authUser: boss.user } as never, space, 'viewer')).rejects.toMatchObject({ status: 404 });
   });
 
-  it('a space admin manages members; a plain member or outsider gets 403; an unknown space 404', async () => {
+  it('a space admin manages members; a plain member gets 403; an outsider and an unknown space 404', async () => {
     const spaceAdmin = await newUser('sadmin');
     const editor = await newUser('editor');
     const outsider = await newUser('outsider');
@@ -89,10 +89,10 @@ describe('space members API', () => {
 
     expect((await call('GET', `/api/spaces/${space}/members`, { cookie: spaceAdmin.cookie })).statusCode).toBe(200);
     expect((await call('PUT', `/api/spaces/${space}/members/${target.user.id}`, { cookie: spaceAdmin.cookie }, { role: 'viewer' })).statusCode).toBe(200);
-    for (const who of [editor, outsider]) {
-      expect((await call('GET', `/api/spaces/${space}/members`, { cookie: who.cookie })).statusCode).toBe(403);
-      expect((await call('PUT', `/api/spaces/${space}/members/${target.user.id}`, { cookie: who.cookie }, { role: 'admin' })).statusCode).toBe(403);
-      expect((await call('DELETE', `/api/spaces/${space}/members/${target.user.id}`, { cookie: who.cookie })).statusCode).toBe(403);
+    for (const [who, status] of [[editor, 403], [outsider, 404]] as const) {
+      expect((await call('GET', `/api/spaces/${space}/members`, { cookie: who.cookie })).statusCode).toBe(status);
+      expect((await call('PUT', `/api/spaces/${space}/members/${target.user.id}`, { cookie: who.cookie }, { role: 'admin' })).statusCode).toBe(status);
+      expect((await call('DELETE', `/api/spaces/${space}/members/${target.user.id}`, { cookie: who.cookie })).statusCode).toBe(status);
     }
     expect(await store.getMembershipRole(space, target.user.id)).toBe('viewer');
 

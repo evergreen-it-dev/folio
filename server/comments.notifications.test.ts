@@ -6,7 +6,7 @@
  */
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { User } from '../shared/contracts.js';
 import * as authStore from './auth/store.js';
 import * as comments from './comments.js';
@@ -98,8 +98,11 @@ describe('comment notifications (real PG)', () => {
 
   it('access requests still arrive in the same feed', async () => {
     const asker = await authStore.createUser({ email: `asker-${Date.now()}@cn-test.local`, name: 'Asker', passwordHash: 'x', isAdmin: false });
-    const created = await createAccessRequest(asker, { space });
-    const items = (await listNotifications(author)).items.filter((i) => i.kind === 'access_request');
-    expect(items.map((i) => i.accessRequest?.id)).toContain(created.id);
+    const created = (await createAccessRequest(asker, { space }))!;
+    // Delivery runs off the response path (see deliverInBackground).
+    await vi.waitFor(async () => {
+      const items = (await listNotifications(author)).items.filter((i) => i.kind === 'access_request');
+      expect(items.map((i) => i.accessRequest?.id)).toContain(created.id);
+    });
   });
 });

@@ -243,7 +243,7 @@ describe('index v2: two-phase link index, fragments, re-parse, ACL-filtered read
       expect(linkTo((await get(`/api/pages/${ids['open.md']}/meta`, memberAuth)).body, 'restricted.md')).toMatchObject({ kind: 'unresolved', targetPageId: null });
       expect(linkTo((await get(`/api/pages/${ids['open.md']}/meta`, ownerAuth)).body, 'restricted.md')).toMatchObject({ kind: 'page', targetPageId: ids['restricted.md'] });
       expect(linkTo((await get(`/api/pages/${ids['open.md']}/meta`, ownerAuth)).body, 'target.md')).toMatchObject({ syntax: 'md', fragment: 'usage', fragmentKind: 'heading', fragmentResolved: true });
-      expect((await get(`/api/pages/${ids['restricted.md']}/meta`, memberAuth)).status).toBe(403);
+      expect((await get(`/api/pages/${ids['restricted.md']}/meta`, memberAuth)).status).toBe(404);
 
       expect((await get(`/api/spaces/${s.slug}/tags`, memberAuth)).body.tags).toEqual([
         { tag: 'open', pages: 1 },
@@ -263,7 +263,7 @@ describe('index v2: two-phase link index, fragments, re-parse, ACL-filtered read
       const outsider = await authStore.createUser({ email: `idx-out-${Date.now()}@example.com`, name: 'Out', passwordHash: 'x', isAdmin: false });
       const outsiderAuth = { cookie: `${session.SESSION_COOKIE_NAME}=${(await authStore.createSession(outsider.id)).token}` };
       for (const url of [`/api/spaces/${s.slug}/tags`, `/api/spaces/${s.slug}/unresolved-links`, `/api/spaces/${s.slug}/orphans`, `/api/pages/${t}/meta`]) {
-        expect((await get(url, outsiderAuth)).status, url).toBe(403);
+        expect((await get(url, outsiderAuth)).status, url).toBe(404);
       }
     });
 

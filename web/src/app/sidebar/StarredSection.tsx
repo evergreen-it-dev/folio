@@ -76,21 +76,16 @@ function StarredPageLink({ id, node }: { id: string; node: TreeNode | undefined 
 
   if (isError) {
     /**
-     * There used to be a single word "Unavailable" here for any error — and,
-     * worse, a dead end: a dead star could be neither understood nor removed.
-     * And there are exactly two reasons, and they differ (server/auth/session.ts
-     * requirePageRole): 404 — the page is gone (deleted; with the arrival of
-     * the trash it can be brought back), 403 — the page exists, but you have
-     * no access to its space (after R27 an instance admin no longer reads
-     * everything, so this became a normal outcome, not an anomaly).
+     * A dead star used to be a dead end: neither understood nor removable. The server answers a deleted page, a page
+     * in a space the caller cannot see and a page restricted to other people the SAME way (404, see
+     * server/auth/session.ts requirePageRole), so the label does not claim to know which: "not found or no access".
+     * The star can always be removed.
      */
-    const status = error instanceof ApiError ? error.status : 0;
-    const deleted = status === 404;
     return (
       <div className="group flex items-center gap-2 rounded-md py-2 pl-1 pr-2 text-[13px] leading-5 text-neutral-400 md:py-[3px]">
         <PageGlyph />
-        <span className="min-w-0 flex-1 truncate italic" title={t(deleted ? 'sidebar.starred.deletedHint' : 'sidebar.starred.noAccessHint')}>
-          {t(deleted ? 'sidebar.starred.deleted' : 'sidebar.starred.noAccess')}
+        <span className="min-w-0 flex-1 truncate italic" title={t('sidebar.starred.noAccessHint')}>
+          {t('sidebar.starred.noAccess')}
         </span>
         <button
           type="button"

@@ -246,7 +246,7 @@ describe('inherited page restrictions (real PG + fs)', () => {
       undefined,
     ]);
 
-    for (const id of hiddenIds) expect((await get(`/api/pages/${id}`, 'bob')).status).toBe(403);
+    for (const id of hiddenIds) expect((await get(`/api/pages/${id}`, 'bob')).status).toBe(404);
     expect((await get(`/api/pages/${ids['secret/child/deep.md']}`, 'alice')).status).toBe(200);
 
     const search = (await get(`/api/search?q=zebraword&space=${slug}`, 'bob')).body.hits as Array<{ id: string }>;

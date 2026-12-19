@@ -71,10 +71,10 @@ export const noSetextHeadings: MarkdownConfig = { remove: ['SetextHeading'] };
 export const FOLIO_MARKDOWN_EXTENSIONS: MarkdownConfig[] = [FolioHighlight, FolioUnderline, FolioStatus, FolioWikilink, FolioMention, FolioPagetree, noSetextHeadings];
 
 const folioHighlight = HighlightStyle.define([
-  { tag: t.heading1, fontSize: '1.65em', fontWeight: '650', lineHeight: '1.3' },
-  { tag: t.heading2, fontSize: '1.38em', fontWeight: '650', lineHeight: '1.3' },
-  { tag: t.heading3, fontSize: '1.18em', fontWeight: '650' },
-  { tag: t.heading4, fontSize: '1.05em', fontWeight: '650' },
+  { tag: t.heading1, fontSize: '1.9rem', fontWeight: '650', lineHeight: '1.3', letterSpacing: '-0.01em' },
+  { tag: t.heading2, fontSize: '1.45rem', fontWeight: '650', lineHeight: '1.3', letterSpacing: '-0.01em' },
+  { tag: t.heading3, fontSize: '1.2rem', fontWeight: '650', lineHeight: '1.3' },
+  { tag: t.heading4, fontSize: '1.05rem', fontWeight: '650', lineHeight: '1.3' },
   { tag: [t.heading5, t.heading6], fontWeight: '650', color: 'var(--folio-ed-muted)' },
   { tag: t.strong, fontWeight: '650' },
   { tag: t.emphasis, fontStyle: 'italic' },
@@ -111,7 +111,7 @@ const folioTheme = EditorView.theme({
   '&': {
     color: 'var(--folio-ed-fg)',
     backgroundColor: 'transparent',
-    fontSize: '15px',
+    fontSize: '1rem',
   },
   '&.cm-editor': { height: '100%' },
   '&.cm-focused': { outline: 'none' },

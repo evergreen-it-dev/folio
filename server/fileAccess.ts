@@ -62,7 +62,7 @@ import type { User } from '../shared/contracts.js';
 import * as session from './auth/session.js';
 import * as collab from './collab.js';
 import { query } from './db/pool.js';
-import { forbidden, notFound } from './errors.js';
+import { HttpError, notFound } from './errors.js';
 import { resolveShareScope, type ShareScope } from './export/shareScope.js';
 import { artifactBundleOf } from './artifact/manifest.js';
 import * as pageAccess from './pageAccess.js';
@@ -328,12 +328,20 @@ export async function publicMayReadFile(space: string, relPath: string): Promise
   return mayReadFromPageSet(space, relPath, allowed, [sources]);
 }
 
-/** Session caller: throws (401/403/404) unless the user may read this file (module doc). */
+/** Session caller: throws (401/404) unless the user may read this file (module doc). */
 export async function requireSessionFileAccess(request: FastifyRequest, space: string, relPath: string): Promise<void> {
   await session.requireSpaceRole(request, space, 'viewer');
   const pages = await pagesAt(space, relPath);
   if (pages.length > 0) {
-    for (const page of pages) await session.requirePageRole(request, page.id, 'viewer');
+    for (const page of pages) {
+      try {
+        await session.requirePageRole(request, page.id, 'viewer');
+      } catch (err) {
+        // Match missing-file 404 body so a hidden page file is indistinguishable from an absent path.
+        if (err instanceof HttpError && err.status === 404) throw notFound('file');
+        throw err;
+      }
+    }
     return;
   }
   await requireUnindexedFileAccess(request.authUser!, space, relPath);
@@ -350,7 +358,8 @@ async function requireUnindexedFileAccess(user: User, space: string, relPath: st
   const hiddenIds = new Set(hidden.map((page) => page.id));
   const readable = (await storage.listEntryMetadata(space)).filter((e) => !hiddenIds.has(e.id));
   if (await anyReferences(readable, relPath)) return;
-  throw forbidden('this file belongs to a page you cannot open');
+  // 404, not 403: a 403 would confirm the hidden page references this file.
+  throw notFound('file');
 }
 
 /**

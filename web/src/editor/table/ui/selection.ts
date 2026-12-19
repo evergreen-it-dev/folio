@@ -5,6 +5,7 @@
  * variable: the grid is rebuilt after every document change and the dataset
  * survives it.
  */
+import type { TableHost } from '../host';
 import type { CellRange } from '../model/gfm-table';
 
 /* ------------------------------------------------------- cell selection -- */
@@ -30,9 +31,32 @@ export function readRange(wrap: HTMLElement): CellRange | null {
   return { top: parts[0], left: parts[1], bottom: parts[2], right: parts[3] };
 }
 
-export function writeRange(wrap: HTMLElement, range: CellRange | null): void {
-  if (range) wrap.dataset.range = `${range.top},${range.left},${range.bottom},${range.right}`;
-  else delete wrap.dataset.range;
+// Each editor has one active grid. Keep the range on its widget so it
+// survives redraws and we avoid scanning the DOM on every keystroke.
+const active = new WeakMap<TableHost, HTMLElement>();
+
+export function selectedTable(host: TableHost): HTMLElement | undefined {
+  const wrap = active.get(host);
+  if (wrap && !wrap.isConnected) {
+    active.delete(host);
+    return undefined;
+  }
+  return wrap;
+}
+
+export function writeRange(host: TableHost, wrap: HTMLElement, range: CellRange | null): void {
+  const previous = active.get(host);
+  if (range) {
+    if (previous && previous !== wrap) {
+      delete previous.dataset.range;
+      paintSelection(previous);
+    }
+    active.set(host, wrap);
+    wrap.dataset.range = `${range.top},${range.left},${range.bottom},${range.right}`;
+  } else {
+    if (previous === wrap) active.delete(host);
+    delete wrap.dataset.range;
+  }
 }
 
 /** The range a command should act on: the selection, or the cell in hand. */

@@ -146,7 +146,8 @@ export function touches(selection: readonly Span[], from: number, to: number): b
  */
 export function revealsBlock(selection: readonly Span[], from: number, to: number): boolean {
   for (const range of selection) {
-    if (range.from === range.to ? range.from >= from && range.from <= to : range.from >= from && range.to <= to) return true;
+    if (range.from < from || range.to > to) continue;
+    if (range.from === range.to || range.from > from || range.to < to) return true;
   }
   return false;
 }

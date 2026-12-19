@@ -25,10 +25,10 @@ function addAnchor(name: string) {
   return el;
 }
 
-function mount(client = new QueryClient()) {
+function mount(client = new QueryClient(), delayMs = 0) {
   return render(
     <QueryClientProvider client={client}>
-      <WhatsNewTour delayMs={0} />
+      <WhatsNewTour delayMs={delayMs} />
     </QueryClientProvider>,
   );
 }
@@ -96,5 +96,24 @@ describe('WhatsNewTour', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     openWhatsNewTour();
     expect(await screen.findByRole('dialog')).toBeTruthy();
+  });
+
+  it('does not steal focus from an input the user is typing in when it appears', async () => {
+    addAnchor('user-menu');
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    input.focus();
+    mount();
+    expect(await screen.findByRole('dialog', { name: 'Your settings moved' })).toBeTruthy();
+    expect(document.activeElement).toBe(input);
+  });
+
+  it('opening the user menu before the delay is over cancels the hint for good', async () => {
+    addAnchor('user-menu');
+    mount(new QueryClient(), 60);
+    act(() => dismissWhatsNew());
+    await new Promise((r) => setTimeout(r, 120));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(seen()).toBe('1');
   });
 });

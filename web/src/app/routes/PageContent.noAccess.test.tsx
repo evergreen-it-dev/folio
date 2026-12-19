@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
 /**
- * A page that did not open: 404 and 403 are different answers and get
- * different screens (they used to share one «404 + Request access» view).
- *  - 404 -> NotFound: the page is not there, nothing to ask for.
- *  - 403 -> NoAccess: it exists; the request-access button appears only when
- *    the caller has no role in the route's space.
+ * A page that did not open:
+ *  - 404 without a role in the route's space -> "not found or no access": the
+ *    server answers a private space the same way as a missing page, so the
+ *    space request is offered (and an instance admin's self-grant);
+ *  - 404 with a role -> PageGone (covered in PageContent.gone.test.tsx);
+ *  - 403 -> NoAccess: the request-access button appears only when the caller
+ *    has no role in the route's space.
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import i18next from 'i18next';
@@ -21,10 +23,10 @@ vi.mock('../../editor', () => ({ PageEditor: () => null }));
 vi.mock('../../diagrams', () => ({ BoardEditor: () => null }));
 vi.mock('../Shell', () => ({ useSetHeaderInfo: () => undefined }));
 
-const role = vi.hoisted(() => ({ current: undefined as SpaceRole | undefined }));
+const role = vi.hoisted(() => ({ current: undefined as SpaceRole | undefined, admin: false }));
 vi.mock('../auth/AuthProvider', () => ({
   useSpaceRole: () => role.current,
-  useAuthOptional: () => ({ user: { isAdmin: false } }),
+  useAuthOptional: () => ({ user: { isAdmin: role.admin } }),
 }));
 
 beforeAll(async () => {
@@ -33,9 +35,11 @@ beforeAll(async () => {
 
 beforeEach(() => {
   role.current = undefined;
+  role.admin = false;
 });
 
 afterEach(() => {
+  sessionStorage.clear();
   cleanup();
   vi.restoreAllMocks();
 });
@@ -54,12 +58,25 @@ function renderPage() {
 }
 
 describe('PageContent, a page that did not open', () => {
-  it('404 -> the plain 404 screen: no rights hint, no request button', async () => {
+  it('404 without a role in the space -> "not found or no access" with the SPACE request', async () => {
     vi.spyOn(api, 'getPage').mockRejectedValue(new ApiError(404, 'page not found'));
+    vi.spyOn(api, 'getMovedPage').mockRejectedValue(new ApiError(404, 'page not found'));
+    const create = vi.spyOn(api, 'createAccessRequest').mockResolvedValue({ ok: true });
     renderPage();
-    await waitFor(() => expect(screen.getByText('404')).toBeTruthy());
-    expect(screen.getByText(/wasn't found/)).toBeTruthy();
-    expect(screen.queryByText(/access/i)).toBeNull();
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Not found or no access' })).toBeTruthy());
+    expect(screen.getByText("This page doesn't exist, or you don't have access to it.")).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Give myself access' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Request access' }));
+    await waitFor(() => expect(create).toHaveBeenCalledWith('secret'));
+  });
+
+  it('404 for an instance admin without a role -> the self-grant for the page only; the space-level request is hidden for instance admins', async () => {
+    role.admin = true;
+    vi.spyOn(api, 'getPage').mockRejectedValue(new ApiError(404, 'page not found'));
+    vi.spyOn(api, 'getMovedPage').mockRejectedValue(new ApiError(404, 'page not found'));
+    renderPage();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Give myself access' })).toBeTruthy());
+    expect(screen.getByRole('heading', { name: 'Not found or no access' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Request access' })).toBeNull();
   });
 
@@ -75,11 +92,11 @@ describe('PageContent, a page that did not open', () => {
   it('403 for a member of the space -> the page is restricted; the request is for the PAGE (its id is passed down)', async () => {
     role.current = 'editor';
     vi.spyOn(api, 'getPage').mockRejectedValue(new ApiError(403, 'requires viewer+ role on this page'));
-    const state = vi.spyOn(api, 'getPageAccessRequestState').mockResolvedValue({ pending: false });
+    const create = vi.spyOn(api, 'createAccessRequest').mockResolvedValue({ ok: true });
     renderPage();
     await waitFor(() => expect(screen.getByText(/open only to specific people/)).toBeTruthy());
     expect(screen.queryByText('404')).toBeNull();
-    expect(await screen.findByRole('button', { name: 'Request access' })).toBeTruthy();
-    expect(state).toHaveBeenCalledWith('page-1');
+    fireEvent.click(await screen.findByRole('button', { name: 'Request access' }));
+    await waitFor(() => expect(create).toHaveBeenCalledWith('secret', 'page-1'));
   });
 });

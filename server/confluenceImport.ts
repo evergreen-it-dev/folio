@@ -35,7 +35,7 @@ import { gfm } from 'turndown-plugin-gfm';
 import { JSDOM, type DomDocument, type DomElement, type DomNode, type DomTableElement } from 'jsdom';
 import { ulid } from 'ulidx';
 import * as matterNS from 'gray-matter';
-import type { ConfluenceSource, ImportJob } from '../shared/contracts.js';
+import { confluenceTargetSpaceModeSchema, type ConfluenceSource, type ImportJob } from '../shared/contracts.js';
 import { translitSlug } from './translit.js';
 import {
   BG_TOKENS,
@@ -2641,9 +2641,14 @@ export async function findTargetSpace(targetSpaceInput: string): Promise<string 
 export async function resolveOrCreateTargetSpace(targetSpaceInput: string, createdBy: string): Promise<ResolvedTargetSpace> {
   const found = await findTargetSpace(targetSpaceInput);
   if (found) return { slug: found, isNew: false };
-  const created = await storage.createSpace(targetSpaceInput, createdBy);
+  return { slug: await createTargetSpace(targetSpaceInput, createdBy), isNew: true };
+}
+
+/** A new space for an import, the creator its admin (same as POST /api/spaces with just a name). Returns its slug. */
+export async function createTargetSpace(name: string, createdBy: string): Promise<string> {
+  const created = await storage.createSpace(name, createdBy);
   await authStore.setMembership(created.slug, createdBy, 'admin');
-  return { slug: created.slug, isNew: true };
+  return created.slug;
 }
 
 // ---------------------------------------------------------------------------
@@ -2670,6 +2675,7 @@ export const confluenceImportBodySchema = z
     auth: z.object({ kind: z.enum(['pat', 'basic']), token: z.string().min(1), email: z.string().optional() }).optional(),
     save: z.boolean().optional(),
     targetSpace: z.string().optional(),
+    targetSpaceMode: confluenceTargetSpaceModeSchema.optional(),
     targetPath: z.string().default(''),
     includeChildren: z.boolean().default(true),
   })

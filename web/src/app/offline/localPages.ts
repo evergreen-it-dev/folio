@@ -40,6 +40,21 @@ export interface LocalPage {
   /** Why the last sync attempt failed — a server refusal (403, space gone), never a plain network error. */
   error?: string;
   attempts: number;
+  /**
+   * The account that made the page (user id). The registry is one IndexedDB store per browser profile, so without it
+   * a second account would list, open, sync (into ITS account) and discard the first one's offline-created pages.
+   * Absent on records from before owners existed: hidden from everyone, kept, adopted via claimLocalPage.
+   */
+  owner?: string;
+  /** The Yjs copy is kept under the owner's name. Absent on an owned record from before copies were keyed by owner. */
+  copyKeyed?: true;
+}
+
+/** The confirmed signed-in user; null until known and after sign-out. */
+let currentOwner: string | null = null;
+
+function visible(page: LocalPage | undefined): page is LocalPage {
+  return page !== undefined && currentOwner !== null && page.owner === currentOwner;
 }
 
 export interface CreateLocalPageInput {
@@ -60,9 +75,14 @@ const pages = new Map<string, LocalPage>();
 const listeners = new Set<() => void>();
 let snapshot: readonly LocalPage[] = [];
 let ready: Promise<void> | null = null;
+let loaded = false;
+
+export function localOwnershipKnown(): boolean {
+  return loaded && store.isDurable?.() !== false;
+}
 
 function publish(): void {
-  snapshot = [...pages.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  snapshot = [...pages.values()].filter(visible).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   for (const listener of [...listeners]) listener();
 }
 
@@ -75,6 +95,7 @@ export function localPagesReady(): Promise<void> {
         // A tab that died mid-sync left this behind; the attempt is over either way.
         pages.set(page.id, page.state === 'syncing' ? { ...page, state: 'pending' } : page);
       }
+      loaded = true;
       publish();
     })
     .catch((error) => {
@@ -85,11 +106,49 @@ export function localPagesReady(): Promise<void> {
 }
 
 export function isLocalPageId(id: string | undefined): boolean {
-  return id !== undefined && pages.has(id);
+  return id !== undefined && visible(pages.get(id));
 }
 
 export function getLocalPage(id: string): LocalPage | undefined {
-  return pages.get(id);
+  const page = pages.get(id);
+  return visible(page) ? page : undefined;
+}
+
+/** Who the visible registry belongs to. Another account's pages stay on disk, invisible and untouched. */
+export function setLocalPagesOwner(userId: string | null): void {
+  if (currentOwner === userId) return;
+  currentOwner = userId;
+  publish();
+}
+
+/** Records from before owners existed: nobody's to show, delete or sync until an account adopts them. */
+export function listUnclaimedLocalPages(): readonly LocalPage[] {
+  return [...pages.values()].filter((page) => page.owner === undefined);
+}
+
+/** Any record of this id, whoever owns it, whose Yjs copy is still under the old name (or has no owner at all). */
+export function hasUnkeyedLocalRecord(id: string): boolean {
+  const page = pages.get(id);
+  return page !== undefined && (page.owner === undefined || !page.copyKeyed);
+}
+
+export async function markLocalCopyKeyed(id: string): Promise<void> {
+  const page = pages.get(id);
+  if (!visible(page) || page.copyKeyed) return;
+  const next = { ...page, copyKeyed: true as const };
+  pages.set(id, next);
+  publish();
+  await store.put(next);
+}
+
+/** Adopts an owner-less record for the current account. The caller has moved its Yjs copy under the account's name. */
+export async function claimLocalPage(id: string): Promise<void> {
+  const page = pages.get(id);
+  if (!page || page.owner !== undefined || currentOwner === null) return;
+  const next = { ...page, owner: currentOwner, copyKeyed: true as const };
+  pages.set(id, next);
+  publish();
+  await store.put(next);
 }
 
 export function listLocalPages(space?: string): readonly LocalPage[] {
@@ -145,7 +204,7 @@ function provisionalSlug(title: string, taken: ReadonlySet<string>, dir: string,
 export async function createLocalPage(input: CreateLocalPageInput, takenPaths: Iterable<string> = []): Promise<LocalPage> {
   await localPagesReady();
   const taken = new Set<string>([...takenPaths, ...[...pages.values()].map((page) => page.path)]);
-  const parent = [...pages.values()].find(
+  const parent = [...pages.values()].filter(visible).find(
     (page) => page.space === input.space && childDirOfPath(page.path, page.kind) === input.parentPath,
   );
   const page: LocalPage = {
@@ -159,6 +218,7 @@ export async function createLocalPage(input: CreateLocalPageInput, takenPaths: I
     createdAt: new Date().toISOString(),
     state: 'pending',
     attempts: 0,
+    ...(currentOwner !== null ? { owner: currentOwner, copyKeyed: true as const } : {}),
   };
   pages.set(page.id, page);
   publish();
@@ -168,8 +228,8 @@ export async function createLocalPage(input: CreateLocalPageInput, takenPaths: I
 
 export async function updateLocalPage(id: string, patch: Partial<Omit<LocalPage, 'id'>>): Promise<LocalPage | undefined> {
   const current = pages.get(id);
-  if (!current) return undefined;
-  const next: LocalPage = { ...current, ...patch };
+  if (!visible(current)) return undefined;
+  const next: LocalPage = { ...current, ...patch, owner: current.owner };
   if (patch.error === undefined && 'error' in patch) delete next.error;
   if (patch.parentId === undefined && 'parentId' in patch) delete next.parentId;
   pages.set(id, next);
@@ -179,7 +239,9 @@ export async function updateLocalPage(id: string, patch: Partial<Omit<LocalPage,
 }
 
 export async function removeLocalPage(id: string): Promise<void> {
-  if (!pages.delete(id)) return;
+  // Re-checked at the delete: only the current account's own record can be removed.
+  if (!visible(pages.get(id))) return;
+  pages.delete(id);
   publish();
   await store.delete(id);
 }
@@ -193,8 +255,8 @@ export async function removeLocalPage(id: string): Promise<void> {
 export async function discardLocalPage(id: string): Promise<string[]> {
   const removed: string[] = [];
   const walk = async (pageId: string) => {
-    for (const child of [...pages.values()]) if (child.parentId === pageId) await walk(child.id);
-    if (pages.has(pageId)) {
+    for (const child of [...pages.values()]) if (visible(child) && child.parentId === pageId) await walk(child.id);
+    if (visible(pages.get(pageId))) {
       removed.push(pageId);
       await removeLocalPage(pageId);
     }
@@ -224,9 +286,11 @@ export function localPageDoc(page: LocalPage): PageDoc {
 }
 
 /** Tests only: swap the store and forget everything in memory. */
-export function resetLocalPagesForTests(next?: KeyValueStore<LocalPage>): void {
+export function resetLocalPagesForTests(next?: KeyValueStore<LocalPage>, owner: string | null = 'test-user'): void {
   store = next ?? openStore<LocalPage>('pages', (page) => page.id);
   pages.clear();
   ready = null;
+  loaded = next === undefined;
+  currentOwner = owner;
   publish();
 }

@@ -589,12 +589,39 @@ html[data-width='wide'] .folio-editor[data-mode='live'] .folio-props-body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 1.5rem 1.5rem 40vh;
+  padding: 1.5rem 0 40vh;
 }
 
 .folio-editor__prose {
+  font: 1rem/1.7 var(--folio-ed-sans);
   max-width: var(--folio-ed-measure);
   margin-inline: auto;
+}
+
+/* Both modes measure 72ch once and keep the same margins. */
+.folio-editor .folio-editor__prose > .folio-markdown {
+  max-width: none;
+  padding: 0 1.5rem;
+  --md-bg-subtle: var(--folio-ed-surface);
+  --md-link: var(--folio-ed-accent);
+}
+
+.folio-editor__prose .folio-markdown :is(h1, h2, h3),
+.folio-editor__prose .folio-markdown > p,
+.folio-editor__prose .folio-md-segment > p { margin-bottom: 1.7rem; }
+.folio-editor__prose .folio-markdown :is(h2, h3) .folio-collapse-toggle {
+  width: 1rem;
+  margin: 0 0 0 -1rem;
+}
+
+/* Keep the empty line accessible to the cursor. Column handles and buttons
+   already occupy part of the gap above and below the table. */
+.folio-editor .cm-line:has(> br:only-child):has(+ .cm-md-block-slot > .cm-md-table-widget),
+.folio-editor .cm-md-block-slot:has(> .cm-md-table-widget) + .cm-line:has(> br:only-child) {
+  line-height: 14px;
+}
+.folio-editor__prose .folio-markdown .folio-table-wrap {
+  margin-block: 32px 39px;
 }
 
 /* ---------------------------------------------------- markdown structure -- */
@@ -603,7 +630,7 @@ html[data-width='wide'] .folio-editor[data-mode='live'] .folio-props-body {
   padding-top: 1.5rem;
 }
 .folio-editor .cm-md-h2 {
-  padding-top: 1.35rem;
+  padding-top: 1.2rem;
 }
 .folio-editor .cm-md-h3,
 .folio-editor .cm-md-h4,
@@ -1642,12 +1669,12 @@ html[data-theme='dark'] .folio-editor .cm-md-callout.cm-md-callout-c-red {
   /* The gutter the row handles live in. Pulled back out of the block's own
      margin so the grid still lines up with the prose above it. */
   --folio-tbl-gutter: 19px;
-  margin-inline: calc(1.5rem - var(--folio-tbl-gutter)) 1.5rem;
-  padding: 0.2rem 0 0.4rem;
-  border-color: transparent;
+  margin: 0 calc(1.5rem - 2px) 0 calc(1.5rem - var(--folio-tbl-gutter));
+  padding: 0;
+  border: 0;
   background: transparent;
   font-family: var(--folio-ed-sans);
-  font-size: 0.92em;
+  font-size: 0.925em;
 }
 
 /* A wide table scrolls inside the widget instead of widening the page.
@@ -1695,16 +1722,16 @@ html[data-theme='dark'] .folio-editor .cm-md-callout.cm-md-callout-c-red {
    than to the browser window, so a sidebar or split view stays accounted for. */
 .folio-editor .cm-md-table-widget[data-display='medium'],
 .folio-editor .cm-md-table-widget[data-display='full'] {
-  left: 50%;
+  left: calc(50% - (var(--folio-tbl-gutter) - 2px) / 2);
   margin-inline: 0;
   max-width: none;
   transform: translateX(-50%);
 }
 .folio-editor .cm-md-table-widget[data-display='medium'] {
-  width: min(calc(100cqw - 3rem), max(100%, 60rem));
+  width: calc(min(100cqw - 3rem, max(100% - 3rem, 60rem)) + var(--folio-tbl-gutter) + 2px);
 }
 .folio-editor .cm-md-table-widget[data-display='full'] {
-  width: calc(100cqw - 3rem);
+  width: calc(100cqw - 3rem + var(--folio-tbl-gutter) + 2px);
 }
 
 /* Room above the header for the column handles and left of the first column for
@@ -1736,7 +1763,7 @@ html[data-theme='dark'] .folio-editor .cm-md-callout.cm-md-callout-c-red {
 .cm-md-grid td {
   position: relative;
   border: 1px solid var(--folio-ed-border);
-  padding: 0.35rem 0.55rem;
+  padding: 0.5em 0.75em;
   vertical-align: top;
   text-align: left;
   cursor: text;
@@ -1795,7 +1822,7 @@ html[data-theme='dark'] .folio-editor .cm-md-callout.cm-md-callout-c-red {
   display: block;
   margin: 0;
   font-weight: 700;
-  line-height: 1.25;
+  line-height: 1.3;
 }
 .cm-md-cell-line[data-kind='quote'] {
   font-weight: 400;
@@ -1803,9 +1830,9 @@ html[data-theme='dark'] .folio-editor .cm-md-callout.cm-md-callout-c-red {
   border-left: 3px solid currentColor;
   opacity: 0.75;
 }
-.cm-md-cell-line[data-kind='heading1'] { font-size: 1.45em; }
-.cm-md-cell-line[data-kind='heading2'] { font-size: 1.25em; }
-.cm-md-cell-line[data-kind='heading3'] { font-size: 1.1em; }
+.cm-md-cell-line[data-kind='heading1'] { font-size: 1.3em; }
+.cm-md-cell-line[data-kind='heading2'] { font-size: 1.15em; }
+.cm-md-cell-line[data-kind='heading3'] { font-size: 1.05em; }
 
 /* Tailwind's preflight strips markers and padding from every list on the page;
    the grid puts them back for its own, exactly as markdown.css does for the
@@ -1856,9 +1883,9 @@ ol.cm-md-cell-list > .cm-md-cell-line { list-style: decimal; }
   display: block;
   box-sizing: content-box;
   width: 100%;
-  min-width: 3rem;
-  margin: -0.35rem -0.55rem;
-  padding: 0.35rem 0.55rem;
+  min-width: 0;
+  margin: -0.5em -0.75em;
+  padding: 0.5em 0.75em;
   border: 0;
   outline: 2px solid var(--folio-ed-accent);
   outline-offset: -2px;
@@ -2047,7 +2074,7 @@ ol.cm-md-cell-list > .cm-md-cell-line { list-style: decimal; }
   display: flex;
   align-items: center;
   gap: 0.3rem;
-  margin-top: 0.35rem;
+  margin-top: 2px;
   /* Always in flow and always present, so nothing shifts and nothing overlaps
      the grid: only the contrast changes on hover. */
   opacity: 0.4;
@@ -2181,6 +2208,7 @@ ol.cm-md-cell-list > .cm-md-cell-line { list-style: decimal; }
 /* The selected range: an inset ring rather than a fill, so a cell's own
    background stays readable underneath it. Same accent the column drag uses —
    both mean "these cells are what the next action is about". */
+.cm-md-grid [data-search-match],
 .cm-md-grid th[data-selected='true'],
 .cm-md-grid td[data-selected='true'] {
   box-shadow: inset 0 0 0 2px var(--folio-ed-accent);
@@ -3496,12 +3524,13 @@ html[data-theme='dark'] .folio-tablemenu__item[data-tone='warning'] svg { color:
      horizontal scrollbar. */
   .folio-editor .cm-md-table-widget,
   .folio-editor .cm-md-table-widget:hover {
-    margin-inline: max(0px, calc(1rem - var(--folio-tbl-gutter))) 1rem;
+    --folio-tbl-gutter: min(1rem, 19px);
+    margin-inline: calc(1rem - var(--folio-tbl-gutter)) calc(1rem - 2px);
   }
 
   .folio-editor .cm-md-table-widget[data-display='medium'],
   .folio-editor .cm-md-table-widget[data-display='full'] {
-    width: calc(100cqw - 2rem);
+    width: calc(100cqw - 2rem + var(--folio-tbl-gutter) + 2px);
     margin-inline: 0;
   }
 
@@ -3536,8 +3565,8 @@ html[data-theme='dark'] .folio-tablemenu__item[data-tone='warning'] svg { color:
     margin-left: 0;
   }
 
-  .folio-editor__reading {
-    padding: 1rem 1rem 40vh;
+  .folio-editor .folio-editor__prose > .folio-markdown {
+    padding-inline: 1rem;
   }
 
   .folio-editor__hint {

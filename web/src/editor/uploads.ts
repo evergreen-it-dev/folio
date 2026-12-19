@@ -11,9 +11,10 @@ import { EditorView } from '@codemirror/view';
 import type { EditorState, Extension, TransactionSpec } from '@codemirror/state';
 import { t } from './i18n';
 import { isLive, pageContextFacet } from './live-preview';
+import { pastedImages, pastedTable, tablePasteEdit } from './block-paste';
 import { showToast } from './toast';
 import type { AssetUploader, TextEdit } from './upload-text';
-import { assetLinkTarget, markdownFor, placeholderFor, replacePlaceholderEdit, replaceClipboardImageEdit, lineInsertEdit, isImageFile } from './upload-text';
+import { imageCaption, assetLinkTarget, markdownFor, placeholderFor, replacePlaceholderEdit, replaceClipboardImageEdit, lineInsertEdit, isImageFile } from './upload-text';
 import {
   convertClipboardHtml,
   htmlHasRichFormatting,
@@ -143,7 +144,22 @@ export async function insertConvertedHtml(
 ): Promise<void> {
   if (!converted.markdown) return;
   const { space, pagePath } = view.state.facet(pageContextFacet);
-  view.dispatch({ changes: pasteInsertEdit(view, from, to, converted.markdown, converted.block) });
+  // Leave room for the cursor after the last block if it becomes a widget.
+  const { markdown, block } = converted;
+  const parts = markdown.split('\n\n');
+  const tail = parts.at(-1) ?? '';
+  // One newline suffices before a paragraph even when an image follows it.
+  const separateBefore = parts.length === 1 || !!pastedTable(parts[0]) || !!pastedImages(parts[0]);
+  const edit: TextEdit & { caret?: number } = pastedTable(tail) || pastedImages(tail)
+    ? tablePasteEdit(view.state.doc, from, to, markdown, separateBefore)
+    : pasteInsertEdit(view, from, to, markdown, block);
+  const caret = edit.caret ?? (from + edit.insert.indexOf(markdown) + markdown.length);
+  view.dispatch({
+    changes: edit,
+    selection: { anchor: caret },
+    userEvent: 'input.paste',
+    scrollIntoView: true,
+  });
 
   for (const image of converted.images) {
     if (!view.dom.isConnected) return;
@@ -230,10 +246,22 @@ function hasFiles(transfer: DataTransfer | null): boolean {
 export function assetUploads(upload: AssetUploader = uploadAsset): Extension {
   return EditorView.domEventHandlers({
     paste(event, view) {
+      if (view.state.readOnly) return false;
+      const plain = event.clipboardData?.getData('text/plain') ?? '';
       const images = filesFrom(event.clipboardData?.files).filter(isImageFile);
       if (images.length > 0) {
         event.preventDefault();
-        void insertFiles(view, images, view.state.selection.main.head, upload);
+        const caption = imageCaption(plain);
+        if (isLive(view.state)) {
+          const files = images.map((file) => ({ file, marker: 'folio-clipboard-image://' + crypto.randomUUID() }));
+          const lines = files.map(({ file, marker }) => markdownFor(file.name, marker, true));
+          if (caption) lines.unshift(caption.replace(/\r\n?/g, '\n'));
+          const markdown = lines.join('\n\n');
+          const { from, to } = view.state.selection.main;
+          void insertConvertedHtml(view, { markdown, images: files, block: true }, from, to, upload);
+        } else {
+          void insertFiles(view, images, view.state.selection.main.head, upload);
+        }
         return true;
       }
 
@@ -252,8 +280,7 @@ export function assetUploads(upload: AssetUploader = uploadAsset): Extension {
       // but its HTML twin carries real formatting (links, bold, lists…) that
       // plain text can't — only skip the HTML conversion when the HTML has
       // nothing worth converting.
-      const plain = event.clipboardData?.getData('text/plain') ?? '';
-      if (looksLikeMarkdown(plain) && !htmlHasRichFormatting(html)) return false;
+      if ((looksLikeMarkdown(plain) || /[\r\n]/.test(plain)) && !htmlHasRichFormatting(html)) return false;
       let converted: ConvertedClipboardHtml | null = null;
       try {
         converted = convertClipboardHtml(html);
@@ -263,6 +290,8 @@ export function assetUploads(upload: AssetUploader = uploadAsset): Extension {
         return false;
       }
       if (!converted?.markdown) return false;
+      // Plain text must preserve whitespace at both ends of the selection.
+      if (!converted.block && plain.trim() === converted.markdown) return false;
       event.preventDefault();
       const { from, to } = view.state.selection.main;
       void insertConvertedHtml(view, converted, from, to, upload);

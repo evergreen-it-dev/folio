@@ -117,39 +117,44 @@ export function requireInstanceAdmin(request: FastifyRequest): User {
 }
 
 /**
- * Throws 404 if the space doesn't exist at all, 403 if it exists but the
- * caller's role there is below `min` (or they have none). Returns the
- * caller's actual role on success.
+ * Throws 404 if the space doesn't exist OR the caller has no role in it (a 403 there would confirm a private
+ * space exists), 403 if the caller has a role below `min`. Returns the caller's actual role on success.
  */
 export async function requireSpaceRole(request: FastifyRequest, space: string, min: SpaceRole): Promise<SpaceRole> {
   if (!(await storage.spaceExists(space))) throw notFound('space');
   const role = await effectiveRole(request.authUser!, space);
+  if (!role) throw notFound('space');
   if (!roleAtLeast(role, min)) throw forbidden(`requires ${min}+ role in this space`);
-  return role as SpaceRole;
+  return role;
 }
 
 /**
- * Membership management of a space (docs/spec-access.md §8): 404 if the space doesn't exist, 403 unless the caller
- * is an instance admin or an admin member of it (canAdministerSpace). It lets an instance admin manage who is in a
- * space, NOT read its content: effectiveRole / requirePageRole are untouched.
+ * Membership management of a space (docs/spec-access.md §8): passes for an instance admin or an admin member of it
+ * (canAdministerSpace). 404 if the space doesn't exist or the caller has no role in it, 403 for a viewer/editor.
+ * It lets an instance admin manage who is in a space, NOT read its content: effectiveRole / requirePageRole are untouched.
  */
-export async function requireSpaceAdministrator(request: FastifyRequest, space: string): Promise<void> {
+export async function requireSpaceAdministratorForUser(actor: User, space: string): Promise<void> {
   if (!(await storage.spaceExists(space))) throw notFound('space');
-  if (!(await canAdministerSpace(request.authUser!, space))) throw forbidden('requires instance admin, or admin role in this space');
+  if (await canAdministerSpace(actor, space)) return;
+  if (!(await effectiveRole(actor, space))) throw notFound('space');
+  throw forbidden('requires instance admin, or admin role in this space');
+}
+
+export async function requireSpaceAdministrator(request: FastifyRequest, space: string): Promise<void> {
+  return requireSpaceAdministratorForUser(request.authUser!, space);
 }
 
 /**
- * Same as requireSpaceRole, but for a page id — resolves its space first
- * (404 if the id itself is unknown). A `.agent/**` page (owner spec,
- * 21.09.2026: admin-only everywhere pages are read) 404s the SAME WAY for
- * anyone below space/instance admin — never a 403, which would reveal the
- * page exists. Checked before the normal role gate below (which would also
- * end up denying it via effectivePageRole, just with the wrong status).
+ * Same as requireSpaceRole, but for a page id — resolves its space first. An unknown id, a `.agent/**` page below
+ * space/instance admin (owner spec, 21.09.2026) and a page the caller cannot read at all (no space role, or a page
+ * restriction they don't pass — instance admins included) all 404 the SAME WAY; 403 only for a reader below `min`.
  */
 export async function requirePageRole(request: FastifyRequest, id: string, min: SpaceRole): Promise<PageIndexEntry> {
-  const entry = await storage.requireEntry(id);
+  const entry = await storage.getEntry(id);
+  if (!entry) throw notFound('page');
   if (isAgentPath(entry.relPath) && !(await canAdministerSpace(request.authUser!, entry.space))) throw notFound('page');
   const role = await effectivePageRole(request.authUser!, entry);
+  if (!role) throw notFound('page');
   if (!roleAtLeast(role, min)) throw forbidden(`requires ${min}+ role on this page`);
   return entry;
 }

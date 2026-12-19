@@ -58,7 +58,7 @@ import { EditorSelection, EditorState, Prec, type Extension, type Line, type Tex
 import { EditorView, keymap, type Command } from '@codemirror/view';
 import { HEADER_ROW, parseGfmTable } from './table/model/gfm-table';
 import { computeBlockSpecs, computeInlineSpecs, type BlockSpec } from './live-decorations';
-import { isLive, isMdxState, liveOnly } from './live-preview';
+import { foldedTableAt, isLive, isMdxState, liveOnly } from './live-preview';
 import { pointerCaretTarget } from './table/table-pointer';
 import { openTableCellAt } from './table/cm/table-widget';
 
@@ -286,7 +286,16 @@ export const tablePointerGuard = EditorState.transactionFilter.of((tr) => {
   if (!tr.selection || !tr.isUserEvent('select')) return tr;
   const state = tr.startState;
   const selection = tr.newSelection;
-  const head = selection.main.head;
+  const { head, anchor, empty } = selection.main;
+  // Shift+Arrow crosses a hidden block in one step, even when shrinking
+  // the selection. In source mode the cursor moves one character at a time.
+  if (!empty && !tr.docChanged && !tr.isUserEvent('select.search') && !tr.isUserEvent('select.pointer') && selection.ranges.length === 1) {
+    const table = foldedTableAt(state, head);
+    if (table && head > table.from && head < table.to && (anchor <= table.from || anchor >= table.to)) {
+      const target = head > state.selection.main.head ? table.to : table.from;
+      return [tr, { selection: EditorSelection.single(anchor, target), sequential: true }];
+    }
+  }
   // The keyboard, and a click that lands on a table folded in the state it
   // arrives in: a single caret goes the way the table's blocks say.
   if (isLive(state) && !tr.docChanged && selection.ranges.length === 1 && selection.main.empty && nearTable(state, head)) {
@@ -458,6 +467,21 @@ function tableEndsAt(state: EditorState, pos: number): boolean {
   return false;
 }
 
+// At the grid boundary Chrome deletes some rows and adds a newline after
+// the typed character. Pass the exact selection to wholeTableEdits before the DOM changes.
+const typeAtTableEdge = EditorView.domEventHandlers({
+  beforeinput(event, view) {
+    if (event.inputType !== 'insertText' || event.isComposing || !event.cancelable || !event.data) return false;
+    const { state } = view;
+    const { main, ranges } = state.selection;
+    if (state.readOnly || main.empty || ranges.length !== 1) return false;
+    if (foldedTableAt(state, main.from)?.to !== main.from && foldedTableAt(state, main.to)?.from !== main.to) return false;
+    event.preventDefault();
+    view.dispatch({ ...state.replaceSelection(event.data), userEvent: 'input.type', scrollIntoView: true });
+    return true;
+  },
+});
+
 /** Wired into `livePreview` at the highest precedence — see live-preview.ts. */
 export const blockWidgetNav: Extension = [
   Prec.highest(
@@ -470,5 +494,6 @@ export const blockWidgetNav: Extension = [
   ),
   tablePointerGuard,
   tableTypingGuard,
+  typeAtTableEdge,
   tableCompositionGuard,
 ];

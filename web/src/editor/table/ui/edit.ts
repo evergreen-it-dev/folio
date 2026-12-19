@@ -12,7 +12,7 @@ import { quoteLines, unquoteLines } from '../../live-decorations';
 import type { CellRef } from '../model/table-nav';
 import type { TableHost } from '../host';
 
-type Mutation = (table: GfmTable) => GfmTable;
+type Mutation = (table: GfmTable) => GfmTable | null;
 
 /* --------------------------------------------------------------- writing -- */
 
@@ -95,7 +95,9 @@ export function applyEdit(
     host.toast(t('table.errorParse'));
     return false;
   }
-  const next = serializeGfmTable(mutate(table));
+  const edited = mutate(table);
+  if (!edited) return false;
+  const next = serializeGfmTable(edited);
   if (next === source) return false;
   const insert = quoteLines(next, range.prefix);
 

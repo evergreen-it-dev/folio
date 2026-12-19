@@ -11,6 +11,24 @@ import { loadEnv } from '../env.js';
 
 let pool: Pool | undefined;
 
+/**
+ * How long the database may spend on one statement, lock waits included (statement_timeout). A query that hangs
+ * (a lock nobody releases, a stuck backend) fails with an error instead of holding a request, a room's final save or a
+ * sync forever. The application's statements are short: bulk work (the files index, the page index, imports) runs in
+ * chunks of a few hundred to a thousand rows. The one exception is the migration runner, which lifts the limit for its
+ * own connection (db/migrate.ts). DB_STATEMENT_TIMEOUT_MS overrides it; 0 turns it off.
+ */
+export const DEFAULT_STATEMENT_TIMEOUT_MS = 60_000;
+/** How long a request for a pooled connection waits when all are busy, instead of waiting for ever. */
+const CONNECT_TIMEOUT_MS = 30_000;
+
+export function statementTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.DB_STATEMENT_TIMEOUT_MS?.trim();
+  if (!raw) return DEFAULT_STATEMENT_TIMEOUT_MS;
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 0 ? n : DEFAULT_STATEMENT_TIMEOUT_MS;
+}
+
 function connectionOptions(): string | undefined {
   const schema = process.env.DB_SCHEMA;
   return schema ? `-c search_path=${schema},public` : undefined;
@@ -21,7 +39,15 @@ export function getPool(): Pool {
     loadEnv();
     const connectionString = process.env.DATABASE_URL;
     if (!connectionString) throw new Error('DATABASE_URL is not set (check .env)');
-    pool = new Pool({ connectionString, options: connectionOptions() });
+    const timeout = statementTimeoutMs();
+    pool = new Pool({
+      connectionString,
+      options: connectionOptions(),
+      ...(timeout > 0 ? { statement_timeout: timeout } : {}),
+      connectionTimeoutMillis: CONNECT_TIMEOUT_MS,
+      // A half-open connection (a network that dropped it silently) is not cut by statement_timeout: probe it.
+      keepAlive: true,
+    });
     // An idle pooled client that loses its connection (Postgres restart, "terminating connection due to administrator
     // command") emits 'error' on the pool; without a listener that is an uncaught exception and kills the process.
     // The pool drops the broken client itself and opens a new one on the next query.

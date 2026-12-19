@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CreatePageBody, PageMeta } from '@shared/contracts';
 
-const createPage = vi.fn<(body: CreatePageBody) => Promise<PageMeta>>();
+const createPage = vi.fn<(body: CreatePageBody, account?: string) => Promise<PageMeta>>();
+const listSpaces = vi.fn<() => Promise<{ spaces: { slug: string; myRole?: string }[] }>>();
 
 vi.mock('../api', () => {
   class ApiError extends Error {
@@ -13,7 +14,7 @@ vi.mock('../api', () => {
       super(message);
     }
   }
-  return { ApiError, api: { createPage: (body: CreatePageBody) => createPage(body) } };
+  return { ApiError, api: { createPage: (body: CreatePageBody, account?: string) => createPage(body, account), listOfflineSpaces: () => listSpaces() } };
 });
 
 const clearPersistedState = vi.fn<(pageId: string) => Promise<void>>(async () => undefined);
@@ -28,9 +29,9 @@ import { resetConnectivityForTests } from './connectivity';
 import { memoryStore } from './db';
 import { resetDirtyDocsForTests } from './dirtyDocs';
 import { onLocalPageSynced } from './events';
-import { createLocalPage, getLocalPage, listLocalPages, resetLocalPagesForTests, type LocalPage } from './localPages';
+import { createLocalPage, discardLocalPage, getLocalPage, isLocalPageId, listLocalPages, removeLocalPage, resetLocalPagesForTests, updateLocalPage, localPagesReady, type LocalPage } from './localPages';
 import { registerOpenSession, resetOpenSessionsForTests } from './openSessions';
-import { requestSync, resetSyncEngineForTests, retryLocalPage } from './syncEngine';
+import { requestSync, resetSyncEngineForTests, retryLocalPage, setSyncOwner } from './syncEngine';
 
 const meta = (body: CreatePageBody, path: string): PageMeta => ({
   id: body.id!,
@@ -45,6 +46,7 @@ const meta = (body: CreatePageBody, path: string): PageMeta => ({
 
 beforeEach(() => {
   createPage.mockReset();
+  listSpaces.mockReset();
   clearPersistedState.mockClear();
   resetOpenSessionsForTests();
   resetLocalPagesForTests(memoryStore<LocalPage>((page) => page.id));
@@ -87,7 +89,7 @@ describe('the sync engine', () => {
     expect(listLocalPages()).toEqual([]);
   });
 
-  it('deletes the on-disk copy of a synced page nobody has open, and leaves an open one to its session', async () => {
+  it('never clears a copy on the strength of the create response alone', async () => {
     const closed = await createLocalPage({ space: 's', parentPath: '', title: 'Closed', kind: 'doc' });
     const open = await createLocalPage({ space: 's', parentPath: '', title: 'Open', kind: 'doc' });
     registerOpenSession(open.id);
@@ -95,7 +97,8 @@ describe('the sync engine', () => {
 
     await requestSync();
 
-    expect(clearPersistedState.mock.calls.map(([id]) => id)).toEqual([closed.id]);
+    expect(clearPersistedState).not.toHaveBeenCalled();
+    expect(getLocalPage(closed.id)).toBeUndefined();
   });
 
   it('keeps everything and stops when the network is still down', async () => {
@@ -142,5 +145,83 @@ describe('the sync engine', () => {
 
     expect(createPage).not.toHaveBeenCalled();
     expect(listLocalPages()).toHaveLength(1);
+  });
+});
+
+describe('offline-created pages belong to the account that made them', () => {
+  it('B neither sees, opens, syncs, retries nor deletes A\'s page; A syncs it later', async () => {
+    const store = memoryStore<LocalPage>((page) => page.id);
+    resetLocalPagesForTests(store, null);
+    setSyncOwner('A');
+    const page = await createLocalPage({ space: 's', parentPath: '', title: 'A secret plan', kind: 'doc' });
+    expect(page.owner).toBe('A');
+    createPage.mockImplementation(async (body) => meta(body, 'a-secret-plan.md'));
+
+    setSyncOwner('B');
+    expect(listLocalPages()).toEqual([]);
+    expect(listLocalPages('s')).toEqual([]);
+    expect(getLocalPage(page.id)).toBeUndefined();
+    expect(isLocalPageId(page.id)).toBe(false);
+    expect(await updateLocalPage(page.id, { title: 'mine now' })).toBeUndefined();
+    await retryLocalPage(page.id);
+    expect(await discardLocalPage(page.id)).toEqual([]);
+    await removeLocalPage(page.id);
+    await requestSync();
+    expect(createPage).not.toHaveBeenCalled();
+    expect((await store.getAll()).map((p) => [p.id, p.title])).toEqual([[page.id, 'A secret plan']]);
+
+    setSyncOwner('A');
+    expect(listLocalPages().map((p) => p.id)).toEqual([page.id]);
+    await requestSync();
+    expect(createPage).toHaveBeenCalledTimes(1);
+    expect(createPage.mock.calls[0][0].id).toBe(page.id);
+    expect(listLocalPages()).toEqual([]);
+  });
+
+  it('a record from before owners existed is hidden from everyone, kept, and adopted by the first account that can create in its space', async () => {
+    const store = memoryStore<LocalPage>((page) => page.id);
+    const legacy: LocalPage = { id: '01JZ0000000000000000000001', space: 's', kind: 'doc', title: 'Old draft', parentPath: '', path: 'old-draft.md', createdAt: '2026-10-01T00:00:00.000Z', state: 'pending', attempts: 0 };
+    await store.put(legacy);
+    resetLocalPagesForTests(store, null);
+    await localPagesReady();
+    createPage.mockImplementation(async (body) => meta(body, 'old-draft.md'));
+
+    // A viewer cannot create there: it stays hidden and untouched.
+    listSpaces.mockResolvedValue({ spaces: [{ slug: 's', myRole: 'viewer' }] });
+    setSyncOwner('B');
+    await requestSync();
+    expect(listLocalPages()).toEqual([]);
+    expect(createPage).not.toHaveBeenCalled();
+    expect(await discardLocalPage(legacy.id)).toEqual([]);
+    expect((await store.getAll()).length).toBe(1);
+
+    listSpaces.mockResolvedValue({ spaces: [{ slug: 's', myRole: 'editor' }] });
+    setSyncOwner('C');
+    await requestSync();
+    expect(createPage).toHaveBeenCalledTimes(1);
+    expect(listLocalPages()).toEqual([]);
+  });
+
+  it('pins a queued create to its owner and retains the draft on a cookie mismatch', async () => {
+    const page = await createLocalPage({ space: 's', parentPath: '', title: 'Private draft', kind: 'doc' });
+    createPage.mockRejectedValueOnce(new ApiError(409, 'changed account', { code: 'offline_account_changed' }));
+    await requestSync();
+    expect(createPage.mock.calls[0][1]).toBe(page.owner);
+    expect(page.owner).toBeTruthy();
+    expect(getLocalPage(page.id)?.state).toBe('pending');
+    expect(clearPersistedState).not.toHaveBeenCalled();
+  });
+
+  it('an account switch while a create is in flight stops the run before the next page', async () => {
+    resetLocalPagesForTests(memoryStore<LocalPage>((page) => page.id), null);
+    setSyncOwner('A');
+    await createLocalPage({ space: 's', parentPath: '', title: 'One', kind: 'doc' });
+    await createLocalPage({ space: 's', parentPath: '', title: 'Two', kind: 'doc' });
+    createPage.mockImplementation(async (body) => {
+      setSyncOwner('B');
+      return meta(body, `${body.title}.md`);
+    });
+    await requestSync();
+    expect(createPage).toHaveBeenCalledTimes(1);
   });
 });

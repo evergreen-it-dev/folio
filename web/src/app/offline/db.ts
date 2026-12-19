@@ -12,20 +12,45 @@
  * ydocPersistence.ts); this database holds the bookkeeping around them.
  */
 const DB_NAME = 'folio-offline';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
-/** `pages`: pages created offline, not on the server yet. `dirty`: server pages with local edits the server has not seen. */
-export type StoreName = 'pages' | 'dirty';
+/** `pages`: pages created offline, not on the server yet. `dirty`: the same for entries kept by versions before owners (read for migration, and owner-less entries stay here); `dirty2`: server pages with local edits the server has not seen, keyed by owner + page. */
+export type StoreName = 'pages' | 'dirty' | 'dirty2';
 
-const KEY_PATH: Record<StoreName, string> = { pages: 'id', dirty: 'pageId' };
+const KEY_PATH: Record<StoreName, string> = { pages: 'id', dirty: 'pageId', dirty2: 'key' };
 
 export interface KeyValueStore<T> {
   getAll(): Promise<T[]>;
   put(value: T): Promise<void>;
   delete(key: string): Promise<void>;
+  /** False once the store fell back to memory: a write then has NOT reached disk. Absent = always true. */
+  isDurable?(): boolean;
 }
 
 let opening: Promise<IDBDatabase> | null = null;
+
+/**
+ * True while the database upgrade is waiting for another tab (an older version of the app) to let go of it. The open
+ * is NOT given up on: it completes by itself the moment that tab closes or reloads, and every read made meanwhile
+ * waits for it (so the queue is read after the upgrade, not skipped). The shell shows a gentle note if it takes long.
+ */
+let blocked = false;
+const blockedListeners = new Set<() => void>();
+
+function setBlocked(next: boolean): void {
+  if (blocked === next) return;
+  blocked = next;
+  for (const listener of [...blockedListeners]) listener();
+}
+
+export function isOfflineStoreBlocked(): boolean {
+  return blocked;
+}
+
+export function subscribeOfflineStoreBlocked(listener: () => void): () => void {
+  blockedListeners.add(listener);
+  return () => blockedListeners.delete(listener);
+}
 
 function openDb(): Promise<IDBDatabase> {
   opening ??= new Promise<IDBDatabase>((resolve, reject) => {
@@ -36,9 +61,19 @@ function openDb(): Promise<IDBDatabase> {
         if (!db.objectStoreNames.contains(name)) db.createObjectStore(name, { keyPath: KEY_PATH[name] });
       }
     };
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      setBlocked(false);
+      const db = request.result;
+      // A future upgrade must never be held up by this tab: let go of the database, the next use reopens it.
+      db.onversionchange = () => {
+        db.close();
+        if (opening) opening = null;
+      };
+      resolve(db);
+    };
     request.onerror = () => reject(request.error ?? new Error('indexedDB open failed'));
-    request.onblocked = () => reject(new Error('indexedDB open blocked'));
+    // Another tab still holds the old version open: keep waiting (success follows once it lets go).
+    request.onblocked = () => setBlocked(true);
   }).catch((error) => {
     opening = null;
     throw error;
@@ -46,17 +81,26 @@ function openDb(): Promise<IDBDatabase> {
   return opening;
 }
 
-function run<R>(name: StoreName, mode: IDBTransactionMode, work: (store: IDBObjectStore) => IDBRequest<R>): Promise<R> {
-  return openDb().then(
-    (db) =>
-      new Promise<R>((resolve, reject) => {
-        const tx = db.transaction(name, mode);
-        const request = work(tx.objectStore(name));
-        tx.oncomplete = () => resolve(request.result);
-        tx.onerror = () => reject(tx.error ?? request.error ?? new Error('indexedDB transaction failed'));
-        tx.onabort = () => reject(tx.error ?? new Error('indexedDB transaction aborted'));
-      }),
-  );
+function run<R>(name: StoreName, mode: IDBTransactionMode, work: (store: IDBObjectStore) => IDBRequest<R>, retried = false): Promise<R> {
+  return openDb()
+    .then(
+      (db) =>
+        new Promise<R>((resolve, reject) => {
+          const tx = db.transaction(name, mode);
+          const request = work(tx.objectStore(name));
+          tx.oncomplete = () => resolve(request.result);
+          tx.onerror = () => reject(tx.error ?? request.error ?? new Error('indexedDB transaction failed'));
+          tx.onabort = () => reject(tx.error ?? new Error('indexedDB transaction aborted'));
+        }),
+    )
+    .catch((error: unknown) => {
+      // The connection was closed under us by an upgrade in another tab (onversionchange): reopen once.
+      if (!retried && error instanceof Error && error.name === 'InvalidStateError') {
+        opening = null;
+        return run(name, mode, work, true);
+      }
+      throw error;
+    });
 }
 
 export function memoryStore<T>(keyOf: (value: T) => string): KeyValueStore<T> {
@@ -93,6 +137,7 @@ export function openStore<T>(name: StoreName, keyOf: (value: T) => string): KeyV
     }
   };
   return {
+    isDurable: () => !broken,
     getAll: () => guard(() => run<T[]>(name, 'readonly', (store) => store.getAll() as IDBRequest<T[]>), memory.getAll),
     put: async (value) => {
       // Memory always gets the write too: it is what a later fallback reads.

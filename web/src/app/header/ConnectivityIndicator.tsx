@@ -1,12 +1,15 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CloudOff, RefreshCw, WifiLow } from 'lucide-react';
 import { Link } from 'react-router';
+import { useQueryClient } from '@tanstack/react-query';
+import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { useOutsideClick } from '../hooks';
 import { useConnectivity } from '../offline/connectivity';
 import { useDirtyDocs } from '../offline/dirtyDocs';
 import { useLocalPages } from '../offline/localPages';
-import { requestSync, retryLocalPage, usePendingCount, useSyncStatus } from '../offline/syncEngine';
+import { isSessionOpen } from '../offline/openSessions';
+import { discardPausedDoc, requestManualSync, retryLocalPage, retryPausedDoc, usePausedDocs, usePendingCount, useSyncStatus } from '../offline/syncEngine';
 import '../i18n/register';
 
 /**
@@ -29,17 +32,42 @@ export function ConnectivityIndicator() {
   const sync = useSyncStatus();
   const locals = useLocalPages();
   const dirty = useDirtyDocs();
+  const paused = usePausedDocs();
+  const queryClient = useQueryClient();
+  // The confirmation names ONE queue entry (page + its `since`), not just a page.
+  const [discarding, setDiscarding] = useState<{ pageId: string; since: string } | null>(null);
+  const discardTarget = discarding ? paused.find((d) => d.pageId === discarding.pageId && d.since === discarding.since) : undefined;
+  // The pause was lifted, the entry synced, or another edit took its place: the dialog goes away with it.
+  useEffect(() => {
+    if (discarding && !discardTarget) setDiscarding(null);
+  }, [discarding, discardTarget]);
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   useOutsideClick([rootRef], () => setOpen(false));
 
-  if (connectivity === 'online' && pending === 0 && !sync.running) return null;
+  // Pages paused after a 404/410 are not pending (no automatic retries), but they are NOT synced either: the
+  // indicator stays until the user retries or discards them, so their edits never drop out of view.
+  const pausedTitle = (pageId: string): string => queryClient.getQueryData<{ title?: string }>(['page', pageId])?.title || pageId;
 
-  const mode: 'offline' | 'degraded' | 'syncing' | 'pending' =
-    connectivity === 'offline' ? 'offline' : sync.running ? 'syncing' : connectivity === 'degraded' ? 'degraded' : 'pending';
+  if (connectivity === 'online' && pending === 0 && paused.length === 0 && !sync.running) return null;
+
+  const mode: 'offline' | 'degraded' | 'syncing' | 'pending' | 'paused' =
+    connectivity === 'offline'
+      ? 'offline'
+      : sync.running
+        ? 'syncing'
+        : connectivity === 'degraded'
+          ? 'degraded'
+          : pending > 0
+            ? 'pending'
+            : 'paused';
 
   const label =
-    mode === 'pending' ? t('offline.status.pending', { count: pending }) : t(`offline.status.${mode}`);
+    mode === 'pending'
+      ? t('offline.status.pending', { count: pending })
+      : mode === 'paused'
+        ? t('offline.status.paused', { count: paused.length })
+        : t(`offline.status.${mode}`);
   const hint = mode === 'offline' || mode === 'degraded' ? t(`offline.title.${mode}`) : label;
 
   const tone =
@@ -82,7 +110,7 @@ export function ConnectivityIndicator() {
           )}
 
           <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-neutral-400">{t('offline.panel.heading')}</div>
-          {pending === 0 ? (
+          {pending === 0 && paused.length === 0 ? (
             <p className="text-neutral-500 dark:text-neutral-400">{t('offline.panel.empty')}</p>
           ) : (
             <ul className="flex max-h-64 flex-col gap-1 overflow-y-auto">
@@ -112,17 +140,54 @@ export function ConnectivityIndicator() {
                   )}
                 </li>
               ))}
-              {dirty.length > 0 && (
-                <li className="text-neutral-600 dark:text-neutral-300">{t('offline.panel.unsyncedEdits', { count: dirty.length })}</li>
+              {dirty.length - paused.length > 0 && (
+                <li className="text-neutral-600 dark:text-neutral-300">{t('offline.panel.unsyncedEdits', { count: dirty.length - paused.length })}</li>
               )}
             </ul>
           )}
 
-          {pending > 0 && (
+          {paused.length > 0 && (
+            <div data-testid="paused-docs" className="mt-2 border-t border-neutral-200 pt-2 dark:border-neutral-700">
+              <p className="mb-1 text-neutral-700 dark:text-neutral-200">{t('offline.panel.paused', { count: paused.length })}</p>
+              <p className="mb-1 text-xs text-neutral-500 dark:text-neutral-400">{t('offline.panel.pausedHint')}</p>
+              <ul className="flex max-h-48 flex-col gap-1 overflow-y-auto">
+                {paused.map((doc) => (
+                  <li key={doc.pageId} className="flex items-center gap-2">
+                    <Link
+                      to={`/s/${doc.space}/p/${doc.pageId}`}
+                      onClick={() => setOpen(false)}
+                      className="min-w-0 flex-1 truncate text-neutral-800 underline-offset-2 hover:underline dark:text-neutral-100"
+                    >
+                      {pausedTitle(doc.pageId)}
+                    </Link>
+                    <button
+                      type="button"
+                      disabled={connectivity === 'offline' || sync.running}
+                      onClick={() => void retryPausedDoc(doc.pageId)}
+                      className="shrink-0 rounded-md border border-neutral-300 px-2 py-0.5 text-xs hover:bg-neutral-100 disabled:opacity-50 dark:border-neutral-600 dark:hover:bg-neutral-800"
+                    >
+                      {t('offline.panel.retry')}
+                    </button>
+                    {!isSessionOpen(doc.pageId) && (
+                      <button
+                        type="button"
+                        onClick={() => setDiscarding({ pageId: doc.pageId, since: doc.since })}
+                        className="shrink-0 rounded-md border border-red-300 px-2 py-0.5 text-xs text-red-700 hover:bg-red-50 dark:border-red-700 dark:text-red-300 dark:hover:bg-red-950"
+                      >
+                        {t('offline.panel.discard')}
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {(pending > 0 || paused.length > 0) && (
             <button
               type="button"
               disabled={connectivity === 'offline' || sync.running}
-              onClick={() => void requestSync()}
+              onClick={() => void requestManualSync()}
               className="mt-3 inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
             >
               <RefreshCw size={12} aria-hidden="true" className={sync.running ? 'animate-spin' : undefined} />
@@ -130,6 +195,22 @@ export function ConnectivityIndicator() {
             </button>
           )}
         </div>
+      )}
+
+      {discardTarget && (
+        <ConfirmDialog
+          title={t('offline.panel.discardConfirmTitle')}
+          destructive
+          confirmLabel={t('offline.panel.discard')}
+          onCancel={() => setDiscarding(null)}
+          onConfirm={() => {
+            const { pageId, since } = discardTarget;
+            setDiscarding(null);
+            void discardPausedDoc(pageId, since);
+          }}
+        >
+          {t('offline.panel.discardConfirmBody', { title: pausedTitle(discardTarget.pageId) })}
+        </ConfirmDialog>
       )}
     </div>
   );

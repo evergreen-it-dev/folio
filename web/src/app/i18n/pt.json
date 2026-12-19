@@ -265,6 +265,7 @@
     "pathEscapes": "O caminho aponta para fora do espaço.",
     "notAPageId": "Isto é uma pasta, não uma página — esta ação não se aplica a ela.",
     "unavailable": "O servidor está temporariamente indisponível (pode estar sendo atualizado). Tente novamente em um minuto.",
+    "pageSaving": "A página ainda está sendo salva. Tente novamente em instantes.",
     "status": {
       "badRequest": "O servidor rejeitou a solicitação: {{detail}}",
       "unauthorized": "Entre novamente — sua sessão foi encerrada.",
@@ -345,7 +346,10 @@
       "space": "Você não tem acesso ao espaço “{{space}}”.",
       "restrictedPage": "Esta página está aberta apenas a pessoas específicas. Solicite acesso e o proprietário receberá o pedido.",
       "restrictedPageAdmin": "Esta página está aberta apenas a pessoas específicas. Como administrador do Folio, você pode dar acesso a si mesmo (isso fica registrado no registro de acesso).",
-      "generic": "Você não tem acesso a esta página."
+      "generic": "Você não tem acesso a esta página.",
+      "unknownTitle": "Não encontrado ou sem acesso",
+      "unknownSpace": "O espaço “{{space}}” não existe ou você não tem acesso a ele.",
+      "unknownPage": "Esta página não existe ou você não tem acesso a ela."
     },
     "root": {
       "connectionError": "Não foi possível conectar ao servidor do Folio. Verifique se o servidor está em execução e recarregue a página.",
@@ -420,10 +424,10 @@
       "crashed": "Não foi possível exibir esta página.",
       "chunkFailed": "Não foi possível carregar parte do aplicativo. Recarregue a página.",
       "loading": "Carregando a página…",
-      "notFound": "Esta página não foi encontrada — ela pode ter sido excluída ou movida.",
+      "notFound": "Esta página não foi encontrada — ela pode ter sido movida, renomeada ou excluída, ou você pode não ter acesso a ela.",
       "loadFailed": "Não foi possível carregar a página",
       "gone": {
-        "title": "Esta página foi movida ou removida",
+        "title": "Esta página não está disponível",
         "body": "Esta página não foi encontrada — ela pode ter sido movida, renomeada ou excluída. Busque por ela ou vá para o início do espaço.",
         "spaceHome": "Ir para {{space}}",
         "searchLabel": "Buscar neste espaço",
@@ -1051,10 +1055,8 @@
     "starred": {
       "title": "Favoritos",
       "unavailable": "Indisponível",
-      "deleted": "Página excluída",
-      "deletedHint": "Esta página não existe mais. Se foi excluída, ela pode ser restaurada da lixeira.",
-      "noAccess": "Sem acesso",
-      "noAccessHint": "A página existe, mas você não tem acesso ao espaço dela.",
+      "noAccess": "Não encontrado ou sem acesso",
+      "noAccessHint": "Esta página não existe ou você não tem acesso a ela.",
       "remove": "Remover dos favoritos"
     },
     "tree": {
@@ -2084,6 +2086,7 @@
       "selfGrant": "Conceder acesso a mim",
       "selfGranting": "Abrindo…",
       "selfGrantFailed": "Não foi possível conceder acesso a você",
+      "selfGrantNotFound": "Não há nada para abrir: esta página não foi encontrada.",
       "failed": "Não foi possível enviar a solicitação"
     }
   },
@@ -2225,11 +2228,17 @@
       "offline": "Offline",
       "degraded": "Conexão ruim",
       "syncing": "Sincronizando…",
-      "pending": "Não sincronizado: {{count}}"
+      "pending": "Não sincronizado: {{count}}",
+      "paused": "Sincronização em pausa: {{count}}"
     },
     "title": {
       "offline": "Não foi possível acessar o servidor. Novas páginas e edições ficam neste dispositivo e são enviadas assim que a conexão voltar.",
       "degraded": "A conexão está lenta ou instável. O salvamento pode demorar; nada será perdido."
+    },
+    "storageBlocked": "Concluindo uma atualização do armazenamento offline: feche as outras abas do Folio ou recarregue-as.",
+    "unprotected": {
+      "warning": "Suas últimas alterações não estão sendo salvas neste dispositivo (o armazenamento local não está disponível). Permaneça nesta página até sincronizarem.",
+      "leave": "Suas alterações não foram salvas neste dispositivo e não chegaram ao servidor. Sair da página mesmo assim?"
     },
     "panel": {
       "heading": "Aguardando sincronização",
@@ -2237,6 +2246,11 @@
       "unsyncedEdits": "Páginas com edições não enviadas: {{count}}",
       "syncNow": "Sincronizar agora",
       "retry": "Tentar novamente",
+      "paused": "Páginas que não puderam ser sincronizadas (sem acesso, somente leitura ou excluídas): {{count}}",
+      "pausedHint": "Suas edições ainda estão neste dispositivo. Tente de novo ou descarte-as se a página não existir mais.",
+      "discard": "Descartar",
+      "discardConfirmTitle": "Descartar as edições não sincronizadas?",
+      "discardConfirmBody": "As edições feitas offline em “{{title}}” serão excluídas deste dispositivo. Não será possível recuperá-las.",
       "state": {
         "pending": "aguardando conexão",
         "syncing": "enviando",

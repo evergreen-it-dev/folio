@@ -56,23 +56,22 @@ describe('StarredSection — a star whose page cannot be opened', () => {
     vi.unstubAllGlobals();
   });
 
-  it('says the page was DELETED on a 404, not a vague "unavailable"', async () => {
+  it('uses the unified "not found or no access" wording on a 404: it must not claim the page was deleted', async () => {
     await i18next.changeLanguage('en');
     stubFetch(404);
     renderSection();
 
-    expect(await screen.findByText('Page deleted')).toBeTruthy();
-    // Now that the trash exists, the hint has to lead to it.
-    expect(screen.getByTitle(/trash/i)).toBeTruthy();
-    expect(screen.queryByText('No access')).toBeNull();
+    expect(await screen.findByText('Not found or no access')).toBeTruthy();
+    expect(screen.queryByText('Page deleted')).toBeNull();
+    expect(screen.queryByTitle(/trash/i)).toBeNull();
   });
 
-  it('says ACCESS is missing on a 403 — a different cause needing a different action', async () => {
+  it('says the same on a 403, so the label never tells a revoked page from a deleted one', async () => {
     await i18next.changeLanguage('en');
     stubFetch(403);
     renderSection();
 
-    expect(await screen.findByText('No access')).toBeTruthy();
+    expect(await screen.findByText('Not found or no access')).toBeTruthy();
     expect(screen.queryByText('Page deleted')).toBeNull();
   });
 

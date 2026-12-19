@@ -39,7 +39,7 @@ export interface UserMenuProps {
 /** Sidebar-bottom user menu: avatar initials + name, opens to the account section (personal settings, tokens, git, AI), administration (instance-admin only), and sign-out. */
 export function UserMenu({ space = '' }: UserMenuProps) {
   const { t } = useTranslation('app');
-  const { user, logout } = useAuth();
+  const { user, logout, memberships } = useAuth();
   const navigate = useNavigate();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -57,7 +57,9 @@ export function UserMenu({ space = '' }: UserMenuProps) {
   // get the analytics of their own spaces. Asked once per session when the sidebar
   // mounts — not when the menu opens — so the item is already known by the time the
   // panel is measured and positioned (it would otherwise grow after placement).
-  const spaceAdminAccess = useAssistantAccess(!user.isAdmin);
+  // Asked only of someone who administers at least one space: for anybody else the answer is always 403.
+  const administersASpace = Object.values(memberships ?? {}).includes('admin');
+  const spaceAdminAccess = useAssistantAccess(!user.isAdmin && administersASpace);
   const showSpaceAnalytics = !user.isAdmin && spaceAdminAccess.isSuccess;
 
   return (

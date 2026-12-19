@@ -30,6 +30,8 @@ async function listMigrationFiles(): Promise<string[]> {
 export async function runMigrations(pool: Pool): Promise<{ applied: string[] }> {
   const client = await pool.connect();
   try {
+    // A migration may rewrite a large table; the pool's statement timeout is for the application's own short statements.
+    await client.query('SET statement_timeout = 0');
     await client.query(
       `CREATE TABLE IF NOT EXISTS schema_migrations (
          name text PRIMARY KEY,
@@ -58,7 +60,11 @@ export async function runMigrations(pool: Pool): Promise<{ applied: string[] }> 
 
     return { applied: pending };
   } finally {
-    client.release();
+    // The connection goes back to the pool: its own limit with it.
+    await client.query('RESET statement_timeout').then(
+      () => client.release(),
+      (err: Error) => client.release(err),
+    );
   }
 }
 

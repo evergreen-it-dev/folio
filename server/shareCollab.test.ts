@@ -138,6 +138,28 @@ describe('WS /collab share-token auth (round 8, real http server + real WS clien
     await teardownSchema();
   });
 
+  it('rejects a reconnect from an old account before opening the room', async () => {
+    const owner = await authStore.createUser({ email: 'reconnect@collab-test.local', name: 'Owner', passwordHash: 'x', isAdmin: false });
+    const space = await storage.createSpace('Reconnect ' + Date.now(), owner.id);
+    const page = await storage.createPage({ space: space.slug, parentPath: '', title: 'Reconnect', kind: 'doc' });
+    await authStore.setMembership(space.slug, owner.id, 'editor');
+    const session = await authStore.createSession(owner.id);
+    try {
+      const connect = (account: string) => new Promise<number>((resolve) => {
+        const ws = new WS('ws://127.0.0.1:' + port + '/collab/' + page.id + '?offlineOwner=' + account,
+          { headers: { Cookie: 'folio_session=' + session.token } });
+        ws.on('open', () => { ws.once('close', () => resolve(101)); ws.close(); });
+        ws.on('unexpected-response', (_req, response) => { response.resume(); resolve(response.statusCode!); });
+        ws.on('error', () => resolve(0));
+      });
+      expect(await connect('previous-account')).toBe(404);
+      expect(await connect(owner.id)).toBe(101);
+      await collab.roomSettled(page.id);
+    } finally {
+      await deleteTestSpace(space.slug);
+    }
+  });
+
   it('edit-mode share token gets real write access; view-mode is read-only; wrong page/revoked/absent tokens are all rejected', async () => {
     const owner = await authStore.createUser({ email: 'share-owner@collab-test.local', name: 'Owner', passwordHash: 'x', isAdmin: false });
     const space = await storage.createSpace(`Share Collab ${Date.now()}`, owner.id);

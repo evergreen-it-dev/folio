@@ -45,6 +45,8 @@ beforeAll(async () => {
 
 vi.mock('./auth/AuthProvider', () => ({
   useSpaceRole: () => 'editor' as const,
+  // OfflineRuntime binds the offline queue to the signed-in account through this.
+  useAuthOptional: () => ({ user: { id: 'u1', isAdmin: false } }),
   // Shell's subtree reaches useAuth(); a plain non-admin stand-in is all this test needs.
   useAuth: () => ({ user: { id: 'u1', name: 'Test User', email: 't@t.local', isAdmin: false, createdAt: '' }, memberships: {}, logout: () => {}, loggingOut: false }),
 }));

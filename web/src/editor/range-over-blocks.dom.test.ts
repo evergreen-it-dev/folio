@@ -5,6 +5,7 @@
  * flipped it to pipes, `| --- |` and the `[//]: # (folio-table: …)` line).
  * Only a caret, or a selection entirely inside the block's markdown, opens it.
  */
+import { forceParsing } from '@codemirror/language';
 import { EditorSelection, EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -30,10 +31,15 @@ function mount(): EditorView {
     parent: document.body,
   });
   views.push(view);
+  forceParsing(view, view.state.doc.length, 1000);
   return view;
 }
 
-const folded = (view: EditorView) => view.dom.querySelector('.cm-md-table-widget') !== null;
+function folded(view: EditorView): boolean {
+  // Under load CodeMirror may defer parsing until the next frame.
+  forceParsing(view, view.state.doc.length, 1000);
+  return view.dom.querySelector('.cm-md-table-widget') !== null;
+}
 const select = (view: EditorView, anchor: number, head: number) => view.dispatch({ selection: EditorSelection.single(anchor, head) });
 
 describe('a selection over a table', () => {
@@ -46,6 +52,8 @@ describe('a selection over a table', () => {
 
   it('covering it whole (Cmd+A, a shift-click below) keeps the grid', () => {
     const view = mount();
+    select(view, from, to);
+    expect(folded(view)).toBe(true);
     select(view, 0, DOC.length);
     expect(folded(view)).toBe(true);
     select(view, DOC.indexOf('Above'), DOC.indexOf('Below') + 2);
@@ -65,6 +73,7 @@ describe('revealsBlock', () => {
   it('opens on a caret touching the block or a range inside it, never on a crossing range', () => {
     expect(revealsBlock([{ from: 5, to: 5 }], 5, 10)).toBe(true);
     expect(revealsBlock([{ from: 10, to: 10 }], 5, 10)).toBe(true);
+    expect(revealsBlock([{ from: 5, to: 10 }], 5, 10)).toBe(false);
     expect(revealsBlock([{ from: 6, to: 9 }], 5, 10)).toBe(true);
     expect(revealsBlock([{ from: 2, to: 7 }], 5, 10)).toBe(false);
     expect(revealsBlock([{ from: 0, to: 20 }], 5, 10)).toBe(false);
@@ -74,6 +83,31 @@ describe('revealsBlock', () => {
 
 describe('editing over a selection that crosses a table', () => {
   const type = (view: EditorView, text: string, userEvent = 'input.type') => view.dispatch({ ...view.state.replaceSelection(text), userEvent });
+
+  it.each(['delete.backward', 'delete.forward', 'delete.cut', 'input.paste', 'input.type'])(
+    '%s preserves the table when the selection only touches its edge',
+    (event) => {
+      const insert = event.startsWith('input') ? 'X' : '';
+      const before = mount();
+      select(before, DOC.indexOf('the table.'), from);
+      type(before, insert, event);
+      expect(before.state.doc.toString()).toBe(`# T\n\nAbove ${insert}\n\n${TABLE}\n\nBelow.\n`);
+      expect(folded(before)).toBe(true);
+      const after = mount();
+      select(after, DOC.indexOf('Below') + 2, to);
+      type(after, insert, event);
+      expect(after.state.doc.toString()).toBe(`# T\n\nAbove the table.\n\n${TABLE}\n\n${insert}low.\n`);
+      expect(folded(after)).toBe(true);
+    },
+  );
+
+  it('Shift+Arrow selects one character in source mode', () => {
+    const view = mount();
+    select(view, from + 2, from + 2);
+    view.dispatch({ selection: EditorSelection.single(from + 2, from + 3), userEvent: 'select' });
+    expect(view.state.selection.main.to).toBe(from + 3);
+    expect(folded(view)).toBe(false);
+  });
 
   it('typing from the paragraph into the table takes the whole table, never half of it', () => {
     const view = mount();

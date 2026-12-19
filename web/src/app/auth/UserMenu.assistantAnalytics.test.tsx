@@ -34,10 +34,10 @@ function jsonResponse(body: unknown, status = 200) {
   return { ok: status >= 200 && status < 300, status, json: () => Promise.resolve(body) };
 }
 
-function stubApi(options: { isAdmin?: boolean; access: AdminAssistantAccess | 'forbidden' }) {
+function stubApi(options: { isAdmin?: boolean; access: AdminAssistantAccess | 'forbidden'; memberships?: Record<string, string> }) {
   const user: User = { ...USER, isAdmin: options.isAdmin ?? false };
   const fetchMock = vi.fn((url: string) => {
-    if (url === '/api/auth/state') return Promise.resolve(jsonResponse({ needsSetup: false, user, memberships: {} }));
+    if (url === '/api/auth/state') return Promise.resolve(jsonResponse({ needsSetup: false, user, memberships: options.memberships ?? { eng: 'admin' } }));
     if (url === '/api/me/stars') return Promise.resolve(jsonResponse({ spaces: [], pages: [], emojis: [] }));
     if (url === '/api/admin/assistant/access') {
       return Promise.resolve(options.access === 'forbidden' ? jsonResponse({ error: 'requires instance or space admin' }, 403) : jsonResponse(options.access));
@@ -100,5 +100,14 @@ describe('UserMenu: Assistant analytics item', () => {
     expect(screen.getByRole('menuitem', { name: 'Users' })).toBeTruthy();
     expect(screen.queryByRole('separator')).toBeNull();
     expect(accessCalls()).toBe(0);
+  });
+
+  it('does not ask the access endpoint at all of someone who administers no space (it would always be a 403)', async () => {
+    const { accessCalls } = stubApi({ access: 'forbidden', memberships: { eng: 'editor', docs: 'viewer' } });
+    renderMenu();
+    await openMenu();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(accessCalls()).toBe(0);
+    expect(screen.queryByRole('menuitem', { name: 'Assistant analytics' })).toBeNull();
   });
 });

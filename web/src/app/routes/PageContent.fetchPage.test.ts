@@ -5,7 +5,7 @@
  * the server yet, so asking would open the page the user just made as an
  * error. Every other id still goes to the server, unchanged.
  */
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PageDoc } from '@shared/contracts';
 
 // Only fetchPage is under test; the editors are heavy and irrelevant here.
@@ -15,6 +15,8 @@ vi.mock('../../diagrams', () => ({ BoardEditor: () => null }));
 const { fetchPage } = await import('./PageContent');
 const { api } = await import('../api');
 const { createLocalPage, removeLocalPage, resetLocalPagesForTests } = await import('../offline/localPages');
+
+beforeEach(() => resetLocalPagesForTests());
 
 afterEach(() => {
   vi.restoreAllMocks();

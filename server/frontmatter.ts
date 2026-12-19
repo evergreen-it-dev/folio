@@ -201,6 +201,16 @@ export function folioCouldHaveWritten(key: FolioKey, value: unknown): boolean {
   }
 }
 
+/**
+ * gray-matter's stringify, except that the content is never parsed: given a string it reads a body that starts with
+ * `---` as a front matter block of its own and turns it into bogus keys ('0': t, '1': e, ...), losing the body.
+ * Same output otherwise, final newline included.
+ */
+function stringifyFile(content: string, data: Record<string, unknown>): string {
+  const head = matter.stringify('', data).slice(0, -1); // gray-matter ends an empty body with a blank line
+  return head + (content.endsWith('\n') ? content : `${content}\n`);
+}
+
 function freshFile(update: FolioFrontmatter, content: string): string {
   const fm: Record<string, unknown> = {};
   for (const key of FOLIO_FRONTMATTER_KEYS) {
@@ -208,7 +218,7 @@ function freshFile(update: FolioFrontmatter, content: string): string {
     if (intent && 'set' in intent) fm[key] = intent.set;
   }
   if (Object.keys(fm).length === 0) return content;
-  return matter.stringify(content, fm);
+  return stringifyFile(content, fm);
 }
 
 /** `key: value` as js-yaml writes it (possibly several lines, e.g. a folded long string). */
@@ -411,7 +421,7 @@ function mergeBlock(baseRaw: string | undefined, update: FolioFrontmatter, conte
   // eslint-disable-next-line no-console
   console.warn('[frontmatter] could not edit the block in place; rewriting it from its parsed data (comments and formatting are not kept)');
   if (Object.keys(expected).length === 0) return content;
-  return matter.stringify(content, expected);
+  return stringifyFile(content, expected);
 }
 
 // ---------------------------------------------------------------------------

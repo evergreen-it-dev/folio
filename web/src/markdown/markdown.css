@@ -399,6 +399,7 @@ html[data-theme='dark'] .folio-markdown .md-alert[data-callout-color='red'] { --
   text-align: left;
   vertical-align: top;
 }
+.folio-markdown :is(td, th):empty::before { content: '\00a0'; }
 .folio-markdown th { background: var(--md-bg-subtle); font-weight: 650; }
 
 /* `/2 columns` … `/5 columns`: still a valid GFM table in the file, but a
@@ -656,24 +657,16 @@ html[data-theme='dark'] .folio-markdown mark.folio-hl-cyan { background-color: #
 .folio-markdown .folio-cell-block--h2 { font-size: 1.15em; font-weight: 700; }
 .folio-markdown .folio-cell-block--h3 { font-size: 1.05em; font-weight: 700; }
 .folio-markdown .folio-cell-block--quote {
-  margin: 0.15em 0;
   padding-left: 0.6em;
   border-left: 3px solid var(--md-border);
   color: var(--md-fg-muted);
 }
-.folio-markdown td ul,
-.folio-markdown td ol,
-.folio-markdown th ul,
-.folio-markdown th ol {
-  margin: 0.15em 0;
-  padding-left: 1.1em;
-  /* Cards are dense: the marker stays inline, inside the cell's text column. */
-  list-style-position: inside;
+.folio-markdown :is(td, th) :is(ul, ol) {
+  margin: 0;
+  padding-left: 1.15em;
+  list-style-position: outside;
 }
-.folio-markdown td li,
-.folio-markdown th li { margin: 0.15em 0; }
-.folio-markdown td li > ul,
-.folio-markdown td li > ol { margin: 0.1em 0 0.15em; }
+.folio-markdown :is(td, th) li { margin: 0; }
 .folio-markdown td li > input[type='checkbox'] {
   margin: 0 0.5em 0 -1.1em;
   vertical-align: middle;

@@ -705,3 +705,20 @@ describe('heading and quote lines in a cell', () => {
     expect(cellBlockEdit('• a\n1. b', 0, 8, 'quote').value).toBe('> a\n> b');
   });
 });
+
+describe('Resizing merged cells', () => {
+  const merged = parseGfmTable('| A | B | C |\n| --- | --- | --- |\n| Name || x |\n| ^^ || y |')!;
+
+  it('extends a rectangular merge and preserves text when its first cell is deleted', () => {
+    const expanded = insertRow(merged, 0);
+    expect(expanded.rows[1]).toEqual(['^^', '', '']);
+    expect(serializeGfmTable(deleteRow(expanded, 1))).toEqual(serializeGfmTable(merged));
+    const smaller = deleteColumn(deleteRow(expanded, 0), 0);
+    expect(smaller.rows).toEqual([['Name', ''], ['^^', 'y']]);
+  });
+
+  it('keeps literal ^^ below a cell of a different width', () => {
+    const table = parseGfmTable('| A | B |\n| --- | --- |\n| Name ||\n| ^^ | b |')!;
+    expect(deleteRow(table, 0).rows).toEqual([['^^', 'b']]);
+  });
+});

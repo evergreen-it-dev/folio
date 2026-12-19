@@ -54,6 +54,9 @@ const RULES: { test: RegExp; key: string; values?: (m: RegExpMatchArray) => Reco
 
   { test: /^the journal page of this day is in the trash/i, key: 'errors.journalDayInTrash' },
 
+  // A 503 with Retry-After from a page still saving (server/errors.ts pageSaving).
+  { test: /^the page is still being saved\b/i, key: 'errors.pageSaving' },
+
   // --- roles / scopes -----------------------------------------------------
   { test: /^requires (\w+)\+ role in this space$/i, key: 'errors.requiresRole', values: (m) => ({ role: m[1] }) },
   { test: /^requires (\w+)\+ role in this page's space$/i, key: 'errors.requiresRolePage', values: (m) => ({ role: m[1] }) },

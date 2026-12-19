@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import * as fastifyCookieModule from '@fastify/cookie';
 import { SERVER_PORT } from '../shared/contracts.js';
 import { loadEnv } from './env.js';
-import { HttpError } from './errors.js';
+import { HttpError, httpErrorReply } from './errors.js';
 import * as storage from './storage.js';
 import * as collab from './collab.js';
 import { instanceNewPageMode } from './newPageMode.js';
@@ -87,7 +87,8 @@ app.decorateRequest('authUser', null);
 
 app.setErrorHandler((err, request, reply) => {
   if (err instanceof HttpError) {
-    reply.status(err.status).send(err.code ? { error: err.message, code: err.code } : { error: err.message });
+    const { headers, body } = httpErrorReply(err);
+    reply.headers(headers).status(err.status).send(body);
     return;
   }
   const message = err instanceof Error ? err.message : 'invalid request';
@@ -391,7 +392,9 @@ async function shutdown(signal: string): Promise<void> {
   // Release this process's live assistant runs first: a conversation must not stay blocked until a heartbeat goes stale.
   await assistantRuns.markRunsInterrupted(3_000).catch(() => {});
   try {
-    await collab.flushAll();
+    await collab.flushAll({ shutdown: true });
+    // Room states a failed save kept in memory would be lost with the process: one more try, not longer than 10 s.
+    await collab.settleForShutdown(10_000);
     await flushAllPendingSyncs();
     // Round 19: removes every cached GET /api/git/tree shallow clone's temp
     // dir under os.tmpdir() rather than leaving them for the next boot.

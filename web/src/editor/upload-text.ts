@@ -7,6 +7,12 @@
 import { t } from './i18n';
 import { formatLinkTarget, relativePath } from './paths';
 
+/** A clipboard link to the image itself is not a caption. */
+export function imageCaption(text: string): string {
+  const caption = text.trim();
+  return /^(?:https?:|blob:|file:|data:)\S+$/i.test(caption) ? '' : caption;
+}
+
 export interface TextEdit {
   from: number;
   to: number;

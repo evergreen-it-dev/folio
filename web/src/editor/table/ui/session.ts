@@ -36,11 +36,13 @@ import {
   inlineFormatEdit,
 } from '../../format';
 import {
+  imageCaption,
   isImageFile,
   markdownFor,
   placeholderFor,
   replacePlaceholderEdit,
 } from '../../upload-text';
+import { clipboardText } from './clipboard-grid';
 import { CELL_WRITE_LOST, cellHeld, holdCell, reportLostWrite } from '../../cell-hold';
 import { trackRange } from '../../refind';
 import { openFieldLinkPopover } from '../../link-popover';
@@ -952,6 +954,8 @@ export function beginEdit(
       try {
         if (event.shiftKey || event.key === 'y' || event.key === 'Y') host.redo();
         else host.undo();
+        // Undoing the paste also removes the new cell editor.
+        if (!field.isConnected && document.activeElement === document.body) host.focus();
       } finally {
         release();
       }
@@ -1012,7 +1016,7 @@ export function beginEdit(
       const value = cellTextToRaw(field.value);
       close();
       if (pending) applyEdit(host, wrap, (table) => setCell(table, ref.row, ref.col, value), { joinUndo: cellSession.dirty });
-      writeRange(wrap, null);
+      writeRange(host, wrap, null);
       paintSelection(wrap);
       host.focus();
       return;
@@ -1094,12 +1098,15 @@ export function beginEdit(
     const images = Array.from(event.clipboardData?.files ?? []).filter(isImageFile);
     if (images.length > 0) {
       event.preventDefault();
+      const caption = imageCaption(event.clipboardData?.getData('text/plain') ?? '');
+      if (caption) field.setRangeText(sanitizeCellPaste(caption) + '\n', field.selectionStart, field.selectionEnd, 'end');
       void pasteCellImages(host, field, images, autosize);
       return;
     }
-    const text = event.clipboardData?.getData('text/plain');
-    if (text === undefined) return;
+    if (!event.clipboardData) return;
     event.preventDefault();
+    const text = clipboardText(event.clipboardData);
+    if (!text) return;
     const start = field.selectionStart ?? field.value.length;
     const end = field.selectionEnd ?? start;
     // A lone URL pasted over selected words links them instead of replacing

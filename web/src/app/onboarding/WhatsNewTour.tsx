@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { Sparkles } from 'lucide-react';
@@ -67,6 +67,9 @@ export function WhatsNewTour({ delayMs = 800 }: { delayMs?: number }) {
   // null until the first measure, so the card never flashes its «no anchors» list.
   const [pins, setPins] = useState<Pin[] | null>(null);
 
+  const hintCancelled = useRef(false);
+  const pendingTimer = useRef<number | null>(null);
+
   const show = useCallback(() => setOpen(true), []);
   const close = useCallback(() => {
     markWhatsNewSeen();
@@ -78,7 +81,11 @@ export function WhatsNewTour({ delayMs = 800 }: { delayMs?: number }) {
     if (hasSeenWhatsNew()) return;
     const demo = (queryClient.getQueryData(['auth', 'state']) as { demo?: unknown } | undefined)?.demo;
     if (demo) return;
-    const timer = window.setTimeout(show, delayMs);
+    const timer = window.setTimeout(() => {
+      // The menu may have been opened during the delay: that already counts as seen, and the hint must not appear after it.
+      if (!hintCancelled.current && !hasSeenWhatsNew()) show();
+    }, delayMs);
+    pendingTimer.current = timer;
     return () => window.clearTimeout(timer);
   }, [queryClient, show, delayMs]);
 
@@ -89,7 +96,11 @@ export function WhatsNewTour({ delayMs = 800 }: { delayMs?: number }) {
 
   // The user opened the menu on their own: the hint has done its job.
   useEffect(() => {
-    const hide = () => setOpen(false);
+    const hide = () => {
+      hintCancelled.current = true;
+      if (pendingTimer.current !== null) window.clearTimeout(pendingTimer.current);
+      setOpen(false);
+    };
     window.addEventListener(WHATS_NEW_DISMISS_EVENT, hide);
     return () => window.removeEventListener(WHATS_NEW_DISMISS_EVENT, hide);
   }, []);
@@ -153,7 +164,6 @@ export function WhatsNewTour({ delayMs = 800 }: { delayMs?: number }) {
           </div>
           <button
             type="button"
-            autoFocus
             onClick={close}
             className="shrink-0 rounded-md bg-indigo-500 px-3 py-1.5 text-[13px] font-medium text-white hover:bg-indigo-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300 dark:bg-indigo-600 dark:hover:bg-indigo-700"
           >

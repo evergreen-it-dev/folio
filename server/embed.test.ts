@@ -253,14 +253,14 @@ describe('embedded notes and public wikilinks (real PG)', () => {
       }
     });
 
-    it('ACL: the same gate as reading the page - no session 401, no access 403, a restricted page for its granted people only, `.agent` for admins only, a missing page 404', async () => {
+    it('ACL: the same gate as reading the page - no session 401, no access 404 (as a missing page), a restricted page for its granted people only, `.agent` for admins only, a missing page 404', async () => {
       expect((await get(`/api/pages/${ids['whole.md']}/embed`)).status).toBe(401);
-      expect((await get(`/api/pages/${ids['whole.md']}/embed`, outsiderAuth)).status).toBe(403);
+      expect((await get(`/api/pages/${ids['whole.md']}/embed`, outsiderAuth)).status).toBe(404);
       expect((await get(`/api/pages/${ids['whole.md']}/embed`, grantedAuth)).status).toBe(200);
 
       const closed = `/api/pages/${ids['restricted.md']}/embed`;
-      expect((await get(closed, editorAuth)).status).toBe(403);
-      expect((await get(closed, outsiderAuth)).status).toBe(403);
+      expect((await get(closed, editorAuth)).status).toBe(404);
+      expect((await get(closed, outsiderAuth)).status).toBe(404);
       const allowed = await get(closed, grantedAuth);
       expect(allowed.status).toBe(200);
       expect(allowed.body.markdown).toBe('# Restricted\n\nOnly the granted.\n');

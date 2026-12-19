@@ -204,3 +204,18 @@ describe('matchApiErrorRule — repository URL with credentials', () => {
     }
   });
 });
+
+describe('a page that is still saving (503 page_saving)', () => {
+  const message = 'the page is still being saved by an editor that just closed; wait a few seconds and try the same call again';
+
+  it('is named by a rule and shown in every language, never the English the server wrote', () => {
+    expect(matchApiErrorRule(message)?.key).toBe('errors.pageSaving');
+    for (const lang of UI_LANGUAGES) {
+      const text = apiErrorText(translator(lang), new ApiError(503, message));
+      expect(text, lang).not.toBe(message);
+      expect(text, lang).not.toBe(translator(lang)('errors.unavailable'));
+      expect(text.startsWith('errors.'), lang).toBe(false);
+    }
+    expect(apiErrorText(en, new ApiError(503, message))).toBe('The page is still saving. Try again in a moment.');
+  });
+});

@@ -45,9 +45,7 @@ import {
   setColumnWidths,
   setRangeBackground,
   setTableDisplay,
-  spanMatrix,
-  isRowSpan,
-  expandRange,
+  clearCellRange,
   unmergeRange,
   type GfmTable,
 } from './model/gfm-table';
@@ -206,19 +204,8 @@ const OPS: Op[] = [
   {
     // `copyCellRange` with `cut`: every selected cell that is not a span continuation is cleared.
     name: 'cut-range-all',
-    build: (rows, cols) => (current) => {
-      const range = expandRange(current, { top: HEADER_ROW, bottom: rows - 1, left: 0, right: cols - 1 });
-      const spans = spanMatrix(current);
-      let next = current;
-      for (let row = range.top; row <= range.bottom; row++) {
-        for (let col = range.left; col <= range.right; col++) {
-          const raw = row === HEADER_ROW ? current.header[col] : current.rows[row]?.[col];
-          if (raw === undefined || isRowSpan(raw) || spans[row + 1]?.[col]) continue;
-          next = setCell(next, row, col, '');
-        }
-      }
-      return next;
-    },
+    build: (rows, cols) => (current) =>
+      clearCellRange(current, { top: HEADER_ROW, bottom: rows - 1, left: 0, right: cols - 1 }),
   },
 ];
 

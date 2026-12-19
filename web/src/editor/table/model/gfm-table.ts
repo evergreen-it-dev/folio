@@ -453,10 +453,19 @@ export function setCell(table: GfmTable, row: number, col: number, value: string
 export function insertRow(table: GfmTable, afterRow: number): GfmTable {
   const at = Math.min(Math.max(afterRow + 1, 0), table.rows.length);
   return rewrite(table, (draft) => {
-    draft.rows.splice(at, 0, new Array<string>(draft.header.length).fill(''));
-    // A row landing inside a vertical merge extends it; anywhere else it is a
-    // plain new row (which is also what an empty span row means).
-    draft.spans.splice(gridRow(at), 0, new Array<boolean>(draft.header.length).fill(false));
+    const cells = new Array<string>(draft.header.length).fill('');
+    const spans = new Array<boolean>(draft.header.length).fill(false);
+    // Inserting inside a merged cell extends it across its full width.
+    if (at > 0 && table.rows[at]?.some(isRowSpan)) {
+      const layout = tableLayout(table);
+      for (const box of new Set(layout.grid[gridRow(at)])) {
+        if (box.row >= gridRow(at)) continue;
+        cells[box.col] = ROW_SPAN;
+        for (let i = 1; i < box.colSpan; i++) spans[box.col + i] = true;
+      }
+    }
+    draft.rows.splice(at, 0, cells);
+    draft.spans.splice(gridRow(at), 0, spans);
     draft.attrs = remapAttrs(draft.attrs, (row) => (row >= at ? row + 1 : row), same);
   });
 }
@@ -482,9 +491,10 @@ export function deleteRow(table: GfmTable, row: number): GfmTable {
     const below = draft.rows[row + 1];
     // A `^^` under the row being removed would silently re-merge with whatever
     // ends up above it; hand it the departing row's text instead.
-    if (below) {
+    if (below?.some(isRowSpan)) {
+      const layout = tableLayout(table);
       below.forEach((cell, col) => {
-        if (isRowSpan(cell)) below[col] = draft.rows[row][col];
+        if (isRowSpan(cell) && boxAt(layout, row + 1, col)?.row === gridRow(row)) below[col] = draft.rows[row][col];
       });
     }
     draft.rows.splice(row, 1);
@@ -501,14 +511,17 @@ export function deleteRow(table: GfmTable, row: number): GfmTable {
 export function deleteColumn(table: GfmTable, col: number): GfmTable {
   if (col < 0 || col >= table.header.length || table.header.length <= 1) return table;
   return rewrite(table, (draft) => {
-    draft.header.splice(col, 1);
-    draft.align.splice(col, 1);
-    for (const row of draft.rows) row.splice(col, 1);
-    for (const row of draft.spans) {
-      // Removing the cell a span starts at promotes its first continuation.
-      if (!row[col] && row[col + 1]) row[col + 1] = false;
+    const cells = [draft.header, ...draft.rows];
+    draft.spans.forEach((row, i) => {
+      // The first remaining cell in the merge inherits its contents.
+      if (!row[col] && row[col + 1]) {
+        row[col + 1] = false;
+        cells[i][col + 1] = cells[i][col];
+      }
+      cells[i].splice(col, 1);
       row.splice(col, 1);
-    }
+    });
+    draft.align.splice(col, 1);
     draft.attrs = remapAttrs(draft.attrs, same, (at) =>
       at === col ? null : at > col ? at - 1 : at,
     );
@@ -624,6 +637,71 @@ export function expandRange(table: GfmTable, range: CellRange): CellRange {
     if (!grew) break;
   }
   return out;
+}
+
+type PasteResult =
+  | { table: GfmTable; range: CellRange }
+  | { error: 'pasteSize' | 'pasteMerged' | 'pasteLarge' };
+
+/** Paste in one edit. Only a single selected cell allows the table to grow. */
+export function pasteCellGrid(table: GfmTable, picked: CellRange, grid: string[][]): PasteResult {
+  const height = grid.length;
+  const width = grid[0]?.length ?? 0;
+  if (!width || grid.some((line) => line.length !== width)) return { error: 'pasteSize' };
+  const { top, left } = picked;
+  const single = top === picked.bottom && left === picked.right;
+  const fill = height === 1 && width === 1;
+  const bottom = fill ? picked.bottom : top + height - 1;
+  const right = fill ? picked.right : left + width - 1;
+  if (!single && (bottom > picked.bottom || right > picked.right)) return { error: 'pasteSize' };
+
+  const cols = Math.max(table.header.length, right + 1);
+  const rows = Math.max(table.rows.length, bottom + 1);
+  // A single wide row in a large table can create millions of empty cells.
+  if ((rows + 1) * cols > 100_000 && (cols > table.header.length || rows > table.rows.length)) {
+    return { error: 'pasteLarge' };
+  }
+  const layout = tableLayout(table);
+  for (let row = top; row <= Math.min(bottom, table.rows.length - 1); row++) {
+    for (let col = left; col <= Math.min(right, table.header.length - 1); col++) {
+      const box = boxAt(layout, row, col);
+      if (box && (box.rowSpan > 1 || box.colSpan > 1)) return { error: 'pasteMerged' };
+    }
+  }
+
+  const values = grid.map((line) => line.map(cellTextToRaw));
+  const next = rewrite(table, (draft) => {
+    while (draft.header.length < cols) {
+      draft.header.push('');
+      draft.align.push(null);
+      widenWidths(draft.attrs, draft.header.length - 1, draft.header.length);
+    }
+    for (const row of draft.rows) while (row.length < cols) row.push('');
+    for (const row of draft.spans) while (row.length < cols) row.push(false);
+    while (draft.rows.length < rows) {
+      draft.rows.push(new Array<string>(cols).fill(''));
+      draft.spans.push(new Array<boolean>(cols).fill(false));
+    }
+    for (let row = top; row <= bottom; row++) {
+      const cells = row === HEADER_ROW ? draft.header : draft.rows[row];
+      for (let col = left; col <= right; col++) cells[col] = fill ? values[0][0] : values[row - top][col - left];
+    }
+  });
+  return { table: next, range: { top, left, bottom, right } };
+}
+
+/** Clear contents in one pass while preserving merges and formatting. */
+export function clearCellRange(table: GfmTable, picked: CellRange): GfmTable {
+  const range = expandRange(table, picked);
+  return rewrite(table, (draft) => {
+    for (let row = range.top; row <= range.bottom; row++) {
+      const cells = row === HEADER_ROW ? draft.header : draft.rows[row];
+      for (let col = range.left; col <= range.right; col++) {
+        const raw = cells?.[col];
+        if (raw !== undefined && !isRowSpan(raw) && !draft.spans[gridRow(row)]?.[col]) cells[col] = '';
+      }
+    }
+  });
 }
 
 /**

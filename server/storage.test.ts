@@ -664,7 +664,7 @@ describe('getSubtree (real fs + real PG)', () => {
     }
   });
 
-  it('is viewer-gated: a user with no membership in the page\'s space is refused (403), a member is not', async () => {
+  it('is viewer-gated: a user with no membership in the page\'s space is refused (404), a member is not', async () => {
     const slug = await makeSpace('Subtree Perms', { 'index.md': '# Root\n', 'child.md': '# Child\n' });
     try {
       const stamp = Date.now();
@@ -675,7 +675,7 @@ describe('getSubtree (real fs + real PG)', () => {
       const root = await entryAt(slug, 'index.md');
       const asRequest = (user: unknown) => ({ authUser: user }) as unknown as FastifyRequest;
 
-      await expect(session.requirePageRole(asRequest(outsider), root.id, 'viewer')).rejects.toMatchObject({ status: 403 });
+      await expect(session.requirePageRole(asRequest(outsider), root.id, 'viewer')).rejects.toMatchObject({ status: 404 });
       await expect(session.requirePageRole(asRequest(member), root.id, 'viewer')).resolves.toMatchObject({ id: root.id });
     } finally {
       await deleteTestSpace(slug);

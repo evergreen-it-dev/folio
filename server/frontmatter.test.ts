@@ -5,6 +5,7 @@
  * Pure: no PG, no fs (see frontmatterPreserve.test.ts for the storage paths).
  */
 import { describe, expect, it } from 'vitest';
+import matter from 'gray-matter';
 import { keepLineEndings, mergeFrontmatter, writeFrontmatterKeys } from './frontmatter.js';
 
 const FOREIGN = [
@@ -148,5 +149,28 @@ describe('mergeFrontmatter', () => {
     expect(out).toContain('title: T');
     expect(out).toContain('icon: new');
     expect(out).not.toContain('old');
+  });
+});
+
+describe('a body that starts with a thematic break, in a file without front matter', () => {
+  const BODIES = ['---\n\ntext\n', '---\ntext\n', '---\n# Title\n\nbody\n---\nmore\n', '---\n'];
+
+  it.each(BODIES)('keeps %j whole behind a fresh block', (body) => {
+    const out = mergeFrontmatter(undefined, { id: 'X1', icon: 'rocket' }, body);
+    expect(out.startsWith('---\nid: X1\nicon: rocket\n---\n')).toBe(true);
+    const parsed = matter(out);
+    expect(parsed.data).toEqual({ id: 'X1', icon: 'rocket' });
+    expect(parsed.content).toBe(body);
+  });
+
+  it('keeps a body that starts with a thematic break when the base file has no block at all', () => {
+    const out = mergeFrontmatter('plain text\n', { id: 'X2' }, '---\n\ntext\n');
+    expect(matter(out).content).toBe('---\n\ntext\n');
+    expect(matter(out).data).toEqual({ id: 'X2' });
+  });
+
+  it('still ends a body that lacks the final newline with one, as before', () => {
+    expect(mergeFrontmatter(undefined, { id: 'X3' }, 'text')).toBe('---\nid: X3\n---\ntext\n');
+    expect(mergeFrontmatter(undefined, { id: 'X3' }, '')).toBe('---\nid: X3\n---\n\n');
   });
 });

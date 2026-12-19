@@ -33,6 +33,7 @@ import { redactUrlUserinfo } from '../shared/redactUrl.js';
 import { translitSlug } from './translit.js';
 import { getPool, query, queryOne, withTransaction } from './db/pool.js';
 import { restrictionChainSql } from './access/roleSql.js';
+import { withSpaceWrite } from './spaceWrites.js';
 import { withSpaceLock } from './db/redis.js';
 import * as links from './links.js';
 import * as pageIndex from './indexV2/store.js';
@@ -1886,19 +1887,26 @@ function scopeIsWalkable(scope: ScanScope, ignoredAtRoot: (name: string, isDir: 
  * to one whenever the scope is not one it can walk faithfully, or the scoped pass fails.
  */
 export async function scanPaths(space: string, scope: ScanScope): Promise<ScanStats> {
-  try {
-    return await scanSpaceImpl(space, undefined, undefined, scope);
-  } catch (err) {
-    if (err instanceof ScanScopeRefused) return scanSpace(space);
-    if (isConnectionFailure(err)) throw err;
-    // eslint-disable-next-line no-console
-    console.error(`[scan] ${space}: scoped scan failed, scanning the whole space:`, err);
-    return scanSpace(space);
-  }
+  return withSpaceWrite(space, async () => {
+    try {
+      return await scanSpaceImpl(space, undefined, undefined, scope);
+    } catch (err) {
+      if (err instanceof ScanScopeRefused) return scanSpace(space);
+      if (isConnectionFailure(err)) throw err;
+      // eslint-disable-next-line no-console
+      console.error(`[scan] ${space}: scoped scan failed, scanning the whole space:`, err);
+      return scanSpace(space);
+    }
+  });
 }
 
 export function scanSpace(space: string, onProgress?: (progress: ScanProgress) => void, restoredAccess?: RestoredAccess): Promise<ScanStats> {
-  return scanSpaceImpl(space, onProgress, restoredAccess);
+  return withSpaceWrite(space, () => scanSpaceImpl(space, onProgress, restoredAccess));
+}
+
+/** Only for Git's own scan while it holds the pause. */
+export function scanMergedSpace(space: string): Promise<ScanStats> {
+  return scanSpaceImpl(space);
 }
 
 /** The scan itself; with a `scope` it only visits those paths (see scanPaths) and skips every whole-space step: the stale-row cleanup, the files-index mirror, the sidecar comparison. */
@@ -3086,6 +3094,27 @@ function baseFileStem(title: string): string {
   }
 }
 
+/**
+ * Every refusal of createPage that is a function of the body alone (title, kind, file name, the folder it goes into):
+ * no lookup, nothing created. The route runs it BEFORE it looks at a client-supplied `id`, so a refused body is the
+ * same 400 whether or not that id belongs to a page somewhere else. Returns the normalized `fileStem` of a doc.
+ */
+export function assertCreatableBody(body: Pick<CreatePageBody, 'kind' | 'fileStem' | 'title' | 'parentPath'>): string | undefined {
+  if (!singleLine(body.title).trim()) throw badRequest('title is required');
+  // A pdf/office page only ever comes from an upload (POST /api/spaces/:space/pdf)
+  // or a scan finding one already in the repo — never from this generic
+  // "blank starter page" endpoint, which has no file bytes to create it with.
+  if (body.kind === 'pdf' || body.kind === 'office') throw badRequest('pdf/office pages are created by uploading a file, not by this endpoint');
+  // A canvas is an Obsidian file Folio reads, never writes: there is nothing to create here (a board is Folio's own canvas).
+  if (body.kind === 'canvas') throw badRequest('canvas pages are read from .canvas files; create a board instead');
+  if (body.kind === 'artifact') throw badRequest('artifacts are created through POST /api/spaces/:space/artifacts (or MCP publish_artifact)');
+  // Wave 2: an explicit file name for a DOC (ignored for every other kind); refused before anything is created.
+  const fileStem = body.kind === 'doc' && body.fileStem !== undefined ? normalizeFileStem(body.fileStem) : undefined;
+  normalizePageParentDir(body.parentPath);
+  return fileStem;
+}
+
+
 /** `language` decides the language of the default names written INTO a new file (the first view of a data table, the first field of a form's table). */
 export async function createPage(body: CreatePageBody, initial?: CreatePageInitial, language?: string): Promise<PageMeta> {
   let title = singleLine(body.title).trim();
@@ -3098,15 +3127,7 @@ export async function createPage(body: CreatePageBody, initial?: CreatePageIniti
   const docBody = body.kind === 'doc' && initial?.docBody?.trim() ? initial.docBody : undefined;
   if (docBody !== undefined) title = extractH1(docBody) ?? title;
   const boardSvg = body.kind === 'board' && initial?.boardSvg ? initial.boardSvg : undefined;
-  // A pdf/office page only ever comes from an upload (POST /api/spaces/:space/pdf)
-  // or a scan finding one already in the repo — never from this generic
-  // "blank starter page" endpoint, which has no file bytes to create it with.
-  if (body.kind === 'pdf' || body.kind === 'office') throw badRequest('pdf/office pages are created by uploading a file, not by this endpoint');
-  // A canvas is an Obsidian file Folio reads, never writes: there is nothing to create here (a board is Folio's own canvas).
-  if (body.kind === 'canvas') throw badRequest('canvas pages are read from .canvas files; create a board instead');
-  if (body.kind === 'artifact') throw badRequest('artifacts are created through POST /api/spaces/:space/artifacts (or MCP publish_artifact)');
-  // Wave 2: an explicit file name for a DOC (ignored for every other kind); refused before anything is created.
-  const fileStem = body.kind === 'doc' && body.fileStem !== undefined ? normalizeFileStem(body.fileStem) : undefined;
+  const fileStem = assertCreatableBody(body);
   if (!(await spaceExists(body.space))) throw notFound('space');
 
   return withSpaceLock(body.space, async () => {
@@ -3975,8 +3996,40 @@ export function resolveIconCoverOverride(override: string | null | undefined, cu
   return override ?? undefined; // null -> undefined (clear); string -> itself (set)
 }
 
-export async function writeDocBody(id: string, markdown: string, overrideIcon?: string | null, overrideCover?: string | null): Promise<PageMeta> {
-  return (await writeDocBodyIfChanged(id, markdown, overrideIcon, overrideCover)).meta;
+// Direct API edits join the space pause after acquiring the file lock.
+// Room write-back has its own drain and may be finishing a close during a pause.
+async function withDirectPageWrite<T>(id: string, fn: (entry: PageIndexEntry) => Promise<T>): Promise<T> {
+  return withDocFileLock(id, async () => {
+    const entry = await requireEntry(id);
+    return withSpaceWrite(entry.space, () => fn(entry));
+  });
+}
+
+const directBodyWrites = new Map<string, Promise<unknown>>();
+
+/** A room opening after the last revision check must seed from the finished write. */
+export function pendingBodyWrite(id: string): Promise<unknown> | undefined {
+  return directBodyWrites.get(id);
+}
+
+export async function writeDocBody(
+  id: string, markdown: string, overrideIcon?: string | null, overrideCover?: string | null,
+  validate?: (currentBody: string) => void,
+): Promise<PageMeta> {
+  return withDirectBodyWrite(id, async (entry) =>
+    (await writeLockedDocBody(entry, markdown, overrideIcon, overrideCover, undefined, validate)).meta);
+}
+
+async function withDirectBodyWrite<T>(id: string, fn: (entry: PageIndexEntry) => Promise<T>): Promise<T> {
+  return withDirectPageWrite(id, async (entry) => {
+    const writing = fn(entry);
+    directBodyWrites.set(id, writing);
+    try {
+      return await writing;
+    } finally {
+      directBodyWrites.delete(id);
+    }
+  });
 }
 
 /** Tail of the queue of file writers per document id (withDocFileLock). */
@@ -4032,8 +4085,7 @@ export async function rewriteDocFrontmatter(
   id: string,
   rewrite: (raw: string, entry: PageIndexEntry) => string | null | Promise<string | null>,
 ): Promise<{ entry: PageIndexEntry; written: boolean }> {
-  return withDocFileLock(id, async () => {
-    const entry = await requireEntry(id);
+  return withDirectPageWrite(id, async (entry) => {
     if (entry.kind !== 'doc') throw badRequest('page is not a document');
     const raw = await fs.readFile(entry.absPath, 'utf8');
     const next = await rewrite(raw, entry);
@@ -4071,8 +4123,7 @@ export async function rewriteTableFormFrontmatter(
   id: string,
   rewrite: (raw: string, entry: PageIndexEntry) => string | null | Promise<string | null>,
 ): Promise<{ entry: PageIndexEntry; written: boolean }> {
-  return withDocFileLock(id, async () => {
-    const entry = await requireEntry(id);
+  return withDirectPageWrite(id, async (entry) => {
     if (entry.kind !== 'table' && entry.kind !== 'form') throw badRequest('page is not a data table or a form');
     const raw = await fs.readFile(entry.absPath, 'utf8');
     const next = await rewrite(raw, entry);
@@ -4098,41 +4149,88 @@ export async function writeDocBodyIfChanged(
   markdown: string,
   overrideIcon?: string | null,
   overrideCover?: string | null,
+  /** The last save of a closing room, with the database out of reach: the entry the room was opened with stands in for the lookup. */
+  entryHint?: PageIndexEntry,
 ): Promise<{ meta: PageMeta; written: boolean }> {
   // The entry is read INSIDE the lock: Folio's keys merged below are the row as the last writer of this file left it.
   return withDocFileLock(id, async () => {
-    const entry = await requireEntry(id);
-    if (entry.kind !== 'doc') throw badRequest('page is not a document');
-    const icon = resolveIconCoverOverride(overrideIcon, entry.icon);
-    const cover = resolveIconCoverOverride(overrideCover, entry.cover);
-    // A missing file is a page moved or deleted since the row was read — never re-created here (see requireFileAtIndexedPath). Any other read error keeps the old fallback.
-    const raw = await fs.readFile(entry.absPath, 'utf8').catch((err: NodeJS.ErrnoException) => {
-      if (err.code === 'ENOENT') throw conflict('the page was moved or deleted meanwhile, reload and try again');
-      return undefined;
-    });
-    const next = mergeFrontmatter(raw, { id: docFileId(entry.space, entry.id), order: entry.explicitOrder, status: entry.explicitStatus, icon, cover }, markdown);
-    if (raw !== undefined && sameDocText(next, raw)) return { meta: toPageMeta(entry), written: false };
-    await writeFileAtomic(entry.absPath, next);
+    const entry = entryHint ? await requireEntry(id).catch(() => entryHint) : await requireEntry(id);
+    return writeLockedDocBody(entry, markdown, overrideIcon, overrideCover, entryHint);
+  });
+}
+
+async function writeLockedDocBody(
+  entry: PageIndexEntry, markdown: string, overrideIcon?: string | null, overrideCover?: string | null,
+  entryHint?: PageIndexEntry, validate?: (currentBody: string) => void,
+): Promise<{ meta: PageMeta; written: boolean }> {
+  const { id } = entry;
+  if (entry.kind !== 'doc') throw badRequest('page is not a document');
+  const icon = resolveIconCoverOverride(overrideIcon, entry.icon);
+  const cover = resolveIconCoverOverride(overrideCover, entry.cover);
+  // A missing file is a page moved or deleted since the row was read — never re-created here (see requireFileAtIndexedPath). Any other read error keeps the old fallback.
+  const raw = await fs.readFile(entry.absPath, 'utf8').catch((err: NodeJS.ErrnoException) => {
+    if (err.code === 'ENOENT') throw conflict('the page was moved or deleted meanwhile, reload and try again');
+    if (validate) throw err;
+    return undefined;
+  });
+  // A hint is a path from when the room was opened: the file there may be another page's by now (a rename, a move).
+  if (entry === entryHint && raw !== undefined) {
+    const expectedId = docFileId(entry.space, entry.id);
+    let fileId: unknown;
+    try {
+      fileId = matter(raw, {}).data.id;
+    } catch {
+      fileId = undefined;
+    }
+    if (expectedId !== undefined && fileId !== expectedId) throw conflict('the file at the remembered path is not this page any more; not overwriting it');
+  }
+  if (validate && raw !== undefined) validate(matter(raw).content);
+  const next = mergeFrontmatter(raw, { id: docFileId(entry.space, entry.id), order: entry.explicitOrder, status: entry.explicitStatus, icon, cover }, markdown);
+  if (raw !== undefined && sameDocText(next, raw)) return { meta: toPageMeta(entry), written: false };
+  await writeFileAtomic(entry.absPath, next);
+  try {
     if (icon !== entry.icon || cover !== entry.cover) {
       await query('UPDATE pages_index SET icon = $2, cover = $3 WHERE id = $1', [id, icon ?? null, cover ?? null]);
       entry.icon = icon;
       entry.cover = cover;
     }
     return { meta: await patchEntryContent(entry, markdown), written: true };
-  });
+  } catch (err) {
+    throw new FileWrittenError(err);
+  }
 }
 
 /**
- * Immediately persists an icon/cover change to BOTH the file's frontmatter
- * and the pages_index row — used by collab.ts's applyMarkdownUpdate (a PUT
- * landing on an already-live doc, e.g. round 5's icon picker while the page
- * is open in the collaborative editor). That path can't just fold icon/cover
- * into the Yjs body update: the CRDT text never carries frontmatter, and the
- * normal debounced write-back only triggers off a Yjs *body* update — an
- * icon-only change (body text unchanged) wouldn't otherwise trigger one at
- * all, leaving the new icon sitting in the DB but never reaching the
- * git-tracked file. No-ops if icon/cover didn't actually change.
+ * The file reached disk, but a database update after it in the same storage
+ * call failed. A live room treats it as a written file whose marker is not
+ * stored yet (collab.ts persistDoc); any other caller sees an ordinary error.
  */
+export class FileWrittenError extends Error {
+  constructor(cause: unknown) {
+    super(`file written, but the index update after it failed: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    this.name = 'FileWrittenError';
+  }
+}
+
+// A queued PUT must take both the body and all omitted fields from the current file/index.
+export async function setDocMetadata(entry: PageIndexEntry, patch: { order?: number; icon?: string | null; cover?: string | null }): Promise<void> {
+  await withDocFileLock(entry.id, () => withSpaceWrite(entry.space, async () => {
+    const fresh = await requireEntry(entry.id);
+    if (fresh.space !== entry.space || fresh.kind !== 'doc') throw notFound('page');
+    const order = patch.order ?? fresh.explicitOrder;
+    const icon = resolveIconCoverOverride(patch.icon, fresh.icon);
+    const cover = resolveIconCoverOverride(patch.cover, fresh.cover);
+    if (order === fresh.explicitOrder && icon === fresh.icon && cover === fresh.cover) return;
+    await requireFileAtIndexedPath(fresh.absPath);
+    const raw = await fs.readFile(fresh.absPath, 'utf8');
+    const { body } = splitLeadingFrontmatter(raw);
+    await persistDocFrontmatter(fresh.absPath, { id: docFileId(fresh.space, fresh.id), order, status: fresh.explicitStatus, icon, cover }, body, { raw });
+    await query('UPDATE pages_index SET sort_order = COALESCE($2, sort_order), icon = $3, cover = $4 WHERE id = $1',
+      [entry.id, patch.order ?? null, icon ?? null, cover ?? null]);
+  }));
+}
+
+/** Low-level write with an explicit body. Direct API edits use setDocMetadata to preserve the file under lock. */
 export async function setDocIconCover(
   entry: PageIndexEntry,
   icon: string | undefined,
@@ -4183,36 +4281,38 @@ export async function setDocOrder(entry: PageIndexEntry, order: number, currentB
  * unparsed, so an order-only write can never disturb the drawing itself.
  */
 export async function setBoardOrder(entry: PageIndexEntry, order: number): Promise<void> {
-  if (entry.kind !== 'board') throw badRequest('page is not a board');
-  if (order === entry.explicitOrder) return;
-  const raw = await fs.readFile(entry.absPath, 'utf8');
-  // Read title/icon straight off the file's OWN current header — an order-only
-  // write must never wipe either (same reasoning writeBoardSvg documents below).
-  const { title, icon } = splitBoardHeader(raw);
-  await fs.writeFile(entry.absPath, withBoardHeader(raw, entry.id, order, title, icon), 'utf8');
-  await query('UPDATE pages_index SET sort_order = $2 WHERE id = $1', [entry.id, order]);
-  entry.order = order;
-  entry.explicitOrder = order;
+  await setPageDecoration(entry, 'board', { order });
 }
 
-/**
- * setDocIconCover's BOARD twin (this round). A board's icon rides the
- * `folio-icon` header comment (see splitBoardHeader/encodeBoardHeaderValue),
- * so — unlike a doc, whose icon lives in real frontmatter mutated via the
- * Yjs write-back path — it is always set immediately and directly, the same
- * shape setBoardOrder above already uses. `icon` is the RESOLVED value
- * (undefined = clear); callers thread the three-way PUT semantics (absent =
- * preserve, null = clear, string = set) through resolveIconCoverOverride
- * before calling this, same as a doc's icon/cover PUT does.
- */
 export async function setBoardIcon(entry: PageIndexEntry, icon: string | undefined): Promise<void> {
-  if (entry.kind !== 'board') throw badRequest('page is not a board');
-  if (icon === entry.icon) return;
-  const raw = await fs.readFile(entry.absPath, 'utf8');
-  const { title } = splitBoardHeader(raw);
-  await fs.writeFile(entry.absPath, withBoardHeader(raw, entry.id, entry.explicitOrder, title, icon), 'utf8');
-  await query('UPDATE pages_index SET icon = $2 WHERE id = $1', [entry.id, icon ?? null]);
-  entry.icon = icon;
+  await setPageDecoration(entry, 'board', { icon: icon ?? null });
+}
+
+/** Read the current file and omitted fields under the same lock as content writes. */
+export async function setPageDecoration(
+  entry: PageIndexEntry,
+  kind: 'board' | 'form' | 'table',
+  patch: { order?: number; icon?: string | null },
+): Promise<void> {
+  await withDirectPageWrite(entry.id, async (fresh) => {
+    if (fresh.space !== entry.space || fresh.kind !== kind) throw notFound('page');
+    const order = patch.order ?? fresh.explicitOrder;
+    const icon = resolveIconCoverOverride(patch.icon, fresh.icon);
+    if (order === fresh.explicitOrder && icon === fresh.icon) return;
+    const raw = await fs.readFile(fresh.absPath, 'utf8');
+    let next: string;
+    if (kind === 'board') {
+      const header = splitBoardHeader(raw);
+      next = withBoardHeader(raw, fresh.id, order, header.title, patch.icon === undefined ? header.icon : icon);
+    } else {
+      next = withTablePageFields(raw, order, icon);
+    }
+    await writeFileAtomic(fresh.absPath, next);
+    await query('UPDATE pages_index SET sort_order = $2, icon = $3 WHERE id = $1', [fresh.id, order ?? null, icon ?? null]);
+    entry.order = order ?? ORDER_SENTINEL;
+    entry.explicitOrder = order;
+    entry.icon = icon;
+  });
 }
 
 /**
@@ -4225,52 +4325,19 @@ export async function setBoardIcon(entry: PageIndexEntry, icon: string | undefin
  * table write re-applies the order the codec knows nothing about.
  */
 export async function setTableOrder(entry: PageIndexEntry, order: number): Promise<void> {
-  if (entry.kind !== 'table') throw badRequest('page is not a data table');
-  if (order === entry.explicitOrder) return;
-  await withDocFileLock(entry.id, async () => {
-    const raw = await fs.readFile(entry.absPath, 'utf8');
-    await fs.writeFile(entry.absPath, withTablePageFields(raw, order, entry.icon), 'utf8');
-  });
-  await query('UPDATE pages_index SET sort_order = $2 WHERE id = $1', [entry.id, order]);
-  entry.order = order;
-  entry.explicitOrder = order;
+  await setPageDecoration(entry, 'table', { order });
 }
 
-/** Persists a data-table page icon beside its schema without reserializing rows. */
 export async function setTableIcon(entry: PageIndexEntry, icon: string | undefined): Promise<void> {
-  if (entry.kind !== 'table') throw badRequest('page is not a data table');
-  if (icon === entry.icon) return;
-  await withDocFileLock(entry.id, async () => {
-    const raw = await fs.readFile(entry.absPath, 'utf8');
-    await fs.writeFile(entry.absPath, withTablePageFields(raw, entry.explicitOrder, icon), 'utf8');
-  });
-  await query('UPDATE pages_index SET icon = $2 WHERE id = $1', [entry.id, icon ?? null]);
-  entry.icon = icon;
+  await setPageDecoration(entry, 'table', { icon: icon ?? null });
 }
 
-/** setTableOrder's FORM twin — a form's frontmatter is its own definition (shared/forms/codec.ts owns it), same "gray-matter on the leading block alone" trick withTablePageFields already does for a table's schema. */
 export async function setFormOrder(entry: PageIndexEntry, order: number): Promise<void> {
-  if (entry.kind !== 'form') throw badRequest('page is not a form');
-  if (order === entry.explicitOrder) return;
-  await withDocFileLock(entry.id, async () => {
-    const raw = await fs.readFile(entry.absPath, 'utf8');
-    await fs.writeFile(entry.absPath, withTablePageFields(raw, order, entry.icon), 'utf8');
-  });
-  await query('UPDATE pages_index SET sort_order = $2 WHERE id = $1', [entry.id, order]);
-  entry.order = order;
-  entry.explicitOrder = order;
+  await setPageDecoration(entry, 'form', { order });
 }
 
-/** setTableIcon's FORM twin. */
 export async function setFormIcon(entry: PageIndexEntry, icon: string | undefined): Promise<void> {
-  if (entry.kind !== 'form') throw badRequest('page is not a form');
-  if (icon === entry.icon) return;
-  await withDocFileLock(entry.id, async () => {
-    const raw = await fs.readFile(entry.absPath, 'utf8');
-    await fs.writeFile(entry.absPath, withTablePageFields(raw, entry.explicitOrder, icon), 'utf8');
-  });
-  await query('UPDATE pages_index SET icon = $2 WHERE id = $1', [entry.id, icon ?? null]);
-  entry.icon = icon;
+  await setPageDecoration(entry, 'form', { icon: icon ?? null });
 }
 
 /**
@@ -4311,11 +4378,23 @@ export async function setBinaryPageIcon(entry: PageIndexEntry, icon: string | un
  * read also supplies the title/icon this write must carry forward, since
  * excalidraw's own SVG export never includes the folio-* header at all.
  */
-export async function writeBoardSvg(id: string, svg: string, force = false): Promise<PageMeta> {
-  const entry = await requireEntry(id);
+export async function writeBoardSvg(id: string, svg: string, force = false, beforeWrite?: () => void): Promise<PageMeta> {
+  return withDirectBodyWrite(id, async (entry) => {
+    beforeWrite?.();
+    return writeLockedBoardSvg(entry, svg, force);
+  });
+}
+
+/** Room saves are drained separately by collab, including a final save already in flight. */
+export async function writeRoomBoardSvg(id: string, svg: string): Promise<PageMeta> {
+  return withDocFileLock(id, async () => writeLockedBoardSvg(await requireEntry(id), svg, false));
+}
+
+async function writeLockedBoardSvg(entry: PageIndexEntry, svg: string, force: boolean): Promise<PageMeta> {
+  const { id } = entry;
   if (entry.kind !== 'board') throw badRequest('page is not a board');
 
-  const current = await fs.readFile(entry.absPath, 'utf8').catch(() => '');
+  const current = await fs.readFile(entry.absPath, 'utf8');
   const currentElements = excalidrawLiveElementCount(current);
   const nextElements = excalidrawLiveElementCount(svg);
   if (
@@ -4331,7 +4410,7 @@ export async function writeBoardSvg(id: string, svg: string, force = false): Pro
   // own export ever carries: without this, every ordinary board save would
   // silently drop the page's position in the tree and wipe its title/icon.
   const { title, icon } = splitBoardHeader(current);
-  await fs.writeFile(entry.absPath, withBoardHeader(svg, entry.id, entry.explicitOrder, title, icon), 'utf8');
+  await writeFileAtomic(entry.absPath, withBoardHeader(svg, entry.id, entry.explicitOrder, title, icon));
   const updatedAt = new Date().toISOString();
   await query('UPDATE pages_index SET updated_at = $2 WHERE id = $1', [id, updatedAt]);
   entry.updatedAt = updatedAt;
@@ -4383,6 +4462,10 @@ export async function readFreshTableDoc(id: string): Promise<TableDoc> {
   const entry = await requireEntry(id);
   if (entry.kind !== 'table') throw badRequest('page is not a data table');
   const raw = await fs.readFile(entry.absPath, 'utf8');
+  return parseStoredTable(raw);
+}
+
+function parseStoredTable(raw: string): TableDoc {
   const parsed = parseTableFile(raw);
   if (isTableParseError(parsed)) throw badRequest(`table file is invalid: ${parsed.message}`);
   return parsed;
@@ -4402,14 +4485,38 @@ export async function readFreshTableDoc(id: string): Promise<TableDoc> {
  * position in the sidebar or its icon.
  */
 export async function writeTableDoc(id: string, doc: TableDoc): Promise<PageMeta> {
-  const entry = await requireEntry(id);
-  if (entry.kind !== 'table') throw badRequest('page is not a data table');
-  // Under the page's file lock: a properties save (rewriteTableFormFrontmatter) between the read and the write would be lost.
-  await withDocFileLock(id, async () => {
-    const prev = await fs.readFile(entry.absPath, 'utf8').catch(() => undefined);
-    await fs.writeFile(entry.absPath, composeTableFile(doc, entry, prev), 'utf8');
+  return withDocFileLock(id, async () => {
+    const entry = await requireEntry(id);
+    if (entry.kind !== 'table') throw badRequest('page is not a data table');
+    const prev = await fs.readFile(entry.absPath, 'utf8');
+    return writeLockedTable(entry, doc, prev);
   });
+}
 
+/** Read the rows and apply a direct edit inside the same critical section.
+ * Serializing only the final writes would let the second patch undo the first.
+ */
+export async function modifyClosedTable(id: string, change: (current: TableDoc) => TableDoc): Promise<{ doc: TableDoc; meta: PageMeta }> {
+  return withDirectBodyWrite(id, async (entry) => {
+    if (entry.kind !== 'table') throw badRequest('page is not a data table');
+    const raw = await fs.readFile(entry.absPath, 'utf8');
+    const doc = change(parseStoredTable(raw));
+    return { doc, meta: await writeLockedTable(entry, doc, raw) };
+  });
+}
+
+async function writeLockedTable(entry: PageIndexEntry, doc: TableDoc, raw: string): Promise<PageMeta> {
+  await writeFileAtomic(entry.absPath, composeTableFile(doc, entry, raw));
+  try {
+    return await indexTableDoc(entry, doc);
+  } catch (err) {
+    throw new FileWrittenError(err);
+  }
+}
+
+/** writeTableDoc's index half: the row's title, text and search vector for `doc`. */
+export async function indexTableDoc(entry: PageIndexEntry, doc: TableDoc): Promise<PageMeta> {
+  const id = entry.id;
   const title = extractH1(doc.head) ?? titleFallback(entry.relPath, 'table');
   const updatedAt = new Date().toISOString();
   const plainText = tableDocToPlainText(doc);
@@ -4427,22 +4534,16 @@ export async function writeTableDoc(id: string, doc: TableDoc): Promise<PageMeta
 }
 
 export async function renameDocDirect(id: string, title: string, opts?: { refuseSpaceRoot?: boolean }): Promise<PageMeta> {
-  const { entry, updated } = await withDocFileLock(id, async () => {
-    const entry = await requireEntry(id);
+  return withDirectBodyWrite(id, async (entry) => {
     if (entry.kind !== 'doc') throw badRequest('page is not a document');
     if (opts?.refuseSpaceRoot && entry.isIndex && entry.dirPath === '') throw badRequest('cannot rename the space root');
-    const current = entry.body ?? (await readFreshDocBody(id));
-    const updated = replaceFirstH1(current, title);
     await requireFileAtIndexedPath(entry.absPath);
-    await persistDocFrontmatter(entry.absPath, { id: docFileId(entry.space, entry.id), order: entry.explicitOrder, status: entry.explicitStatus, icon: entry.icon, cover: entry.cover }, updated);
-    return { entry, updated };
+    const raw = await fs.readFile(entry.absPath, 'utf8');
+    const updated = replaceFirstH1(splitLeadingFrontmatter(raw).body, title);
+    await persistDocFrontmatter(entry.absPath, { id: docFileId(entry.space, entry.id), order: entry.explicitOrder, status: entry.explicitStatus, icon: entry.icon, cover: entry.cover }, updated, { raw });
+    if (entry.isIndex && entry.dirPath === '') await noteSpaceNameChange(entry.space, extractH1(updated) ?? title);
+    return patchEntryContent(entry, updated);
   });
-  // round 22: renaming the SPACE ROOT's title is, today, the only existing way a space's
-  // effective display name changes post-creation — see noteSpaceNameChange's doc comment.
-  if (entry.isIndex && entry.dirPath === '') {
-    await noteSpaceNameChange(entry.space, extractH1(updated) ?? title);
-  }
-  return patchEntryContent(entry, updated);
 }
 
 /**
@@ -4458,19 +4559,20 @@ export async function renameDocDirect(id: string, title: string, opts?: { refuse
  * like it does docs and tables.
  */
 export async function setBoardTitle(id: string, title: string): Promise<PageMeta> {
-  const entry = await requireEntry(id);
-  if (entry.kind !== 'board') throw badRequest('page is not a board');
-  const clean = title.trim();
-  const raw = await fs.readFile(entry.absPath, 'utf8');
-  const { icon } = splitBoardHeader(raw);
-  await fs.writeFile(entry.absPath, withBoardHeader(raw, entry.id, entry.explicitOrder, clean, icon), 'utf8');
-  const updatedAt = new Date().toISOString();
-  // The file keeps the title as given; the index holds it on one line, as a scan would.
-  const indexed = singleLine(clean);
-  await query('UPDATE pages_index SET title = $2, updated_at = $3 WHERE id = $1', [id, indexed, updatedAt]);
-  entry.title = indexed;
-  entry.updatedAt = updatedAt;
-  return toPageMeta(entry);
+  return withDirectPageWrite(id, async (entry) => {
+    if (entry.kind !== 'board') throw badRequest('page is not a board');
+    const clean = title.trim();
+    const raw = await fs.readFile(entry.absPath, 'utf8');
+    const { icon } = splitBoardHeader(raw);
+    await writeFileAtomic(entry.absPath, withBoardHeader(raw, entry.id, entry.explicitOrder, clean, icon));
+    const updatedAt = new Date().toISOString();
+    // The file keeps the title as given; the index holds it on one line, as a scan would.
+    const indexed = singleLine(clean);
+    await query('UPDATE pages_index SET title = $2, updated_at = $3 WHERE id = $1', [id, indexed, updatedAt]);
+    entry.title = indexed;
+    entry.updatedAt = updatedAt;
+    return toPageMeta(entry);
+  });
 }
 
 /**
@@ -4490,9 +4592,8 @@ export async function setBoardTitle(id: string, title: string): Promise<PageMeta
  * directly, same caveat writeTableDoc already carries.
  */
 export async function renameTableFile(id: string, title: string): Promise<PageMeta> {
-  await requireEntry(id);
-  const doc = await readFreshTableDoc(id);
-  return writeTableDoc(id, { ...doc, head: replaceFirstH1(doc.head, title) });
+  const { meta } = await modifyClosedTable(id, (doc) => ({ ...doc, head: replaceFirstH1(doc.head, title) }));
+  return meta;
 }
 
 // ---------------------------------------------------------------------------
@@ -4536,32 +4637,33 @@ export async function writeFormDoc(
     beforeWrite?: (currentRaw: string) => void;
   } = {},
 ): Promise<PageMeta> {
-  const entry = await requireEntry(id);
-  if (entry.kind !== 'form') throw badRequest('page is not a form');
-  const next = await withDocFileLock(id, async () => {
+  return modifyForm(id, (current) => ({ ...doc, meta: current.meta, table: current.table }), opts.beforeWrite);
+}
+
+async function modifyForm(id: string, change: (current: FormDoc) => FormDoc, beforeWrite?: (raw: string) => void): Promise<PageMeta> {
+  return withDirectPageWrite(id, async (entry) => {
+    if (entry.kind !== 'form') throw badRequest('page is not a form');
     const prev = await fs.readFile(entry.absPath, 'utf8');
-    opts.beforeWrite?.(prev);
+    beforeWrite?.(prev);
     const current = parseFormFile(prev);
     if (isFormParseError(current)) throw badRequest(`form file is invalid: ${current.message}`);
-    const merged: FormDoc = { ...doc, meta: current.meta, table: current.table };
-    await fs.writeFile(entry.absPath, withTablePageFields(serializeFormFile(merged), entry.explicitOrder, entry.icon, prev), 'utf8');
-    return merged;
+    const next = change(current);
+    await writeFileAtomic(entry.absPath, withTablePageFields(serializeFormFile(next), entry.explicitOrder, entry.icon, prev));
+    const title = (next.title && singleLine(next.title)) || titleFallback(entry.relPath, 'form');
+    const updatedAt = new Date().toISOString();
+    const plainText = formDocToPlainText(next);
+    await query(
+      `UPDATE pages_index SET
+         title = $2, updated_at = $3, plain_text = $4,
+         tsv = setweight(to_tsvector('simple', unaccent(folio_cjk_split($2))), 'A') || setweight(to_tsvector('simple', unaccent(folio_cjk_split(coalesce($4, '')))), 'B')
+       WHERE id = $1`,
+      [id, title, updatedAt, plainText],
+    );
+    entry.title = title;
+    entry.updatedAt = updatedAt;
+    entry.body = plainText;
+    return toPageMeta(entry);
   });
-
-  const title = (next.title && singleLine(next.title)) || titleFallback(entry.relPath, 'form');
-  const updatedAt = new Date().toISOString();
-  const plainText = formDocToPlainText(next);
-  await query(
-    `UPDATE pages_index SET
-       title = $2, updated_at = $3, plain_text = $4,
-       tsv = setweight(to_tsvector('simple', unaccent(folio_cjk_split($2))), 'A') || setweight(to_tsvector('simple', unaccent(folio_cjk_split(coalesce($4, '')))), 'B')
-     WHERE id = $1`,
-    [id, title, updatedAt, plainText],
-  );
-  entry.title = title;
-  entry.updatedAt = updatedAt;
-  entry.body = plainText;
-  return toPageMeta(entry);
 }
 
 /**
@@ -4578,21 +4680,19 @@ export async function writeFormDoc(
  * in pages_index are untouched: `table` isn't indexed there.
  */
 export async function healFormTablePath(id: string, freshTableRelPath: string): Promise<void> {
-  const entry = await requireEntry(id);
-  if (entry.kind !== 'form') return;
-  await withDocFileLock(id, async () => {
+  await withDirectPageWrite(id, async (entry) => {
+    if (entry.kind !== 'form') return;
     const prev = await fs.readFile(entry.absPath, 'utf8');
     const current = parseFormFile(prev);
     if (isFormParseError(current) || current.table === freshTableRelPath) return;
     const next: FormDoc = { ...current, table: freshTableRelPath };
-    await fs.writeFile(entry.absPath, withTablePageFields(serializeFormFile(next), entry.explicitOrder, entry.icon, prev), 'utf8');
+    await writeFileAtomic(entry.absPath, withTablePageFields(serializeFormFile(next), entry.explicitOrder, entry.icon, prev));
   });
 }
 
 /** setBoardTitle/renameTableFile's FORM twin — a form's title is a frontmatter field, not an H1, so renaming it is a plain frontmatter rewrite. */
 export async function renameFormDirect(id: string, title: string): Promise<PageMeta> {
-  const doc = await readFreshFormDoc(id);
-  return writeFormDoc(id, { ...doc, title: title.trim() });
+  return modifyForm(id, (doc) => ({ ...doc, title: title.trim() }));
 }
 
 /**
@@ -6041,7 +6141,7 @@ export async function deleteSpace(space: string, deletedBy: string | null = null
     const onLost = (e: Error) => {
       lost ??= e;
     };
-    const freeClient = (c: PoolClient, err?: Error) => {
+    const freeClient = (c: PoolClient, err?: Error | boolean) => {
       c.off('error', onLost);
       c.release(err);
     };
@@ -6073,13 +6173,25 @@ export async function deleteSpace(space: string, deletedBy: string | null = null
     }
     let gone: Array<{ slug: string }> = [];
     let deleteErr: unknown;
+    // The cascade of a very large space can outlast the pool's statement timeout; the limit is reset afterwards (or the connection destroyed), never pooled raised.
+    let limitRaised = false;
     try {
+      await client.query('SET statement_timeout = 600000');
+      limitRaised = true;
       gone = (await client.query<{ slug: string }>('DELETE FROM spaces WHERE slug = $1 RETURNING slug', [space])).rows;
     } catch (err) {
       deleteErr = err;
     } finally {
       // Anything but a server-reported error may leave the connection unusable: destroy it rather than pool it.
-      freeClient(client, lost ?? (deleteErr !== undefined && !isServerReported(deleteErr) ? (deleteErr as Error) : undefined));
+      let destroy: Error | boolean | undefined = lost ?? (deleteErr !== undefined && !isServerReported(deleteErr) ? (deleteErr as Error) : undefined);
+      if (!destroy && limitRaised) {
+        // A healthy connection goes back to the pool with the pool's own limit.
+        destroy = await client.query('RESET statement_timeout').then(
+          () => undefined,
+          () => true,
+        );
+      }
+      freeClient(client, destroy);
     }
     if (deleteErr !== undefined) {
       const err = deleteErr;
@@ -6208,6 +6320,10 @@ async function resolveNormalized(space: string, normalized: string): Promise<Pag
  * FILE (space_files, wave 3) here and by every scan.
  */
 export async function saveAssetIntoRepo(space: string, originalName: string, data: Buffer): Promise<{ url: string; path: string }> {
+  return withSpaceWrite(space, () => writeRepoAsset(space, originalName, data));
+}
+
+async function writeRepoAsset(space: string, originalName: string, data: Buffer): Promise<{ url: string; path: string }> {
   if (!(await spaceExists(space))) throw notFound('space');
   const assetsDir = path.join(spaceDir(space), 'assets');
   await fs.mkdir(assetsDir, { recursive: true });

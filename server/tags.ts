@@ -586,6 +586,8 @@ async function renameOwnPropertyTag(entry: storage.PageIndexEntry, from: string,
 
 /** Renames the tag in one page's body and front matter. True when the page changed. */
 async function renamePageTag(entry: storage.PageIndexEntry, from: string, to: string): Promise<boolean> {
+  // A room still closing has not written its last text to the file yet: read after it has.
+  await collab.roomSettled(entry.id);
   const raw = await fs.readFile(entry.absPath, 'utf8').catch(() => undefined);
   if (raw === undefined) return false;
   let fileBody: string;

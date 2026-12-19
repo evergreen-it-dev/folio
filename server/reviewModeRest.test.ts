@@ -267,22 +267,22 @@ describe('review mode covers token writes over REST', () => {
     expect(empty.statusCode).toBe(201);
   });
 
-  it("leaves an invisible target to the handler's own 404/403", async () => {
+  it("leaves an invisible target to the handler's own 404", async () => {
     const pat = { pat: editorWrite };
-    // Private review space the editor is not in.
+    // Private review space the editor is not in: the same 404 as a missing space.
     const tpl = await call('POST', `/api/spaces/${closed}/templates`, pat, { title: 'Blank' });
-    expect([tpl.statusCode, tpl.json().error]).toEqual([403, 'requires editor+ role in this space']);
+    expect([tpl.statusCode, tpl.json().error]).toEqual([404, 'space not found']);
     const missing = await call('POST', `/api/spaces/no-such-space-${run}/templates`, pat, { title: 'Blank' });
     expect([missing.statusCode, missing.json().error]).toEqual([404, expect.not.stringMatching(REVIEW)]);
     // Restricted page in a review space the editor is in.
     const del = await call('DELETE', `/api/pages/${fx.restricted}`, pat);
-    expect([del.statusCode, del.json().error]).toEqual([403, 'requires editor+ role on this page']);
+    expect([del.statusCode, del.json().error]).toEqual([404, 'page not found']);
     const unknown = await call('DELETE', `/api/pages/${DUMMY}`, pat);
     expect([unknown.statusCode, unknown.json().error]).toEqual([404, expect.not.stringMatching(REVIEW)]);
     expect(await storage.getEntry(fx.restricted)).toBeDefined();
     // Restricted table (`:pageId`), `.agent` page below space admin, synthetic folder id.
     const rows = await call('POST', `/api/tables/${fx.restrictedTable}/rows`, pat, { rows: [{ a: 'x' }] });
-    expect([rows.statusCode, rows.json().error]).toEqual([403, 'requires editor+ role on this page']);
+    expect([rows.statusCode, rows.json().error]).toEqual([404, 'page not found']);
     const agent = await call('DELETE', `/api/pages/${fx.agentPage}`, pat);
     expect([agent.statusCode, agent.json().error]).toEqual([404, 'page not found']);
     const folder = await call('DELETE', '/api/pages/dir:foo', pat);
@@ -293,9 +293,9 @@ describe('review mode covers token writes over REST', () => {
     // An instance admin is no member of a private space: no role there, so the handler answers.
     const outsider = { pat: outsiderWrite };
     const outTpl = await call('POST', `/api/spaces/${closed}/templates`, outsider, { title: 'Blank' });
-    expect([outTpl.statusCode, outTpl.json().error]).toEqual([403, 'requires editor+ role in this space']);
+    expect([outTpl.statusCode, outTpl.json().error]).toEqual([404, 'space not found']);
     const outDel = await call('DELETE', `/api/pages/${fx.closedPage}`, outsider);
-    expect([outDel.statusCode, outDel.json().error]).toEqual([403, 'requires editor+ role on this page']);
+    expect([outDel.statusCode, outDel.json().error]).toEqual([404, 'page not found']);
     expect(await storage.getEntry(fx.closedPage)).toBeDefined();
   });
 
@@ -370,7 +370,7 @@ describe('review mode covers token writes over REST', () => {
 
     // Order: a space the token's owner is not in answers with the handler's own refusal.
     const closedCreate = await call('POST', '/api/pages', pat, { space: closed, parentPath: '', title: 'Outside', kind: 'doc' });
-    expect([closedCreate.statusCode, closedCreate.json().error]).toEqual([403, 'requires editor+ role in this space']);
+    expect([closedCreate.statusCode, closedCreate.json().error]).toEqual([404, 'space not found']);
 
     // Passes: an empty doc; the same requests by cookie, and by the same token in a direct space.
     expect((await call('POST', '/api/pages', pat, { space: review, parentPath: '', title: 'Plain doc', kind: 'doc' })).statusCode).toBe(201);
@@ -457,9 +457,9 @@ describe('review mode covers token writes over REST', () => {
 
     // Order: a hidden source, a private destination.
     const hidden = await call('POST', `/api/pages/${fx.restricted}/copy`, pat, { toSpace: review, toParentPath: '' });
-    expect([hidden.statusCode, hidden.json().error]).toEqual([403, 'requires viewer+ role on this page']);
+    expect([hidden.statusCode, hidden.json().error]).toEqual([404, 'page not found']);
     const closedDest = await call('POST', `/api/pages/${fx.directPage}/copy`, pat, { toSpace: closed, toParentPath: '' });
-    expect([closedDest.statusCode, closedDest.json().error]).toEqual([403, 'requires editor+ role in this space']);
+    expect([closedDest.statusCode, closedDest.json().error]).toEqual([404, 'space not found']);
   });
 
   describe('trash', () => {
@@ -528,7 +528,7 @@ describe('review mode covers token writes over REST', () => {
     }
     // An instance admin's token has no role in a private space: no administrator bypass for it.
     const outsider = await call('POST', `/api/spaces/${closed}/git/resolve-conflict`, { pat: outsiderWrite }, body);
-    expect([outsider.statusCode, outsider.json().error]).toEqual([403, 'requires editor+ role in this space']);
+    expect([outsider.statusCode, outsider.json().error]).toEqual([404, 'space not found']);
   });
 
   describe('POST /api/import/confluence', () => {
@@ -561,13 +561,14 @@ describe('review mode covers token writes over REST', () => {
       nothingDone();
     });
 
-    it('checks again a target that appeared between the lookup and the creation', async () => {
+    it('never joins a target the lookup did not return: a new space is created instead', async () => {
       vi.spyOn(confluenceImport, 'findTargetSpace').mockResolvedValueOnce(undefined);
-      refusedForReview(await importInto(review, { pat: editorWrite }));
-      vi.spyOn(confluenceImport, 'findTargetSpace').mockResolvedValueOnce(undefined);
-      const res = await importInto(closed, { pat: editorWrite });
-      expect([res.statusCode, res.json().error]).toEqual([403, 'requires editor+ role in this space']);
-      nothingDone();
+      const res = await importInto(review, { pat: editorWrite }, { auth: { kind: 'pat', token: 'conf-token' } });
+      expect(res.statusCode).toBe(201);
+      const created = res.json().targetSpace as string;
+      slugs.push(created);
+      expect(created).not.toBe(review);
+      expect(started.mock.calls.map(([source]) => source.targetSpace)).toEqual([created]);
     });
 
     it('refuses a bad credential or URL with save before creating the new target space', async () => {
@@ -622,8 +623,8 @@ describe('review mode covers token writes over REST', () => {
 
     it("answers a token without access with the handler's own refusal, not the review message", async () => {
       for (const pat of [editorWrite, outsiderWrite]) {
-        const res = await importInto(closed, { pat });
-        expect([res.statusCode, res.json().error]).toEqual([403, 'requires editor+ role in this space']);
+        const res = await importInto(closed, { pat }, { auth: { kind: 'pat', token: 'conf-token' }, save: true, targetSpaceMode: 'existing' });
+        expect([res.statusCode, res.json().error]).toEqual([404, 'space not found']);
       }
       nothingDone();
     });
@@ -657,10 +658,10 @@ describe('review mode covers token writes over REST', () => {
       expect([anon.statusCode, anon.json().error]).toEqual([201, undefined]);
       expect((await submit(d.formId, { pat: editorWrite })).statusCode).toBe(201);
 
-      // Order: a token whose owner is not in the review space gets the membership refusal.
+      // Order: a token whose owner is not in the review space gets the membership refusal (the 404 of an unknown form).
       const c = await publicForm(closed);
       const outside = await submit(c.formId, { pat: editorWrite });
-      expect([outside.statusCode, outside.json().error]).toEqual([403, 'requires viewer+ role in this space to submit this form']);
+      expect([outside.statusCode, outside.json().error]).toEqual([404, 'form not found']);
     });
   });
 

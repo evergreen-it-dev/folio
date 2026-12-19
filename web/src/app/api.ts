@@ -1,5 +1,6 @@
 import { setOfflineReaderAccount } from './offline/savedDocuments';
 import {
+  ACCESS_BULK_MAX_CHANGES,
   OFFLINE_READER_ACCOUNT_HEADER,
   acceptInviteBodySchema,
   accessBulkBodySchema,
@@ -47,6 +48,7 @@ import type {
   AccessLogEntry,
   AccessMatrixResponse,
   AccessRequestSummary,
+  CreateAccessRequestResponse,
   ApiTokenInfo,
   AuditLogPage,
   AuditLogQuery,
@@ -338,7 +340,9 @@ async function request<T>(input: string, init?: RequestInit, offlineAccount?: st
       }
       throw error;
     }
-    if (!res.ok && retryEligible && shouldRetry(res.status) && attempt < retryDelays.length) {
+    // A 503 with Retry-After is the app's own deliberate answer (a page still saving), not the proxy's restart hiccup.
+    const deliberate = res.headers?.get?.('Retry-After') != null;
+    if (!res.ok && retryEligible && shouldRetry(res.status) && !deliberate && attempt < retryDelays.length) {
       await sleep(retryDelays[attempt]);
       attempt++;
       continue;
@@ -483,6 +487,7 @@ export const api = {
   getConfig: () => request<Partial<FolioConfig>>('/api/config'),
 
   listSpaces: () => request<{ spaces: SpaceInfo[] }>('/api/spaces'),
+  listOfflineSpaces: (account: string) => request<{ spaces: SpaceInfo[] }>('/api/spaces', undefined, account),
 
   /** Round 3: empty space (name only) or git-backed (repoUrl/branch/rootPath/token) — same endpoint, richer body. */
   createSpace: (body: CreateSpaceGitBody) =>
@@ -556,8 +561,8 @@ export const api = {
     return page;
   },
 
-  createPage: async (body: CreatePageBody) => {
-    const page = await request<PageMeta>('/api/pages', { method: 'POST', body: JSON.stringify(body) });
+  createPage: async (body: CreatePageBody, offlineAccount?: string) => {
+    const page = await request<PageMeta>('/api/pages', { method: 'POST', body: JSON.stringify(body) }, offlineAccount);
     notifyPageChanges();
     return page;
   },
@@ -1325,8 +1330,32 @@ export const api = {
   /** GET /api/access/matrix — instance-admin only; the full users x spaces grid backing the Access page's Matrix tab (and reused by the People/Spaces tabs for chips/visibility-loss previews). */
   getAccessMatrix: () => request<AccessMatrixResponse>('/api/access/matrix'),
 
-  /** POST /api/access/bulk — one request, per-row errors (not a whole-batch rejection) — see AccessBulkResult and server/access/routes.test.ts's documented behavior. */
-  applyAccessBulk: (body: AccessBulkBody) => request<AccessBulkResult>('/api/access/bulk', { method: 'POST', body: JSON.stringify(body) }),
+  /** POST /api/access/bulk — chunked to respect the server batch cap; per-row errors and partial results on mid-batch failure are preserved. */
+  applyAccessBulk: async (body: AccessBulkBody): Promise<AccessBulkResult> => {
+    if (body.changes.length <= ACCESS_BULK_MAX_CHANGES) {
+      return request<AccessBulkResult>('/api/access/bulk', { method: 'POST', body: JSON.stringify(body) });
+    }
+    const applied: AccessBulkResult['applied'] = [];
+    const errors: AccessBulkResult['errors'] = [];
+    for (let i = 0; i < body.changes.length; i += ACCESS_BULK_MAX_CHANGES) {
+      try {
+        const part = await request<AccessBulkResult>('/api/access/bulk', {
+          method: 'POST',
+          body: JSON.stringify({ ...body, changes: body.changes.slice(i, i + ACCESS_BULK_MAX_CHANGES) }),
+        });
+        applied.push(...part.applied);
+        errors.push(...part.errors);
+      } catch (err) {
+        if (i === 0) throw err;
+        const message = err instanceof Error ? err.message : 'request failed';
+        for (const remaining of body.changes.slice(i)) {
+          errors.push({ userId: remaining.userId, space: remaining.space, error: message });
+        }
+        break;
+      }
+    }
+    return { applied, errors };
+  },
 
   /** PATCH /api/spaces/:space — visibility only, per updateSpaceVisibilityBodySchema. */
   setSpaceVisibility: (space: string, body: UpdateSpaceVisibilityBody) =>
@@ -1692,19 +1721,15 @@ export const api = {
     }),
 
   /**
-   * POST /api/access-requests — "let me into this space". 409 when access is
-   * already there; a repeated click is idempotent — the server returns THE
-   * SAME live request, so the button needs no double-click guard of its own.
+   * POST /api/access-requests — "let me into this space" (or one page of it). 202 `{ ok: true }` whether or not the
+   * space or page exists, so the answer reveals nothing; 409 when access is already there, 429 when rate limited.
    */
   createAccessRequest: (space: string, pageId?: string) =>
-    request<{ request: AccessRequestSummary }>('/api/access-requests', { method: 'POST', body: JSON.stringify(pageId ? { space, pageId } : { space }) }),
+    request<CreateAccessRequestResponse>('/api/access-requests', { method: 'POST', body: JSON.stringify(pageId ? { space, pageId } : { space }) }),
 
   /** POST /api/pages/:id/access/self-grant — an instance admin lets themselves into a restricted page (recorded in the space's access log). */
   selfGrantPageAccess: (pageId: string) =>
     request<{ space: string; pageId: string }>(`/api/pages/${encodeURIComponent(pageId)}/access/self-grant`, { method: 'POST', body: '{}' }),
-
-  /** GET /api/pages/:id/access-request — does the caller have a live request for this page (needs a role in its space). */
-  getPageAccessRequestState: (pageId: string) => request<{ pending: boolean }>(`/api/pages/${encodeURIComponent(pageId)}/access-request`),
 
   /** POST /api/access-requests/:id/decision — `role` is mandatory for `approve`; 403 for a non-admin, 409 for an already decided one. */
   decideAccessRequest: (id: string, body: DecideAccessRequestBody) =>

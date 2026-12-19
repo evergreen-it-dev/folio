@@ -1,3 +1,4 @@
+import { withSpaceWrite } from './spaceWrites.js';
 import { z } from 'zod';
 import { setArtifactTitleIcon } from './artifact/service.js';
 import * as fsSync from 'node:fs';
@@ -146,7 +147,7 @@ import { parseBaseConfig } from '../shared/bases/parse.js';
  * on every board write path, not just the disk-direct one.
  */
 async function writeBoardSvgLiveAware(id: string, svg: string, force: boolean): Promise<PageMeta> {
-  if (!collab.isLiveBoard(id)) return storage.writeBoardSvg(id, svg, force);
+  if (!collab.isLiveBoard(id)) return collab.writeClosedBoard(id, svg, force);
   const payload = extractScenePayload(svg);
   if (!payload) throw badRequest('no embedded excalidraw scene payload found');
   let scene;
@@ -392,7 +393,7 @@ export function registerRoutes(app: FastifyInstance): void {
 
   // --- Spaces ---------------------------------------------------------
 
-  app.get('/api/spaces', async (request) => {
+  app.get('/api/spaces', { preHandler: bindOfflineReaderAccount }, async (request) => {
     const user = request.authUser!;
     const myRoles = await session.membershipsFor(user);
     const memberSpaces = (await storage.listSpaces()).filter((s) => s.slug in myRoles);
@@ -683,10 +684,10 @@ export function registerRoutes(app: FastifyInstance): void {
   app.post('/api/spaces/:space/sync', async (request) => {
     assertNotDemoAccount(request.authUser!, 'Syncing a space with git');
     const { space } = request.params as { space: string };
-    if (!(await storage.spaceExists(space))) throw notFound('space');
     // 16.10.2026 (owner): "Sync now" is for anyone who may edit the space — it only commits, pulls and pushes,
     // which the scheduler does anyway. Destructive git actions (reset to remote, connect git) stay space-admin.
-    if (!(await session.canAdministerSpace(request.authUser!, space))) await session.requireSpaceRole(request, space, 'editor');
+    // requireSpaceRole 404s both an unknown and an unreadable space, so non-admins learn nothing about existence.
+    if (!((await session.canAdministerSpace(request.authUser!, space)) && (await storage.spaceExists(space)))) await session.requireSpaceRole(request, space, 'editor');
     session.requireWriteScope(request);
     const user = request.authUser!;
     gitSync.recordEditor(space, { name: user.name, email: user.email });
@@ -700,9 +701,9 @@ export function registerRoutes(app: FastifyInstance): void {
   app.post('/api/spaces/:space/git/resolve-conflict', async (request): Promise<ResolveGitConflictResponse> => {
     assertNotDemoAccount(request.authUser!, 'Resolving a git conflict');
     const { space } = request.params as { space: string };
-    if (!(await storage.spaceExists(space))) throw notFound('space');
     // A token acts only through its own role in the space: no instance-admin bypass.
-    if (request.tokenScopes !== undefined || !(await session.canAdministerSpace(request.authUser!, space))) await session.requireSpaceRole(request, space, 'editor');
+    const adminBypass = request.tokenScopes === undefined && (await session.canAdministerSpace(request.authUser!, space)) && (await storage.spaceExists(space));
+    if (!adminBypass) await session.requireSpaceRole(request, space, 'editor');
     session.requireWriteScope(request);
     if (request.tokenScopes !== undefined) await proposals.assertTokenMayWriteDirect(space, 'resolving a git conflict');
     const user = request.authUser!;
@@ -731,8 +732,7 @@ export function registerRoutes(app: FastifyInstance): void {
     assertNotDemoAccount(request.authUser!, 'Resetting a space to the remote');
     session.requireCookieAuth(request);
     const { space } = request.params as { space: string };
-    if (!(await storage.spaceExists(space))) throw notFound('space');
-    if (!(await session.canAdministerSpace(request.authUser!, space))) throw forbidden('requires space admin or instance admin');
+    await session.requireSpaceAdministrator(request, space);
     session.requireWriteScope(request);
     const user = request.authUser!;
     gitSync.recordEditor(space, { name: user.name, email: user.email });
@@ -936,7 +936,7 @@ export function registerRoutes(app: FastifyInstance): void {
    * carry up to 8,000,000 base64 chars (a board with embedded images), which
    * Fastify's 1 MiB default would answer with a 413 before we ever looked at it.
    */
-  app.post('/api/pages', { bodyLimit: 10 * 1024 * 1024 }, async (request, reply) => {
+  app.post('/api/pages', { bodyLimit: 10 * 1024 * 1024, preHandler: bindOfflineReaderAccount }, async (request, reply) => {
     const body = parseBody(createPageBodySchema, request.body);
     if (body.ydocState !== undefined && body.id === undefined) throw badRequest('ydocState requires id');
     await session.requireSpaceRole(request, body.space, 'editor');
@@ -955,6 +955,20 @@ export function registerRoutes(app: FastifyInstance): void {
       await proposals.assertTokenMayWriteDirect(body.space, 'creating this page over the REST API');
     }
 
+    // Decode BEFORE creating anything or looking up body.id: garbage must be a 400 with no page left behind, and
+    // the same 400 whether or not that id belongs to someone else's page.
+    // Only doc and board rooms are seeded from a Y.Doc; for any other kind `ydocState` is ignored.
+    const clientState =
+      body.ydocState !== undefined && (body.kind === 'doc' || body.kind === 'board') ? collab.decodeClientState(body.kind, body.ydocState) : undefined;
+    if (body.kind === 'base' && body.base !== undefined) {
+      const parsed = parseBaseConfig(body.base);
+      if (parsed.error) throw badRequest(`not a valid base: ${parsed.error.message}`);
+    }
+
+    // Title, kind, file-name and folder refusals depend on the body alone: run them before the id lookup, so a body that createPage
+    // would refuse is the same 400 whether or not the id is taken elsewhere (no 409-vs-400 probe).
+    storage.assertCreatableBody(body);
+
     if (body.id !== undefined) {
       const existing = await storage.getEntry(body.id);
       if (existing) {
@@ -967,14 +981,6 @@ export function registerRoutes(app: FastifyInstance): void {
       }
     }
 
-    // Decode BEFORE creating anything: garbage must be a 400 with no page left behind.
-    // Only doc and board rooms are seeded from a Y.Doc; for any other kind `ydocState` is ignored.
-    const clientState =
-      body.ydocState !== undefined && (body.kind === 'doc' || body.kind === 'board') ? collab.decodeClientState(body.kind, body.ydocState) : undefined;
-    if (body.kind === 'base' && body.base !== undefined) {
-      const parsed = parseBaseConfig(body.base);
-      if (parsed.error) throw badRequest(`not a valid base: ${parsed.error.message}`);
-    }
     const meta = await storage.createPage(
       body,
       body.kind === 'base' ? { baseSource: body.base } : clientState && { docBody: clientState.docBody, boardSvg: clientState.boardSvg },
@@ -984,7 +990,7 @@ export function registerRoutes(app: FastifyInstance): void {
     // not fail a create whose file already exists — the page is correct, the room would
     // just seed from the file instead of resuming from the client's history.
     if (clientState) {
-      await collab.storeClientSnapshot(meta.id, clientState.snapshot).catch((err) => {
+      await collab.storeClientSnapshot(meta.id, clientState.snapshot, clientState.docBody).catch((err) => {
         // eslint-disable-next-line no-console
         console.error(`[offline] created page ${meta.id} but could not store the client's Y.Doc snapshot; the room will seed from the file:`, err);
       });
@@ -1167,8 +1173,9 @@ export function registerRoutes(app: FastifyInstance): void {
    */
   app.get('/api/pages/:id/my-role', { preHandler: bindOfflineReaderAccount }, async (request) => {
     const { id } = request.params as { id: string };
-    const entry = await storage.requireEntry(id);
-    const role = await session.effectivePageRole(request.authUser!, entry);
+    // An unknown id answers like a hidden page (`role: null`), never 404, so this is no existence probe.
+    const entry = await storage.getEntry(id);
+    const role = entry ? await session.effectivePageRole(request.authUser!, entry) : undefined;
     return { role: role ?? null };
   });
 
@@ -1261,13 +1268,8 @@ export function registerRoutes(app: FastifyInstance): void {
         // icon/cover/order-only update (round 5 picker; round 22 tree "Up/Down"):
         // body untouched, immediate persist — neither icon/cover nor order is part of
         // the Yjs body, so none of this would otherwise ever flow through write-back.
-        const icon = storage.resolveIconCoverOverride(body.icon, entry.icon);
-        const cover = storage.resolveIconCoverOverride(body.cover, entry.cover);
-        const currentBody = collab.isDocLive(id)
-          ? (collab.getLiveText(id) ?? (await storage.readFreshDocBody(id)))
-          : await storage.readFreshDocBody(id);
-        if (body.order !== undefined) await storage.setDocOrder(entry, body.order, currentBody);
-        await storage.setDocIconCover(entry, icon, cover, currentBody);
+        collab.requireSpaceNotPaused(entry.space);
+        await storage.setDocMetadata(entry, body);
         gitSync.noteActivity(entry.space);
         return storage.toPageMeta(await storage.requireEntry(id));
       }
@@ -1308,8 +1310,7 @@ export function registerRoutes(app: FastifyInstance): void {
       }
       gitSync.recordEditor(entry.space, { name: user.name, email: user.email });
       if (body.markdown === undefined) {
-        if (body.order !== undefined) await storage.setFormOrder(entry, body.order);
-        if (body.icon !== undefined) await storage.setFormIcon(entry, storage.resolveIconCoverOverride(body.icon, entry.icon));
+        await storage.setPageDecoration(entry, 'form', body);
         gitSync.noteActivity(entry.space);
         return storage.toPageMeta(await storage.requireEntry(id));
       }
@@ -1338,21 +1339,21 @@ export function registerRoutes(app: FastifyInstance): void {
     // survive it via indexBinaryFile re-reading its own row (NOT via git).
     if (body.svg === undefined && (body.order !== undefined || body.icon !== undefined)) {
       gitSync.recordEditor(entry.space, { name: user.name, email: user.email });
-      if (entry.kind === 'board') {
-        if (body.order !== undefined) await storage.setBoardOrder(entry, body.order);
-        if (body.icon !== undefined) await storage.setBoardIcon(entry, storage.resolveIconCoverOverride(body.icon, entry.icon));
-      } else if (entry.kind === 'artifact') {
-        // An artifact: order in the index row (like a pdf's), the icon in its artifact.yaml.
-        if (body.order !== undefined) await storage.setBinaryPageOrder(entry, body.order);
-        if (body.icon !== undefined) await setArtifactTitleIcon(id, { icon: storage.resolveIconCoverOverride(body.icon, entry.icon) ?? null }, user);
-      } else if (entry.kind === 'pdf' || entry.kind === 'office' || entry.kind === 'canvas' || entry.kind === 'base') {
-        // A canvas file is never written either: its order/icon live in the index row, like a pdf's.
-        if (body.order !== undefined) await storage.setBinaryPageOrder(entry, body.order);
-        if (body.icon !== undefined) await storage.setBinaryPageIcon(entry, storage.resolveIconCoverOverride(body.icon, entry.icon));
-      } else {
-        if (body.order !== undefined) await storage.setTableOrder(entry, body.order);
-        if (body.icon !== undefined) await storage.setTableIcon(entry, storage.resolveIconCoverOverride(body.icon, entry.icon));
-      }
+      await withSpaceWrite(entry.space, async () => {
+        if (entry.kind === 'board') {
+          await storage.setPageDecoration(entry, 'board', body);
+        } else if (entry.kind === 'artifact') {
+          // An artifact: order in the index row (like a pdf's), the icon in its artifact.yaml.
+          if (body.order !== undefined) await storage.setBinaryPageOrder(entry, body.order);
+          if (body.icon !== undefined) await setArtifactTitleIcon(id, { icon: storage.resolveIconCoverOverride(body.icon, entry.icon) ?? null }, user);
+        } else if (entry.kind === 'pdf' || entry.kind === 'office' || entry.kind === 'canvas' || entry.kind === 'base') {
+          // A canvas file is never written either: its order/icon live in the index row, like a pdf's.
+          if (body.order !== undefined) await storage.setBinaryPageOrder(entry, body.order);
+          if (body.icon !== undefined) await storage.setBinaryPageIcon(entry, storage.resolveIconCoverOverride(body.icon, entry.icon));
+        } else {
+          await storage.setPageDecoration(entry, 'table', body);
+        }
+      });
       gitSync.noteActivity(entry.space);
       return storage.toPageMeta(await storage.requireEntry(id));
     }
@@ -1843,11 +1844,20 @@ export function registerRoutes(app: FastifyInstance): void {
       if (request.tokenScopes !== undefined) await proposals.assertTokenMayWriteDirect(slug, 'importing from Confluence');
     };
 
-    // targetSpace is EITHER an existing space's slug ("existing space" mode) OR the desired NAME of a space that
-    // doesn't exist yet ("new space" mode, created below with the caller as its admin, same as POST /api/spaces).
-    // Only an EXISTING target needs the editor+ and review checks; anyone may create a new space.
-    const existing = body.targetSpace ? await confluenceImport.findTargetSpace(body.targetSpace) : undefined;
-    if (existing) await mayImportInto(existing);
+    // targetSpaceMode 'existing': targetSpace names a space the caller edits (404 for unknown and unreadable alike),
+    // never created. 'new': the desired NAME of a space created below with the caller as its admin, never matched
+    // against existing slugs. Absent (older clients): an existing space only when the caller can see it, otherwise
+    // a new one, so a private slug is never confirmed. Anyone may create a new space.
+    if (body.targetSpaceMode === 'existing' && !body.targetSpace) throw badRequest('targetSpace is required for an existing space');
+    let existing: string | undefined;
+    if (body.targetSpace && body.targetSpaceMode === 'existing') {
+      existing = (await confluenceImport.findTargetSpace(body.targetSpace)) ?? body.targetSpace;
+      await mayImportInto(existing);
+    } else if (body.targetSpace && body.targetSpaceMode === undefined) {
+      const found = await confluenceImport.findTargetSpace(body.targetSpace);
+      if (found && (await session.effectiveRole(user, found))) existing = found;
+      if (existing) await mayImportInto(existing);
+    }
 
     // Round 22b: credentialId (a saved Confluence credential) or a raw `auth`, which `save` persists for next time,
     // only once every check below has passed.
@@ -1863,13 +1873,7 @@ export function registerRoutes(app: FastifyInstance): void {
     confluenceImport.resolveImportTarget(body.pageUrl, auth);
     const toSave = body.save && body.auth ? confluenceImport.credentialToSave(body.pageUrl, body.auth) : undefined;
 
-    let targetSpace = body.targetSpace;
-    if (targetSpace) {
-      const resolved = await confluenceImport.resolveOrCreateTargetSpace(targetSpace, user.id);
-      // A space created by someone else since the lookup above.
-      if (!resolved.isNew && resolved.slug !== existing) await mayImportInto(resolved.slug);
-      targetSpace = resolved.slug;
-    }
+    const targetSpace = existing ?? (body.targetSpace ? await confluenceImport.createTargetSpace(body.targetSpace, user.id) : undefined);
     if (toSave) await userConfluenceCredentials.saveCredential(user.id, toSave.host, toSave.kind, toSave.token, { email: toSave.email });
 
     const job = confluenceImport.startImportJob(

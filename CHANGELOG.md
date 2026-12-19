@@ -4,13 +4,42 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ## [Unreleased]
 
+## [0.4.12] - 2026-12-19
+
+Personal settings under Account, spaces and pages no longer revealed to people without access, ordered page and table saves, and a safer form submit. Two migrations (074 and 075) run on start.
+
 ### Changed
+
+- **The main read and write routes no longer reveal whether a space or page exists to someone who cannot read it** (#78 by Damien Degois ([@babs](https://github.com/babs)), following #57). A caller with no role in a space or on a page now gets `404` from the REST API and `/collab` instead of `403`, the same answer as for an unknown id; `403` stays for a caller who has a role that is too low for the action. This is not a complete hiding of existence: creating a space, a client-chosen page id and a scan of a pushed file still show some collisions (see "Existence of spaces and pages" in the limitations). This includes an instance administrator without a role in the space: they are told "not found" like everyone (as MCP already did), and the screen offers "Give myself access" on a page and no space-level "Request access". What integrators will notice:
+  - `POST /api/access-requests` answers `202 { "ok": true }` without the request object (no `spaceName`, `pageTitle` or `id`) for an unknown, a private or an already pending target, and `409` only when the caller already has access. It is limited to 10 requests per user in 15 minutes (per server process).
+  - `POST /api/access/bulk` takes at most 100 changes (`400` above that; the web app splits larger batches), and a row for a space that does not exist or that the caller cannot see gets one error text, `space not found or not administered`.
+  - `GET /api/pages/:id/my-role` answers `200 { "role": null }` for an unknown and for a hidden page.
+  - `POST /api/import/confluence` takes `targetSpaceMode: "existing" | "new"` (the web app sends it). **Deprecated:** a request without `targetSpaceMode` keeps working in this release, but when the target space exists and the caller cannot see it, the import silently creates `<name>-2` instead of refusing. Send `targetSpaceMode`; the legacy mode will be removed.
+  - `GET /api/pages/:id/access-request` always answers `{ "pending": false }`. `POST /api/access-requests` with a `pageId` from a caller with no role in the space answers `202` and does nothing (it was `400`).
+  - `WS /collab/:pageId` resolves access before looking at the page: an anonymous connection to an unknown page gets `401` (it was `404`), and `400` for a page that is not a Yjs document comes only after access is established.
+  - `POST /api/pages` takes a client `id` only as a ULID created after 2026-09-01 and at most a week ahead of the server's clock; any other id is refused with `400 id must be a ULID`, the same as a malformed one, so ids derived from a space and a path can no longer be tried. For a well-formed id inside that window the route still answers `409` for a taken id and `201` for a free one, an id known from an old link included; knowing an id grants no read access. The web app's offline creation and the Teams composer mint such ids, so nothing changes for them; a device whose clock is far off leaves the page local, marked failed, and nothing is lost. `kind`, `fileStem`, title and folder problems are refused with `400` before the id is looked at.
+  - A signed-in person with no access to a public form's page can submit it through a share link of that form (recorded as the link's guest).
+  - `GET /files/:space/*` answers `{ "error": "file not found" }` for a hidden page or attachment, and `POST /api/forms/:id/submit` answers `404` instead of `403` for a caller with no role.
+  - A page paused after a `404`/`410` during offline sync is no longer hidden from the sync panel: it is listed with Retry and Discard (Discard asks for confirmation), and the local edits are only dropped by that action.
 
 - **Personal settings are grouped under Account in the user menu.** The menu now opens with an **Account** section holding **Personal settings…**, API tokens, Git access and the AI settings (the Tools heading is gone), and Import from Confluence is separated from it for members who do not see Administration (#77 by Damien Degois ([@babs](https://github.com/babs))). A one-time hint next to the user menu button tells everyone where their settings went; it goes away with "Got it", Esc or when the menu is opened, and is not shown in the Teams tab.
 
 ### Security
 
 - Submitting a form now requires access to the form's page, not only to its space. Before, a space member could submit to a form on a page restricted from them, or under `.agent/`, and the answer was written to the form's table.
+
+### Fixed
+
+- Saving a page or a data table is now ordered, so a save cut by a database failure, before, during or after the file write, keeps its latest text on the next open instead of taking its own file for an outside edit. The file of a data table is also written atomically and a failed table save is retried, as for pages (migration 074). Two saves of one page no longer run at once, a page reopened while it is still closing waits for its last save, and taking the version from Git no longer lets a pending save write the old text back. This is #79 by Damien Degois ([@babs](https://github.com/babs)), stage 1 item 1 of #39, with these follow-ups:
+  - Taking the version from Git, and the merge of a sync, are safe against a tab closing meanwhile: the closing page no longer writes its old text over the new file.
+  - When the database is down as a page closes, its last text is kept in memory, resumed when the page is opened again, and saved as soon as the database is back. Before, it was lost, or the older file replaced it.
+  - A page whose save was cut by its index update gets its title and search text fixed when it is opened again, and a data table whose file does not parse keeps its latest edits in the stored state.
+  - Database queries now time out after 60 seconds (`DB_STATEMENT_TIMEOUT_MS`, 0 turns it off; migrations are exempt), and waiting for a page that is closing is bounded to 15 seconds, so one stuck query no longer leaves a page that cannot be opened or a sync that never ends.
+  - The rooms of a page are now ordered in the database (migration 075): a save that reaches PostgreSQL late, from a closing page whose query hung, can no longer put older text over what a later session saved.
+  - A page that failed to open no longer stays as an empty open page.
+  - A page that is still saving as its editor closes answers "try again in a moment" (503 with Retry-After) instead of being retried by the app; the text is translated into the seven languages. On shutdown the server gives unsaved page text one more try, and whiteboards follow the same rule as pages while a reset or a sync merge runs.
+  - A page whose text starts with `---` and has no front matter yet is no longer damaged when the first front matter is written, offline-created pages included.
+- A sync whose merge could not be applied to a page that stays open (reading the merged file from Git failed) no longer lets that page write its old text over the merge: the file keeps the remote change, the local text is kept in a backup, the sync reports an error, and the next save or sync applies the merge so both changes are there. Pages, data tables and whiteboards alike.
 
 ## [0.4.11] - 2026-12-18
 

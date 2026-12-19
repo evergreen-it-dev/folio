@@ -31,7 +31,7 @@ import { recordAudit } from './audit.js';
 import * as session from './auth/session.js';
 import { assertNoDemoPublicHostnames, isDemoMode } from './demo.js';
 import { buildEmbed, parseEmbedDepth } from './embed.js';
-import { forbidden, notFound } from './errors.js';
+import { notFound } from './errors.js';
 import { registerPublicSiteExportRoutes } from './export/routes.js';
 import { getPageLinks } from './indexV2/read.js';
 import { buildPageDoc } from './pageDoc.js';
@@ -172,8 +172,7 @@ export function registerPublicSiteRoutes(app: FastifyInstance): void {
 // ---------------------------------------------------------------------------
 
 async function requireSettingsAdmin(actor: User, space: string): Promise<void> {
-  if (!(await storage.spaceExists(space))) throw notFound('space');
-  if (!(await session.canAdministerSpace(actor, space))) throw forbidden('requires instance admin, or admin role in this space');
+  await session.requireSpaceAdministratorForUser(actor, space);
 }
 
 async function settingsResponse(space: string, originFallback: string): Promise<SpacePublicSettingsResponse> {

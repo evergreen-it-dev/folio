@@ -18,13 +18,13 @@ export interface SingleSelectionEdit {
 
 /**
  * Typing, Backspace/Delete or a paste over ONE non-empty selection, replacing
- * exactly that selection with a single change; null for anything else. A cut,
+ * exactly that selection with a single change; null for anything else. A cut (unless requested),
  * a drag-move and an IME composition are not such an edit: a cut put exactly
  * the selection on the clipboard, and rewriting a composition doubles it.
  */
-export function singleSelectionEdit(tr: Transaction): SingleSelectionEdit | null {
+export function singleSelectionEdit(tr: Transaction, includeCut = false): SingleSelectionEdit | null {
   if (!(tr.isUserEvent('input') || tr.isUserEvent('delete')) || tr.isUserEvent('input.type.compose')) return null;
-  if (tr.isUserEvent('delete.cut') || tr.isUserEvent('input.drop') || tr.isUserEvent('delete.dragged')) return null;
+  if ((!includeCut && tr.isUserEvent('delete.cut')) || tr.isUserEvent('input.drop') || tr.isUserEvent('delete.dragged')) return null;
   const start = tr.startState;
   const sel = start.selection.main;
   if (sel.empty || start.selection.ranges.length > 1) return null;

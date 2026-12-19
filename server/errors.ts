@@ -3,6 +3,8 @@ export class HttpError extends Error {
   status: number;
   /** Optional stable machine-readable code, sent next to the message so a client can localize without matching text. */
   code?: string;
+  /** Seconds, sent as `Retry-After`: the client should wait, not retry at once. */
+  retryAfter?: number;
 
   constructor(status: number, message: string, code?: string) {
     super(message);
@@ -12,6 +14,20 @@ export class HttpError extends Error {
   }
 }
 
+/** What the error handler sends for an HttpError: the JSON body and any headers (Retry-After). */
+export function httpErrorReply(err: HttpError): { headers: Record<string, string>; body: { error: string; code?: string } } {
+  return {
+    headers: err.retryAfter !== undefined ? { 'Retry-After': String(err.retryAfter) } : {},
+    body: err.code ? { error: err.message, code: err.code } : { error: err.message },
+  };
+}
+
+/** A page whose closing room is still saving (collab.closingRoomSaved ran out): a 503 that clients must not hammer. */
+export const pageSaving = () => {
+  const err = new HttpError(503, 'the page is still being saved by an editor that just closed; wait a few seconds and try the same call again', 'page_saving');
+  err.retryAfter = 5;
+  return err;
+};
 export const notFound = (what: string) => new HttpError(404, `${what} not found`);
 export const badRequest = (message: string) => new HttpError(400, message);
 export const conflict = (message: string) => new HttpError(409, message);

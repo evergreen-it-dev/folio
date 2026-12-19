@@ -173,6 +173,17 @@ describe('POST /api/pages with a client id and Y.Doc (real PG + real files, fast
   // to make bindState think the file had "moved on" and replace the whole body.
   const TYPED = '# Retyped Title\n\nWritten with no network.';
 
+  it('refuses a stale offline tab when another editor owns the current cookie', async () => {
+    const id = ulid();
+    const response = await app.inject({
+      method: 'POST', url: '/api/pages',
+      headers: { cookie: editorCookie, 'x-folio-offline-account': 'previous-account' },
+      payload: { space: spaceA, parentPath: '', title: 'Private draft', kind: 'doc', id, ydocState: toBase64(Y.encodeStateAsUpdate(clientDocWithText('# Private draft'))) },
+    });
+    expect(response.statusCode).toBe(409);
+    expect(await storage.getEntry(id)).toBeUndefined();
+  });
+
   it('doc: the page gets the client id, the file is written from the Y.Text, and ydoc_state holds the client bytes', async () => {
     const id = ulid();
     const client = clientDocWithText(TYPED);
@@ -191,6 +202,16 @@ describe('POST /api/pages with a client id and Y.Doc (real PG + real files, fast
     const stored = await collab.loadSnapshot(id);
     expect(stored).toBeDefined();
     expect(Buffer.compare(Buffer.from(stored!), Buffer.from(state))).toBe(0);
+  });
+
+  it('doc: a text that starts with a thematic break is written whole, not read as front matter of its own', async () => {
+    const id = ulid();
+    const typed = '---\n\nWritten with no network.\n';
+    const res = await create({ space: spaceA, parentPath: '', title: 'Untitled', kind: 'doc', id, ydocState: toBase64(Y.encodeStateAsUpdate(clientDocWithText(typed))) });
+    expect(res.statusCode).toBe(201);
+    expect(await storage.readFreshDocBody(id)).toBe(typed);
+    const file = await fs.readFile((await storage.requireEntry(id)).absPath, 'utf8');
+    expect(file).toBe(`---\nid: ${id}\n---\n${typed}`);
   });
 
   it('doc: a room opened for that id holds the text exactly once and merges the client\'s later edits without doubling', async () => {

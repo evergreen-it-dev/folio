@@ -143,7 +143,7 @@ describe('QA-3 P0: repoUrl may never name a local repository (real PG + real git
   it('the original exploit: an outsider cannot clone a private space and read its pages', async () => {
     // Baseline: the outsider genuinely has no access to the victim space.
     const denied = await app.inject({ method: 'GET', url: `/api/spaces/${victimSlug}/tree`, headers: { cookie: outsiderCookie } });
-    expect(denied.statusCode).toBe(403);
+    expect(denied.statusCode).toBe(404);
 
     const res = await createSpace(
       { name: `p0 leak ${Date.now()}`, repoUrl: `file://${storage.getRepoDir(victimSlug)}`, branch: 'main' },

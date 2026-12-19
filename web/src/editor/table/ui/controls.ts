@@ -14,6 +14,8 @@ import {
   deleteRow,
   insertColumn,
   insertRow,
+  isRowSpan,
+  tableLayout,
   mergeRange,
   moveColumn,
   setAlign,
@@ -27,7 +29,7 @@ import {
 import { bgClass } from '../../../markdown/tableSyntax';
 import { t } from '../../i18n';
 import { createIcon, type IconName } from '../../icons';
-import { openMenu, type MenuEntry } from '../../popup-menu';
+import { openMenu, type MenuEntry, type MenuOptions } from '../../popup-menu';
 import type { TableHost } from '../host';
 import {
   readRange,
@@ -143,6 +145,18 @@ export function mountControls(
         const line = zone.querySelector<HTMLElement>('.cm-md-edge__line');
         if (line) {
           line.dataset.resize = 'true';
+          // A merged cell has no internal column boundary. Cut this section out
+          // of the handle so a click selects the cell beneath it.
+          if (table.spanLeft && !outer) {
+            const points = ['0 0', '100% 0'];
+            table.spanLeft.forEach((row, r) => {
+              if (!row[index]) return;
+              const top = (r === 0 ? geo.top : geo.rowEdges[r - 1]) - strip;
+              const bottom = geo.rowEdges[r] - strip;
+              points.push(`100% ${top}px`, `0 ${top}px`, `0 ${bottom}px`, `100% ${bottom}px`);
+            });
+            if (points.length > 2) line.style.clipPath = `polygon(${points.join(', ')}, 100% 100%, 0 100%)`;
+          }
           line.title = outer ? t('table.tableWidth') : t('table.columnWidth', { n: index });
           line.addEventListener('mousedown', (event) => startResize(event, index - 1, outer));
         }
@@ -228,12 +242,41 @@ export function mountControls(
    * clamp to, so the target is the new row/column even at the table's edges.
    */
 
-  const addRow = (afterRow: number): boolean =>
-    applyEdit(host, wrap, (current) => insertRow(current, afterRow), {
-      focus: { row: Math.min(Math.max(afterRow + 1, 0), table.rows.length), col: 0 },
+  // Moving focus to the menu commits the open cell and can redraw the grid.
+  // Remember the grid afterwards so we can detect a subsequent change.
+  let menuGrid: Element | null = null;
+  const openTableMenu = (options: MenuOptions) => {
+    openMenu(options);
+    menuGrid = wrap.querySelector('.cm-md-grid');
+  };
+  const currentGrid = () => {
+    if (wrap.isConnected && (!menuGrid || wrap.contains(menuGrid))) return true;
+    host.toast(t('table.errorMoved'));
+    return false;
+  };
+
+  const remove = (mutate: (current: GfmTable) => GfmTable) => {
+    if (!currentGrid() || !applyEdit(host, wrap, mutate)) return;
+    if (wrap.isConnected) host.placeCaretBelow(wrap);
+    host.focus();
+  };
+
+  const addRow = (afterRow: number): boolean => {
+    if (!currentGrid()) return false;
+    const row = Math.min(Math.max(afterRow + 1, 0), table.rows.length);
+    // Typing should fill the new row and preserve the merged cell above it.
+    const col = table.rows[row]?.some(isRowSpan)
+      ? tableLayout(table).grid[row + 1].findIndex((box) => box.row === row + 1)
+      : 0;
+    const changed = applyEdit(host, wrap, (current) => insertRow(current, afterRow), {
+      focus: col < 0 ? undefined : { row, col },
     });
+    if (changed && col < 0) host.focus();
+    return changed;
+  };
 
   const addColumn = (afterCol: number): boolean =>
+    currentGrid() &&
     applyEdit(host, wrap, (current) => insertColumn(current, afterCol), {
       focus: {
         row: HEADER_ROW,
@@ -252,13 +295,13 @@ export function mountControls(
   };
 
   const selectColumn = (col: number) => {
-    writeRange(wrap, { top: HEADER_ROW, bottom: table.rows.length - 1, left: col, right: col });
+    writeRange(host, wrap, { top: HEADER_ROW, bottom: table.rows.length - 1, left: col, right: col });
     writeAnchor(wrap, { row: HEADER_ROW, col });
     paintSelection(wrap);
   };
 
   const selectRow = (row: number) => {
-    writeRange(wrap, { top: row, bottom: row, left: 0, right: table.header.length - 1 });
+    writeRange(host, wrap, { top: row, bottom: row, left: 0, right: table.header.length - 1 });
     writeAnchor(wrap, { row, col: 0 });
     paintSelection(wrap);
   };
@@ -337,7 +380,7 @@ export function mountControls(
         ];
 
   const openColumnMenu = (event: MouseEvent, col: number) => {
-    openMenu({
+    openTableMenu({
       returnFocusTo: host.returnFocusTo,
       x: event.clientX,
       y: event.clientY + 6,
@@ -362,20 +405,14 @@ export function mountControls(
           onSelect: () => addColumn(col),
         },
         ...widthItems(),
-        'separator',
-        {
-          label: t('table.deleteColumn'),
-          icon: 'close',
-          danger: true,
-          onSelect: () => applyEdit(host, wrap, (current) => deleteColumn(current, col)),
-        },
+        ...(table.header.length > 1 ? ['separator' as const, removeColumn(col)] : []),
       ],
     });
   };
 
   const openRowMenu = (event: MouseEvent, row: number) => {
     const whole: CellRange = { top: row, bottom: row, left: 0, right: table.header.length - 1 };
-    openMenu({
+    openTableMenu({
       returnFocusTo: host.returnFocusTo,
       x: event.clientX,
       y: event.clientY + 6,
@@ -395,12 +432,7 @@ export function mountControls(
           onSelect: () => addRow(row),
         },
         'separator',
-        {
-          label: t('table.deleteRow'),
-          icon: 'close',
-          danger: true,
-          onSelect: () => applyEdit(host, wrap, (current) => deleteRow(current, row)),
-        },
+        removeRow(row),
       ],
     });
   };
@@ -411,14 +443,14 @@ export function mountControls(
     label: t('table.deleteRow'),
     icon: 'close',
     danger: true,
-    onSelect: () => applyEdit(host, wrap, (current) => deleteRow(current, row)),
+    onSelect: () => remove((current) => deleteRow(current, row)),
   });
 
   const removeColumn = (col: number): MenuEntry => ({
     label: t('table.deleteColumn'),
     icon: 'close',
     danger: true,
-    onSelect: () => applyEdit(host, wrap, (current) => deleteColumn(current, col)),
+    onSelect: () => remove((current) => deleteColumn(current, col)),
   });
 
   /**
@@ -467,7 +499,7 @@ export function mountControls(
       // `preventDefault` on the press means an open editor never loses focus by
       // itself; commit it before the menu acts on a different cell.
       wrap.querySelector<HTMLTextAreaElement>('.cm-md-cellinput')?.blur();
-      writeRange(wrap, here);
+      writeRange(host, wrap, here);
       writeAnchor(wrap, { row, col });
       paintSelection(wrap);
     }
@@ -477,7 +509,7 @@ export function mountControls(
     // three-row selection means by "insert a row below".
     const range = rangeFor(wrap, here);
 
-    openMenu({
+    openTableMenu({
       returnFocusTo: host.returnFocusTo,
       x: event.clientX,
       y: event.clientY + 4,

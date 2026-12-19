@@ -7,14 +7,11 @@
  * through `applyPatch` below, and NOTHING ELSE in server/tables/routes.ts or
  * server/mcp.ts is allowed to call storage.writeTableDoc directly.
  *
- * Reads prefer the live collab snapshot when one exists
- * (`collab.getLiveTable`), falling back to the file otherwise
- * (`storage.readFreshTableDoc`) — the same "live room is the truth, else the
- * file is" shape a doc's own read path uses (collab.getLiveText). Writes
- * check `collab.isLiveTable` (not the coarser `isDocLive`): it additionally
- * confirms the room's table Y.Doc is fully seeded, which is exactly the
- * condition `collab.editTableDoc` itself requires before it will accept a
- * patch (it throws otherwise) — see its doc comment in collab.ts.
+ * Reads and the checks of a change use the state of an open room, and for a closed
+ * table compare the snapshot with the file (collab.readTableForService).
+ * Before a write, isLiveTable checks that the table is ready to be edited
+ * through editTableDoc. For a closed table applyPatch first recovers
+ * the unwritten changes.
  *
  * ## Integration with `collab.ts` (COLLAB-TABLES, landed)
  *
@@ -27,8 +24,9 @@
  * collab.ts). SERVER-TABLES (this file) owns the canonical declaration;
  * collab.ts's copy is expected to be kept in sync with it by hand.
  */
+import { withSpaceWrite } from '../spaceWrites.js';
 import fs from 'node:fs/promises';
-import { badRequest, notFound } from '../errors.js';
+import { badRequest, notFound, pageSaving } from '../errors.js';
 import * as storage from '../storage.js';
 import * as collab from '../collab.js';
 import { translitSlug } from '../translit.js';
@@ -187,18 +185,28 @@ export function applyTablePatch(doc: TableDoc, patch: TableDocPatch): TableDoc {
  * calls editTableDoc in a state where it's documented to throw.
  */
 async function applyPatch(pageId: string, patch: TableDocPatch): Promise<TableDoc> {
-  if (collab.isLiveTable(pageId)) {
-    return collab.editTableDoc(pageId, patch);
-  }
-  const current = await storage.readFreshTableDoc(pageId);
-  const next = applyTablePatch(current, patch);
-  await storage.writeTableDoc(pageId, next);
-  return next;
+  // A room opening or closing would write its state over a direct file write: wait for it, then look again.
+  if (!collab.isLiveTable(pageId)) await collab.roomSettled(pageId);
+  if (collab.isLiveTable(pageId)) return collab.editTableDoc(pageId, patch);
+  const { space } = await storage.requireEntry(pageId);
+  return withSpaceWrite(space, async () => {
+    // Recovery also reads the working tree and can reopen a room. Admit it before the first read.
+    const release = collab.isLiveTable(pageId) ? undefined : await collab.recoverClosedTable(pageId);
+    try {
+      if (collab.isLiveTable(pageId)) return await collab.editTableDoc(pageId, patch);
+      const { doc } = await storage.modifyClosedTable(pageId, (current) => {
+        if (collab.isDocLive(pageId)) throw pageSaving();
+        return applyTablePatch(current, patch);
+      });
+      return doc;
+    } finally {
+      await release?.();
+    }
+  });
 }
 
-/** Live room -> the CRDT is the truth (collab.getLiveTable); nothing live -> the file is. Same shape as a doc's own read path (collab.getLiveText / storage.readFreshDocBody). */
 async function loadDoc(pageId: string): Promise<TableDoc> {
-  return collab.getLiveTable(pageId) ?? (await storage.readFreshTableDoc(pageId));
+  return collab.readTableForService(pageId);
 }
 
 function findColumn(doc: TableDoc, columnId: string): TableColumn {

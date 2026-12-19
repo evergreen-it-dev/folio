@@ -9,12 +9,12 @@
  * y-websocket is mocked, as in editor/collab.test.tsx: the wire protocol is
  * not what is being asked about.
  */
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { emitLocalPageSynced } from '../app/offline/events';
-import { isDocDirty, resetDirtyDocsForTests } from '../app/offline/dirtyDocs';
+import { isDocDirty, resetDirtyDocsForTests, setDirtyOwner } from '../app/offline/dirtyDocs';
 import { createLocalPage, localPageMeta, removeLocalPage, resetLocalPagesForTests } from '../app/offline/localPages';
 
 vi.mock('../app/auth/AuthProvider', () => ({ useAuthOptional: () => ({ user: { id: 'u1', name: 'Ivan', username: 'ivan' } }) }));
@@ -65,6 +65,12 @@ vi.mock('y-websocket', () => {
 
 const { useBoardCollabSession, useBoardConnectionStatus, useBoardSynced } = await import('./boardCollab');
 
+beforeEach(() => {
+  // The queue and the local registry belong to the same user as the mocked session.
+  resetLocalPagesForTests(undefined, 'u1');
+  resetDirtyDocsForTests(undefined, 'u1');
+});
+
 afterEach(() => {
   cleanup();
   providers.created.length = 0;
@@ -102,6 +108,11 @@ describe('useBoardCollabSession offline mode', () => {
     expect(result.current.status).toBe('connecting');
 
     result.current.session!.elements.set('a', 1);
+    expect(providers.created[0].options).toMatchObject({ disableBc: true, params: { offlineOwner: 'u1' } });
+    expect(isDocDirty('board-srv')).toBe(true);
+    setDirtyOwner('another');
+    expect(isDocDirty('board-srv')).toBe(false);
+    setDirtyOwner('u1');
     expect(isDocDirty('board-srv')).toBe(true);
   });
 

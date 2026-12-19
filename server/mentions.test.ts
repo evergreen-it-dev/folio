@@ -133,12 +133,12 @@ describe('@mentions: username preference + mentionable listing (round 15, real P
 
     it('round 27: an instance admin with NO explicit membership row is now REJECTED by the role gate too, same as any other outsider — the old admin bypass in effectiveRole is gone', async () => {
       const fakeRequest = { authUser: instanceAdmin } as unknown as FastifyRequest;
-      await expect(session.requireSpaceRole(fakeRequest, spaceSlug, 'viewer')).rejects.toMatchObject({ status: 403 });
+      await expect(session.requireSpaceRole(fakeRequest, spaceSlug, 'viewer')).rejects.toMatchObject({ status: 404 });
     });
 
-    it('an unrelated outsider is rejected with 403, not handed the list', async () => {
+    it('an unrelated outsider is rejected with the 404 of a missing space, not handed the list', async () => {
       const fakeRequest = { authUser: outsider } as unknown as FastifyRequest;
-      await expect(session.requireSpaceRole(fakeRequest, spaceSlug, 'viewer')).rejects.toMatchObject({ status: 403 });
+      await expect(session.requireSpaceRole(fakeRequest, spaceSlug, 'viewer')).rejects.toMatchObject({ status: 404 });
     });
   });
 });

@@ -265,6 +265,7 @@
     "pathEscapes": "Le chemin pointe en dehors de l’espace.",
     "notAPageId": "Il s’agit d’un dossier, pas d’une page — cette action ne s’y applique pas.",
     "unavailable": "Le serveur est temporairement indisponible (une mise à jour est peut-être en cours). Réessayez dans une minute.",
+    "pageSaving": "La page est encore en cours d'enregistrement. Réessayez dans un instant.",
     "status": {
       "badRequest": "Le serveur a rejeté la requête : {{detail}}",
       "unauthorized": "Veuillez vous connecter — votre session a expiré.",
@@ -345,7 +346,10 @@
       "space": "Vous n’avez pas accès à l’espace « {{space}} ».",
       "restrictedPage": "Cette page n’est ouverte qu’à certaines personnes. Demandez l’accès et son propriétaire recevra la demande.",
       "restrictedPageAdmin": "Cette page n’est ouverte qu’à certaines personnes. En tant qu’administrateur Folio, vous pouvez vous donner l’accès (cela est consigné dans le journal d’accès).",
-      "generic": "Vous n’avez pas accès à cette page."
+      "generic": "Vous n’avez pas accès à cette page.",
+      "unknownTitle": "Introuvable ou accès refusé",
+      "unknownSpace": "L’espace « {{space}} » n’existe pas, ou vous n’y avez pas accès.",
+      "unknownPage": "Cette page n’existe pas, ou vous n’y avez pas accès."
     },
     "root": {
       "connectionError": "Impossible de joindre le serveur Folio. Vérifiez que le serveur est en marche, puis rechargez la page.",
@@ -420,10 +424,10 @@
       "crashed": "Cette page n’a pas pu être affichée.",
       "chunkFailed": "Une partie de l’application n’a pas pu être chargée. Rechargez la page.",
       "loading": "Chargement de la page…",
-      "notFound": "Cette page est introuvable — elle a peut-être été supprimée ou déplacée.",
+      "notFound": "Cette page est introuvable — elle a peut-être été déplacée, renommée ou supprimée, ou vous n’y avez pas accès.",
       "loadFailed": "Impossible de charger la page",
       "gone": {
-        "title": "Cette page a été déplacée ou supprimée",
+        "title": "Cette page n’est pas disponible",
         "body": "Cette page est introuvable — elle a peut-être été déplacée, renommée ou supprimée. Recherchez-la ou accédez à l’accueil de l’espace.",
         "spaceHome": "Aller à {{space}}",
         "searchLabel": "Rechercher dans cet espace",
@@ -1051,10 +1055,8 @@
     "starred": {
       "title": "Favoris",
       "unavailable": "Indisponible",
-      "deleted": "Page supprimée",
-      "deletedHint": "Cette page n’existe plus. Si elle a été supprimée, elle peut être restaurée depuis la corbeille.",
-      "noAccess": "Pas d’accès",
-      "noAccessHint": "La page existe, mais vous n’avez pas accès à son espace.",
+      "noAccess": "Introuvable ou accès refusé",
+      "noAccessHint": "Cette page n’existe pas, ou vous n’y avez pas accès.",
       "remove": "Retirer des favoris"
     },
     "tree": {
@@ -2084,6 +2086,7 @@
       "selfGrant": "M’accorder l’accès",
       "selfGranting": "Ouverture…",
       "selfGrantFailed": "Impossible de vous accorder l’accès",
+      "selfGrantNotFound": "Il n’y a rien à ouvrir : cette page est introuvable.",
       "failed": "Impossible d’envoyer la demande"
     }
   },
@@ -2225,11 +2228,17 @@
       "offline": "Hors ligne",
       "degraded": "Connexion faible",
       "syncing": "Synchronisation…",
-      "pending": "Non synchronisé : {{count}}"
+      "pending": "Non synchronisé : {{count}}",
+      "paused": "Synchronisation en pause : {{count}}"
     },
     "title": {
       "offline": "Le serveur est injoignable. Les nouvelles pages et modifications sont conservées sur cet appareil et envoyées dès le retour de la connexion.",
       "degraded": "La connexion est lente ou instable. L’enregistrement peut prendre du retard ; rien n’est perdu."
+    },
+    "storageBlocked": "Mise à jour du stockage hors ligne en cours : fermez les autres onglets Folio ou rechargez-les.",
+    "unprotected": {
+      "warning": "Vos dernières modifications ne sont pas enregistrées sur cet appareil (le stockage local est indisponible). Restez sur cette page jusqu’à leur synchronisation.",
+      "leave": "Vos modifications ne sont pas enregistrées sur cet appareil et n’ont pas atteint le serveur. Quitter la page quand même ?"
     },
     "panel": {
       "heading": "En attente de synchronisation",
@@ -2237,6 +2246,11 @@
       "unsyncedEdits": "Pages avec modifications non envoyées : {{count}}",
       "syncNow": "Synchroniser maintenant",
       "retry": "Réessayer",
+      "paused": "Pages impossibles à synchroniser (accès perdu, lecture seule ou supprimées) : {{count}}",
+      "pausedHint": "Vos modifications sont toujours sur cet appareil. Réessayez, ou abandonnez-les si la page n’existe plus.",
+      "discard": "Abandonner",
+      "discardConfirmTitle": "Abandonner les modifications non synchronisées ?",
+      "discardConfirmBody": "Les modifications faites hors ligne sur « {{title}} » seront supprimées de cet appareil. Elles ne pourront pas être récupérées.",
       "state": {
         "pending": "en attente de connexion",
         "syncing": "envoi",

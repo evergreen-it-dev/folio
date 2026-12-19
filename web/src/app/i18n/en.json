@@ -260,6 +260,7 @@
     "pathEscapes": "The path points outside the space.",
     "notAPageId": "That's a folder, not a page — this action doesn't apply to it.",
     "unavailable": "The server is temporarily unavailable (it may be updating). Try again in a minute.",
+    "pageSaving": "The page is still saving. Try again in a moment.",
     "status": {
       "badRequest": "The server rejected the request: {{detail}}",
       "unauthorized": "Please sign in — your session has ended.",
@@ -339,7 +340,10 @@
       "space": "You don't have access to the space “{{space}}”.",
       "restrictedPage": "This page is open only to specific people. Request access and its owner will get the request.",
       "restrictedPageAdmin": "This page is open only to specific people. As a Folio admin you can give yourself access (it's recorded in the access log).",
-      "generic": "You don't have access to this page."
+      "generic": "You don't have access to this page.",
+      "unknownTitle": "Not found or no access",
+      "unknownSpace": "The space “{{space}}” doesn't exist, or you don't have access to it.",
+      "unknownPage": "This page doesn't exist, or you don't have access to it."
     },
     "root": {
       "connectionError": "Could not reach the Folio server. Make sure the server is running, then reload the page.",
@@ -414,10 +418,10 @@
       "crashed": "This page could not be shown.",
       "chunkFailed": "Part of the app could not be loaded. Reload the page.",
       "loading": "Loading the page…",
-      "notFound": "This page wasn't found — it may have been deleted or moved.",
+      "notFound": "This page wasn't found — it may have been moved, renamed or deleted, or you may not have access to it.",
       "loadFailed": "Could not load the page",
       "gone": {
-        "title": "This page moved or was removed",
+        "title": "This page isn't available",
         "body": "This page wasn't found — it may have been moved, renamed or deleted. Search for it, or go to the start of the space.",
         "spaceHome": "Go to {{space}}",
         "searchLabel": "Search this space",
@@ -1044,10 +1048,8 @@
     "starred": {
       "title": "Starred",
       "unavailable": "Unavailable",
-      "deleted": "Page deleted",
-      "deletedHint": "This page is gone. If it was deleted, it can be restored from the trash.",
-      "noAccess": "No access",
-      "noAccessHint": "The page exists, but you have no access to its space.",
+      "noAccess": "Not found or no access",
+      "noAccessHint": "This page doesn't exist, or you don't have access to it.",
       "remove": "Remove from favourites"
     },
     "tree": {
@@ -2073,6 +2075,7 @@
       "selfGrant": "Give myself access",
       "selfGranting": "Opening…",
       "selfGrantFailed": "Could not give you access",
+      "selfGrantNotFound": "There is nothing to open: this page was not found.",
       "failed": "Could not send the request"
     }
   },
@@ -2214,11 +2217,17 @@
       "offline": "Offline",
       "degraded": "Poor connection",
       "syncing": "Syncing…",
-      "pending": "Not synced: {{count}}"
+      "pending": "Not synced: {{count}}",
+      "paused": "Sync paused: {{count}}"
     },
     "title": {
       "offline": "The server cannot be reached. New pages and edits are kept on this device and sent as soon as the connection is back.",
       "degraded": "The connection is slow or unstable. Saving may lag; nothing is lost."
+    },
+    "storageBlocked": "Finishing an update of offline storage: close other Folio tabs, or reload them.",
+    "unprotected": {
+      "warning": "Your latest changes are not being saved on this device (local storage is unavailable). Stay on this page until they sync.",
+      "leave": "Your changes are not saved on this device and have not reached the server. Leave this page anyway?"
     },
     "panel": {
       "heading": "Waiting to sync",
@@ -2226,6 +2235,11 @@
       "unsyncedEdits": "Pages with unsent edits: {{count}}",
       "syncNow": "Sync now",
       "retry": "Retry",
+      "paused": "Pages that couldn't be synced (no access, read-only, or deleted): {{count}}",
+      "pausedHint": "Your edits are still on this device. Retry, or discard them if the page is gone.",
+      "discard": "Discard",
+      "discardConfirmTitle": "Discard unsynced edits?",
+      "discardConfirmBody": "The edits made offline to “{{title}}” will be deleted from this device. They cannot be recovered.",
       "state": {
         "pending": "waiting for a connection",
         "syncing": "sending",

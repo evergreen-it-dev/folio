@@ -4,7 +4,7 @@ The current state of Folio, for whoever picks the work up next — a person or
 an agent. It describes what exists now. It is rewritten with every public
 update rather than appended to, so there is no history to dig through.
 
-Version: **0.4.11**.
+Version: **0.4.12**.
 
 ## What Folio is
 
@@ -261,19 +261,82 @@ document when the room is open, so it appears in every open tab at once.
   pure deletes are invisible in state vectors, so a fresh sync step 1 after them
   confirms them. Unconfirmed edits turn the header badge into "Not saved" and
   `beforeunload` asks before the tab closes.
-- *Server.* A failed write of the page file keeps the room's state in
-  `ydoc_state`, is retried with backoff while the room is open, and the next
-  open resumes the newer snapshot instead of the older file.
-  `ydoc_state.file_body_sha256` records the hash of the body the room last
-  wrote; a file that still hashes to it has not changed, so a differing
-  snapshot is newer and wins (a NULL hash keeps the old rule: the file wins).
-  Files are written atomically (temporary file, then rename); the temporary
-  files are excluded from every `git add -A` and orphans are removed by a scan.
-  A live room never holds `\r`: CRLF and CR become LF wherever text enters a
-  `Y.Text`. Before the server replaces all of a live room's text (a file changed
-  while closed, a REST or MCP body write, "Take the version from Git") the old
-  text goes to `page_text_backups` (migration 035, no foreign key on purpose, so
-  a backup outlives its page; pruned by age at boot and daily).
+- *Server.* A room saves a document or a data table in three steps
+  (`persistInOrder` in `collab.ts`): the snapshot with the hash of the file it
+  is about to write (`ydoc_state.pending_file_sha256`, migration 074), the file,
+  then the marker (`file_body_sha256` takes the pending hash). On open, a file
+  whose hash equals the marker or the pending hash is the room's own write, so a
+  differing snapshot is newer and wins; any other file is an outside edit and
+  wins (a document by a whole-body replace with a backup, a table reconciled by
+  key; with neither hash, the file wins). The hash of a document excludes its
+  frontmatter; the hash of a table is that of `serializeTableFile` after a
+  parse, so order, icon and properties written outside the room do not count,
+  and a table whose canonical form does not parse back gets no hash. A failed
+  snapshot step writes no file and the save is retried with backoff (up to 8
+  times, then on the next edit or the close) while the room is open; only the
+  final save of a closing room and the shutdown flush write the file anyway.
+  A final save that could not store its snapshot, or could not even look the
+  page up (the database is down), keeps the room state in memory (`unstoredStates`)
+  together with the hashes of the file as the room knew it (`roomFileHashes`:
+  read on open, or written by its last save). A reopen in the same process
+  resumes it when the file still hashes to one of them (the kept state is
+  newer, and the file is rewritten); any other file is an outside edit and wins,
+  with the room text in the backup. A timer (`retryKeptStates`, growing pause,
+  10 rounds) opens such a page the way a connection would and closes it again,
+  which saves the state once the database is back; after the last round the
+  state stays in memory for the next open. A database failure after the file's
+  rename is a `FileWrittenError`: the next save, or the next open, promotes the
+  written hash and redoes the index update (title, search text). A snapshot
+  that cannot be loaded fails the open instead of seeding from the file, and a
+  room whose open failed is dropped from the registry, its connections closed
+  (`dropUnboundRoom`). A table whose file does not parse is not written over,
+  but its room state is stored (no pending hash, marker untouched).
+  A reopen, a direct edit (`editDocBody`, table patches, internal readers via
+  `roomSettled`) and a git sync wait for the closing room's final save, at most
+  15 s (`closingRoomSaved`): after that the room is marked superseded (its
+  save skips the file and the kept state after any await), the kept state is
+  replaced by the room's (a superset), a reopen
+  resumes it, a direct edit answers 503 `page_saving` with `Retry-After` (the
+  web client does not retry it), and `settleRoomsForSync` fails the sync (status
+  error, retried later). Shutdown waits for closing rooms and retries kept
+  states once (10 s). A room's last save writes its file from the entry cached
+  at open when the page lookup fails. Boards obey the pause like pages. The pool
+  has a statement timeout (60 s, `DB_STATEMENT_TIMEOUT_MS`, 0 turns it off); the
+  migration runner lifts it for its own connection, and deleting a space raises
+  it for its one cascading statement. Taking the version from Git
+  (`resetSpaceToRemote`) flushes every room, closing ones included, then pauses
+  the saves of the space (`withSpaceSavesPaused`), and so does the fetch and merge
+  of a sync (`performSync`): a live room's save is refused and retried after; a
+  room that closes during the pause stores only its snapshot (no pending hash,
+  no file), so its next open finds the reset or merged file matching none of its
+  hashes, takes it as an outside edit, and keeps the room text in the backup.
+  A room opening on a page whose room closed during the pause resumes that
+  room's state (`takeKeptState`) and takes the file as not yet adopted, so the
+  merge reaches it by the ordinary reconcile (applied once per room, in two
+  passes); `saveClosedRooms` registers its saves as closing rooms. A closed room
+  is a destroyed `Y.Doc` that still takes updates and encodes its state: true of
+  yjs 13.6.x, pinned by a sentinel test in `persistOrderReview.test.ts`; check it
+  on a yjs upgrade. A sync commits local edits before it fetches, so a failed
+  fetch leaves them in the history. A room's last save by the entry remembered
+  from its last successful save verifies the file's front matter id first.
+  An open room a sync merge could not be applied to (a failing `git show`) is held
+  back (`markRoomUnmerged`): its text goes to `page_text_backups`, its saves
+  store the snapshot only, never the file or the marker, until the merge is
+  applied from the file on disk (`reapplyUnmerged`, at its next save and at the
+  start of the next sync), and the sync ends with status error meanwhile.
+  A room never runs two saves at once
+  (`createDebouncedWriter`). A kept state whose page is gone goes to
+  `page_text_backups` with a log line; a board whose save is refused drops its
+  kept state (logged). Kept states, the registry of rooms and the bounded waits
+  are per process: with several replicas (#39) two processes can hold different
+  states of one page, which this layer does not reconcile. Boards keep their own path and store no hash. Files
+  are written atomically (temporary file, then rename); the temporary files are
+  excluded from every `git add -A` and orphans are removed by a scan. A live
+  room never holds `\r`: CRLF and CR become LF wherever text enters a `Y.Text`.
+  Before the server replaces all of a live room's text (a file changed while
+  closed, a REST or MCP body write, "Take the version from Git") the old text
+  goes to `page_text_backups` (migration 035, no foreign key on purpose, so a
+  backup outlives its page; pruned by age at boot and daily).
 
 **Whiteboard reactions** (`web/src/diagrams/reactionsModel.ts`,
 `BoardReactions.tsx`) live in a dedicated root of the board's `Y.Doc`,
@@ -544,6 +607,21 @@ that account; signing out is a separate secondary action.
 Every path that returns content filters by these rules: the tree, search,
 quick switcher, subtree, backlinks, collaboration, MCP, export. The public
 site applies its own, narrower policy (see below).
+
+**No role -> 404, role too low -> 403.** A caller who cannot read a space or a
+page (no space role, a page restriction they do not pass, `.agent/**` below
+space admin, an instance administrator without a content role included) gets
+the same `404` as for an unknown id, so the answer is no existence probe; `403`
+is only for a caller who has a role that is too low for the action. Use the
+helpers in `server/auth/session.ts` (`requireSpaceRole`,
+`requireSpaceAdministrator`, `requirePageRole`) instead of hand-rolled
+`spaceExists` + role checks, and keep the order: resolve access first, then
+look at anything about the target (kind, payload, existence of an id) that
+could differ between "exists" and "does not". Where a probe cannot be closed,
+list it in LIMITATIONS ("Existence of spaces and pages"). The one deliberate
+exception is a form's anonymous submit: a guest with a VALID share token for
+that form keeps a localized `403` when the form takes no anonymous answers;
+an absent or invalid token is `404`.
 
 **Public-demo mode** (`server/demo.ts`, `FOLIO_DEMO_MODE=1`) is inert unless
 switched on (the project's own demo runs it at <https://demo.foliowiki.online>,
@@ -978,6 +1056,33 @@ PostgreSQL, not in Git.
 - The collaborative-editing snapshot is not a cache. Deleting it or dropping
   sockets to force a reload duplicates content in clients that still hold the
   old document.
+- A document or data-table room's save stores its snapshot, with the pending
+  file hash, before it writes the file, and promotes that hash to the marker
+  after. A file such a room writes is known to `ydoc_state` by one of the two
+  hashes, except the final save of a closing room or a shutdown whose snapshot
+  step failed (the room state is then kept in memory with the hashes of the
+  file, and never dropped silently), and a table whose canonical form does not
+  parse back (no hash: the file wins by key).
+- While files of a space are rewritten from outside (a reset to remote, the
+  merge of a sync) no room save writes a file of that space, a closing room
+  included: it stores its snapshot only. Otherwise a closing room's old text
+  lands on the merged or reset file and is pushed by the next commit.
+- Nothing waits for a closing room's final save for ever: the wait is bounded,
+  and what goes on after it must not write under a save that may still land.
+- The rooms of one page are ordered in the database (migration 075,
+  `ydoc_state.room_epoch`, sequence `ydoc_room_epoch_seq`). A room takes a
+  number when it opens, after the wait for a closing room; a room seeded from a
+  kept state, resumed from a room closed during a merge, or opened by the retry
+  takes a new one like any other (it descends from the older state, its writes
+  win). The snapshot upsert, and the marker promotion, apply only while the row's
+  epoch is not higher than the writer's, in the statement itself: a save that
+  reaches the database late (a hung query, a half-open connection, a restart
+  between steps) lands nowhere, and its file step, marker and kept state are
+  skipped. A write by a doc that is no room (a scratch doc of a reset, an offline
+  create) takes a fresh number, so it is the newest; an open room refused by such
+  a row takes a new number too. Rows from before the migration have epoch 0.
+  Nothing repairs after the fact. The same rule orders writers from several
+  processes (#39): the sequence is the database's.
 - Whatever Folio writes into a Markdown table must remain a valid GFM table
   that GitHub and GitLab render without debris.
 - The tree signal carries no titles, paths or page ids, and goes only to

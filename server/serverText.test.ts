@@ -24,7 +24,7 @@ describe('serverText', () => {
   });
 
   it('falls back to English when nothing matches', () => {
-    expect(resolveTextLanguage(undefined, 'de-DE,fr;q=0.8')).toBe('en');
+    expect(resolveTextLanguage(undefined, 'de-DE,it;q=0.8')).toBe('en');
     expect(resolveTextLanguage(null, null)).toBe('en');
   });
 

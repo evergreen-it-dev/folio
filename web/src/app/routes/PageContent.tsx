@@ -169,6 +169,8 @@ export function PageContent({ id, embedded = false, startInEditMode = false }: P
     if (was && connectivity !== 'offline' && !data) void refetch();
   }, [connectivity, data, refetch]);
   const spaceRole = useSpaceRole(data?.space);
+  // Read before any early return: a 404 screen depends on it (see below).
+  const routeSpaceRole = useSpaceRole(routeSpace);
   // The space role is not the whole answer: page access (restricted pages,
   // per-person grants) can make a space editor a viewer of THIS page, and the
   // collab socket then drops their edits (server/collab.ts makeReadOnly). An
@@ -289,13 +291,15 @@ export function PageContent({ id, embedded = false, startInEditMode = false }: P
   // only a definitive 404 / 403 takes it away. Before, any error unmounted the editor.
   const definitive = error instanceof ApiError && (error.status === 404 || error.status === 403);
   if (!data || (isError && definitive)) {
-    // 404: the page really is not there. 403: it exists, the caller has no
-    // right to it (a private space without membership, or a restricted page).
+    // 404: not there, or not readable (the server does not say which). 403: it
+    // exists, the caller's role is too low for it.
     if (error instanceof ApiError && error.status === 404) {
       if (embedded) return <EmbeddedNotice kind="notFound" />;
       // A moment of "loading" while the server says whether an old id meant another page: no flash of the dead end before the redirect.
       if (movedQuery.isLoading || movedTo) return <div className="p-8 text-sm text-neutral-400">{t('routes.page.loading')}</div>;
-      return <PageGone space={routeSpace} />;
+      // The server answers 404 for a private space or a restricted page too: without a role here the space is what to ask for.
+      if (routeSpace && routeSpaceRole === undefined) return <NoAccess space={routeSpace} page pageId={id} unknown />;
+      return <PageGone space={routeSpace} pageId={id} />;
     }
     if (error instanceof ApiError && error.status === 403) {
       return embedded ? <EmbeddedNotice kind="noAccess" /> : <NoAccess space={routeSpace} page pageId={id} />;

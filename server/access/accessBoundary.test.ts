@@ -99,7 +99,7 @@ describe('spec-access.md §11.1 — instance-admin without membership, all six p
 
     const privateStatus = await attemptCollabUpgrade(collabPort, privatePageId, cookieHeader);
     expect(privateStatus).not.toBe(101);
-    expect(privateStatus).toBe(403);
+    expect(privateStatus).toBe(404); // the same answer as an unknown page id
 
     const instanceStatus = await attemptCollabUpgrade(collabPort, instancePageId, cookieHeader);
     expect(instanceStatus).toBe(101); // upgrade succeeds — makeReadOnly() enforces the no-write part, exercised in shareCollab.test.ts's view-mode case

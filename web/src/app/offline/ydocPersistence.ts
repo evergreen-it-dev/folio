@@ -19,25 +19,196 @@
 import { IndexeddbPersistence, clearDocument } from 'y-indexeddb';
 import * as Y from 'yjs';
 import { hasIndexedDb } from './db';
+import { reserveLegacy, clearVerifiedUpdates } from './retireLegacy';
 import type { LocalPage } from './localPages';
 
-export function yPersistName(pageId: string): string {
-  return `folio-y-${pageId}`;
+/**
+ * The user the local copies are kept for. A browser profile can host several accounts and each keeps its own draft of
+ * a page, so the IndexedDB name carries the owner. Without one (before sign-in is known, tests) the old, owner-less
+ * name is used.
+ */
+let persistenceOwner: string | undefined;
+
+export function setPersistenceOwner(userId: string | null): void {
+  persistenceOwner = userId ?? undefined;
+}
+
+/** The account local copies are being kept for right now; undefined when none is known (then nothing may be kept on disk). */
+export function getPersistenceOwner(): string | undefined {
+  return persistenceOwner;
+}
+
+/** `owner` undefined: the current one; null: the old, owner-less name. */
+export function yPersistName(pageId: string, owner?: string | null): string {
+  const who = owner === undefined ? persistenceOwner : (owner ?? undefined);
+  return who === undefined ? `folio-y-${pageId}` : `folio-y-${who}:${pageId}`;
+}
+
+/** How long opening one IndexedDB database may take before the caller gives up on it (a blocked or stuck open never resolves). */
+export const OPEN_TIMEOUT_MS = 5_000;
+
+/** Opens `name` into `doc`, bounded. `null` when it did not open in time or failed; the half-open instance is dropped. */
+async function openBounded(name: string, doc: Y.Doc): Promise<IndexeddbPersistence | null> {
+  let persistence: IndexeddbPersistence;
+  try {
+    persistence = new IndexeddbPersistence(name, doc);
+  } catch {
+    return null;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const opened = await Promise.race([
+    persistence.whenSynced.then(
+      () => true,
+      () => false,
+    ),
+    new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(false), OPEN_TIMEOUT_MS);
+    }),
+  ]);
+  clearTimeout(timer);
+  if (!opened) {
+    void persistence.destroy().catch(() => undefined);
+    return null;
+  }
+  return persistence;
+}
+
+const isEmptyDoc = (doc: Y.Doc): boolean => Y.encodeStateVector(doc).length <= 1 && doc.share.size === 0;
+
+const hex = (bytes: Uint8Array): string => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+
+/** A failed move can mean that the database belongs to another account.
+ * Check the source reservation before falling back to it or discarding it.
+ * A private scratch doc keeps an unverified update out of the editor.
+ */
+export async function canUseLegacySource(pageId: string, owner: string): Promise<boolean> {
+  if (!hasIndexedDb()) return true; // no on-disk source to open or delete
+  const scratch = new Y.Doc();
+  const source = await openBounded(yPersistName(pageId, null), scratch);
+  try {
+    return !!source && await reserveLegacy(source.db, owner, OPEN_TIMEOUT_MS);
+  } catch {
+    return false;
+  } finally {
+    await source?.destroy().catch(() => undefined);
+    scratch.destroy();
+  }
+}
+
+/** What the old, owner-less database of a page holds, or null when it is empty, missing, or could not be read. */
+export async function peekLegacyCopy(pageId: string): Promise<Uint8Array | null> {
+  if (!hasIndexedDb()) return null;
+  const doc = new Y.Doc();
+  const persistence = await openBounded(yPersistName(pageId, null), doc);
+  if (!persistence) {
+    doc.destroy();
+    return null;
+  }
+  try {
+    return isEmptyDoc(doc) ? null : Y.encodeStateAsUpdate(doc);
+  } finally {
+    await persistence.destroy().catch(() => undefined);
+    doc.destroy();
+  }
+}
+
+/**
+ * Moves a copy kept under the old, owner-less name to the owner's name (merging into one already there) and deletes
+ * the old one. The caller has established that `owner` owns the old copy: its own queue entry or local page record.
+ *
+ * Resolves `true` only when the copy is safely under the owner's name (or there was nothing to move): the old copy is
+ * deleted ONLY after the new database has been reopened and found to hold everything the old one did. Any failure (a
+ * quota error that dropped the write, a database that never opens, a crash between the steps) resolves `false` and
+ * leaves the old copy exactly where it was, so the caller must not treat the page as migrated.
+ */
+export async function migrateLegacyCopy(pageId: string, owner: string): Promise<boolean> {
+  if (!hasIndexedDb()) return true;
+  // A concurrent edit can invalidate a verified copy. Retry once, then leave the queue pending.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const moved = await moveSnapshot(pageId, owner);
+    if (moved !== 'changed') return moved;
+  }
+  return false;
+}
+
+async function moveSnapshot(pageId: string, owner: string): Promise<boolean | 'changed'> {
+  const oldName = yPersistName(pageId, null);
+  const newName = yPersistName(pageId, owner);
+  const from = new Y.Doc();
+  try {
+    const fromPersistence = await openBounded(oldName, from);
+    if (!fromPersistence) return false;
+    const version = fromPersistence.db?.version;
+    try {
+      if (!(await reserveLegacy(fromPersistence.db, owner, OPEN_TIMEOUT_MS))) return false;
+    } finally {
+      await fromPersistence.destroy().catch(() => undefined);
+    }
+    if (!isEmptyDoc(from)) {
+      const target = new Y.Doc();
+      const toPersistence = await openBounded(newName, target);
+      if (!toPersistence) {
+        target.destroy();
+        return false;
+      }
+      try {
+        Y.applyUpdate(target, Y.encodeStateAsUpdate(from));
+        // y-indexeddb writes from the doc's own 'update' event, asynchronously: one turn lets the write start before close.
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      } finally {
+        await toPersistence.destroy().catch(() => undefined);
+        target.destroy();
+      }
+      // Verify from a FRESH open of the new name: it must now hold everything the old copy held.
+      const check = new Y.Doc();
+      const checkPersistence = await openBounded(newName, check);
+      if (!checkPersistence) {
+        check.destroy();
+        return false;
+      }
+      try {
+        const before = hex(Y.encodeStateAsUpdate(check));
+        Y.applyUpdate(check, Y.encodeStateAsUpdate(from));
+        if (hex(Y.encodeStateAsUpdate(check)) !== before) return false;
+      } finally {
+        await checkPersistence.destroy().catch(() => undefined);
+        check.destroy();
+      }
+    }
+    const snapshot = hex(Y.encodeStateAsUpdate(from));
+    const result = await clearVerifiedUpdates(oldName, version, (updates) => {
+      for (const update of updates) Y.applyUpdate(from, update);
+      return hex(Y.encodeStateAsUpdate(from)) === snapshot;
+    }, OPEN_TIMEOUT_MS);
+    return result === 'changed' ? 'changed' : result === 'done';
+  } catch (error) {
+    // eslint-disable-next-line no-console
+    console.warn(`[offline] could not move the local copy of page ${pageId} under its owner:`, error);
+    return false;
+  } finally {
+    from.destroy();
+  }
 }
 
 export interface YDocPersistence {
-  /** Resolves once whatever was on disk has been applied to the doc. Never rejects. */
+  /** Resolves after a load, a failure or the timeout. Check isLoaded before confirming or deleting data. */
   whenLoaded: Promise<void>;
-  /** Stop persisting and delete the on-disk copy — the server has everything. */
-  clear(): Promise<void>;
+  /** False until IndexedDB actually supplied its contents, including after a timeout. */
+  isLoaded?(): boolean;
+  /** Stop persisting. False if disk holds edits outside the acknowledged snapshot or cleanup failed. */
+  clear(): Promise<void | boolean>;
   /** Stop persisting, keep the on-disk copy for next time. */
   destroy(): void;
+  /** False when nothing is being kept (no IndexedDB, or this session gave up after failed reopens). Absent = true. */
+  isActive?(): boolean;
 }
 
 const NOOP: YDocPersistence = {
   whenLoaded: Promise.resolve(),
+  isLoaded: () => false,
   clear: async () => undefined,
   destroy: () => undefined,
+  isActive: () => false,
 };
 
 /** How many times one session reopens its database after losing the connection, before it gives up on local storage. */
@@ -47,7 +218,12 @@ interface StoreUpdateInternals {
   _storeUpdate: (update: Uint8Array, origin: unknown) => void;
 }
 
-export function persistYDoc(pageId: string, doc: Y.Doc): YDocPersistence {
+/** `owner` null: the old, owner-less database (a copy that could not be moved yet). */
+export function persistYDoc(pageId: string, doc: Y.Doc, ownerArg?: string | null): YDocPersistence {
+  // No known account (and no explicit old-name request): nothing is kept on disk. Writing under the old owner-less
+  // name could load, and later wipe, somebody else's unclaimed copy.
+  const owner = ownerArg === undefined ? persistenceOwner : ownerArg;
+  if (owner === undefined) return NOOP;
   if (!hasIndexedDb()) return NOOP;
   let persistence: IndexeddbPersistence;
   let done = false;
@@ -82,7 +258,7 @@ export function persistYDoc(pageId: string, doc: Y.Doc): YDocPersistence {
   };
 
   const open = (): IndexeddbPersistence => {
-    const instance = new IndexeddbPersistence(yPersistName(pageId), doc);
+    const instance = new IndexeddbPersistence(yPersistName(pageId, owner), doc);
     guard(instance);
     return instance;
   };
@@ -117,23 +293,53 @@ export function persistYDoc(pageId: string, doc: Y.Doc): YDocPersistence {
     console.warn(`[offline] could not open local storage for page ${pageId}:`, error);
     return NOOP;
   }
-  const whenLoaded = persistence.whenSynced.then(
-    () => undefined,
+  // Bounded: a database that is blocked or stuck never reports synced, and nobody waiting on it may hang for good.
+  let didLoad = false;
+  const loaded = persistence.whenSynced.then(
+    () => { didLoad = true; },
     (error) => {
       // eslint-disable-next-line no-console
       console.warn(`[offline] could not read the local copy of page ${pageId}:`, error);
     },
   );
+  const whenLoaded = new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      // eslint-disable-next-line no-console
+      console.warn(`[offline] the local copy of page ${pageId} did not open within ${OPEN_TIMEOUT_MS} ms; going on without it`);
+      resolve();
+    }, OPEN_TIMEOUT_MS);
+    void loaded.then(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
   return {
     whenLoaded,
+    isLoaded: () => didLoad,
+    isActive: () => !done && didLoad,
     clear: async () => {
-      if (done) return;
+      if (done) return false;
       done = true;
+      // Freeze the acknowledged history before the first await. Replaying all stored updates
+      // detects both inserts and deletions by another tab (vectors alone miss deletions).
+      const version = persistence.db?.version;
+      const snapshot = new Y.Doc();
       try {
-        await persistence.clearData();
+        Y.applyUpdate(snapshot, Y.encodeStateAsUpdate(doc));
+        await persistence.destroy();
+        if (!didLoad || owner === null) return false;
+        const before = hex(Y.encodeStateAsUpdate(snapshot));
+        const result = await clearVerifiedUpdates(yPersistName(pageId, owner), version, (updates) => {
+          for (const update of updates) Y.applyUpdate(snapshot, update);
+          return hex(Y.encodeStateAsUpdate(snapshot)) === before;
+        }, OPEN_TIMEOUT_MS);
+        return result === 'done';
       } catch (error) {
         // eslint-disable-next-line no-console
-        console.warn(`[offline] could not delete the local copy of page ${pageId}:`, error);
+        console.warn(`[offline] could not clear the confirmed copy of page ${pageId}:`, error);
+        return false;
+      } finally {
+        snapshot.destroy();
       }
     },
     destroy: () => {
@@ -149,12 +355,14 @@ export function persistYDoc(pageId: string, doc: Y.Doc): YDocPersistence {
  * what the sync engine sends as `ydocState`. `null` when there is nothing
  * stored (or nowhere to store it).
  */
-export async function readPersistedState(pageId: string): Promise<Uint8Array | null> {
-  if (!hasIndexedDb()) return null;
+export async function readPersistedState(pageId: string, ownerArg?: string | null): Promise<Uint8Array | null> {
+  const owner = ownerArg === undefined ? persistenceOwner : ownerArg;
+  if (!hasIndexedDb() || owner === undefined) return null;
   const doc = new Y.Doc();
-  const persistence = persistYDoc(pageId, doc);
+  const persistence = persistYDoc(pageId, doc, owner);
   try {
     await persistence.whenLoaded;
+    if (!persistence.isLoaded?.()) throw new Error('Offline draft could not be read yet');
     const state = Y.encodeStateAsUpdate(doc);
     // An empty document still encodes to a couple of bytes; "nothing stored"
     // is a doc with no structs and no deletions at all.
@@ -166,10 +374,11 @@ export async function readPersistedState(pageId: string): Promise<Uint8Array | n
   }
 }
 
-export async function clearPersistedState(pageId: string): Promise<void> {
-  if (!hasIndexedDb()) return;
+export async function clearPersistedState(pageId: string, ownerArg?: string | null): Promise<void> {
+  const owner = ownerArg === undefined ? persistenceOwner : ownerArg;
+  if (!hasIndexedDb() || owner === undefined) return;
   try {
-    await clearDocument(yPersistName(pageId));
+    await clearDocument(yPersistName(pageId, owner));
   } catch (error) {
     // eslint-disable-next-line no-console
     console.warn(`[offline] could not delete the local copy of page ${pageId}:`, error);
@@ -190,13 +399,13 @@ export function initialLocalState(page: Pick<LocalPage, 'kind' | 'title'>): Uint
  * history starts exactly once — every session that opens it afterwards
  * loads this and continues it, never seeds a second one of its own.
  */
-export async function seedLocalPage(page: Pick<LocalPage, 'id' | 'kind' | 'title'>): Promise<void> {
+export async function seedLocalPage(page: Pick<LocalPage, 'id' | 'kind' | 'title' | 'owner'>): Promise<void> {
   if (!hasIndexedDb()) return;
   const doc = new Y.Doc();
-  const persistence = persistYDoc(page.id, doc);
+  const persistence = persistYDoc(page.id, doc, page.owner);
   try {
     await persistence.whenLoaded;
-    if (page.kind === 'doc' && doc.getText('content').length === 0) {
+    if (persistence.isLoaded?.() && page.kind === 'doc' && doc.getText('content').length === 0) {
       Y.applyUpdate(doc, initialLocalState(page));
       // y-indexeddb writes on the doc's own 'update' event, asynchronously;
       // one turn of the event loop is what lets that write start before the

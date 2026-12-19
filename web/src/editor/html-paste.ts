@@ -37,7 +37,7 @@ export interface ConvertedClipboardHtml {
   block: boolean;
 }
 
-const BLOCK_SELECTOR = 'p,h1,h2,h3,h4,h5,h6,blockquote,pre,ul,ol,table,hr,div';
+const BLOCK_SELECTOR = 'h1,h2,h3,h4,h5,h6,blockquote,pre,ul,ol,table,hr';
 const SAFE_LINK = /^(?:https?:|mailto:|tel:|\/|#)/i;
 const TRANSPARENT = new Set(['', 'transparent', 'inherit', 'initial', 'unset', 'none']);
 const MONOSPACE = /(?:^|,|\s)(?:monospace|consolas|courier(?:\s+new)?|menlo|monaco)(?:,|\s|$)/i;
@@ -562,6 +562,11 @@ function extractImages(root: HTMLElement): ClipboardHtmlImage[] {
   const out: ClipboardHtmlImage[] = [];
   for (const image of Array.from(root.querySelectorAll<HTMLImageElement>('img'))) {
     const src = image.getAttribute('src')?.trim() ?? '';
+    const alt = image.alt.trim();
+    if (alt && (image.matches('.emoji, [data-emoji]') || /^[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\u200d\ufe0f]+$/u.test(alt))) {
+      image.replaceWith(alt);
+      continue;
+    }
     if (!src.toLowerCase().startsWith('data:')) continue;
     const file = dataImageFile(src, out.length);
     if (!file) {
@@ -772,14 +777,32 @@ export function looksLikeMarkdown(text: string): boolean {
   return hits >= 2;
 }
 
+/** Chat messages often rely on CSS alone to preserve line breaks. */
+function preserveMessageBreaks(body: HTMLElement): void {
+  const walker = body.ownerDocument.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+  const lines: Text[] = [];
+  while (walker.nextNode()) {
+    const node = walker.currentNode as Text;
+    if (!node.data.includes('\n') || node.parentElement?.closest('pre, code')) continue;
+    const styled = node.parentElement?.closest<HTMLElement>('[style*="white-space" i]');
+    if (styled && /^(pre-wrap|pre-line|break-spaces)$/.test(styled.style.whiteSpace)) lines.push(node);
+  }
+  for (const node of lines) {
+    const [first, ...rest] = node.data.split('\n');
+    node.replaceWith(first, ...rest.flatMap((line) => [body.ownerDocument.createElement('br'), line]));
+  }
+}
+
 export function convertClipboardHtml(html: string): ConvertedClipboardHtml | null {
   if (!html.trim() || typeof DOMParser === 'undefined') return null;
   const parsed = new DOMParser().parseFromString(html, 'text/html');
   const body = parsed.body;
   if (!body || (!body.textContent?.trim() && !body.querySelector('img'))) return null;
   const block = body.querySelector(BLOCK_SELECTOR) !== null;
+  const paragraph = body.querySelector('p, div') !== null;
 
   for (const unsafe of Array.from(body.querySelectorAll('style,script,noscript,template'))) unsafe.remove();
+  if (/white-space/i.test(html)) preserveMessageBreaks(body);
   sanitizeLinks(body);
   const images = extractImages(body);
   const maths = extractMath(body);
@@ -804,5 +827,6 @@ export function convertClipboardHtml(html: string): ConvertedClipboardHtml | nul
     .trim();
   markdown = mergeAdjacentEmphasis(markdown);
   if (!markdown && images.length === 0) return null;
-  return { markdown, images, block };
+  // Many chat apps wrap even a single word in a div or p.
+  return { markdown, images, block: block || (paragraph && markdown.includes('\n')) };
 }

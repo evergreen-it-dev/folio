@@ -60,7 +60,7 @@ async function main(): Promise<void> {
     `SELECT p.id, p.space_slug, p.path, p.title, sp.visibility
        FROM pages_index p JOIN spaces sp ON sp.slug = p.space_slug
       WHERE p.id IN (${closedPagesSql(onlySpace ? { space: '$1' } : {})})
-      ORDER BY p.space_slug, p.path`,
+      ORDER BY p.space_slug COLLATE "C", p.path COLLATE "C"`,
     onlySpace ? [onlySpace] : [],
   );
 

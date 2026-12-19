@@ -29,8 +29,10 @@ import { IndexeddbPersistence } from 'y-indexeddb';
 import type { WebsocketProvider } from 'y-websocket';
 import * as Y from 'yjs';
 import {
-  clearPersistedState,
+  canUseLegacySource,
+  getPersistenceOwner,
   dirtyDocsReady,
+  listDirtyDocs,
   getLocalPage,
   initialLocalState,
   isLocalPageId,
@@ -42,8 +44,12 @@ import {
   type YDocPersistence,
   registerOpenSession,
   isDocDirty,
+  dirtyDocsLoaded,
 } from './offline';
+import { localOwnershipKnown, localPagesReady } from './offline/localPages';
 import { hasIndexedDb } from './offline/db';
+import { adoptOrphanLegacyCopy, ensureOwnedCopy, needsOwnedCopyMigration } from './offline/copyMigration';
+import { useSyncExternalStore } from 'react';
 import { trackServerAck, type ServerAck } from './collabAck';
 
 /**
@@ -69,6 +75,8 @@ export interface OfflineSessionOptions {
    * and the edit is then simply not recorded.
    */
   getSpace: () => string | undefined;
+  /** The signed-in account (user id): the local copy and the queue entry are kept under it, beside other accounts' drafts of the same page. */
+  owner?: string;
   /**
    * The session's server-acknowledgement tracker (app/collabAck.ts), when the
    * caller already has one; otherwise this module makes its own and disposes
@@ -92,6 +100,8 @@ export interface OfflineSession {
    * a local page's empty doc while its real content is still loading.
    */
   readonly ready: Promise<void>;
+  /** True while edits of this session are being kept in this browser. False when local storage is unavailable or was given up. */
+  hasLocalCopy(): boolean;
   /**
    * Tear down. Call it BEFORE `provider.destroy()`: it decides between
    * "delete the on-disk copy" and "keep it" from the provider's state, which
@@ -110,17 +120,47 @@ export interface OfflineSession {
  */
 const clearing = new Map<string, Promise<void>>();
 
-function clearOnDisk(pageId: string, persistence: YDocPersistence): void {
-  // `clear()` resolves once the connection is closed, not once the database
-  // is gone (y-indexeddb does not return its own deleteDatabase promise), so
-  // a second, awaited delete queues behind it and marks the real end.
-  const done: Promise<void> = persistence
-    .clear()
-    .then(() => clearPersistedState(pageId))
-    .then(() => {
-      if (clearing.get(pageId) === done) clearing.delete(pageId);
-    });
-  clearing.set(pageId, done);
+/**
+ * Sessions holding edits the server has not confirmed while nothing is kept for them in this browser (no IndexedDB,
+ * or local storage failed and was given up): closing the tab or leaving the editor would lose them. The UI warns and
+ * asks before an in-app navigation (offline/UnprotectedEditsGuard.tsx).
+ */
+const unprotectedSessions = new Set<object>();
+const unprotectedListeners = new Set<() => void>();
+
+function setUnprotected(token: object, risky: boolean): void {
+  if (unprotectedSessions.has(token) === risky) return;
+  if (risky) unprotectedSessions.add(token);
+  else unprotectedSessions.delete(token);
+  for (const listener of [...unprotectedListeners]) listener();
+}
+
+export function hasUnprotectedEdits(): boolean {
+  return unprotectedSessions.size > 0;
+}
+
+export function useUnprotectedEdits(): boolean {
+  return useSyncExternalStore(
+    (listener) => {
+      unprotectedListeners.add(listener);
+      return () => unprotectedListeners.delete(listener);
+    },
+    hasUnprotectedEdits,
+    () => false,
+  );
+}
+
+function clearOnDisk(pageId: string, persistence: YDocPersistence, owner: string | undefined, kind: DirtyKind, space: string): void {
+  const slot = `${owner ?? ''}:${pageId}`;
+  // The verification and clear are a single transaction. A second delete by name would race another writer.
+  const confirmed = listDirtyDocs().find((entry) => entry.pageId === pageId);
+  const done = persistence.clear().then((cleared) => {
+    if (cleared === false) markDocDirty(pageId, kind, space, owner);
+    else if (confirmed) cleanWhenReady(pageId, () => listDirtyDocs().includes(confirmed), owner);
+  }).finally(() => {
+    if (clearing.get(slot) === done) clearing.delete(slot);
+  });
+  clearing.set(slot, done);
 }
 
 /** Resolves when `promise` does, or after `ms` — whichever comes first. */
@@ -135,13 +175,13 @@ function boundedWait(promise: Promise<void>, ms: number): Promise<void> {
 }
 
 /** Removes a page from the dirty list once that list has been read from storage (an earlier answer would be overwritten by it). */
-function cleanWhenReady(pageId: string, stillWanted: () => boolean): void {
+function cleanWhenReady(pageId: string, stillWanted: () => boolean, owner: string | undefined): void {
   void dirtyDocsReady().then(() => {
-    if (stillWanted()) markDocClean(pageId);
+    if (stillWanted()) markDocClean(pageId, owner);
   });
 }
 
-export function attachOfflineSession({ pageId, kind, doc, provider, getSpace, ack: givenAck }: OfflineSessionOptions): OfflineSession {
+export function attachOfflineSession({ pageId, kind, doc, provider, getSpace, owner, ack: givenAck }: OfflineSessionOptions): OfflineSession {
   // `synced` is not "the server has it": y-websocket never acknowledges an
   // edit, so a dead socket or a read-only connection keeps reading as synced
   // while what was typed goes nowhere. Only the server's own state vector
@@ -149,10 +189,12 @@ export function attachOfflineSession({ pageId, kind, doc, provider, getSpace, ac
   const ack = givenAck ?? trackServerAck(provider, doc);
   // Read ONCE. The registry entry disappears the moment the page reaches the
   // server, and nothing about this session may tear down because of that.
+  const sessionOwner = owner ?? getPersistenceOwner();
   const startedLocal = isLocalPageId(pageId);
   let local = startedLocal;
   let disposed = false;
   let persistence: YDocPersistence | null = null;
+  let loaded = false;
   /** The user changed something in this session — connected or not. */
   let edited = false;
   /** Listed as unsynced BEFORE this session opened: the disk may hold a previous session's edits. */
@@ -161,6 +203,7 @@ export function attachOfflineSession({ pageId, kind, doc, provider, getSpace, ac
   // of its own, and deletes their on-disk copy when done. This page is open:
   // it syncs itself, and its copy is in use (offline/openSessions.ts).
   const releaseOpen = registerOpenSession(pageId);
+  const unprotectedToken = {};
 
   /**
    * Any update that did not come from the socket (`provider`) or from the
@@ -176,22 +219,26 @@ export function attachOfflineSession({ pageId, kind, doc, provider, getSpace, ac
     // reads as connected for up to half a minute, and what was typed into it
     // went nowhere (see `dispose`).
     edited = true;
+    refreshUnprotected();
     if (local || provider.wsconnected) return;
     const space = getSpace();
-    if (space) markDocDirty(pageId, kind, space);
+    if (space) markDocDirty(pageId, kind, space, sessionOwner);
   };
   doc.on('update', onUpdate);
 
   /** Connected and CONFIRMED: the server has everything this tab has — the edits are no longer at risk. */
   const serverHasAll = (): boolean => provider.wsconnected && provider.synced && ack.isConfirmed();
+  const hasCopy = (): boolean => persistence !== null && (persistence.isActive?.() ?? true);
+  /** Unconfirmed edits and nothing kept for them in this browser: the user is warned and asked before leaving. */
+  const refreshUnprotected = (): void => setUnprotected(unprotectedToken, !disposed && loaded && edited && !serverHasAll() && !hasCopy());
   const onConfirmed = (): void => {
-    if (!serverHasAll()) return;
-    cleanWhenReady(pageId, () => !disposed && serverHasAll());
+    refreshUnprotected();
+    if (!serverHasAll() || persistence?.isLoaded?.() === false) return;
+    cleanWhenReady(pageId, () => !disposed && serverHasAll(), sessionOwner);
   };
   provider.on('sync', onConfirmed);
   const offAck = ack.subscribe(onConfirmed);
 
-  let loaded = false;
   // The server has created the page: this is a server page from now on. The
   // socket opens on the provider the user is already typing into. Before the
   // disk load has finished, `ready` below opens it instead (it looks at `local`).
@@ -202,10 +249,38 @@ export function attachOfflineSession({ pageId, kind, doc, provider, getSpace, ac
       })
     : () => undefined;
 
+  /**
+   * Where this session keeps its copy: the account's own name, normally. `null` = the OLD owner-less name, used for
+   * this session only when the copy could not be moved under the account's name yet (so the editor shows the real
+   * draft instead of an empty new one, and writes into the place the draft is). `undefined` = no known account: nothing
+   * is kept on disk at all.
+   */
+  let diskOwner: string | null | undefined = sessionOwner;
+
   const ready = (async () => {
-    await clearing.get(pageId);
+    await clearing.get(`${sessionOwner ?? ''}:${pageId}`);
     if (disposed) return;
-    persistence = persistYDoc(pageId, doc);
+    if (!dirtyDocsLoaded() || !localOwnershipKnown()) {
+      // Bounded: a blocked database upgrade must not keep the editor from opening.
+      await boundedWait(Promise.all([dirtyDocsReady(), localPagesReady()]).then(() => undefined), PERSISTENCE_WAIT_MS);
+      if (disposed) return;
+    }
+    if (diskOwner !== undefined) {
+      // A copy kept before copies were keyed by account is moved under this account's name first (only when this
+      // account's own queue entry or local page record says it is theirs). Fall back to the old
+      // name only if the database itself confirms this account's reservation.
+      if (needsOwnedCopyMigration(pageId, diskOwner)) {
+        const moved = await ensureOwnedCopy(pageId, diskOwner);
+        if (disposed) return;
+        if (!moved && await canUseLegacySource(pageId, diskOwner)) diskOwner = null;
+        if (disposed) return;
+      } else if (!startedLocal && hasIndexedDb()) {
+        // An old-name copy nobody has a record of (tab closed on a dead socket): an editor picks it up, as before.
+        await adoptOrphanLegacyCopy(pageId, diskOwner, kind, getSpace());
+        if (disposed) return;
+      }
+    }
+    persistence = persistYDoc(pageId, doc, diskOwner);
     // A local page waits for the disk without a bound: its content exists
     // nowhere else, so showing it early would show an empty page. A server
     // page's content is on the server — the disk only holds leftovers.
@@ -213,6 +288,7 @@ export function attachOfflineSession({ pageId, kind, doc, provider, getSpace, ac
     if (disposed) return;
     if (startedLocal && kind === 'doc' && !hasIndexedDb()) seedInMemory();
     loaded = true;
+    refreshUnprotected();
     if (!local) provider.connect();
   })();
 
@@ -231,9 +307,11 @@ export function attachOfflineSession({ pageId, kind, doc, provider, getSpace, ac
   return {
     startedLocal,
     ready,
+    hasLocalCopy: hasCopy,
     dispose() {
       if (disposed) return;
       disposed = true;
+      setUnprotected(unprotectedToken, false);
       doc.off('update', onUpdate);
       provider.off('sync', onConfirmed);
       offAck();
@@ -261,15 +339,13 @@ export function attachOfflineSession({ pageId, kind, doc, provider, getSpace, ac
       // they were never listed as unsynced. Listing them now is what lets the
       // sync engine deliver them even if this page is never opened again.
       const nothingToLose = !edited && !dirtyAtOpen && !isDocDirty(pageId);
-      if (local) {
+      if (local || persistence.isLoaded?.() === false) {
+        if (!local && edited && !syncedNow) markDocDirty(pageId, kind, getSpace() ?? '', sessionOwner);
         persistence.destroy();
-      } else if (syncedNow) {
-        cleanWhenReady(pageId, () => true);
-        clearOnDisk(pageId, persistence);
-      } else if (nothingToLose) {
-        clearOnDisk(pageId, persistence);
+      } else if (syncedNow || nothingToLose) {
+        clearOnDisk(pageId, persistence, sessionOwner, kind, getSpace() ?? '');
       } else {
-        if (edited) markDocDirty(pageId, kind, getSpace() ?? '');
+        if (edited) markDocDirty(pageId, kind, getSpace() ?? '', sessionOwner);
         persistence.destroy();
       }
     },

@@ -173,6 +173,8 @@ describe('useCollabSession offline mode', () => {
     // Synchronously after the effect — no waiting for a disk that is never read.
     expect(result.current.session).not.toBeNull();
     expect(providers.created[0].options.connect).toBe(true);
+    expect(providers.created[0].options.disableBc).toBe(true);
+    expect(providers.created[0].options.params).toEqual({ share: 'tok' });
     expect(providers.created[0].connect).not.toHaveBeenCalled();
 
     result.current.session!.doc.getText('content').insert(0, 'guest edit');

@@ -47,7 +47,11 @@ export function useTableCollab(pageId: string, collabUrl: string, collabParams?:
 
   useEffect(() => {
     const doc = new Y.Doc();
-    const provider = new WebsocketProvider(collabUrl, pageId, doc, collabParams ? { params: collabParams } : undefined);
+    const provider = new WebsocketProvider(collabUrl, pageId, doc, {
+      // Tab broadcasts are keyed only by page. Keep all exchanges on the authenticated socket.
+      disableBc: true,
+      params: authUser && !collabParams?.share ? { ...collabParams, offlineOwner: authUser.id } : collabParams,
+    });
     const user = authUser ? resolveAuthedIdentity(authUser, PALETTE) : anonUser();
     provider.awareness.setLocalStateField('user', user);
 
@@ -69,7 +73,7 @@ export function useTableCollab(pageId: string, collabUrl: string, collabParams?:
       doc.destroy();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- params are serialized into the key
-  }, [pageId, collabUrl, JSON.stringify(collabParams ?? null)]);
+  }, [pageId, collabUrl, JSON.stringify(collabParams ?? null), authUser?.id]);
 
   return session;
 }

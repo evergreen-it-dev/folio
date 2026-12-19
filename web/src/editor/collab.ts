@@ -155,7 +155,9 @@ export function useCollabSession(
       // in this browser, once the server has created it).
       connect: shared,
       resyncInterval: RESYNC_INTERVAL_MS,
-      ...(collabParams ? { params: collabParams } : {}),
+      // Tab broadcasts are keyed only by page. Keep all exchanges on the authenticated socket.
+      disableBc: true,
+      params: authUser && !shared ? { ...collabParams, offlineOwner: authUser.id } : collabParams,
     });
     const user = authUser ? resolveAuthedIdentity(authUser, PALETTE) : anonUser();
     provider.awareness.setLocalStateField('user', user);
@@ -163,7 +165,7 @@ export function useCollabSession(
     const undoManager = new Y.UndoManager(ytext, { captureTimeout: 400 });
     const ack = trackServerAck(provider, doc);
 
-    const offline = shared ? null : attachOfflineSession({ pageId, kind: 'doc', doc, provider, ack, getSpace: () => spaceRef.current });
+    const offline = shared ? null : attachOfflineSession({ pageId, kind: 'doc', doc, provider, ack, getSpace: () => spaceRef.current , owner: authUser?.id });
     let cancelled = false;
     const open = () => setSession({ doc, ytext, provider, undoManager, ack, user, ...(offline?.startedLocal ? { startedLocal: true } : {}) });
 

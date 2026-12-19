@@ -82,6 +82,8 @@ export function hashText(text: string): string {
 
 /** What the page says right now: the live room when one is open, else the file. */
 export async function currentText(pageId: string): Promise<string> {
+  // A room still closing has not written its last text to the file yet: read after it has.
+  await collab.roomSettled(pageId);
   return collab.isDocLive(pageId) ? (collab.getLiveText(pageId) ?? (await storage.readFreshDocBody(pageId))) : await storage.readFreshDocBody(pageId);
 }
 
@@ -393,6 +395,7 @@ async function applyAccepted(reviewer: User, row: ProposalRow): Promise<string |
     const { icon, cover, body } = storage.splitLeadingFrontmatter(row.markdown);
     const added = body.replace(/^\s*#\s+[^\n]*\n?/, '').trim();
     if (added) {
+      await collab.roomSettled(day.id);
       const current = await storage.readFreshDocBody(day.id);
       await collab.editDocBody(day.id, `${current.trimEnd()}\n\n${added}\n`, icon, cover);
     }

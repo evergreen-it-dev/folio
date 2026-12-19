@@ -15,7 +15,7 @@
  * online, and in a test nobody is online — the rows in the database do not
  * depend on that.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { setUpTestSchema, deleteTestSpace } from '../db/testSchema.js';
 import * as storage from '../storage.js';
 import * as authStore from '../auth/store.js';
@@ -57,14 +57,18 @@ describe('notifications/routes (round 31, real PG)', () => {
     await authStore.setMembership(space.slug, spaceAdmin.id, 'admin');
     await authStore.setMembership(space.slug, editor.id, 'editor');
 
-    const created = await createAccessRequest(requester, { space: space.slug });
+    const created = (await createAccessRequest(requester, { space: space.slug }))!;
     expect(created.status).toBe('pending');
     expect(created.space).toBe(space.slug);
     expect(created.requester.id).toBe(requester.id);
     expect(created.grantedRole).toBeNull();
 
-    const adminFeed = await listNotifications(spaceAdmin);
-    expect(adminFeed.items).toHaveLength(1);
+    // Delivery runs off the response path (see deliverInBackground).
+    const adminFeed = await vi.waitFor(async () => {
+      const feed = await listNotifications(spaceAdmin);
+      expect(feed.items).toHaveLength(1);
+      return feed;
+    });
     expect(adminFeed.items[0].kind).toBe('access_request');
     expect(adminFeed.items[0].accessRequest!.id).toBe(created.id);
     expect(adminFeed.items[0].accessRequest!.spaceName).toBe(space.name);
@@ -85,25 +89,30 @@ describe('notifications/routes (round 31, real PG)', () => {
     const space = await storage.createSpace(`Notif Dup ${Date.now()}`, null);
     await authStore.setMembership(space.slug, spaceAdmin.id, 'admin');
 
-    const first = await createAccessRequest(requester, { space: space.slug });
-    const second = await createAccessRequest(requester, { space: space.slug });
+    const first = (await createAccessRequest(requester, { space: space.slug }))!;
+    const second = (await createAccessRequest(requester, { space: space.slug }))!;
     expect(second.id).toBe(first.id);
 
-    const feed = await listNotifications(spaceAdmin);
+    const feed = await vi.waitFor(async () => {
+      const current = await listNotifications(spaceAdmin);
+      expect(current.items.length).toBeGreaterThan(0);
+      return current;
+    });
     expect(feed.items.filter((i) => i.accessRequest!.id === first.id)).toHaveLength(1);
     expect(feed.items).toHaveLength(1);
 
     await deleteTestSpace(space.slug);
   });
 
-  it('createAccessRequest: 409 when access is already there (an explicit membership or a space visible to the instance); 404 for an unknown space', async () => {
+  it('createAccessRequest: 409 when access is already there (an explicit membership or a space visible to the instance); nothing for an unknown space', async () => {
     const member = await authStore.createUser({ email: newEmail('has-member'), name: 'Member', passwordHash: 'x', isAdmin: false });
     const outsider = await authStore.createUser({ email: newEmail('has-outsider'), name: 'Outsider', passwordHash: 'x', isAdmin: false });
     const space = await storage.createSpace(`Notif HasAccess ${Date.now()}`, null);
     await authStore.setMembership(space.slug, member.id, 'viewer');
 
     expect(await statusOf(createAccessRequest(member, { space: space.slug }))).toBe(409);
-    expect(await statusOf(createAccessRequest(outsider, { space: 'no-such-space-slug' }))).toBe(404);
+    // The route answers this exactly like a created request (202): nothing to tell an unknown slug from a private one.
+    expect(await createAccessRequest(outsider, { space: 'no-such-space-slug' })).toBeUndefined();
 
     // A space visible to the whole instance — access is already there too, there is nothing to ask for.
     await authStore.setSpaceVisibility(space.slug, 'instance');
@@ -120,7 +129,7 @@ describe('notifications/routes (round 31, real PG)', () => {
     await authStore.setMembership(space.slug, spaceAdmin.id, 'admin');
     await authStore.setMembership(space.slug, stranger.id, 'editor');
 
-    const request = await createAccessRequest(requester, { space: space.slug });
+    const request = (await createAccessRequest(requester, { space: space.slug }))!;
 
     // An editor of the space is not an administrator; and the requester has no right to decide for themselves either.
     expect(await statusOf(decideAccessRequest(stranger, request.id, { decision: 'approve', role: 'editor' }))).toBe(403);
@@ -150,7 +159,7 @@ describe('notifications/routes (round 31, real PG)', () => {
     const space = await storage.createSpace(`Notif Approve ${Date.now()}`, null);
     await authStore.setMembership(space.slug, spaceAdmin.id, 'admin');
 
-    const request = await createAccessRequest(requester, { space: space.slug });
+    const request = (await createAccessRequest(requester, { space: space.slug }))!;
     const approved = await decideAccessRequest(spaceAdmin, request.id, { decision: 'approve', role: 'editor' });
 
     expect(approved.status).toBe('approved');
@@ -180,8 +189,12 @@ describe('notifications/routes (round 31, real PG)', () => {
 
     await createAccessRequest(requester, { space: space.slug });
 
-    const feedB = await listNotifications(adminB);
-    expect(feedB.items).toHaveLength(1);
+    const feedB = await vi.waitFor(async () => {
+      const feed = await listNotifications(adminB);
+      expect(feed.items).toHaveLength(1);
+      expect((await listNotifications(adminA)).items).toHaveLength(1);
+      return feed;
+    });
     const foreignId = feedB.items[0].id;
 
     // A explicitly asks to mark SOMEBODY ELSE'S row — and gets no power over it.

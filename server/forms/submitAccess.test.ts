@@ -107,9 +107,9 @@ describe('POST /api/forms/:id/submit requires access to the form page', () => {
     expect(await rowCount(forms.tableHidden)).toBe(1);
   });
 
-  it('a space viewer whose access to the form page is restricted gets 403 and no row is written', async () => {
+  it('a space viewer whose access to the form page is restricted gets 404 (no role on that page) and no row is written', async () => {
     const res = await submit(forms.restricted, viewerAuth);
-    expect(res.statusCode).toBe(403);
+    expect(res.statusCode).toBe(404);
     expect(await rowCount(forms.restricted)).toBe(0);
   });
 
@@ -134,8 +134,23 @@ describe('POST /api/forms/:id/submit requires access to the form page', () => {
     const shareToken = share.url.split('/share/')[1];
     expect((await submit(forms.public, {}, { shareToken })).statusCode).toBe(201);
     expect(await rowCount(forms.public)).toBe(1);
-    expect((await submit(forms.public, {}, { shareToken: 'nope' })).statusCode).toBe(403);
-    expect((await submit(forms.public, {})).statusCode).toBe(403);
+    expect((await submit(forms.public, {}, { shareToken: 'nope' })).statusCode).toBe(404);
+    expect((await submit(forms.public, {})).statusCode).toBe(404);
     expect(await rowCount(forms.public)).toBe(1);
+  });
+
+  it('a guest with a VALID share token for a non-public form keeps the localized 403; a bad or missing token is the uniform 404', async () => {
+    const before = await rowCount(forms.open);
+    const share = await shares.createShareLink(forms.open, owner.id, 'view', 'http://localhost');
+    const shareToken = share.url.split('/share/')[1];
+    const valid = await submit(forms.open, {}, { shareToken });
+    expect(valid.statusCode).toBe(403);
+    expect(valid.json().error).toMatch(/does not accept anonymous submissions/);
+    // A token minted for ANOTHER page proves nothing about this one.
+    const other = await shares.createShareLink(forms.public, owner.id, 'view', 'http://localhost');
+    expect((await submit(forms.open, {}, { shareToken: other.url.split('/share/')[1] })).statusCode).toBe(404);
+    expect((await submit(forms.open, {}, { shareToken: 'nope' })).statusCode).toBe(404);
+    expect((await submit(forms.open, {})).statusCode).toBe(404);
+    expect(await rowCount(forms.open)).toBe(before);
   });
 });

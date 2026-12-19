@@ -12,7 +12,7 @@
 import { syntaxTree } from '@codemirror/language';
 import { EditorSelection, EditorState, Transaction, type Extension } from '@codemirror/state';
 import { revealsBlock, tableBlockStart } from '../live-decorations';
-import { isLive } from '../live-preview';
+import { foldedTableAt, isLive } from '../live-preview';
 import { singleSelectionEdit } from '../tr-helpers';
 
 /**
@@ -74,52 +74,54 @@ export function pointerCaretTarget(tr: Transaction): number | null {
   return caretOutsideTable(tr.state, main.head);
 }
 
-/** The folded spans of the tables (metadata line included) that overlap `[from, to]`. */
-function tableBlocksIn(state: EditorState, from: number, to: number): { from: number; to: number }[] {
-  const out: { from: number; to: number }[] = [];
-  syntaxTree(state).iterate({
-    from,
-    to,
-    enter(node) {
-      if (node.name !== 'Table') return undefined;
-      const quoted = node.node.parent?.name === 'Blockquote';
-      out.push({ from: tableBlockStart(state.doc, node.from, quoted), to: state.doc.lineAt(node.to).to });
-      return false;
-    },
-  });
-  return out;
-}
-
 /**
- * Typing, Backspace/Delete or a paste over a selection that crosses a table
- * takes the whole table, never part of it: what was left of a half-deleted
- * grid lost its header row and showed as loose `| … |` lines. A selection
- * entirely inside the table's (revealed) markdown edits it as text, as before.
- * An IME composition is left alone (rewriting it mid-composition doubles it),
- * and so is a cut or a drag-move, which put exactly the selection on the
- * clipboard or in its new place.
+ * Touching an edge does not select the table. Expand only partial overlaps
+ * with the grid. After a cut, the clipboard already holds the exact selection.
  */
 export const wholeTableEdits: Extension = EditorState.transactionFilter.of((tr) => {
-  if (!tr.docChanged || !isLive(tr.startState)) return tr;
-  // A cut put exactly the selection on the clipboard: deleting more would lose the rest of the table.
-  const change = singleSelectionEdit(tr);
-  if (!change) return tr;
-  const { sel } = change;
   const start = tr.startState;
-  let from = sel.from;
-  let to = sel.to;
-  for (const block of tableBlocksIn(start, sel.from, sel.to)) {
-    if (revealsBlock([sel], block.from, block.to)) continue;
-    if (from <= block.from && to >= block.to) continue; // taken whole already
-    from = Math.min(from, block.from);
-    to = Math.max(to, block.to);
+  if (!tr.docChanged || !isLive(start)) return tr;
+  const change = singleSelectionEdit(tr, true);
+  if (!change) return tr;
+  const { sel, text } = change;
+  const left = foldedTableAt(start, sel.from);
+  const right = foldedTableAt(start, sel.to);
+  if (!left && !right) return tr;
+  // Replacing a single search match must leave the rest of the grid intact.
+  if (left && sel.to <= left.to) return tr;
+  const cut = tr.isUserEvent('delete.cut');
+  const from = !cut && left && sel.from < left.to ? left.from : sel.from;
+  const to = !cut && right && sel.to > right.from ? right.to : sel.to;
+
+  // Keep the separator when the selection starts or ends at the boundary.
+  // Count line breaks in the pasted text as well.
+  const afterGrid = from === left?.to;
+  const beforeGrid = to === right?.from;
+  let prefix = '';
+  let suffix = '';
+  if (afterGrid) {
+    const after = text + start.doc.sliceString(to, Math.min(to + 2, start.doc.length));
+    if (after === '') prefix = '\n';
+    else if (!after.startsWith('\n')) prefix = '\n\n';
+    else if (after.length > 1 && after[1] !== '\n') prefix = '\n';
   }
-  if (from === sel.from && to === sel.to) return tr;
-  const userEvent = tr.annotation(Transaction.userEvent);
+  if (beforeGrid) {
+    const before = start.doc.sliceString(Math.max(0, from - 2), from) + prefix + text;
+    if (before === '') suffix = '\n';
+    else if (!before.endsWith('\n')) suffix = '\n\n';
+    else if (before.length > 1 && before.at(-2) !== '\n') suffix = '\n';
+  }
+  if (!afterGrid && !beforeGrid && from === sel.from && to === sel.to) return tr;
+
+  const insert = prefix + text + suffix;
+  let caret = from + prefix.length + text.length;
+  if (afterGrid) caret = Math.max(caret, from + 1);
+  if (beforeGrid) caret = Math.min(caret, from + insert.length - 1);
+  if (start.doc.sliceString(from, to) === insert) return { selection: EditorSelection.cursor(caret) };
   return {
-    changes: { from, to, insert: change.text },
-    selection: EditorSelection.cursor(from + change.text.length),
+    changes: { from, to, insert },
+    selection: EditorSelection.cursor(caret),
     scrollIntoView: true,
-    ...(userEvent ? { userEvent } : {}),
+    userEvent: tr.annotation(Transaction.userEvent),
   };
 });

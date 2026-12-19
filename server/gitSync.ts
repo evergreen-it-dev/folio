@@ -18,9 +18,10 @@
  * documented simplification, not silently dropped.
  */
 import path from 'node:path';
+import type { Doc as YDoc } from 'yjs';
 import * as fsp from 'node:fs/promises';
 import { query } from './db/pool.js';
-import { withSpaceLock } from './db/redis.js';
+import { withGitSpaceLock } from './db/redis.js';
 import * as storageMod from './storage.js';
 import * as git from './git.js';
 import { GitError, type GitIdentity } from './git.js';
@@ -151,41 +152,96 @@ export interface SyncResult {
  * callers (the sync route) surface that in the response body.
  */
 export async function performSync(space: string, requestedBy?: GitIdentity): Promise<SyncResult> {
-  return withSpaceLock(space, async () => {
+  return withGitSpaceLock(space, async () => {
     const actor = requestedBy ?? authorFor(space);
     const dir = storageMod.getRepoDir(space);
     const branch = await storageMod.getSpaceInfo(space).then((s) => s?.git?.branch ?? 'main');
 
     await setSpaceStatus(space, { status: 'syncing' }, actor);
     try {
+      const remote = await git.hasRemote(dir);
+      const askpass = remote && (await hasSpaceToken(space)) ? await ensureAskpassScript() : undefined;
       // Open rooms first: whatever they still hold unwritten goes into this
       // commit, so git merges it with the remote (three-way, on files) rather
       // than the room writing it over the merge result later. See
       // reconcileMergedRooms for the other half.
-      const roomBases = await collab.settleRoomsForSync(space);
+      // Open rooms a former merge was not applied to get it now, from the file on disk (the merge result).
+      let heldBack = await collab.retryUnmergedRooms(space);
+      let roomBases = await collab.settleRoomsForSync(space);
+      // Before the fetch: a fetch that fails (no network, an expired token, a deleted remote) must not keep the
+      // local edits out of the history.
       await git.commitAll(dir, 'folio:update', actor);
 
-      const remote = await git.hasRemote(dir);
       if (remote) {
-        const askpass = (await hasSpaceToken(space)) ? await ensureAskpassScript() : undefined;
+        // A fetch only brings objects in: the working tree is not touched, so the rooms keep saving while it runs,
+        // and what they saved meanwhile is settled and committed once more before the merge.
         await git.fetch(dir, askpass, space);
-        const preMerge = await git.headSha(dir);
-        const { conflict } = await git.mergeFetchedRemote(dir, branch, askpass, space);
+        roomBases = await collab.settleRoomsForSync(space);
+        // No room save writes a file of this space while the merge rewrites them: a room closing meanwhile would put its
+        // pre-merge text over the merge result. A room closing then stores only its snapshot, and the merge is applied to
+        // its state like to an open room's; it is saved once the pause is over (collab.withSpaceSavesPaused).
+        const closed = new Map<string, YDoc>();
+        const reconciled = new Set<string>();
+        // Pages the merge touched and the merge could not be applied to (a failing `git show`, say).
+        const failed = new Set<string>();
+        let preMerge: string;
+        let conflict: boolean;
+        try {
+          ({ conflict, preMerge } = await collab.withSpaceSavesPaused(space, async () => {
+            // Include direct edits admitted while fetching. A dirty working tree here
+            // could otherwise make Git refuse to merge a file we have just edited.
+            await git.commitAll(dir, 'folio:update', actor);
+            const base = await git.headSha(dir);
+            const merge = await git.mergeFetchedRemote(dir, branch, askpass, space);
+            if (merge.conflict) {
+              // Remember every conflicted path durably BEFORE the commit below
+              // clears git's unmerged index entries: deletion and binary conflicts
+              // leave no text markers, so without the ledger the next sync would
+              // read the clone as clean and push the unresolved merge.
+              await git.recordMergeConflicts(dir);
+              await git.commitConflictState(dir);
+            }
+            await storageMod.scanMergedSpace(space);
+            // A room's merge is applied once (a second fork of the same base would insert the merged text twice): a room
+            // is marked done only when the merge reached it, and a second pass picks up the rooms that closed meanwhile.
+            await reconcileMergedRooms(space, dir, base, roomBases, askpass, reconciled, undefined, failed, true);
+            await reconcileMergedRooms(space, dir, base, roomBases, askpass, reconciled, undefined, failed, true);
+            return { conflict: merge.conflict, preMerge: base };
+          }, { resumeClosed: closed }));
+        } catch (err) {
+          // The merge failed: nothing is saved over the files; the pages open the ordinary way.
+          collab.releaseClosedRooms(closed);
+          throw err;
+        }
+        // Rooms that closed in the last moments of the pause have not had the merge yet: it is applied to their state
+        // now, before they are saved.
+        let applied = false;
+        try {
+          await reconcileMergedRooms(space, dir, preMerge, roomBases, askpass, reconciled, closed, failed);
+          applied = true;
+        } finally {
+          // Saved only when the merge reached them: their pre-merge text would be written over the merged files otherwise.
+          if (applied) {
+            // A closed room the merge touched but did not reach would write its pre-merge text over the merged file: it is
+            // given up instead (its text goes to the backup, and the file wins when the page opens).
+            const unmerged = new Map([...closed].filter(([id]) => failed.has(id)));
+            await collab.discardClosedRooms(unmerged);
+            await collab.saveClosedRooms(new Map([...closed].filter(([id]) => !failed.has(id))));
+          } else collab.releaseClosedRooms(closed);
+        }
+        // An open room the merge could not be applied to is held back (collab.holdRoomBack, inside the pause) and keeps its
+        // file back until it is applied; its text goes to the backup, and the sync is not clean meanwhile.
+        for (const id of failed) {
+          if (closed.has(id) || !collab.isRoomHeldBack(id)) continue;
+          await collab.backupHeldRoom(id);
+          heldBack += 1;
+        }
+        collab.endHoldWindow(space);
         if (conflict) {
-          // Remember every conflicted path durably BEFORE the commit below
-          // clears git's unmerged index entries: deletion and binary conflicts
-          // leave no text markers, so without the ledger the next sync would
-          // read the clone as clean and push the unresolved merge.
-          await git.recordMergeConflicts(dir);
-          await git.commitConflictState(dir);
-          await storageMod.scanSpace(space);
-          await reconcileMergedRooms(space, dir, preMerge, roomBases, askpass);
           await setSpaceStatus(space, { status: 'conflict', lastSyncAt: true, lastError: 'merge produced conflict markers' }, actor);
           const ab = await git.aheadBehind(dir, branch);
           return { status: 'conflict', ahead: ab.ahead, behind: ab.behind, lastError: 'merge produced conflict markers' };
         }
-        await storageMod.scanSpace(space);
-        await reconcileMergedRooms(space, dir, preMerge, roomBases, askpass);
 
         // Unresolved conflicts block the push: text conflicts (markers still
         // in the file — whole-tree check, so a conflict outside this space's
@@ -198,6 +254,11 @@ export async function performSync(space: string, requestedBy?: GitIdentity): Pro
           await git.push(dir, branch, askpass, space);
         }
         const ab = await git.aheadBehind(dir, branch);
+        if (heldBack > 0) {
+          const message = `the merge could not be applied to ${heldBack} open page(s); their local edits are kept and the next sync tries again`;
+          await setSpaceStatus(space, { status: 'error', lastSyncAt: true, lastError: message }, actor);
+          return { status: 'error', ahead: ab.ahead, behind: ab.behind, lastError: message };
+        }
         const status = stillConflicted ? 'conflict' : ab.ahead > 0 ? 'ahead' : ab.behind > 0 ? 'behind' : 'clean';
         await setSpaceStatus(space, { status, lastSyncAt: true, lastError: stillConflicted ? UNRESOLVED_MESSAGE : null }, actor);
         return { status, ahead: ab.ahead, behind: ab.behind, lastError: stillConflicted ? UNRESOLVED_MESSAGE : null };
@@ -206,11 +267,37 @@ export async function performSync(space: string, requestedBy?: GitIdentity): Pro
       await setSpaceStatus(space, { status: 'local', lastSyncAt: true, lastError: null }, actor);
       return { status: 'local', ahead: 0, behind: 0, lastError: null };
     } catch (err) {
+      collab.endHoldWindow(space); // a sync that failed midway applies nothing more: the held rooms may retry
       const message = err instanceof GitError ? err.message : err instanceof Error ? err.message : String(err);
       await setSpaceStatus(space, { status: 'error', lastSyncAt: true, lastError: message }, actor);
       return { status: 'error', ahead: 0, behind: 0, lastError: message };
     }
   });
+}
+
+/**
+ * Inside the pause the working tree is the merge result (open rooms do not write; direct edits of open pages go through the
+ * room), so when `git show` fails the merged file is read from disk right there. When that cannot be applied either, the
+ * hash of what was read is kept with the held-back room: it is forked in later only while the file still is that.
+ */
+async function applyMergeFromDisk(entry: storageMod.PageIndexEntry, id: string, base: Uint8Array | undefined, dir: string, repoRelPath: string): Promise<boolean> {
+  // The pause does not stop every writer of an open page's file (a direct write can still reach it), so the file is
+  // verified to be the merge result, without `git show`, before it is used as one.
+  if (!(await git.fileMatchesCommit(dir, 'HEAD', repoRelPath))) return false;
+  let raw: string;
+  try {
+    raw = await fsp.readFile(entry.absPath, 'utf8');
+  } catch {
+    return false;
+  }
+  try {
+    return collab.reconcileLiveRoomAfterMerge(entry, raw, base);
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.error(`[git-sync] the merged file of ${id} could not be applied from disk either:`, err);
+    collab.noteHeldFileHash(id, collab.fileBodyHash(raw));
+    return false;
+  }
 }
 
 /**
@@ -229,23 +316,39 @@ async function reconcileMergedRooms(
   preMerge: string,
   roomBases: Map<string, Uint8Array>,
   askpass: string | undefined,
+  reconciled = new Set<string>(),
+  closedRooms = new Map<string, YDoc>(),
+  failed = new Set<string>(),
+  inPause = false,
 ): Promise<void> {
-  const live = collab.liveRoomIds();
+  // Rooms that closed during the pause count too: their state is what the page reopens with.
+  const live = [...new Set([...collab.liveRoomIds(), ...collab.closedDuringPause(space).keys(), ...closedRooms.keys()])];
   if (live.length === 0) return;
   const changed = new Set(await git.filesChangedBetween(dir, preMerge, 'HEAD', askpass, space));
   if (changed.size === 0) return;
   const rootPath = storageMod.getRootPath(space);
   for (const id of live) {
+    if (reconciled.has(id)) continue;
     const entry = await storageMod.getEntry(id);
     if (!entry || entry.space !== space) continue;
     const repoRelPath = rootPath ? `${rootPath}/${entry.relPath}` : entry.relPath;
     if (!changed.has(repoRelPath)) continue;
     try {
       const merged = await git.showFileAt(dir, 'HEAD', repoRelPath, askpass, space);
-      collab.reconcileLiveRoomAfterMerge(entry, merged, roomBases.get(id));
+      if (collab.reconcileLiveRoomAfterMerge(entry, merged, roomBases.get(id), closedRooms.get(id))) {
+        reconciled.add(id);
+        failed.delete(id);
+      }
     } catch (err) {
+      failed.add(id);
+      // An open room is held back before anything is awaited: a save of it that fires meanwhile must not write over the merge.
+      if (!closedRooms.has(id)) collab.holdRoomBack(id, roomBases.get(id), space);
       // eslint-disable-next-line no-console
       console.error(`[git-sync] failed to bring live room ${id} up to the merge in "${space}":`, err);
+      if (inPause && !closedRooms.has(id) && (await applyMergeFromDisk(entry, id, roomBases.get(id), dir, repoRelPath))) {
+        reconciled.add(id);
+        failed.delete(id);
+      }
     }
   }
 }
@@ -263,7 +366,7 @@ async function reconcileMergedRooms(
  * if there was nothing to commit).
  */
 export async function commitNow(space: string, message: string, author: GitIdentity): Promise<boolean> {
-  return withSpaceLock(space, () => git.commitAll(storageMod.getRepoDir(space), message, author));
+  return withGitSpaceLock(space, () => git.commitAll(storageMod.getRepoDir(space), message, author));
 }
 
 // --- reset-to-remote ("Take the version from Git") -------------------------
@@ -295,7 +398,7 @@ function relPathUnderRoot(rootPath: string, repoRelPath: string): string | null 
  * "Take the version from Git" (owner ask: nobody is ever going to resolve a
  * git-native space's conflicts by hand) — throws away everything local for
  * `space` and makes it match `origin/<branch>` exactly. Mirrors performSync's
- * own shape (withSpaceLock, askpass wiring, setSpaceStatus bracketing the
+ * own shape (withGitSpaceLock, askpass wiring, setSpaceStatus bracketing the
  * work) but calls git.resetToRemote instead of
  * mergeFetchedRemote/commitConflictState.
  *
@@ -307,7 +410,7 @@ function relPathUnderRoot(rootPath: string, repoRelPath: string): string | null 
  * replace that index with whatever the reset just put on disk.
  */
 export async function resetSpaceToRemote(space: string, requestedBy?: GitIdentity): Promise<ResetToRemoteResult> {
-  return withSpaceLock(space, async () => {
+  return withGitSpaceLock(space, async () => {
     const actor = requestedBy ?? authorFor(space);
     const dir = storageMod.getRepoDir(space);
     const rootPath = storageMod.getRootPath(space);
@@ -323,20 +426,22 @@ export async function resetSpaceToRemote(space: string, requestedBy?: GitIdentit
       // Land every pending editor write on disk FIRST: it then goes into the
       // backup branch instead of being written over the reset file afterwards.
       await collab.flushAll();
-      const { backupRef, changed } = await git.resetToRemote(dir, branch, askpass, space);
-
-      const affectedPageIds: string[] = [];
-      for (const repoRelPath of changed) {
-        const relPath = relPathUnderRoot(rootPath, repoRelPath);
-        if (relPath === null) continue; // outside this space's rootPath — not one of its pages
-        const id = await storageMod.getEntryIdByExactPath(space, relPath);
-        if (id) affectedPageIds.push(id);
-      }
-      if (affectedPageIds.length > 0) {
-        await collab.reconcileLiveRoomsAfterReset(affectedPageIds);
-      }
-
-      await storageMod.scanSpace(space);
+      // Until the open rooms hold the reset files, a save firing meanwhile would write their old state back over them.
+      const { backupRef, changed } = await collab.withSpaceSavesPaused(space, async () => {
+        const reset = await git.resetToRemote(dir, branch, askpass, space);
+        const affectedPageIds: string[] = [];
+        for (const repoRelPath of reset.changed) {
+          const relPath = relPathUnderRoot(rootPath, repoRelPath);
+          if (relPath === null) continue; // outside this space's rootPath — not one of its pages
+          const id = await storageMod.getEntryIdByExactPath(space, relPath);
+          if (id) affectedPageIds.push(id);
+        }
+        if (affectedPageIds.length > 0) {
+          await collab.reconcileLiveRoomsAfterReset(affectedPageIds);
+        }
+        await storageMod.scanMergedSpace(space);
+        return reset;
+      });
 
       const ab = await git.aheadBehind(dir, branch);
       await setSpaceStatus(space, { status: 'clean', lastSyncAt: true, lastError: null }, actor);
@@ -423,7 +528,7 @@ export async function resolveConflict(space: string, repoPath: string, choice: G
     // No index row = no page-level check above ran, yet the locked section still removes the file: only a space admin may.
     else if (!(viaToken ? (await effectiveRole(user, space)) === 'admin' : await canAdministerSpace(user, space))) throw forbidden('only a space admin can delete a file that is not an indexed page');
   }
-  return withSpaceLock(space, async () => {
+  return withGitSpaceLock(space, async () => {
     const actor = requestedBy ?? authorFor(space);
     const dir = storageMod.getRepoDir(space);
     const branch = await storageMod.getSpaceInfo(space).then((s) => s?.git?.branch ?? 'main');

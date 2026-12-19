@@ -55,7 +55,7 @@ async function gitStatus(repo: string): Promise<string> {
 }
 
 async function pagePaths(slug: string): Promise<string[]> {
-  const rows = await query<{ path: string }>('SELECT path FROM pages_index WHERE space_slug = $1 ORDER BY path', [slug]);
+  const rows = await query<{ path: string }>('SELECT path FROM pages_index WHERE space_slug = $1 ORDER BY path COLLATE "C"', [slug]);
   return rows.map((r) => r.path);
 }
 

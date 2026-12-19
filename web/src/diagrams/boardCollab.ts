@@ -173,12 +173,14 @@ export function useBoardCollabSession(
       // in this browser, once the server has created it).
       connect: shared,
       resyncInterval: RESYNC_INTERVAL_MS,
-      params,
+      // Tab broadcasts are keyed only by page. Keep all exchanges on the authenticated socket.
+      disableBc: true,
+      params: authUser && !shared ? { ...params, offlineOwner: authUser.id } : params,
     });
     const user = authUser ? resolveAuthedIdentity(authUser, PALETTE) : anonUser();
     provider.awareness.setLocalStateField('user', user);
 
-    const offline = shared ? null : attachOfflineSession({ pageId, kind: 'board', doc, provider, getSpace: () => spaceRef.current });
+    const offline = shared ? null : attachOfflineSession({ pageId, kind: 'board', doc, provider, getSpace: () => spaceRef.current , owner: authUser?.id });
     let cancelled = false;
     const open = () =>
       setSession({

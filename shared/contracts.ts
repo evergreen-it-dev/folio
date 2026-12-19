@@ -1279,6 +1279,24 @@ export interface UserAccessResponse {
 /** A page title is written as the file's `# ` line: a line break in it would put the rest into the body. */
 const SINGLE_LINE = /^[^\r\n]*$/;
 
+const CROCKFORD_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+/** Client page ids (offline creation, the Teams composer) are ULIDs minted after this moment. */
+export const CLIENT_ID_MIN_TIME_MS = Date.UTC(2026, 8, 1);
+/** ...and not further ahead of the server's clock than this (a device with a wrong clock stays local, nothing is lost). */
+export const CLIENT_ID_MAX_AHEAD_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** The 48-bit timestamp of a ULID (its first ten characters), in ms. The caller has checked the alphabet. */
+export function ulidTimeMs(id: string): number {
+  let ms = 0;
+  for (let i = 0; i < 10; i++) ms = ms * 32 + CROCKFORD_ALPHABET.indexOf(id[i]);
+  return ms;
+}
+
+function ulidTimestampInRange(id: string): boolean {
+  const ms = ulidTimeMs(id);
+  return ms >= CLIENT_ID_MIN_TIME_MS && ms <= Date.now() + CLIENT_ID_MAX_AHEAD_MS;
+}
+
 export const createPageBodySchema = z.object({
   space: z.string(),
   /** Parent directory path relative to space root; "" for space root. */
@@ -1326,6 +1344,12 @@ export const createPageBodySchema = z.object({
   id: z
     .string()
     .regex(/^[0-9A-HJKMNP-TV-Z]{26}$/, 'id must be a ULID')
+    // A real client id carries the time it was minted at. Ids that the server itself derives from a space and a path
+    // (stableUlid, a hash masked to look like a ULID) spread over thousands of years, so they almost never fall in
+    // the window below: refusing them with the SAME message as a malformed id, before any lookup, keeps the 409/201
+    // answer of this route from being a probe for those ids. The lower bound is fixed (before offline creation
+    // shipped), not "now minus N days": a page that sat offline for months must still sync.
+    .refine((id) => ulidTimestampInRange(id), 'id must be a ULID')
     .optional(),
   ydocState: z
     .string()
@@ -1546,6 +1570,9 @@ export type SaveConfluenceCredentialBody = z.infer<typeof saveConfluenceCredenti
  * 'basic' is the same as 'cloud' in saved credentials; the mapping lives in
  * one place on the server (confluenceImport.ts).
  */
+export const confluenceTargetSpaceModeSchema = z.enum(['existing', 'new']);
+export type ConfluenceTargetSpaceMode = z.infer<typeof confluenceTargetSpaceModeSchema>;
+
 export const confluenceImportRequestSchema = z
   .object({
     pageUrl: z.string().min(1),
@@ -1556,6 +1583,8 @@ export const confluenceImportRequestSchema = z
     /** Save the entered credentials for this host (works only together with auth). */
     save: z.boolean().optional(),
     targetSpace: z.string().optional(),
+    /** Explicit mode so existing-space imports never silently create a space and new-space imports never probe private slugs. */
+    targetSpaceMode: confluenceTargetSpaceModeSchema.optional(),
     targetPath: z.string().default(''),
     includeChildren: z.boolean().default(true),
   })
@@ -1645,8 +1674,10 @@ export const accessBulkChangeSchema = z.object({
   /** null = revoke */
   role: spaceRoleSchema.nullable(),
 });
+export const ACCESS_BULK_MAX_CHANGES = 100;
+
 export const accessBulkBodySchema = z.object({
-  changes: z.array(accessBulkChangeSchema).min(1),
+  changes: z.array(accessBulkChangeSchema).min(1).max(ACCESS_BULK_MAX_CHANGES),
   /** Round 27 §2.5: optional reason for a self-grant, shown in the access-log feed if provided. */
   reason: z.string().optional(),
 });
@@ -3238,11 +3269,16 @@ export interface NotificationListResponse {
 }
 
 /**
- * POST /api/access-requests — the requester asks for access to the space where they hit a 403. With `pageId` the
- * request is for one restricted page of that space and goes to the owners of its restrictions.
+ * POST /api/access-requests — the requester asks for access to a space (or one restricted page of it).
+ * Always answers 202 with an opaque `{ ok: true }` so unknown slugs/pages are indistinguishable from private ones
+ * (409 only when the caller already has access).
  */
 export const createAccessRequestBodySchema = z.object({ space: z.string().min(1), pageId: z.string().min(1).optional() });
 export type CreateAccessRequestBody = z.infer<typeof createAccessRequestBodySchema>;
+
+export interface CreateAccessRequestResponse {
+  ok: true;
+}
 
 /**
  * POST /api/access-requests/:id/decision — the administrator's decision.

@@ -24,6 +24,11 @@ export interface NoAccessProps {
   page?: boolean;
   /** The page that answered 403, when the route knows it: lets the screen offer the page-level actions. */
   pageId?: string;
+  /**
+   * The server answered 404 to a caller with no role in the space: it answers a private space or page the same way
+   * as a missing one, so the screen says "not found or no access" and still offers the request.
+   */
+  unknown?: boolean;
 }
 
 /**
@@ -37,20 +42,27 @@ export interface NoAccessProps {
  * keeps anonymous visitors out), so a "request access" button is always
  * addressed to a signed-in user. The public site has its own views.
  */
-export function NoAccess({ space, page = false, pageId }: NoAccessProps) {
+export function NoAccess({ space, page = false, pageId, unknown = false }: NoAccessProps) {
   const { t } = useTranslation('app');
   const role = useSpaceRole(space);
   const isInstanceAdmin = useAuthOptional()?.user.isAdmin === true;
-  useDocumentTitle(t('routes.noAccess.title'));
+  const title = unknown ? t('routes.noAccess.unknownTitle') : t('routes.noAccess.title');
+  useDocumentTitle(title);
 
   // An instance admin on a page that answered 403 can let themselves in (a recorded grant — there is no admin bypass).
   const canSelfGrant = isInstanceAdmin && page && Boolean(pageId);
-  // No role in the space: access to the whole space can be requested.
-  const canRequest = !canSelfGrant && Boolean(space) && role === undefined;
+  // No role in the space: access to the whole space can be requested (also next to a self-grant on an unknown page,
+  // which only opens that page). Never for an instance admin: they have the self-grant on a page and the access
+  // administration for a space, and a request addressed to space admins is not their way in.
+  const canRequest = !isInstanceAdmin && (unknown || !canSelfGrant) && Boolean(space) && role === undefined;
   // A role in the space, yet a page answered 403: the page itself is restricted.
   const restrictedPage = !canSelfGrant && Boolean(space) && role !== undefined && page;
 
-  const message = canSelfGrant
+  const message = unknown
+    ? page
+      ? t('routes.noAccess.unknownPage')
+      : t('routes.noAccess.unknownSpace', { space })
+    : canSelfGrant
     ? t('routes.noAccess.restrictedPageAdmin')
     : canRequest
       ? t('routes.noAccess.space', { space })
@@ -61,7 +73,7 @@ export function NoAccess({ space, page = false, pageId }: NoAccessProps) {
   return (
     <div className="flex h-full min-h-[60vh] flex-col items-center justify-center gap-3 p-8 text-center">
       <Lock size={44} className="text-neutral-300 dark:text-neutral-700" aria-hidden="true" />
-      <h1 className="text-xl font-semibold text-neutral-700 dark:text-neutral-300">{t('routes.noAccess.title')}</h1>
+      <h1 className="text-xl font-semibold text-neutral-700 dark:text-neutral-300">{title}</h1>
       <p className="max-w-sm text-sm text-neutral-500 dark:text-neutral-400">{message}</p>
       {canRequest && space && <RequestAccessButton space={space} />}
       {canSelfGrant && pageId && <GiveMyselfAccessButton pageId={pageId} />}

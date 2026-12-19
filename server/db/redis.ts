@@ -1,14 +1,14 @@
 /**
  * Redis (ioredis): transient-only state — login rate-limiting and per-space
  * advisory locks (later: realtime presence/state). Never a system of record
- * (DEV-PLAN: "core data does not live in Redis"). Every function here degrades
- * gracefully when Redis is unreachable — a warning is logged once, and
- * callers fall back to an in-memory/unlocked path — rather than throwing,
- * per DEV-PLAN's explicit "Redis unavailable -> degrade with a warning, do
- * not fail".
+ * (DEV-PLAN: "core data does not live in Redis"). When Redis is offline at
+ * entry the local gates still apply. Once acquisition starts, a timeout
+ * or disconnect cannot authorize a competing writer.
  */
 import { randomBytes } from 'node:crypto';
 import Redis from 'ioredis';
+import { requireWritableSpace, withSpaceWrite } from '../spaceWrites.js';
+import { pageSaving } from '../errors.js';
 import { loadEnv } from '../env.js';
 
 let client: Redis | undefined;
@@ -87,27 +87,44 @@ export async function checkLoginRateLimitRedis(ip: string): Promise<RateLimitRes
 // Per-space advisory locks: SET NX PX to acquire, a token-checked Lua script
 // to release (never delete a lock you don't own — e.g. one that already
 // expired and was re-acquired by someone else). Serializes structural
-// mutations (create/move/rename/delete) per space; also the mechanism
-// round 3's git sync loop will reuse for "one git operation at a time per
-// space".
+// mutations and Git operations per space while Redis is available.
 // ---------------------------------------------------------------------------
 
 const RELEASE_SCRIPT = `if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end`;
 
 export interface SpaceLockOptions {
   ttlMs?: number;
-  /** Max time to wait for the lock before giving up and running fn unlocked. */
+  /** Max time to wait for the lock before reporting contention. */
   waitMs?: number;
 }
 
-/**
- * Runs `fn` while holding an advisory lock on `space`. If Redis is down, or
- * the lock can't be acquired within `waitMs`, runs `fn` unlocked rather than
- * failing the request — this is a consistency nicety on top of an
- * already-safe (if occasionally racy across processes) file-based storage
- * layer, not a hard correctness dependency.
- */
+// Check again after Redis acquisition: a merge can start while the caller waits.
 export async function withSpaceLock<T>(space: string, fn: () => Promise<T>, options: SpaceLockOptions = {}): Promise<T> {
+  requireWritableSpace(space);
+  return advisoryLock(space, () => withSpaceWrite(space, fn), options);
+}
+
+// Keep Git operations serialized in this process even when Redis is offline.
+// Do not use the ordinary writer gate here: a merge itself pauses and drains it.
+const gitTails = new Map<string, Promise<void>>();
+
+export async function withGitSpaceLock<T>(space: string, fn: () => Promise<T>): Promise<T> {
+  const previous = gitTails.get(space) ?? Promise.resolve();
+  let release!: () => void;
+  const tail = new Promise<void>((resolve) => { release = resolve; });
+  gitTails.set(space, tail);
+  try {
+    await previous;
+    return await advisoryLock(space, fn, {});
+  } finally {
+    release();
+    if (gitTails.get(space) === tail) gitTails.delete(space);
+  }
+}
+
+const RENEW_SCRIPT = `if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("pexpire", KEYS[1], ARGV[2]) else return 0 end`;
+
+async function advisoryLock<T>(space: string, fn: () => Promise<T>, options: SpaceLockOptions): Promise<T> {
   const ttlMs = options.ttlMs ?? 10_000;
   const waitMs = options.waitMs ?? 5_000;
 
@@ -129,14 +146,20 @@ export async function withSpaceLock<T>(space: string, fn: () => Promise<T>, opti
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
   } catch {
-    return fn(); // Redis went away mid-wait — degrade rather than fail the request
+    throw pageSaving();
   }
 
-  if (!acquired) return fn(); // lock held by someone else past the deadline — proceed unlocked
+  if (!acquired) throw pageSaving();
+
+  const renew = setInterval(() => {
+    void redis.eval(RENEW_SCRIPT, 1, key, token, ttlMs).catch(() => undefined);
+  }, Math.max(1, Math.floor(ttlMs / 3)));
+  renew.unref();
 
   try {
     return await fn();
   } finally {
+    clearInterval(renew);
     await redis.eval(RELEASE_SCRIPT, 1, key, token).catch(() => {});
   }
 }

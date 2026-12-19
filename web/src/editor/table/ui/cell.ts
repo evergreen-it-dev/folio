@@ -94,7 +94,7 @@ export function prepareCell(
       // focus by itself; commit it before the selection replaces it.
       wrap.querySelector<HTMLTextAreaElement>('.cm-md-cellinput')?.blur();
       const anchor = readAnchor(wrap) ?? { row, col };
-      writeRange(wrap, normalizeRange(anchor, { row, col }));
+      writeRange(host, wrap, normalizeRange(anchor, { row, col }));
       paintSelection(wrap);
       // The press was prevented, so focus fell to the page; the editor takes
       // it back, so Cmd/Ctrl+C reaches `tableRangeClipboard`.
@@ -103,7 +103,7 @@ export function prepareCell(
     }
     writeAnchor(wrap, { row, col });
     if (readRange(wrap)) {
-      writeRange(wrap, null);
+      writeRange(host, wrap, null);
       paintSelection(wrap);
     }
     // Caret where the pointer landed, so clicking into a word behaves like text.

@@ -89,13 +89,29 @@ export async function applyAccessBulk(actor: User, body: AccessBulkBody): Promis
   const applied: AccessBulkResult['applied'] = [];
   const errors: AccessBulkResult['errors'] = [];
 
+  // Each DISTINCT space is resolved once, and an unknown space runs exactly the same queries as a private one the
+  // caller cannot see (existence + effective role, always both): the 100-row batch is no timing probe either.
+  const gates = new Map<string, Promise<{ exists: boolean; role: SpaceRole | undefined }>>();
+  const gateOf = (space: string) => {
+    let gate = gates.get(space);
+    if (!gate) {
+      gate = Promise.all([storage.spaceExists(space), session.effectiveRole(actor, space)]).then(([exists, role]) => ({ exists, role }));
+      gates.set(space, gate);
+    }
+    return gate;
+  };
+
   for (const change of body.changes) {
     try {
-      if (!(await storage.spaceExists(change.space))) {
-        errors.push({ userId: change.userId, space: change.space, error: 'space not found' });
+      const { exists, role } = await gateOf(change.space);
+      // Same rule as session.canAdministerSpace (an instance admin anywhere, otherwise an explicit space admin), derived from the one role lookup.
+      const administers = !session.isSystemUser(actor) && (actor.isAdmin || role === 'admin');
+      // One error for "no such space" and "a private space you cannot see", so the batch is no existence probe.
+      if (!exists || (!administers && !role)) {
+        errors.push({ userId: change.userId, space: change.space, error: 'space not found or not administered' });
         continue;
       }
-      if (!(await session.canAdministerSpace(actor, change.space))) {
+      if (!administers) {
         errors.push({ userId: change.userId, space: change.space, error: 'requires instance admin, or admin role in this space' });
         continue;
       }
@@ -133,6 +149,9 @@ export async function applyAccessBulk(actor: User, body: AccessBulkBody): Promis
         recordAudit(actor.id, isSelfGrant ? 'access.self_grant' : 'access.grant', change.space, meta);
       }
       applied.push({ userId: change.userId, space: change.space, role: change.role });
+      // The caller changed their OWN role: what the cached gate says about them in this space is stale now, so the next
+      // row of the batch is judged on the role they have after this one (as when each row was its own request).
+      if (change.userId === actor.id) gates.delete(change.space);
     } catch (err) {
       errors.push({ userId: change.userId, space: change.space, error: err instanceof Error ? err.message : 'unknown error' });
     }
@@ -152,8 +171,7 @@ export async function applyAccessBulk(actor: User, body: AccessBulkBody): Promis
 // ---------------------------------------------------------------------------
 
 export async function updateSpaceVisibility(actor: User, space: string, visibility: SpaceVisibility): Promise<{ slug: string; visibility: SpaceVisibility }> {
-  if (!(await storage.spaceExists(space))) throw notFound('space');
-  if (!(await session.canAdministerSpace(actor, space))) throw forbidden('requires instance admin, or admin role in this space');
+  await session.requireSpaceAdministratorForUser(actor, space);
   await store.setSpaceVisibility(space, visibility);
   invalidatePublicSiteCache();
   recordAudit(actor.id, 'space.visibility', space, { visibility });
@@ -168,8 +186,7 @@ export async function updateSpaceVisibility(actor: User, space: string, visibili
 // ---------------------------------------------------------------------------
 
 export async function getSpaceAccessLog(actor: User, space: string): Promise<AccessLogEntry[]> {
-  if (!(await storage.spaceExists(space))) throw notFound('space');
-  if (!(await session.canAdministerSpace(actor, space))) throw forbidden('requires instance admin, or admin role in this space');
+  await session.requireSpaceAdministratorForUser(actor, space);
   return store.listAccessLogForSpace(space, ACCESS_LOG_LIMIT, resolveTextLanguage(actor.lang));
 }
 

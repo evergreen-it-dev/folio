@@ -17,8 +17,9 @@
  * own (replyWithOwnStateVector), so this module:
  *  - records the server's state vector from every step 1 the server sends;
  *  - asks for a fresh one shortly after local edits (sends a step 1 itself);
- *  - reports `confirmed` when the server's vector covers this doc's own — every
- *    operation this tab holds, typed here or loaded from disk, is on the server.
+ *  - takes deletion ranges from the server's step 2 replies;
+ *  - reports `confirmed` only when both the clocks and the deleted ranges
+ *    cover local operations, including the ones loaded from disk.
  *
  * A connection whose edits the server refuses never becomes confirmed, which
  * is what the editor shows as "not saved".
@@ -39,7 +40,7 @@ const CHECKPOINT_MS = 250;
 export const ACK_PROBE_DELAY_MS = 400;
 
 export interface ServerAck {
-  /** True when the server's last known state vector covers everything this doc holds. */
+  /** True when the server has acknowledged the local clocks and deletions. */
   isConfirmed(): boolean;
   /**
    * Since when (ms epoch) the oldest edit the server has not confirmed has
@@ -80,6 +81,24 @@ export function stateVectorCovered(local: Map<number, number>, remote: Map<numbe
   return true;
 }
 
+type DeletedRanges = ReturnType<typeof Y.createDeleteSetFromStructStore>;
+
+// Yjs encodes sorted, non-overlapping ranges. A later deletion can coalesce
+// several smaller ones, so compare coverage, not the shape of the arrays.
+function deletesCovered(needed: DeletedRanges, received: DeletedRanges): boolean {
+  for (const [client, ranges] of needed.clients) {
+    const remote = received.clients.get(client);
+    if (!remote) return false;
+    let index = 0;
+    for (const { clock, len } of ranges) {
+      while (index < remote.length && remote[index].clock + remote[index].len <= clock) index++;
+      const range = remote[index];
+      if (!range || range.clock > clock || range.clock + range.len < clock + len) return false;
+    }
+  }
+  return true;
+}
+
 export function trackServerAck(provider: WebsocketProvider, doc: Y.Doc): ServerAck {
   const internals = provider as unknown as ProviderInternals;
   const listeners = new Set<() => void>();
@@ -97,21 +116,9 @@ export function trackServerAck(provider: WebsocketProvider, doc: Y.Doc): ServerA
   const mine = new Map<number, number>();
   /** `mine` after unconfirmed local updates, oldest first (coalesced to one per CHECKPOINT_MS). */
   const checkpoints: Array<{ vector: Map<number, number>; at: number }> = [];
-  /**
-   * A local update that only deletes adds nothing to any state vector, so the
-   * server's vector cannot confirm it. It counts as confirmed once the server
-   * answers a step 1 this tab sent AFTER it: frames on one socket arrive in
-   * order, so by then the server has applied it. Pure deletes are numbered
-   * (`deleteSeq`), each probe remembers the number it went out after, and each
-   * step 1 from the server answers the oldest probe still waiting.
-   * Approximate on purpose: y-websocket's own resync step 1s are answered too
-   * and can take a probe's turn, confirming a delete up to one round trip
-   * early; and a read-only connection answers while dropping the delete
-   * (viewers no longer get an editor — PageContent.tsx).
-   */
-  let deleteSeq = 0;
-  const deleteCheckpoints: Array<{ seq: number; at: number }> = [];
-  const probesInFlight: number[] = [];
+  // Clocks cannot acknowledge deletions. A sync step 2 includes the server's
+  // delete set even when it has no new structs to send.
+  const deleteCheckpoints: Array<{ ranges: DeletedRanges; at: number }> = [];
   let confirmed = true;
 
   // Whatever the doc already holds when tracking starts is this tab's to
@@ -119,13 +126,11 @@ export function trackServerAck(provider: WebsocketProvider, doc: Y.Doc): ServerA
   // loaded from IndexedDB, and that copy may be the only one of an offline
   // edit (review of 90def95 — an empty start confirmed it at once and the copy
   // was deleted). A doc that already has deletions gets a delete checkpoint,
-  // confirmed by the server's answer to the first probe.
+  // confirmed only when those ranges arrive in the server's reply.
   for (const [client, clock] of Y.decodeStateVector(Y.encodeStateVector(doc))) mine.set(client, clock);
   if (mine.size > 0) checkpoints.push({ vector: new Map(mine), at: Date.now() });
-  if (Y.decodeUpdate(Y.encodeStateAsUpdate(doc)).ds.clients.size > 0) {
-    deleteSeq += 1;
-    deleteCheckpoints.push({ seq: deleteSeq, at: Date.now() });
-  }
+  const initialDeletes = Y.createDeleteSetFromStructStore(doc.store);
+  if (initialDeletes.clients.size) deleteCheckpoints.push({ ranges: initialDeletes, at: Date.now() });
   confirmed = checkpoints.length === 0 && deleteCheckpoints.length === 0;
 
   const notify = () => {
@@ -165,28 +170,29 @@ export function trackServerAck(provider: WebsocketProvider, doc: Y.Doc): ServerA
       encoding.writeVarUint(encoder, MESSAGE_SYNC);
       syncProtocol.writeSyncStep1(encoder, doc);
       ws.send(encoding.toUint8Array(encoder));
-      probesInFlight.push(deleteSeq);
     } catch {
       // A socket closing under us: the next connect starts with a full exchange anyway.
     }
   };
 
-  // Every sync message from the server passes through here first. Only a
-  // step 1 is read (on a cloned decoder, so the original handler sees the
-  // message untouched); everything else goes straight on.
+  // Only socket frames count. y-websocket passes emitSynced=false for a
+  // BroadcastChannel peer, which may have the edit even when the server does not.
   const handlers = internals.messageHandlers;
   const original = handlers?.[MESSAGE_SYNC];
   if (handlers && original) {
     handlers[MESSAGE_SYNC] = (encoder, decoder, prov, emitSynced, messageType) => {
       try {
-        const peek = decoding.clone(decoder);
-        if (decoding.readVarUint(peek) === syncProtocol.messageYjsSyncStep1) {
-          serverVector = Y.decodeStateVector(decoding.readVarUint8Array(peek));
-          const answered = probesInFlight.shift();
-          if (answered !== undefined) while (deleteCheckpoints.length > 0 && deleteCheckpoints[0].seq <= answered) deleteCheckpoints.shift();
-          // Applied after the original handler: a step 2 in the same exchange
-          // may still be on its way, but the vector is what the server holds.
-          queueMicrotask(recompute);
+        if (emitSynced) {
+          const peek = decoding.clone(decoder);
+          const type = decoding.readVarUint(peek);
+          if (type === syncProtocol.messageYjsSyncStep1) {
+            serverVector = Y.decodeStateVector(decoding.readVarUint8Array(peek));
+            queueMicrotask(recompute);
+          } else if (type === syncProtocol.messageYjsSyncStep2 && deleteCheckpoints.length) {
+            const received = Y.decodeUpdate(decoding.readVarUint8Array(peek)).ds;
+            while (deleteCheckpoints.length && deletesCovered(deleteCheckpoints[0].ranges, received)) deleteCheckpoints.shift();
+            queueMicrotask(recompute);
+          }
         }
       } catch {
         // Unreadable here means unreadable for y-websocket too; let it decide.
@@ -200,13 +206,17 @@ export function trackServerAck(provider: WebsocketProvider, doc: Y.Doc): ServerA
     // ours to confirm.
     if (origin === provider) return;
     const now = Date.now();
-    const added = Y.decodeStateVector(Y.encodeStateVectorFromUpdate(update));
-    if (added.size === 0) {
-      // No new structs: a pure delete (see deleteSeq).
-      deleteSeq += 1;
+    // Incremental updates often start at a nonzero clock. Encoding a state
+    // vector from that update alone would omit the client's entire suffix.
+    const decoded = Y.decodeUpdate(update);
+    const added = new Map<number, number>();
+    for (const item of decoded.structs) {
+      if (!(item instanceof Y.Skip)) added.set(item.id.client, item.id.clock + item.length);
+    }
+    if (decoded.ds.clients.size) {
       const last = deleteCheckpoints[deleteCheckpoints.length - 1];
-      if (last && now - last.at < CHECKPOINT_MS) last.seq = deleteSeq;
-      else deleteCheckpoints.push({ seq: deleteSeq, at: now });
+      if (last && now - last.at < CHECKPOINT_MS) last.ranges = Y.mergeDeleteSets([last.ranges, decoded.ds]);
+      else deleteCheckpoints.push({ ranges: decoded.ds, at: now });
     }
     for (const [client, clock] of added) if ((mine.get(client) ?? 0) < clock) mine.set(client, clock);
     if (added.size > 0) {
@@ -232,12 +242,6 @@ export function trackServerAck(provider: WebsocketProvider, doc: Y.Doc): ServerA
     if (isSynced) setTimeout(probe, ACK_PROBE_DELAY_MS);
   };
   provider.on('sync', onSync);
-  // Answers to a closed socket's probes never come.
-  const onStatus = ({ status }: { status: string }) => {
-    if (status !== 'connected') probesInFlight.length = 0;
-  };
-  provider.on('status', onStatus);
-
   return {
     isConfirmed: () => confirmed,
     pendingSince: () => (confirmed ? null : (oldestPending() ?? Date.now())),
@@ -270,7 +274,6 @@ export function trackServerAck(provider: WebsocketProvider, doc: Y.Doc): ServerA
       if (probeTimer) clearTimeout(probeTimer);
       doc.off('update', onUpdate);
       provider.off('sync', onSync);
-      provider.off('status', onStatus);
       if (handlers && original && handlers[MESSAGE_SYNC] !== original) handlers[MESSAGE_SYNC] = original;
       listeners.clear();
     },

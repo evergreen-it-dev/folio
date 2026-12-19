@@ -1,9 +1,12 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { useToast } from '../ui/Toast';
 import { startConnectivity, useConnectivity, type Connectivity } from './connectivity';
-import { startSyncEngine, useSyncStatus } from './syncEngine';
+import { useAuthOptional } from '../auth/AuthProvider';
+import { useUnprotectedEdits } from '../collabOffline';
+import { isOfflineStoreBlocked, subscribeOfflineStoreBlocked } from './db';
+import { setSyncOwner, startSyncEngine, useSyncStatus } from './syncEngine';
 import { maintainOfflineReader } from './readerReady';
 import { warmUpBoardEditor } from './warmUp';
 import '../i18n/register';
@@ -28,6 +31,41 @@ export function OfflineRuntime() {
   const previous = useRef<Connectivity>(connectivity);
   const announcedSync = useRef<number | null>(sync.lastSyncedAt);
   const warmedUp = useRef(false);
+  const userId = useAuthOptional()?.user.id ?? null;
+  const unprotected = useUnprotectedEdits();
+  const storeBlocked = useSyncExternalStore(subscribeOfflineStoreBlocked, isOfflineStoreBlocked, () => false);
+
+  // An older Folio tab still holds the offline database open and the update is waiting for it (it finishes by itself the
+  // moment that tab is closed or reloaded). Say so once, but only if it takes long.
+  useEffect(() => {
+    if (!storeBlocked) return;
+    const timer = window.setTimeout(() => showToast(t('offline.storageBlocked'), 'info'), 8_000);
+    return () => window.clearTimeout(timer);
+  }, [storeBlocked, showToast, t]);
+
+  // Edits the server has not confirmed and that this browser is not keeping (local storage unavailable): say so, and
+  // ask before an in-app link leaves the editor (closing the tab is covered by the editor's beforeunload prompt).
+  useEffect(() => {
+    if (!unprotected) return;
+    showToast(t('offline.unprotected.warning'), 'info');
+    const onClick = (event: MouseEvent) => {
+      const link = (event.target as Element | null)?.closest?.('a[href]') as HTMLAnchorElement | null;
+      if (!link || link.target === '_blank' || event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
+      if (link.origin !== window.location.origin || link.pathname === window.location.pathname) return;
+      if (!window.confirm(t('offline.unprotected.leave'))) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+    document.addEventListener('click', onClick, true);
+    return () => document.removeEventListener('click', onClick, true);
+  }, [unprotected, showToast, t]);
+
+  // The unsynced queue belongs to the confirmed account: switching accounts in one browser profile hides (and stops
+  // syncing) the previous account's offline work until that account signs in again.
+  useEffect(() => {
+    setSyncOwner(userId);
+  }, [userId]);
 
   useEffect(() => {
     void maintainOfflineReader();

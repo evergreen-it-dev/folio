@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useParams } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import { api, ApiError } from '../api';
+import { useSpaceRole } from '../auth/AuthProvider';
 import { useApiErrorText } from '../errorText';
 import { excludeTemplatesFolder, findSpaceRootPage, getTopLevelNodes } from '../sidebar/treeUtils';
 import { PageContent } from './PageContent';
@@ -36,6 +37,7 @@ export function SpaceHome() {
   const { t } = useTranslation('app');
   const errorText = useApiErrorText();
   const { space = '' } = useParams<{ space: string }>();
+  const role = useSpaceRole(space);
 
   const home = useQuery({
     queryKey: ['resolve', space, 'index.md'],
@@ -44,10 +46,8 @@ export function SpaceHome() {
   });
 
   const indexMissing = home.isError && home.error instanceof ApiError && home.error.status === 404;
-  // A private space the user is not a member of answers 403 (it exists, they
-  // can't see it). Owner's call (07.09.2026): a dedicated "no access" screen
-  // (NoAccess, with a request-access button) instead of a red API error — and
-  // not the 404 screen, which is for a space that really is not there.
+  // A private space answers 404 like a missing one (handled below); a 403
+  // still gets the dedicated "no access" screen rather than a red API error.
   const noAccess = home.isError && home.error instanceof ApiError && home.error.status === 403;
 
   // Same key the sidebar and FolderView use, so this is a cache read rather
@@ -77,8 +77,10 @@ export function SpaceHome() {
     );
   }
 
-  // The space itself is gone (or was never there): the tree endpoint says so too.
+  // The tree endpoint says 404 too. The server answers a private space the same way, so without a role the caller
+  // may still ask for access.
   if (indexMissing) {
+    if (role === undefined) return <NoAccess space={space} unknown />;
     return <NotFound message={t('routes.spaceHome.notFound', { space })} />;
   }
 

@@ -45,7 +45,6 @@ import { assertNotDemo } from '../demo.js';
 import { badRequest, conflict, forbidden, notFound, HttpError } from '../errors.js';
 import { parseBody, queryString } from '../validate.js';
 import { hasSecretConfigured } from '../secretCrypto.js';
-import * as storage from '../storage.js';
 import { recordAudit } from '../audit.js';
 import * as assistantStore from './store.js';
 import type { AssistantConversationRow, AssistantMessageRow, AssistantSettingsRow } from './store.js';
@@ -303,8 +302,7 @@ export async function streamRunEvents(
  */
 async function requireSpaceKeyAdmin(request: FastifyRequest, space: string): Promise<User> {
   const user = request.authUser!;
-  if (!(await storage.spaceExists(space))) throw notFound('space');
-  if (!(await session.canAdministerSpace(user, space))) throw forbidden('requires space admin');
+  await session.requireSpaceAdministratorForUser(user, space);
   return user;
 }
 

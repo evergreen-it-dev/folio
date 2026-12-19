@@ -30,6 +30,7 @@ import { PagetreeWidget } from './pagetree-widget';
 import { BaseFenceWidget } from './base-widget';
 import { MermaidWidget } from './mermaid-widgets';
 import { resolveAssetSrc } from './paths';
+import { tableMatch, tableSearch } from './table/cm/table-search';
 import { tablePositions } from './table/cm/table-position';
 import { TableWidget, tableCellRescue, tableRangeClipboard } from './table/cm/table-widget';
 import { StatusWidget } from './status-widget';
@@ -165,7 +166,7 @@ function buildBlockDecorations(state: EditorState): DecorationSet {
   const specs = computeBlockSpecs({
     doc: state.doc,
     tree: syntaxTree(state),
-    selection: state.selection.ranges,
+    selection: state.field(tableMatch)?.cell ? [] : state.selection.ranges,
     // Block widgets change the editor's vertical layout, so they cannot be
     // limited to the viewport; the scan only descends into block containers.
     ranges: [{ from: 0, to: state.doc.length }],
@@ -201,6 +202,16 @@ const blockWidgets = StateField.define<DecorationSet>({
   },
   provide: (field) => EditorView.decorations.from(field),
 });
+
+/** Grid bounds including formatting. Source mode has no grid decoration. */
+export function foldedTableAt(state: EditorState, pos: number): { from: number; to: number } | null {
+  let table: { from: number; to: number } | null = null;
+  state.field(blockWidgets, false)?.between(pos, pos, (from, to, decoration) => {
+    const slot = decoration.spec.widget;
+    if (slot instanceof BlockSlotWidget && slot.inner instanceof TableWidget) table = { from, to };
+  });
+  return table;
+}
 
 interface InlineDecorations {
   /** Everything rendered: hidden markers, styling marks, checkboxes, callout labels. */
@@ -330,6 +341,7 @@ export const livePreview: Extension = [
   emptyPageHint,
   toggleField,
   calloutTitleEditing,
+  tableSearch,
   blockWidgets,
   tableCellHighlights,
   inlineDecorations,

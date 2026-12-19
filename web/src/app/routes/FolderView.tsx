@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { ClipboardList, FileText, FileType2, Folder, LayoutDashboard, Presentation, Sheet, Table2, Waypoints, Database, AppWindow } from 'lucide-react';
 import { officeFormat, type TreeNode } from '@shared/contracts';
 import { api, ApiError } from '../api';
+import { useSpaceRole } from '../auth/AuthProvider';
 import { useDocumentTitle } from '../hooks';
 import { useSetHeaderInfo } from '../Shell';
 import { findNodeByPath, treeNodeDisplayTitles } from '../sidebar/treeUtils';
@@ -104,6 +105,7 @@ export function FolderView() {
   const { space = '' } = useParams<{ space: string }>();
   const params = useParams();
   const path = params['*'] ?? '';
+  const role = useSpaceRole(space);
 
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['tree', space],
@@ -122,9 +124,9 @@ export function FolderView() {
   }
 
   if (isError || !data) {
-    // The tree endpoint answers per space: 404 — no such space, 403 — it
-    // exists and the caller has no role in it.
+    // The tree endpoint answers per space: 404 — no such space or a private one (indistinguishable without a role).
     if (error instanceof ApiError && error.status === 404) {
+      if (role === undefined) return <NoAccess space={space} unknown />;
       return <NotFound message={t('routes.spaceHome.notFound', { space })} />;
     }
     if (error instanceof ApiError && error.status === 403) {

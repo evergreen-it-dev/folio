@@ -187,19 +187,19 @@ describe('journal (real PG)', () => {
   it('a template is applied with the requested date as {{date}}, the caller as {{author}}', async () => {
     const tpl = await storage.createPage({ space, parentPath: '_templates', title: 'Day', kind: 'doc' }, { docBody: '# {{title}}\n\nDate: {{date}} by {{author}}\n\n## Notes\n' });
     expect((await settings({ folder: 'journal', template: tpl.id })).statusCode).toBe(200);
-    const day = (await openDay('2026-12-18')).json() as JournalDayResponse;
-    expect(day).toMatchObject({ path: 'journal/2026-12-18.md', title: '2026-12-18', created: true });
-    expect(await bodyOf(day.id)).toBe('# 2026-12-18\n\nDate: 2026-12-18 by Editor\n\n## Notes\n');
+    const day = (await openDay('2025-03-18')).json() as JournalDayResponse;
+    expect(day).toMatchObject({ path: 'journal/2025-03-18.md', title: '2025-03-18', created: true });
+    expect(await bodyOf(day.id)).toBe('# 2025-03-18\n\nDate: 2025-03-18 by Editor\n\n## Notes\n');
     const info = (await app.inject({ method: 'GET', url: '/api/spaces', headers: cookies.viewer })).json() as { spaces: Array<{ slug: string; journal?: { template?: string } }> };
     expect(info.spaces.find((s) => s.slug === space)?.journal?.template).toBe(tpl.id);
 
     // A template whose own H1 is something else still yields a page titled with the date and named after it.
     const odd = await storage.createPage({ space, parentPath: '_templates', title: 'Odd', kind: 'doc' }, { docBody: '# Daily log\n\nOn {{date}}\n' });
     await settings({ folder: 'journal', template: odd.id });
-    const day2 = (await openDay('2026-12-19')).json() as JournalDayResponse;
-    expect(day2.path).toBe('journal/2026-12-19.md');
-    expect(day2.title).toBe('2026-12-19');
-    expect(await bodyOf(day2.id)).toContain('On 2026-12-19');
+    const day2 = (await openDay('2025-03-19')).json() as JournalDayResponse;
+    expect(day2.path).toBe('journal/2025-03-19.md');
+    expect(day2.title).toBe('2025-03-19');
+    expect(await bodyOf(day2.id)).toContain('On 2025-03-19');
     // A template of another space is refused.
     const foreign = await storage.createPage({ space: other, parentPath: '_templates', title: 'F', kind: 'doc' });
     expect((await settings({ folder: 'journal', template: foreign.id })).statusCode).toBe(400);

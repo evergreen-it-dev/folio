@@ -7,7 +7,7 @@
  */
 import Fastify, { type FastifyInstance } from 'fastify';
 import * as fastifyCookieModule from '@fastify/cookie';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AccessLogEntry, SharedPagePayload, User } from '../shared/contracts.js';
 import * as authStore from './auth/store.js';
 import * as session from './auth/session.js';
@@ -15,6 +15,7 @@ import { query } from './db/pool.js';
 import { deleteTestSpace, setUpTestSchema } from './db/testSchema.js';
 import { HttpError } from './errors.js';
 import * as pageAccess from './pageAccess.js';
+import { __resetRateLimitsForTests } from './rateLimit.js';
 import { registerPublicShareRoutes, registerRoutes } from './routes.js';
 import { registerNotificationRoutes } from './notifications/routes.js';
 import * as notificationsStore from './notifications/store.js';
@@ -154,34 +155,51 @@ describe('page access: self-grant and page access requests', () => {
   });
 
   describe('page access requests', () => {
-    it('a person with no space role must ask for the space first (400); an unrestricted page cannot be requested (409)', async () => {
-      expect((await post('plain', '/api/access-requests', { space, pageId: pages.lone.id })).statusCode).toBe(400);
+    beforeEach(() => __resetRateLimitsForTests());
+    // The POST answer is opaque (202 { ok: true }), so the request is read back from the store.
+    const pendingRequest = async (who: string, pageId?: string) => {
+      const row = await notificationsStore.findPendingAccessRequest(space, users[who].id, pageId);
+      return row && (await notificationsStore.getAccessRequestSummary(row.id))!;
+    };
+
+    it('nothing to request (no space role, unknown page) answers like a created request; an unrestricted page cannot be requested (409)', async () => {
+      for (const [who, pageId] of [['plain', pages.lone.id], ['member', 'no-such-page']]) {
+        const res = await post(who, '/api/access-requests', { space, pageId });
+        expect(res.statusCode).toBe(202);
+        expect(res.json()).toEqual({ ok: true });
+        expect(await pendingRequest(who, pageId)).toBeUndefined();
+      }
       expect((await post('member', '/api/access-requests', { space, pageId: pages.open.id })).statusCode).toBe(409);
-      expect((await post('member', '/api/access-requests', { space, pageId: 'no-such-page' })).statusCode).toBe(404);
     });
 
     it('goes to the restriction owners (deduplicated, every restriction of the chain), is idempotent per page, and does not count as a space request', async () => {
       const res = await post('member', '/api/access-requests', { space, pageId: pages.child.id });
-      expect(res.statusCode).toBe(201);
-      const created = res.json().request;
+      expect(res.statusCode).toBe(202);
+      expect(res.json()).toEqual({ ok: true });
+      const created = (await pendingRequest('member', pages.child.id))!;
       expect(created).toMatchObject({ status: 'pending', pageId: pages.child.id, pageTitle: 'Deep Secret', space });
 
       const feed = async (who: string) => (await notificationsStore.listNotifications(users[who].id)).filter((n) => n.accessRequest?.id === created.id);
-      expect(await feed('ownerA')).toHaveLength(1); // owns the parent restriction
-      expect(await feed('ownerB')).toHaveLength(1); // owns the page's own restriction
+      await vi.waitFor(async () => {
+        expect(await feed('ownerA')).toHaveLength(1); // owns the parent restriction
+        expect(await feed('ownerB')).toHaveLength(1); // owns the page's own restriction
+      });
       expect(await feed('member')).toHaveLength(0);
       expect(await feed('adminOut')).toHaveLength(0); // instance admins are not addressees of a page request
 
       const again = await post('member', '/api/access-requests', { space, pageId: pages.child.id });
-      expect(again.json().request.id).toBe(created.id);
+      expect(again.statusCode).toBe(202);
+      expect((await pendingRequest('member', pages.child.id))!.id).toBe(created.id);
       expect(await feed('ownerA')).toHaveLength(1);
 
       expect(await notificationsStore.findPendingAccessRequest(space, users.member.id)).toBeUndefined();
-      expect((await notificationsStore.findPendingAccessRequest(space, users.member.id, pages.child.id))?.id).toBe(created.id);
-      // The state endpoint of the "no access" screen.
-      const state = await app.inject({ method: 'GET', url: `/api/pages/${pages.child.id}/access-request`, headers: { cookie: cookie.member } });
-      expect(state.json()).toEqual({ pending: true });
-      expect((await app.inject({ method: 'GET', url: `/api/pages/${pages.child.id}/access-request`, headers: { cookie: cookie.plain } })).statusCode).toBe(403);
+      // The state endpoint of the "no access" screen stays false: a real answer would tell whether the opaque POST
+      // created a request, i.e. whether the id is a restricted page.
+      for (const who of ['member', 'plain']) {
+        const state = await app.inject({ method: 'GET', url: `/api/pages/${pages.child.id}/access-request`, headers: { cookie: cookie[who] } });
+        expect(state.statusCode).toBe(200);
+        expect(state.json()).toEqual({ pending: false });
+      }
 
       // Only people with editor rights on a restriction decide: a space viewer, an instance admin holding only a viewer grant, an outsider cannot.
       for (const who of ['member', 'adminOut', 'plain']) {
@@ -207,7 +225,8 @@ describe('page access: self-grant and page access requests', () => {
     });
 
     it('the single-restriction case: the owner approves and the requester can open the page; the grant is audited with pageId', async () => {
-      const created = (await post('member', '/api/access-requests', { space, pageId: pages.lone.id })).json().request;
+      expect((await post('member', '/api/access-requests', { space, pageId: pages.lone.id })).statusCode).toBe(202);
+      const created = (await pendingRequest('member', pages.lone.id))!;
       expect(await roleOn('member', pages.lone)).toBeUndefined();
       const decided = await post('ownerA', `/api/access-requests/${created.id}/decision`, { decision: 'approve', role: 'editor' });
       expect(decided.statusCode).toBe(200);
@@ -223,7 +242,8 @@ describe('page access: self-grant and page access requests', () => {
 
     it('a denied page request grants nothing; a denial is also the owners\' call only', async () => {
       await query('DELETE FROM page_access_grants WHERE page_id = $1 AND user_id = $2', [pages.lone.id, users.member.id]);
-      const created = (await post('member', '/api/access-requests', { space, pageId: pages.lone.id })).json().request;
+      expect((await post('member', '/api/access-requests', { space, pageId: pages.lone.id })).statusCode).toBe(202);
+      const created = (await pendingRequest('member', pages.lone.id))!;
       expect((await post('adminIn', `/api/access-requests/${created.id}/decision`, { decision: 'deny' })).statusCode).toBe(403);
       const denied = await post('ownerA', `/api/access-requests/${created.id}/decision`, { decision: 'deny' });
       expect(denied.json().request).toMatchObject({ status: 'denied' });
@@ -241,8 +261,9 @@ describe('page access: self-grant and page access requests', () => {
 
     it('a request without pageId is the old space request, unchanged', async () => {
       const res = await post('plain', '/api/access-requests', { space });
-      expect(res.statusCode).toBe(201);
-      expect(res.json().request.pageId).toBeUndefined();
+      expect(res.statusCode).toBe(202);
+      expect(res.json()).toEqual({ ok: true });
+      expect((await pendingRequest('plain'))!.pageId).toBeUndefined();
       expect((await post('member', '/api/access-requests', { space })).statusCode).toBe(409); // already has a role
     });
   });

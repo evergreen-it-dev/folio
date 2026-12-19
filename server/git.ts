@@ -633,6 +633,20 @@ export async function headSha(dir: string): Promise<string> {
 }
 
 /**
+ * Is the file in the working tree exactly what commit `rev` holds at `relPath`? Local and cheap (`git hash-object` against
+ * `git rev-parse rev:path`), no blob is fetched. False on any error: the file is then not known to be the merge result.
+ */
+export async function fileMatchesCommit(dir: string, rev: string, relPath: string): Promise<boolean> {
+  try {
+    const worktree = await execGit(dir, ['hash-object', '--', relPath]);
+    const committed = await execGit(dir, ['rev-parse', `${rev}:${relPath}`]);
+    return worktree.stdout.trim() !== '' && worktree.stdout.trim() === committed.stdout.trim();
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Repo-root-relative paths that differ between two commits — what a merge
  * from `from` to `to` changed in the working tree. `--no-renames`: a rename
  * lists both of its paths (and needs no blobs in a partial clone). `-z`: a

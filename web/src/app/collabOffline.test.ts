@@ -17,6 +17,8 @@ const disk = vi.hoisted(() => ({
   /** One fake persistence per persistYDoc call, newest last. */
   created: [] as Array<{
     pageId: string;
+    owner: string | null | undefined;
+    active: boolean;
     resolveLoaded: () => void;
     clear: ReturnType<typeof vi.fn>;
     destroy: ReturnType<typeof vi.fn>;
@@ -28,23 +30,33 @@ const disk = vi.hoisted(() => ({
 
 vi.mock('./offline/ydocPersistence', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./offline/ydocPersistence')>()),
-  persistYDoc: (pageId: string) => {
+  persistYDoc: (pageId: string, _doc: unknown, owner?: string | null) => {
     let resolveLoaded!: () => void;
     const whenLoaded = new Promise<void>((resolve) => (resolveLoaded = resolve));
     if (disk.autoLoad) resolveLoaded();
-    const fake = { pageId, resolveLoaded, clear: vi.fn(async () => undefined), destroy: vi.fn() };
+    const fake = { pageId, owner, active: true, resolveLoaded, clear: vi.fn(async () => undefined), destroy: vi.fn() };
     disk.created.push(fake);
-    return { whenLoaded, clear: fake.clear, destroy: fake.destroy };
+    return { whenLoaded, clear: fake.clear, destroy: fake.destroy, isActive: () => fake.active };
   },
   clearPersistedState: async (pageId: string) => {
     disk.clearedByName.push(pageId);
   },
 }));
 
+const migration = vi.hoisted(() => ({ needs: false, ok: true, calls: 0 }));
+vi.mock('./offline/copyMigration', () => ({
+  needsOwnedCopyMigration: () => migration.needs,
+  ensureOwnedCopy: async () => {
+    migration.calls += 1;
+    return migration.ok;
+  },
+  adoptOrphanLegacyCopy: async () => false,
+}));
+
 const { attachOfflineSession, PERSISTENCE_WAIT_MS } = await import('./collabOffline');
 const { createLocalPage, resetLocalPagesForTests, removeLocalPage, localPageMeta } = await import('./offline/localPages');
 const { emitLocalPageSynced } = await import('./offline/events');
-const { isDocDirty, markDocDirty, resetDirtyDocsForTests } = await import('./offline/dirtyDocs');
+const { isDocDirty, markDocDirty, resetDirtyDocsForTests, setDirtyOwner, listDirtyDocs } = await import('./offline/dirtyDocs');
 
 /** Just enough of WebsocketProvider for the session: an event emitter, the connection flags and `connect`. */
 class FakeProvider {
@@ -73,7 +85,7 @@ class FakeProvider {
   }
 }
 
-function attach(pageId: string, options: { kind?: 'doc' | 'board'; space?: string | undefined } = {}) {
+function attach(pageId: string, options: { kind?: 'doc' | 'board'; space?: string | undefined; owner?: string } = {}) {
   const doc = new Y.Doc();
   const provider = new FakeProvider();
   const session = attachOfflineSession({
@@ -82,6 +94,7 @@ function attach(pageId: string, options: { kind?: 'doc' | 'board'; space?: strin
     doc,
     provider: provider as unknown as WebsocketProvider,
     getSpace: () => ('space' in options ? options.space : 'eng'),
+    ...(options.owner !== undefined ? { owner: options.owner } : {}),
   });
   return { doc, provider, session };
 }
@@ -101,6 +114,9 @@ function syncedMeta(page: LocalPage): PageMeta {
 }
 
 beforeEach(() => {
+  migration.needs = false;
+  migration.ok = true;
+  migration.calls = 0;
   resetLocalPagesForTests();
   resetDirtyDocsForTests();
   disk.created.length = 0;
@@ -413,7 +429,7 @@ describe('teardown of a server page', () => {
     finishClear();
     await next.session.ready;
     expect(disk.created).toHaveLength(2);
-    expect(disk.clearedByName).toContain('server-page');
+    expect(disk.clearedByName).toEqual([]); // a separate delete could erase another tab's newer edit
   });
 
   it('an unmounted session never opens the database at all if it ends while waiting for a previous delete', async () => {
@@ -430,5 +446,73 @@ describe('teardown of a server page', () => {
     await second.session.ready;
     expect(disk.created).toHaveLength(1);
     expect(second.provider.connect).not.toHaveBeenCalled();
+  });
+});
+
+describe('two accounts, one page', () => {
+  it('B\'s own offline edit is kept under B while A\'s draft of the same page stays untouched; each account keeps its own copy', async () => {
+    setDirtyOwner('A');
+    markDocDirty('P', 'doc', 'eng');
+    const aSince = listDirtyDocs()[0].since;
+    setDirtyOwner('B');
+    expect(listDirtyDocs()).toEqual([]);
+
+    // B opens P online, synced...
+    const b = attach('P', { owner: 'B' });
+    await b.session.ready;
+    expect(disk.created.map((c) => [c.pageId, c.owner])).toEqual([['P', 'B']]);
+    b.provider.becomeSynced();
+    // ...loses the connection, types, closes the editor.
+    b.provider.wsconnected = false;
+    b.provider.synced = false;
+    b.doc.getText('content').insert(0, 'typed by B offline');
+    expect(isDocDirty('P')).toBe(true);
+    b.session.dispose();
+    // B has a queue entry and kept its copy (destroyed, not cleared); A's entry is the same one as before.
+    expect(listDirtyDocs().map((d) => [d.pageId, d.owner])).toEqual([['P', 'B']]);
+    expect(disk.created[0].clear).not.toHaveBeenCalled();
+    expect(disk.created[0].destroy).toHaveBeenCalled();
+    expect(disk.clearedByName).toEqual([]);
+
+    setDirtyOwner('A');
+    expect(listDirtyDocs().map((d) => [d.pageId, d.owner, d.since])).toEqual([['P', 'A', aSince]]);
+    const a = attach('P', { owner: 'A' });
+    await a.session.ready;
+    expect(disk.created.map((c) => [c.pageId, c.owner])).toEqual([['P', 'B'], ['P', 'A']]);
+    a.session.dispose();
+  });
+
+  it('warns (unprotected edits) while edits are unconfirmed and nothing is kept in this browser, and stops when synced or closed', async () => {
+    const { hasUnprotectedEdits } = await import('./collabOffline');
+    const { session, doc, provider } = attach('P2', { owner: 'A' });
+    await session.ready;
+    // Local storage failed and was given up for this session.
+    disk.created[0].active = false;
+    expect(session.hasLocalCopy()).toBe(false);
+    doc.getText('content').insert(0, 'only in memory');
+    expect(hasUnprotectedEdits()).toBe(true);
+    session.dispose();
+    expect(hasUnprotectedEdits()).toBe(false);
+    void provider;
+  });
+});
+
+describe('a copy that has not been moved under the account\'s name', () => {
+  it('when the move fails the session opens the OLD name (the real draft), never an empty new one', async () => {
+    migration.needs = true;
+    migration.ok = false;
+    const { session } = attach('P', { owner: 'A' });
+    await session.ready;
+    expect(migration.calls).toBe(1);
+    expect(disk.created.map((c) => [c.pageId, c.owner])).toEqual([['P', null]]);
+    session.dispose();
+  });
+
+  it('when the move succeeds the session opens the account\'s own name', async () => {
+    migration.needs = true;
+    const { session } = attach('P', { owner: 'A' });
+    await session.ready;
+    expect(disk.created.map((c) => [c.pageId, c.owner])).toEqual([['P', 'A']]);
+    session.dispose();
   });
 });

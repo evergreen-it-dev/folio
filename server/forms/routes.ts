@@ -76,14 +76,23 @@ export function registerPublicFormRoutes(app: FastifyInstance): void {
     const authed = resolved?.user ?? null;
     let submitterLabel: string;
     let guestShareId: string | undefined;
+    // A signed-in caller who may read the form's page submits as that person. One who may not (no role in the space,
+    // a page restriction they do not pass, `.agent/**`) is treated like /collab treats them: with a share token for
+    // THIS form they fall through to the guest path below (the link is the capability, and the answer is recorded as the
+    // guest's, not as the user's name); without one it is the 404 of an unknown form, so the id is no existence probe.
+    let asMember = false;
     if (authed) {
       const role = await session.effectiveRole(authed, entry.space);
-      if (!session.roleAtLeast(role, 'viewer')) throw forbidden('requires viewer+ role in this space to submit this form');
       // Page gate, same as session.requirePageRole(viewer): a `.agent/**` form 404s for anyone who can't administer the
-      // space (a 403 would reveal the page); otherwise the caller needs read access to this very page. The responses
-      // table's role is deliberately NOT required: people may submit without seeing the responses.
-      if (isAgentPath(entry.relPath) && !(await session.canAdministerSpace(authed, entry.space))) throw notFound('page');
-      if (!session.roleAtLeast(await session.effectivePageRole(authed, entry), 'viewer')) throw forbidden('requires viewer+ role on this page');
+      // space, and a page the caller cannot read (a restriction they don't pass) 404s the same way; a role too low would be a 403,
+      // but viewer is the lowest. The responses table's role is deliberately NOT required: people may submit without seeing the responses.
+      asMember =
+        session.roleAtLeast(role, 'viewer') &&
+        !(isAgentPath(entry.relPath) && !(await session.canAdministerSpace(authed, entry.space))) &&
+        session.roleAtLeast(await session.effectivePageRole(authed, entry), 'viewer');
+      if (!asMember && !body.shareToken) throw notFound('form');
+    }
+    if (authed && asMember) {
       const scopes = resolved?.tokenScopes;
       if (scopes !== undefined) {
         if (!scopes.includes('write')) throw forbidden('this action requires a token with write scope');
@@ -91,14 +100,14 @@ export function registerPublicFormRoutes(app: FastifyInstance): void {
       }
       submitterLabel = authed.name;
     } else {
+      // The token is checked FIRST: an absent, unknown or other-page token is the 404 of an unknown form (a 403 would
+      // confirm the form id exists to a prober). Only a guest holding a VALID token for this very form already knows the
+      // page exists, so they keep the localized 403 when the form takes no anonymous answers.
+      if (!body.shareToken) throw notFound('form');
+      const share = await shares.resolveShareToken(body.shareToken);
+      if (!share || share.pageId !== id) throw notFound('form');
       const form = await storage.readFreshFormDoc(id);
       if (!form.public) throw forbidden('this form does not accept anonymous submissions');
-      if (!body.shareToken) throw forbidden('a share token is required for an anonymous submission');
-      const share = await shares.resolveShareToken(body.shareToken);
-      // Deliberately 403 here (not 404, unlike the read-side share routes'
-      // own "don't help a prober" rule) — this id came from the URL path, not
-      // from the token, so there's nothing to hide about it existing.
-      if (!share || share.pageId !== id) throw forbidden('invalid or expired share token for this form');
       const limit = checkAnonymousSubmitRateLimit(body.shareToken, request.ip);
       if (limit.limited) {
         reply.header('Retry-After', String(limit.retryAfterSeconds ?? 60));
@@ -109,10 +118,10 @@ export function registerPublicFormRoutes(app: FastifyInstance): void {
     }
 
     try {
-      const result = await submitForm(entry, submitterLabel, body.values, { anonymous: !authed });
+      const result = await submitForm(entry, submitterLabel, body.values, { anonymous: !asMember });
       gitSync.recordEditor(
         entry.space,
-        authed ? { name: authed.name, email: authed.email } : { name: `Guest via share ${guestShareId!.slice(0, 8)}`, email: 'guest@folio.local' },
+        asMember && authed ? { name: authed.name, email: authed.email } : { name: `Guest via share ${guestShareId!.slice(0, 8)}`, email: 'guest@folio.local' },
       );
       gitSync.noteActivity(entry.space);
       reply.status(201);

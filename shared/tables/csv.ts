@@ -30,6 +30,14 @@ type TableOption = z.infer<typeof tableOptionSchema>;
  * CRLF and LF line endings, and a trailing blank line.
  */
 export function parseDelimited(text: string, delimiter: ',' | '\t' = ','): string[][] {
+  const rows = parseDelimitedRows(text, delimiter);
+  // File imports ignore the final empty record.
+  if (rows.length > 0 && rows[rows.length - 1].length === 1 && rows[rows.length - 1][0] === '') rows.pop();
+  return rows;
+}
+
+/** Empty rows in an Excel paste occupy rows in the selection. */
+export function parseDelimitedRows(text: string, delimiter: ',' | '\t'): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = '';
@@ -88,9 +96,7 @@ export function parseDelimited(text: string, delimiter: ',' | '\t' = ','): strin
     i++;
   }
   // Final field/row, unless the text ended cleanly on a newline (nothing pending).
-  if (field !== '' || row.length > 0) pushRow();
-  // Drop a single fully-empty trailing row (common artifact of a trailing newline).
-  if (rows.length > 0 && rows[rows.length - 1].length === 1 && rows[rows.length - 1][0] === '') rows.pop();
+  if (field !== '' || row.length > 0 || text.endsWith('"')) pushRow();
   return rows;
 }
 

@@ -32,17 +32,19 @@
  * one the reading renderer and the Confluence importer speak.
  */
 import { syntaxTree } from '@codemirror/language';
-import { EditorView, WidgetType } from '@codemirror/view';
+import { EditorView, ViewPlugin, WidgetType } from '@codemirror/view';
 import type { Extension } from '@codemirror/state';
+import { undoFacet } from '../../collab/undo';
+import { t } from '../../i18n';
+import { pastedImages, pastedTable, tablePasteEdit } from '../../block-paste';
+export { pastedImages, pastedTable, tablePasteEdit } from '../../block-paste';
 import { clipboardHtml } from '../../copy-html';
 import {
-  HEADER_ROW,
+  clearCellRange,
+  pasteCellGrid,
   parseGfmTable,
   rangeClipboardText,
-  expandRange,
-  isRowSpan,
-  spanMatrix,
-  setCell,
+  type CellRange,
   type GfmTable,
 } from '../model/gfm-table';
 import { isLive } from '../../live-preview';
@@ -51,8 +53,10 @@ import { type CellRef } from '../model/table-nav';
 import type { TableHost } from '../host';
 import { cmTableHost } from './cm-host';
 import { forgetReplacedTables, recordTablePosition } from './table-position';
-import { readRange, writeRange, paintSelection } from '../ui/selection';
-import { applyEdit, findCell } from '../ui/edit';
+import { clipboardGrid } from '../ui/clipboard-grid';
+import { isFieldComposing } from '../ui/cell-field';
+import { cellRange, readRange, selectedTable, writeAnchor, writeRange, paintSelection } from '../ui/selection';
+import { applyEdit, findCell, isOwnWrite } from '../ui/edit';
 import { observers } from '../ui/controls';
 import { render } from '../ui/render';
 import { beginEdit, rescueCellDraft, settleAfterUpdate } from '../ui/session';
@@ -122,16 +126,11 @@ export class TableWidget extends WidgetType {
  * table pasted into text goes in as a block of its own (`tablePasteAsBlock`).
  */
 
-function rangedWraps(host: TableHost): HTMLElement[] {
-  return host.widgets().filter((wrap) => wrap.hasAttribute('data-range'));
-}
-
-function clearRanges(host: TableHost, keep?: Node | null): void {
-  for (const wrap of rangedWraps(host)) {
-    if (keep && wrap.contains(keep)) continue;
-    writeRange(wrap, null);
-    paintSelection(wrap);
-  }
+function clearRange(host: TableHost): void {
+  const wrap = selectedTable(host);
+  if (!wrap) return;
+  writeRange(host, wrap, null);
+  paintSelection(wrap);
 }
 
 /** The table a widget draws, read from the document the way `applyEdit` reads it. */
@@ -154,11 +153,12 @@ function copyCellRange(event: ClipboardEvent, host: TableHost, cut: boolean): bo
   // An open cell editor copies its own text.
   const active = document.activeElement;
   if (active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) return false;
-  const wrap = rangedWraps(host)[0];
+  const wrap = selectedTable(host);
   const picked = wrap && readRange(wrap);
-  if (!wrap || !picked) return false;
+  if (!wrap) return false;
+  if (!picked) return true;
   const table = tableOf(host, wrap);
-  if (!table) return false;
+  if (!table) return true;
   const text = rangeClipboardText(table, picked);
   event.preventDefault();
   data.clearData();
@@ -168,102 +168,112 @@ function copyCellRange(event: ClipboardEvent, host: TableHost, cut: boolean): bo
   } catch {
     // The HTML twin is an enhancement; the Markdown alone is a correct copy.
   }
-  if (cut && !host.readOnly) {
-    const range = expandRange(table, picked);
-    applyEdit(host, wrap, (current) => {
-      const spans = spanMatrix(current);
-      let next = current;
-      for (let row = range.top; row <= range.bottom; row++) {
-        for (let col = range.left; col <= range.right; col++) {
-          const raw = row === HEADER_ROW ? current.header[col] : current.rows[row]?.[col];
-          if (raw === undefined || isRowSpan(raw) || spans[row + 1]?.[col]) continue;
-          next = setCell(next, row, col, '');
-        }
-      }
-      return next;
-    });
-  }
+  if (cut && !host.readOnly) applyEdit(host, wrap, (current) => clearCellRange(current, picked));
   return true;
 }
 
-/** A pasted Markdown table, or null: the rows, with an optional folio-table line on top. */
-export function pastedTable(text: string): string | null {
-  const trimmed = text.replace(/^\s*\n/, '').replace(/\s+$/, '');
-  const lines = trimmed.split('\n');
-  const body = /^\[\/\/\]: # \(folio-table:/.test(lines[0] ?? '') ? lines.slice(1) : lines;
-  if (body.length < 2 || !body.every((line) => line.trim().startsWith('|'))) return null;
-  return parseGfmTable(body.join('\n')) ? trimmed : null;
-}
+/** Paste a clipboard block into a single table in one undo step. */
+function pasteCellRange(view: EditorView, host: TableHost, event: ClipboardEvent): void {
+  const target = event.target as HTMLElement;
+  const field = target.closest<HTMLElement>('.cm-md-cellinput');
+  const wrap = field ? field.closest<HTMLElement>('.cm-md-table-widget') : selectedTable(host);
+  if (!wrap || (!field && target !== view.contentDOM)) return;
+  const cell = field?.closest<HTMLTableCellElement>('td, th');
+  const picked = cell ? cellRange(Number(cell.dataset.row), Number(cell.dataset.col)) : readRange(wrap);
+  const grid = event.clipboardData && clipboardGrid(event.clipboardData, !field);
+  if (field && !grid) return;
 
-const IMAGE_LINE = /^(?:!\[(?:[^\]\\\n]|\\.)*\]\([^)\n]*\)|!\[\[[^\]\n]+\]\]|<img\b[^>\n]*>)$/i;
-
-/**
- * Pasted image lines (one or more, nothing else), or null. Drawn as a block
- * like a table, they take the same paste: their own lines, caret below.
- */
-export function pastedImages(text: string): string | null {
-  const lines = text.split('\n').map((line) => line.trim()).filter((line) => line !== '');
-  if (lines.length === 0 || !lines.every((line) => IMAGE_LINE.test(line))) return null;
-  return lines.join('\n\n');
-}
-
-/**
- * The edit that puts a pasted table at [from, to] as a block: blank lines
- * where text would otherwise run into its rows, and the quote prefix of the
- * line it lands on (a callout or a quote) on every line.
- */
-export function tablePasteEdit(
-  doc: EditorView['state']['doc'],
-  from: number,
-  to: number,
-  table: string,
-): { from: number; to: number; insert: string; caret: number } {
-  const startLine = doc.lineAt(from);
-  const endLine = doc.lineAt(to);
-  const prefix = /^(?:\s*>\s?)+/.exec(startLine.text)?.[0] ?? '';
-  const blank = prefix.trimEnd();
-  const before = doc.sliceString(startLine.from + prefix.length, from);
-  const after = doc.sliceString(to, endLine.to);
-  const prevText = startLine.number > 1 ? doc.line(startLine.number - 1).text.slice(prefix.length).trim() : '';
-  const nextText = endLine.number < doc.lines ? doc.line(endLine.number + 1).text.slice(prefix.length).trim() : '';
-  // The caret's line already carries the prefix; every further line needs it.
-  const rows = table.split('\n').join(`\n${prefix}`);
-  let insert = rows;
-  if (before.trim()) insert = `\n${blank}\n${prefix}${rows}`;
-  else if (prevText) insert = `\n${prefix}${rows}`;
-  // The caret ends below the table, never on its last row: a caret in the
-  // rows shows them as Markdown source (the owner, 29.11: "after Ctrl+V,
-  // this — took the focus away, fine").
-  let caret: number;
-  if (after.trim()) {
-    insert += `\n${blank}\n${prefix}`;
-    caret = from + insert.length;
-  } else if (endLine.number < doc.lines) {
-    if (nextText) {
-      // The blank line just added under the rows.
-      insert += `\n${blank}`;
-      caret = from + insert.length;
-    } else {
-      // The blank line already there under the rows.
-      caret = from + insert.length + 1;
-    }
-  } else {
-    insert += `\n${prefix}`;
-    caret = from + insert.length;
+  // Run before the URL, image and page text paste handlers.
+  event.preventDefault();
+  event.stopPropagation();
+  if (!picked || !grid || host.readOnly || !host.isLive() || (field && isFieldComposing(field))) return;
+  field?.blur();
+  if (!wrap.isConnected) return;
+  let pasted: CellRange | undefined;
+  const manager = view.state.facet(undoFacet)?.undoManager;
+  manager?.stopCapturing();
+  try {
+    applyEdit(host, wrap, (current) => {
+      const result = pasteCellGrid(current, picked, grid);
+      if ('error' in result) {
+        host.toast(t('table.' + result.error));
+        return null;
+      }
+      pasted = result.range;
+      return result.table;
+    });
+  } finally {
+    manager?.stopCapturing();
   }
-  return { from, to, insert, caret };
+  if (!pasted || !wrap.isConnected) return;
+  writeAnchor(wrap, { row: pasted.top, col: pasted.left });
+  writeRange(host, wrap, pasted);
+  paintSelection(wrap);
+  host.focus();
 }
+
+/**
+ * CodeMirror skips events inside widgets. Capture clicks before a cell
+ * or menu button stops propagation. After a Shift-click the document
+ * has focus but the command still belongs to the grid.
+ */
+const cellRangeEvents = ViewPlugin.define((view) => {
+  const dom = view.contentDOM;
+  const host = cmTableHost(view);
+  const press = (event: MouseEvent) => {
+    const target = event.target as HTMLElement;
+    const wrap = target.closest<HTMLElement>('.cm-md-table-widget');
+    if (selectedTable(host) !== wrap) clearRange(host);
+    // A table at the end of the document leaves no room for a cursor below it.
+    // Clear the previous paragraph selection even in that case.
+    const { main } = view.state.selection;
+    if (wrap && !main.empty) {
+      const table = host.readTable(host.positionOf(wrap));
+      if (table) {
+        const anchor = table.to < view.state.doc.length ? table.to + 1 : Math.max(0, table.from - 1);
+        view.dispatch({ selection: { anchor } });
+      }
+    }
+  };
+  const key = (event: KeyboardEvent) => {
+    if (event.target !== dom) return;
+    const wrap = selectedTable(host);
+    if (!wrap) return;
+    const remove = event.key === 'Backspace' || event.key === 'Delete';
+    if (!remove && event.key !== 'Escape' && event.key !== 'Enter' &&
+        (event.ctrlKey || event.metaKey || event.key.length !== 1)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === 'Escape') clearRange(host);
+    if (remove && !host.readOnly) {
+      const range = readRange(wrap);
+      if (range) applyEdit(host, wrap, (table) => clearCellRange(table, range));
+    }
+  };
+  const paste = (event: ClipboardEvent) => pasteCellRange(view, host, event);
+  // Typing must leave the paragraph below the table intact.
+  const preventInput = (event: Event) => {
+    if (event.target === dom && selectedTable(host)) event.preventDefault();
+  };
+  dom.addEventListener('mousedown', press, true);
+  dom.addEventListener('keydown', key, true);
+  dom.addEventListener('beforeinput', preventInput, true);
+  dom.addEventListener('paste', paste, true);
+  return {
+    destroy() {
+      dom.removeEventListener('mousedown', press, true);
+      dom.removeEventListener('keydown', key, true);
+      dom.removeEventListener('beforeinput', preventInput, true);
+      dom.removeEventListener('paste', paste, true);
+    },
+  };
+});
 
 export const tableRangeClipboard: Extension = [
+  cellRangeEvents,
   EditorView.domEventHandlers({
     copy: (event, view) => copyCellRange(event, cmTableHost(view), false),
     cut: (event, view) => copyCellRange(event, cmTableHost(view), true),
-    // A press anywhere outside the table lets its range go: a later copy of
-    // text must not still find the cells.
-    mousedown: (event, view) => {
-      clearRanges(cmTableHost(view), event.target as Node);
-      return false;
-    },
     paste: (event, view) => {
       // Source mode pastes exactly what was copied.
       if (view.state.readOnly || !isLive(view.state)) return false;
@@ -287,9 +297,9 @@ export const tableRangeClipboard: Extension = [
     }
   }),
   EditorView.updateListener.of((update) => {
-    if (update.transactions.some((tr) => tr.isUserEvent('select') || tr.isUserEvent('input') || tr.isUserEvent('delete'))) {
-      clearRanges(cmTableHost(update.view));
-    }
+    const host = cmTableHost(update.view);
+    // External edits can change the data at the saved coordinates.
+    if ((update.docChanged && !isOwnWrite(host)) || update.selectionSet) clearRange(host);
   }),
 ];
 

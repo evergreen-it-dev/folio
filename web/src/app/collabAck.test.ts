@@ -34,13 +34,19 @@ function fakeProvider() {
     },
   };
   /** Delivers a sync step 1 carrying `server`'s state vector, the way y-websocket's message loop does. */
-  const serverStep1 = (server: Y.Doc) => {
+  const serverStep1 = (server: Y.Doc, fromSocket = true) => {
     const frame = encoding.createEncoder();
     syncProtocol.writeSyncStep1(frame, server);
     const decoder = decoding.createDecoder(encoding.toUint8Array(frame));
-    provider.messageHandlers[0](encoding.createEncoder(), decoder, provider, true, 0);
+    provider.messageHandlers[0](encoding.createEncoder(), decoder, provider, fromSocket, 0);
   };
-  return { provider, sent, original, serverStep1, asProvider: provider as unknown as WebsocketProvider };
+  const serverStep2 = (server: Y.Doc, fromSocket = true) => {
+    const frame = encoding.createEncoder();
+    syncProtocol.writeSyncStep2(frame, server, Y.encodeStateVector(server));
+    const decoder = decoding.createDecoder(encoding.toUint8Array(frame));
+    provider.messageHandlers[0](encoding.createEncoder(), decoder, provider, fromSocket, 0);
+  };
+  return { provider, sent, original, serverStep1, serverStep2, asProvider: provider as unknown as WebsocketProvider };
 }
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -189,8 +195,19 @@ describe('trackServerAck', () => {
     ack.dispose();
   });
 
-  it('a pure delete is unconfirmed until the server answers a step 1 sent after it', async () => {
-    const { asProvider, serverStep1, sent } = fakeProvider();
+  it('a sibling tab cannot acknowledge an edit', async () => {
+    const { asProvider, serverStep1 } = fakeProvider();
+    const doc = new Y.Doc();
+    const ack = trackServerAck(asProvider, doc);
+    doc.getText('content').insert(0, 'unconfirmed');
+    serverStep1(doc, false);
+    await flush();
+    expect(ack.isConfirmed()).toBe(false);
+    ack.dispose();
+  });
+
+  it('a stale vector cannot acknowledge a second insert by the same client', async () => {
+    const { asProvider, serverStep1 } = fakeProvider();
     const doc = new Y.Doc();
     const server = new Y.Doc();
     const ack = trackServerAck(asProvider, doc);
@@ -199,23 +216,45 @@ describe('trackServerAck', () => {
     serverStep1(server);
     await flush();
     expect(ack.isConfirmed()).toBe(true);
-
-    doc.getText('content').delete(0, 1);
-    expect(ack.isConfirmed()).toBe(false);
-    // A step 1 that answers nothing this tab sent after the delete (unsolicited): still unconfirmed.
+    doc.getText('content').insert(3, 'def');
+    ack.probe();
     serverStep1(server);
     await flush();
     expect(ack.isConfirmed()).toBe(false);
-    ack.probe();
-    expect(sent.length).toBeGreaterThan(0);
+    Y.applyUpdate(server, Y.encodeStateAsUpdate(doc));
     serverStep1(server);
     await flush();
     expect(ack.isConfirmed()).toBe(true);
     ack.dispose();
   });
 
+  it('requires the deleted range in a real server reply even when all clocks match', async () => {
+    const { asProvider, serverStep1, serverStep2 } = fakeProvider();
+    const doc = new Y.Doc();
+    const server = new Y.Doc();
+    const ack = trackServerAck(asProvider, doc);
+    doc.getText('content').insert(0, 'abc');
+    Y.applyUpdate(server, Y.encodeStateAsUpdate(doc));
+    serverStep1(server);
+    await flush();
+    doc.getText('content').delete(0, 1);
+    ack.probe();
+    serverStep2(server);
+    serverStep1(server);
+    await flush();
+    expect(ack.isConfirmed()).toBe(false);
+    serverStep2(doc, false);
+    await flush();
+    expect(ack.isConfirmed()).toBe(false);
+    Y.applyUpdate(server, Y.encodeStateAsUpdate(doc));
+    serverStep2(server);
+    await flush();
+    expect(ack.isConfirmed()).toBe(true);
+    ack.dispose();
+  });
+
   it('what the doc already holds when tracking starts must be confirmed too (sync engine order: load, then track)', async () => {
-    const { asProvider, serverStep1 } = fakeProvider();
+    const { asProvider, serverStep1, serverStep2 } = fakeProvider();
     const server = new Y.Doc();
     server.getText('content').insert(0, 'on the server');
     const doc = new Y.Doc();
@@ -230,6 +269,7 @@ describe('trackServerAck', () => {
     expect(await ack.whenConfirmed(20)).toBe(false);
     Y.applyUpdate(server, Y.encodeStateAsUpdate(doc));
     ack.probe();
+    serverStep2(server);
     serverStep1(server);
     await flush();
     expect(ack.isConfirmed()).toBe(true);

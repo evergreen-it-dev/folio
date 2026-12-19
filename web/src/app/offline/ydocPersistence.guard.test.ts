@@ -48,7 +48,8 @@ vi.mock('y-indexeddb', () => {
   return { IndexeddbPersistence: FakeIndexeddbPersistence, clearDocument: async () => undefined };
 });
 
-const { persistYDoc, MAX_REOPENS } = await import('./ydocPersistence');
+const { persistYDoc, MAX_REOPENS, setPersistenceOwner } = await import('./ydocPersistence');
+setPersistenceOwner('test-user');
 
 afterEach(() => {
   idb.instances.length = 0;
