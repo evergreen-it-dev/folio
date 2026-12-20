@@ -35,6 +35,7 @@ import { shutdownCodexLogins } from './assistant/codexLogin.js';
 import { shutdownCodexRuns } from './assistant/codexHome.js';
 import { registerCodexRunMcpRoutes, setCodexRunMcpPort } from './assistant/codexRunMcp.js';
 import { registerMcpRoutes } from './mcpRoutes.js';
+import { parseMcpJwtConfig } from './mcpJwt.js';
 import { registerProtectedRoutes } from './protectedRoutes.js';
 import { registerOAuthRoutes } from './oauth/routes.js';
 import { registerChatIntegrationRoutes } from './integrations/chat/routes.js';
@@ -81,6 +82,8 @@ const PORT = process.env.PORT ? Number(process.env.PORT) : SERVER_PORT;
 // TRUST_PROXY (server/trustProxy.ts): off unless the operator says how many
 // reverse proxies sit in front, so a client can't forge X-Forwarded-For.
 const trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
+// Fail fast if FOLIO_MCP_JWT_* is partially or unsafely configured.
+parseMcpJwtConfig();
 // Same as `logger: true`, except OAuth callback query strings (one-time codes) are redacted — see logRedaction.ts.
 const app = Fastify({ logger: { level: 'info', serializers: requestLogSerializers }, trustProxy });
 app.decorateRequest('authUser', null);

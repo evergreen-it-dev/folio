@@ -4,6 +4,18 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ## [Unreleased]
 
+## [0.4.13] - 2026-12-20
+
+Opt-in external OIDC / RFC 9068 Bearer JWT authentication on `/mcp` (#81 by Damien Degois ([@babs](https://github.com/babs)), closes #80). Off by default, no migrations.
+
+### Added
+
+- **External OIDC / RFC 9068 Bearer JWT authentication on `/mcp`.** When `FOLIO_MCP_JWT_ISSUER` and `FOLIO_MCP_JWT_AUDIENCE` are set, `/mcp` accepts asymmetric JWT access tokens issued by an external identity provider (for deployments behind an external OAuth 2.1 proxy) alongside PATs and Folio's built-in OAuth tokens. They work on `/mcp` only, never on `/api/*`.
+  - Verification: signature against the issuer's JWKS (auto-discovered or `FOLIO_MCP_JWT_JWKS_URI`; cached 10 minutes, a removed key stops verifying at the next fetch, keys fetched in the last 6 hours survive an IdP outage), exact `iss`, `aud` and `exp`, optional `FOLIO_MCP_JWT_ALLOWED_CLIENTS` pinning of `azp` / `client_id` (required for Google). ID tokens are refused (`typ` `at+jwt`, or a plain `JWT` without `nonce` / `at_hash`). Discovery and JWKS requests refuse cloud metadata and link-local addresses at connect time.
+  - Users: mapped through `user_identities(issuer, subject)` of an enabled OIDC provider (`FOLIO_MCP_JWT_SUBJECT_CLAIM`, default `sub`; mutable claims such as `email` are refused at startup). Opt-in `FOLIO_MCP_JWT_EMAIL_MATCH=true` with `FOLIO_MCP_JWT_ALLOWED_DOMAINS` works like SSO account linking: verified email, an OIDC provider for the issuer in the SSO settings, the first match links the subject and writes an `auth.sso_link` audit entry, a different subject with the same email is refused afterwards, and instance admins are never matched by email. `FOLIO_MCP_JWT_ALLOWED_DOMAINS` also gates the identity path. Accounts are never created.
+  - Scopes: a `scope` / `scp` claim must contain `read` or `write` (optionally `folio:` / `mcp:` prefixed) and a read-only token cannot write; a token with no scope claim keeps `read` and `write`. Folio RBAC and review mode apply either way.
+  - Responses: `403` without `WWW-Authenticate` for a missing, disabled or scope-less account (no re-authentication loop), `401` with `Bearer error="invalid_token"` for an invalid token, `503` when the IdP is unreachable beyond the stale-key window. Boolean settings fail startup on typos.
+
 ## [0.4.12] - 2026-12-19
 
 Personal settings under Account, spaces and pages no longer revealed to people without access, ordered page and table saves, and a safer form submit. Two migrations (074 and 075) run on start.

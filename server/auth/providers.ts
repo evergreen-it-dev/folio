@@ -26,7 +26,7 @@
 import type { AuthProviderInfo, SamlConfigInput, SamlProviderConfig, SpaceRole, SsoClaimMapping, SsoGroupSync, SsoProviderKind } from '../../shared/contracts.js';
 import { spaceRoleSchema } from '../../shared/contracts.js';
 import { mergeSamlConfig, normalizeSamlConfig, validateSamlConfig } from './samlConfig.js';
-import { query, queryOne } from '../db/pool.js';
+import { query, queryOne, withTransaction } from '../db/pool.js';
 import { badRequest, conflict, notFound } from '../errors.js';
 import { decryptSecret, encryptSecret, hasSecretConfigured } from '../secretCrypto.js';
 import { DEFAULT_GROUP_SYNC, groupSyncFromEnv, groupsColumnValue, normalizeGroupSync, normalizeGroupsClaim } from './groupSyncConfig.js';
@@ -676,6 +676,45 @@ export async function userHasIdentityForProvider(userId: string, providerId: str
     [userId, providerId],
   );
   return row?.exists ?? false;
+}
+
+/** True when `userId` is already linked to any subject under `issuer` (prevents email-fallback takeover across accounts of the same IdP). */
+export async function userHasIdentityForIssuer(userId: string, issuer: string): Promise<boolean> {
+  const row = await queryOne<{ exists: boolean }>(
+    'SELECT EXISTS(SELECT 1 FROM user_identities WHERE user_id = $1 AND issuer = $2) AS exists',
+    [userId, issuer],
+  );
+  return row?.exists ?? false;
+}
+
+/**
+ * Links (issuer, subject) to a user only if that user has no identity at this issuer yet, atomically: a per-(user, issuer)
+ * advisory lock serialises concurrent first links, so two different subjects with one email cannot both be linked.
+ * Returns null when the user already has an identity at this issuer; throws conflict when the subject is linked elsewhere.
+ */
+export async function createFirstIdentityForIssuer(input: {
+  userId: string;
+  providerId: string;
+  issuer: string;
+  subject: string;
+  email: string | null;
+}): Promise<UserIdentity | null> {
+  try {
+    return await withTransaction(async (client) => {
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`user_identity_link:${input.userId}:${input.issuer}`]);
+      const { rows } = await client.query<IdentityRow>(
+        `INSERT INTO user_identities (user_id, provider_id, issuer, subject, email, groups, last_login_at)
+         SELECT $1, $2, $3, $4, $5, NULL, now()
+         WHERE NOT EXISTS (SELECT 1 FROM user_identities WHERE user_id = $1 AND issuer = $3)
+         RETURNING *`,
+        [input.userId, input.providerId, input.issuer, input.subject, input.email],
+      );
+      return rows[0] ? rowToIdentity(rows[0]) : null;
+    });
+  } catch (err) {
+    if (isUniqueViolation(err)) throw conflict('this identity is already linked to an account');
+    throw err;
+  }
 }
 
 export async function listIdentitiesForUser(userId: string): Promise<UserIdentity[]> {

@@ -309,6 +309,28 @@ Provider notes:
   `groups` claim in the authorization server if you want it.
 - **Google**: see below.
 
+### External OIDC JWTs for `/mcp`
+
+To place an external OAuth 2.1 proxy in front of `/mcp` (forwarding an IdP access token as `Authorization: Bearer <jwt>`), set both `FOLIO_MCP_JWT_ISSUER` and `FOLIO_MCP_JWT_AUDIENCE`:
+
+| Setting | What it does |
+|---|---|
+| `FOLIO_MCP_JWT_ISSUER` | Exact `iss` claim expected on the JWT, for example `https://sso.example.com/realms/acme`. Must use `https://` (`http://` is accepted on loopback addresses `localhost`, `*.localhost`, `127.0.0.1`, `[::1]`, or with `FOLIO_OIDC_ALLOW_HTTP=1`). |
+| `FOLIO_MCP_JWT_AUDIENCE` | Comma- or space-separated allowed `aud` values, for example `folio-mcp`. Use a dedicated audience for Folio MCP (an audience mapper in the IdP), never a browser client id. Required whenever `FOLIO_MCP_JWT_ISSUER` is set. |
+| `FOLIO_MCP_JWT_JWKS_URI` | Optional explicit JWKS URL. When omitted, Folio discovers `jwks_uri` from `<issuer>/.well-known/openid-configuration` (verifying that the discovery `issuer` matches verbatim and refusing loopback `jwks_uri` for remote issuers). Cloud metadata and link-local addresses are refused whatever a host name resolves to. |
+| `FOLIO_MCP_JWT_SUBJECT_CLAIM` | JWT claim (dot paths allowed) matched against `user_identities.subject` of an enabled OpenID Connect provider with this issuer (the row is created when a person signs in through OIDC SSO, or by the email link below). Defaults to `sub`. It must be an immutable identifier assigned by the IdP (`sub`, `oid`, ...): `email`, `preferred_username`, `upn`, `name` and similar claims are refused at startup. Identities of SAML providers never match. |
+| `FOLIO_MCP_JWT_ALLOWED_CLIENTS` | Comma- or space-separated allowed `azp` / `client_id` values, pinning tokens to specific clients. Strongly recommended; required when the issuer is Google (any Google service account can mint an ID token with an arbitrary audience). |
+| `FOLIO_MCP_JWT_EMAIL_MATCH` | `true` or `false` (any other value fails startup). `true`: when `(issuer, subject)` has no `user_identities` row, find an existing Folio account by the standard OIDC `email` claim. Requires `email_verified: true` (providers that omit it, such as Entra ID, are refused), a non-empty `FOLIO_MCP_JWT_ALLOWED_DOMAINS`, and an enabled OpenID Connect provider in Folio's SSO settings with the same issuer whose allowed domains include the email's domain (the link is stored against it, and that provider's web sign-in then works for the subject too; a provider with no allowed domains links nobody by email, as in SSO). The first match links `(issuer, subject)` to the account and writes an `auth.sso_link` audit entry, exactly like SSO account linking; afterwards only that subject matches, and another subject presenting the same email is refused (`already_linked`). An instance admin is never matched by email: link the admin through SSO first. Never creates accounts. |
+| `FOLIO_MCP_JWT_ALLOWED_DOMAINS` | Comma- or space-separated email domains. Gates email matching (also checked against Google `hd` when present) and, when set, the `user_identities` path as well, as an SSO provider's allowed domains gate every sign-in: the token must then carry an `email` in an allowed domain. The SSO provider's own allowed domains are checked on that path too whenever the token carries `email` or `hd`. Required when `FOLIO_MCP_JWT_EMAIL_MATCH=true`. |
+
+Token rules:
+
+- Only access tokens are accepted. The header `typ` must be `at+jwt` / `application/at+jwt` (RFC 9068), or a plain `JWT` (or none) on a token that carries no `nonce`, no `at_hash` and no ID/refresh/logout `typ` claim: OIDC ID tokens are refused.
+- Scopes: when the token carries a `scope` or `scp` claim it must contain a Folio scope, `read` or `write` (optionally prefixed `folio:` or `mcp:`, as in `folio:write`); `write` implies `read`, and a read-only token cannot write. A token whose scope claim holds nothing Folio recognises (Keycloak's default `profile email`, for instance) is refused with `403`: add a client scope such as `folio:write` for the MCP client in the IdP. A token with no scope claim at all keeps `read` and `write` (the gateway in front decides what a client may do); Folio's space/page rights and review mode apply either way.
+- The signing keys are cached for 10 minutes (an unknown `kid` refetches sooner, at most every 30 seconds), and a key removed from a freshly fetched JWKS stops verifying at once. If the IdP is unreachable, keys fetched within the last 6 hours keep verifying; beyond that requests get `503`. A kid-less token is tried against at most 5 keys of the matching type.
+
+Leave all `FOLIO_MCP_JWT_*` variables empty (or `FOLIO_MCP_JWT_EMAIL_MATCH=false` alone) to keep external JWT auth off; partial or unsafe configuration fails startup. External JWTs are accepted on `/mcp` only (never on `/api/*` or cookie-only admin routes), and PATs (`folio_pat_*`) plus Folio's built-in OAuth tokens (`folio_oat_*`) keep working alongside them. A refused external JWT gets `401` with `WWW-Authenticate: Bearer error="invalid_token"`, without a pointer to Folio's own OAuth metadata.
+
 ### Syncing groups from the identity provider
 
 Folio can put people into its [groups](FEATURES.md) according to the groups the
