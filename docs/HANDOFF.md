@@ -13,6 +13,8 @@ and in real time; AI agents read and write the same pages through MCP; a space
 can be published as a read-only website. One server process, PostgreSQL, Redis,
 and a directory of Git repositories.
 
+The Codex plugin bundles folio-wiki and folio-artifacts. Edit the canonical skills under skills/ and sync plugin copies before publishing.
+
 ## How it is put together
 
 | Part | What it does |

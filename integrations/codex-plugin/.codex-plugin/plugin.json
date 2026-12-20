@@ -1,7 +1,7 @@
 {
   "name": "foliowiki",
-  "version": "0.2.0",
-  "description": "Skills that teach Codex to search, read and update a team's Folio wiki (pages, data tables, whiteboards) through the Folio MCP server.",
+  "version": "0.3.0",
+  "description": "Skills that teach Codex to search, read and update a team's Folio wiki (pages, data tables, whiteboards, interactive artifacts) through the Folio MCP server.",
   "author": {
     "name": "Evergreen",
     "url": "https://github.com/evergreen-it-dev"
@@ -21,7 +21,7 @@
   "interface": {
     "displayName": "Folio Wiki",
     "shortDescription": "Work with your team's Folio wiki",
-    "longDescription": "Folio is a self-hosted team wiki whose pages are Markdown files in Git. This plugin adds a skill that tells the agent how to find, read and carefully update Folio pages, data tables and whiteboards through the Folio MCP server. Connect the server separately with your own Folio address (see the plugin README).",
+    "longDescription": "Folio is a self-hosted team wiki whose pages are Markdown files in Git. This plugin adds skills for publishing interactive artifacts and teaching the agent how to find, read and carefully update Folio pages, data tables and whiteboards through the Folio MCP server. Connect the server separately with your own Folio address (see the plugin README).",
     "developerName": "Evergreen",
     "category": "Productivity",
     "capabilities": [

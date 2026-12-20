@@ -4,6 +4,10 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ## [Unreleased]
 
+### Added
+
+- The Codex plugin includes [folio-artifacts](skills/folio-artifacts/SKILL.md) for building and publishing interactive HTML pages through MCP.
+
 ## [0.4.14] - 2026-12-20
 
 Security release. Fixes the space export and page-restriction gaps reported privately in [GHSA-hpw7-245x-2g7p](https://github.com/evergreen-it-dev/folio/security/advisories/GHSA-hpw7-245x-2g7p) and [GHSA-f4q8-h67h-x5r2](https://github.com/evergreen-it-dev/folio/security/advisories/GHSA-f4q8-h67h-x5r2) by Damien Degois ([@babs](https://github.com/babs)), and adds a Kanban layout for table views (#85 by Damien Degois ([@babs](https://github.com/babs))). Two migrations (076 and 077) run on start.
