@@ -2546,6 +2546,9 @@ export const tableFilterRuleSchema = z.object({
   value: z.unknown().optional(),
 });
 
+export const tableViewLayoutSchema = z.enum(['table', 'kanban']);
+export type TableViewLayout = z.infer<typeof tableViewLayoutSchema>;
+
 export const tableViewSchema = z.object({
   id: z.string(),
   name: z.string().min(1),
@@ -2562,6 +2565,8 @@ export const tableViewSchema = z.object({
   }).default({ op: 'and', rules: [] }),
   frozen: z.number().int().min(0).max(4).default(0),
   rowHeight: z.enum(['short', 'medium', 'tall']).default('short'),
+  layout: tableViewLayoutSchema.optional(),
+  groupBy: z.string().optional(),
 });
 export type TableView = z.infer<typeof tableViewSchema>;
 

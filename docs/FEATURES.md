@@ -947,7 +947,10 @@ own container.
 - **Column types**: text, long text, number, date, checkbox, select, status,
   user, link.
 - **Views** — tabs with their own set and order of columns, widths, sorting by
-  several columns, a filter tree (`and`/`or`) and pinned columns.
+  several columns, a filter tree (`and`/`or`), pinned columns, and an optional
+  **Kanban** layout grouped by a `status` or single `select` column (with
+  cross-column drag and drop, an accessible card action menu, per-column quick
+  card creation, and Undo).
 - **Filters** including "me", "today", "this week", "last N days".
 - **Limits**: 20,000 rows, 80 columns, 50,000 characters in a cell, 500 options
   in a list, 50 views. A table above the row limit **opens read-only** instead

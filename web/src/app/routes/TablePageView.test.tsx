@@ -35,6 +35,17 @@ vi.mock('../../tables/collab', () => ({
   useTableCollab: () => ({ pageId: 'p1', doc: {}, provider: {}, undoManager: {}, user: {} }),
   useTableDoc: () => ({ doc: docForCollab, error: null, seeded: true }),
   useTablePatchSink: () => (patch: unknown) => patched.push(patch),
+  useTableUndo: () => ({
+    undo: () => {},
+    redo: () => {},
+    canUndo: false,
+    canRedo: false,
+    stopCapturing: () => {},
+    runIsolated: (fn: () => void) => {
+      fn();
+      return () => false;
+    },
+  }),
 }));
 
 vi.mock('../../tables/TableGrid', () => ({

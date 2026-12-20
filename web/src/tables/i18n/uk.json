@@ -74,7 +74,11 @@
     "addColumn": "Колонка",
     "rowHeight": "Висота рядка",
     "rowCount": "{{shown}} з {{total}}",
-    "readOnly": "Лише перегляд"
+    "readOnly": "Лише перегляд",
+    "layout": "Макет",
+    "layoutTable": "Таблиця",
+    "layoutKanban": "Канбан",
+    "groupBy": "Групувати за"
   },
   "rowHeight": {
     "short": "Низька",
@@ -245,5 +249,34 @@
     "deleteRow": "Видалити рядок",
     "deleteRows": "Видалити рядки {{from}}–{{to}}",
     "hideColumn": "Сховати колонку «{{name}}»"
+  },
+  "kanban": {
+    "noValue": "Без значення",
+    "untitled": "Без назви",
+    "emptyColumn": "Немає карток",
+    "addCard": "Додати картку",
+    "addCardIn": "Додати картку в «{{column}}»",
+    "addCardSubmit": "Додати",
+    "cardTitlePlaceholder": "Назва картки…",
+    "cardActions": "Дії для «{{title}}»",
+    "moveTo": "Перемістити до",
+    "openDetails": "Відкрити деталі",
+    "deleteCard": "Видалити картку",
+    "showMore": "Показати ще {{count}} (залишилось {{remaining}})",
+    "undo": "Скасувати",
+    "movedToast": "«{{title}}» переміщено до «{{column}}»",
+    "deletedToast": "«{{title}}» видалено",
+    "movedAnnouncement": "{{title}} переміщено до {{column}}",
+    "createdAnnouncement": "{{title}} створено в {{column}}",
+    "createdHidden": "Картку створено, але її приховують активні фільтри",
+    "cardBelowFold": "Картка розташована нижче в «{{column}}»",
+    "chooseGroupColumn": "Оберіть колонку…",
+    "switchToTable": "Перемкнути на таблицю",
+    "fallbackTitle": "Для канбану потрібна колонка групування",
+    "fallbackNoColumns": "Додайте колонку «Статус» або одиночний «Вибір», щоб групувати картки.",
+    "fallbackPickColumn": "Оберіть колонку «Статус» або одиночний «Вибір» для групування.",
+    "fallbackDeleted": "Колонку групування видалено. Оберіть іншу або поверніться до таблиці.",
+    "fallbackMultiple": "Колонка «{{name}}» допускає кілька значень і не підходить для канбану.",
+    "fallbackIncompatible": "Колонка «{{name}}» більше не є «Статусом» або одиночним «Вибором»."
   }
 }

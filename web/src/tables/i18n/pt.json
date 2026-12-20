@@ -74,7 +74,11 @@
     "addColumn": "Coluna",
     "rowHeight": "Altura da linha",
     "rowCount": "{{shown}} de {{total}}",
-    "readOnly": "Somente leitura"
+    "readOnly": "Somente leitura",
+    "layout": "Layout",
+    "layoutTable": "Tabela",
+    "layoutKanban": "Kanban",
+    "groupBy": "Agrupar por"
   },
   "rowHeight": {
     "short": "Baixa",
@@ -245,5 +249,34 @@
     "deleteRow": "Excluir linha",
     "deleteRows": "Excluir linhas {{from}}–{{to}}",
     "hideColumn": "Ocultar coluna “{{name}}”"
+  },
+  "kanban": {
+    "noValue": "Sem valor",
+    "untitled": "Sem título",
+    "emptyColumn": "Sem cartões",
+    "addCard": "Adicionar cartão",
+    "addCardIn": "Adicionar cartão em {{column}}",
+    "addCardSubmit": "Adicionar",
+    "cardTitlePlaceholder": "Título do cartão…",
+    "cardActions": "Ações para “{{title}}”",
+    "moveTo": "Mover para",
+    "openDetails": "Abrir detalhes",
+    "deleteCard": "Excluir cartão",
+    "showMore": "Mostrar mais {{count}} ({{remaining}} restantes)",
+    "undo": "Desfazer",
+    "movedToast": "“{{title}}” movido para {{column}}",
+    "deletedToast": "“{{title}}” excluído",
+    "movedAnnouncement": "{{title}} movido para {{column}}",
+    "createdAnnouncement": "{{title}} criado em {{column}}",
+    "createdHidden": "Cartão criado, mas oculto pelos filtros ativos",
+    "cardBelowFold": "O cartão está mais abaixo em {{column}}",
+    "chooseGroupColumn": "Escolher coluna…",
+    "switchToTable": "Mudar para visão de tabela",
+    "fallbackTitle": "O Kanban precisa de uma coluna de agrupamento",
+    "fallbackNoColumns": "Adicione uma coluna Status ou Seleção simples para agrupar os cartões.",
+    "fallbackPickColumn": "Escolha uma coluna Status ou Seleção simples para agrupar os cartões.",
+    "fallbackDeleted": "A coluna de agrupamento foi removida. Escolha outra ou volte para a tabela.",
+    "fallbackMultiple": "A coluna “{{name}}” permite vários valores e não pode agrupar o Kanban.",
+    "fallbackIncompatible": "A coluna “{{name}}” não é mais do tipo Status ou Seleção simples."
   }
 }

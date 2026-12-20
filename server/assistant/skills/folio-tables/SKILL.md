@@ -169,8 +169,10 @@ and all its values: ask the user first.
 
 ## Views
 
-A view is a tab of the table with its own filter, sort, hidden columns and
-column order. `folio_table_save_view` without `viewId` adds one:
+A view is a tab of the table with its own filter, sort, hidden columns,
+column order, and optional Kanban layout (`layout: "kanban"` with `groupBy` set
+to a `status` or single `select` column id). `folio_table_save_view` without
+`viewId` adds one:
 
 ```json
 {

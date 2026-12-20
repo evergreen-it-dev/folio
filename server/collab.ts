@@ -1695,7 +1695,7 @@ function buildRowMap(E: typeof Y, columns: readonly TableColumn[], row: TableRow
   return m;
 }
 
-const VIEW_FIELDS = ['name', 'icon', 'columns', 'sort', 'filter', 'frozen', 'rowHeight'] as const;
+const VIEW_FIELDS = ['name', 'icon', 'columns', 'sort', 'filter', 'frozen', 'rowHeight', 'layout', 'groupBy'] as const;
 
 function buildViewMap(E: typeof Y, view: TableView): YMapAny {
   const m = new E.Map<unknown>();
@@ -1809,14 +1809,18 @@ function pruneDanglingColumnRefs(view: TableView, columnIds: ReadonlySet<string>
   const width = Object.fromEntries(Object.entries(view.columns.width).filter(([id]) => columnIds.has(id)));
   const sort = view.sort.filter((s) => columnIds.has(s.column));
   const rules = view.filter.rules.filter((rule) => columnIds.has(rule.column));
+  const groupByDangles = view.groupBy !== undefined && !columnIds.has(view.groupBy);
   const unchanged =
     hidden.length === view.columns.hidden.length &&
     order.length === view.columns.order.length &&
     Object.keys(width).length === Object.keys(view.columns.width).length &&
     sort.length === view.sort.length &&
-    rules.length === view.filter.rules.length;
+    rules.length === view.filter.rules.length &&
+    !groupByDangles;
   if (unchanged) return view;
-  return { ...view, columns: { hidden, order, width }, sort, filter: { ...view.filter, rules } };
+  const pruned: TableView = { ...view, columns: { hidden, order, width }, sort, filter: { ...view.filter, rules } };
+  if (groupByDangles) delete pruned.groupBy;
+  return pruned;
 }
 
 // ---------------------------------------------------------------------------
@@ -2151,7 +2155,10 @@ function reconcileColumnMap(E: typeof Y, m: YMapAny, col: TableColumn): void {
 }
 
 function reconcileViewMap(m: YMapAny, view: TableView): void {
-  applyViewFields(m, view);
+  // Pass every key explicitly (including undefined) so optional fields removed in Git are deleted from Y.Map.
+  const full: Partial<TableView> = {};
+  for (const key of VIEW_FIELDS) (full as Record<string, unknown>)[key] = view[key];
+  applyViewFields(m, full);
 }
 
 /** Wholesale population of a blank Y.Doc from a parsed file. Only ever runs when tableYDocIsBlank. */

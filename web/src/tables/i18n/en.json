@@ -74,7 +74,11 @@
     "addColumn": "Column",
     "rowHeight": "Row height",
     "rowCount": "{{shown}} of {{total}}",
-    "readOnly": "View only"
+    "readOnly": "View only",
+    "layout": "Layout",
+    "layoutTable": "Table",
+    "layoutKanban": "Kanban",
+    "groupBy": "Group by"
   },
   "rowHeight": {
     "short": "Short",
@@ -245,5 +249,34 @@
     "deleteRow": "Delete row",
     "deleteRows": "Delete rows {{from}}–{{to}}",
     "hideColumn": "Hide column “{{name}}”"
+  },
+  "kanban": {
+    "noValue": "No value",
+    "untitled": "Untitled",
+    "emptyColumn": "No cards",
+    "addCard": "Add card",
+    "addCardIn": "Add card in {{column}}",
+    "addCardSubmit": "Add",
+    "cardTitlePlaceholder": "Card title…",
+    "cardActions": "Actions for “{{title}}”",
+    "moveTo": "Move to",
+    "openDetails": "Open details",
+    "deleteCard": "Delete card",
+    "showMore": "Show {{count}} more ({{remaining}} left)",
+    "undo": "Undo",
+    "movedToast": "Moved “{{title}}” to {{column}}",
+    "deletedToast": "Deleted “{{title}}”",
+    "movedAnnouncement": "Moved {{title}} to {{column}}",
+    "createdAnnouncement": "Created {{title}} in {{column}}",
+    "createdHidden": "Card created, but hidden by active filters",
+    "cardBelowFold": "Card is further down in {{column}}",
+    "chooseGroupColumn": "Choose a column…",
+    "switchToTable": "Switch to table view",
+    "fallbackTitle": "Kanban grouping needs a column",
+    "fallbackNoColumns": "Add a Status or single Select column to group cards into Kanban columns.",
+    "fallbackPickColumn": "Choose a Status or single Select column to group cards.",
+    "fallbackDeleted": "The grouping column was removed. Pick another column or switch back to table view.",
+    "fallbackMultiple": "Column “{{name}}” allows multiple values and cannot be used for Kanban grouping.",
+    "fallbackIncompatible": "Column “{{name}}” is no longer a Status or single Select column."
   }
 }

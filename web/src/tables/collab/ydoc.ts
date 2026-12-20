@@ -137,7 +137,7 @@ export function buildRowMap(columns: readonly TableColumn[], row: TableRow): YMa
   return m;
 }
 
-const VIEW_FIELDS = ['name', 'icon', 'columns', 'sort', 'filter', 'frozen', 'rowHeight'] as const;
+const VIEW_FIELDS = ['name', 'icon', 'columns', 'sort', 'filter', 'frozen', 'rowHeight', 'layout', 'groupBy'] as const;
 
 export function applyViewFields(m: YMapAny, patch: Partial<TableView>): void {
   for (const key of VIEW_FIELDS) {
@@ -225,14 +225,18 @@ export function pruneDanglingColumnRefs(view: TableView, columnIds: ReadonlySet<
   const width = Object.fromEntries(Object.entries(view.columns.width).filter(([id]) => columnIds.has(id)));
   const sort = view.sort.filter((s) => columnIds.has(s.column));
   const rules = view.filter.rules.filter((rule) => columnIds.has(rule.column));
+  const groupByDangles = view.groupBy !== undefined && !columnIds.has(view.groupBy);
   const unchanged =
     hidden.length === view.columns.hidden.length &&
     order.length === view.columns.order.length &&
     Object.keys(width).length === Object.keys(view.columns.width).length &&
     sort.length === view.sort.length &&
-    rules.length === view.filter.rules.length;
+    rules.length === view.filter.rules.length &&
+    !groupByDangles;
   if (unchanged) return view;
-  return { ...view, columns: { hidden, order, width }, sort, filter: { ...view.filter, rules } };
+  const pruned: TableView = { ...view, columns: { hidden, order, width }, sort, filter: { ...view.filter, rules } };
+  if (groupByDangles) delete pruned.groupBy;
+  return pruned;
 }
 
 /** The live Y.Doc as a plain TableDoc. THROWS on a structurally invalid doc — see useTableDoc, which turns that into a visible warning rather than a blank screen. */

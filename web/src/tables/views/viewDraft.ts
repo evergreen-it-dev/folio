@@ -31,15 +31,33 @@ export function draftKey(pageId: string, viewId: string): string {
  * a draft can't rename a view or change its icon — those are explicit,
  * immediate, shared edits, not something you "try out".
  */
-export type DraftableFields = Pick<TableView, 'columns' | 'sort' | 'filter' | 'rowHeight' | 'frozen'>;
+export type DraftableFields = Pick<TableView, 'columns' | 'sort' | 'filter' | 'rowHeight' | 'frozen' | 'layout' | 'groupBy'>;
 
-export function draftableOf(view: TableView): DraftableFields {
+/**
+ * Serialized draft shape. Uses explicit `'table'` and `null` instead of
+ * `undefined` so switching a saved Kanban view back to Table survives
+ * `JSON.stringify` in localStorage.
+ */
+interface SerializedDraft {
+  columns: TableView['columns'];
+  sort: TableView['sort'];
+  filter: TableView['filter'];
+  rowHeight: TableView['rowHeight'];
+  frozen: TableView['frozen'];
+  layout: 'table' | 'kanban';
+  groupBy: string | null;
+}
+
+export function draftableOf(view: TableView): SerializedDraft {
+  const isKanban = view.layout === 'kanban';
   return {
     columns: view.columns,
     sort: view.sort,
     filter: view.filter,
     rowHeight: view.rowHeight,
     frozen: view.frozen,
+    layout: isKanban ? 'kanban' : 'table',
+    groupBy: isKanban ? (view.groupBy ?? null) : null,
   };
 }
 
@@ -67,7 +85,7 @@ export function loadDraft(pageId: string, view: TableView): TableView | null {
   try {
     const raw = window.localStorage.getItem(draftKey(pageId, view.id));
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<DraftableFields>;
+    const parsed = JSON.parse(raw) as Partial<SerializedDraft>;
     if (!parsed || typeof parsed !== 'object') return null;
     const merged: TableView = {
       ...view,
@@ -77,6 +95,19 @@ export function loadDraft(pageId: string, view: TableView): TableView | null {
       rowHeight: parsed.rowHeight ?? view.rowHeight,
       frozen: parsed.frozen ?? view.frozen,
     };
+    if ('layout' in parsed) {
+      if (parsed.layout === 'kanban') {
+        merged.layout = 'kanban';
+        if (typeof parsed.groupBy === 'string' && parsed.groupBy.length > 0) {
+          merged.groupBy = parsed.groupBy;
+        } else {
+          delete merged.groupBy;
+        }
+      } else if (parsed.layout === 'table') {
+        delete merged.layout;
+        delete merged.groupBy;
+      }
+    }
     // A "draft" identical to the saved view is noise — drop it so the
     // Save/Add buttons don't appear for no reason.
     return isDirty(view, merged) ? merged : null;

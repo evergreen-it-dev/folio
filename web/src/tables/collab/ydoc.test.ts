@@ -309,13 +309,15 @@ describe('concurrent merge through the client patch path', () => {
 });
 
 describe('pruneDanglingColumnRefs', () => {
-  it('strips hidden/order/width/sort/filter references to a column that is gone', () => {
+  it('strips hidden/order/width/sort/filter/groupBy references to a column that is gone', () => {
     const view = fixtureDoc().views[0];
     const withRefs = {
       ...view,
       columns: { hidden: ['owner', 'gone'], order: ['week', 'gone'], width: { week: 100, gone: 50 } },
       sort: [{ column: 'gone', dir: 'asc' as const }],
       filter: { op: 'and' as const, rules: [{ column: 'gone', operator: 'is' as const, value: 'x' }] },
+      layout: 'kanban' as const,
+      groupBy: 'gone',
     };
     const pruned = pruneDanglingColumnRefs(withRefs, new Set(['week', 'owner']));
     expect(pruned.columns.hidden).toEqual(['owner']);
@@ -323,11 +325,30 @@ describe('pruneDanglingColumnRefs', () => {
     expect(pruned.columns.width).toEqual({ week: 100 });
     expect(pruned.sort).toEqual([]);
     expect(pruned.filter.rules).toEqual([]);
+    expect(pruned.layout).toBe('kanban');
+    expect('groupBy' in pruned).toBe(false);
   });
 
   it('returns the SAME object when nothing dangles, so React sees no change', () => {
     const view = fixtureDoc().views[0];
     expect(pruneDanglingColumnRefs(view, new Set(['week', 'owner', 'goal', 'done']))).toBe(view);
+  });
+});
+
+describe('kanban view fields in Y.Doc', () => {
+  it('round-trips layout and groupBy and deletes them when set to undefined', () => {
+    const ydoc = seeded();
+    applyTablePatches(ydoc, [
+      { kind: 'views:update', id: 'all', patch: { layout: 'kanban', groupBy: 'week' } },
+    ]);
+    expect(tableDocFromYDoc(ydoc).views[0]).toMatchObject({ layout: 'kanban', groupBy: 'week' });
+
+    applyTablePatches(ydoc, [
+      { kind: 'views:update', id: 'all', patch: { layout: undefined, groupBy: undefined } },
+    ]);
+    const after = tableDocFromYDoc(ydoc).views[0];
+    expect('layout' in after).toBe(false);
+    expect('groupBy' in after).toBe(false);
   });
 });
 

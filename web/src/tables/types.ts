@@ -93,6 +93,24 @@ export interface TableCommentsProps {
   onOpenThread: (threadId: string) => void;
 }
 
+/** Undo/redo bridge from the table's Y.UndoManager so toolbar, shortcuts and toast Undo share one history. */
+export interface TableUndoBridge {
+  undo: () => void;
+  redo: () => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  stopCapturing: () => void;
+  /** Runs `fn` as an isolated undo step and returns a callback that undoes it only if it is still top-of-stack. */
+  runIsolated: (fn: () => void) => () => boolean;
+}
+
+export interface TableToastAction {
+  label: string;
+  onClick: () => void;
+}
+
+export type TableToastFn = (message: string, tone?: 'error' | 'info', action?: TableToastAction) => void;
+
 /** Props of the table zone's public entry point (wired by SHELL-TABLES in wave 3). */
 export interface TableEditorProps {
   pageId: string;
@@ -126,4 +144,8 @@ export interface TableEditorProps {
   comments?: TableCommentsProps;
   /** Extra toolbar content (the shell puts the comments toggle here). */
   toolbarExtra?: ReactNode;
+  /** Undo controls backed by the live Y.UndoManager. */
+  undo?: TableUndoBridge;
+  /** Toast notification callback (wired to App's ToastProvider by TablePageView). */
+  onToast?: TableToastFn;
 }

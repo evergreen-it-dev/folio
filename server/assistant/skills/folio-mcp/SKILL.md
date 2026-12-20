@@ -77,7 +77,7 @@ audit of the current user of the session, without a separate token.
 | `folio_table_add_column` | Add a column (the type, the options for select/status; a status column without options gets the status preset) |
 | `folio_table_update_column` | Change a column: rename, type (values are converted, the answer counts what was cleared), hint, options (the whole list), … |
 | `folio_table_delete_column` | Delete a column and its values. Ask first |
-| `folio_table_save_view` | Create a view (tab) of a table — `name`, `filter`, `sort`, `hiddenColumns`, `columnOrder` — or change one (`viewId`) |
+| `folio_table_save_view` | Create a view (tab) of a table — `name`, `filter`, `sort`, `hiddenColumns`, `columnOrder`, `layout` (`table` or `kanban`), `groupBy` — or change one (`viewId`) |
 | `folio_table_delete_view` | Delete a view (not the last one) |
 | `create_form` | Create a form: `title`, `fields` (label, type, required, help, options); a new paired table is created, or `table` = an existing table id. See the `folio-forms` skill |
 | `update_form` | Change a form: settings and/or the whole ordered `fields` list (keep `columnId` of the fields that stay); `etag` from `read_page` |

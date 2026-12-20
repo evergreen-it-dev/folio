@@ -5,11 +5,12 @@ import { useTranslation } from 'react-i18next';
 import type { SpaceRole } from '@shared/contracts';
 import { TablePage } from '../../tables';
 import type { TableRole } from '../../tables';
-import { useTableCollab, useTableDoc, useTablePatchSink } from '../../tables/collab';
+import { useTableCollab, useTableDoc, useTablePatchSink, useTableUndo } from '../../tables/collab';
 import { api } from '../api';
 import { canEditContent } from '../auth/roles';
 import { useTableComments } from '../comments/useTableComments';
 import { usePagePresence, usePublishPagePresence } from '../presence';
+import { useToastOptional } from '../ui/Toast';
 import '../i18n/register';
 
 /**
@@ -106,6 +107,8 @@ export function TablePageView({ pageId, role, space, collabParams, onViewState }
   const session = useTableCollab(pageId, collabUrl, collabParams);
   const { doc, error, seeded } = useTableDoc(session?.doc ?? null);
   const onPatch = useTablePatchSink(session?.doc ?? null);
+  const undo = useTableUndo(session?.undoManager ?? null);
+  const showToast = useToastOptional();
   // Round (page presence): published up to Header via Shell's channel — a
   // share-link guest (collabParams carrying `share`) gets a session here too,
   // same as an authed viewer/editor, so they're counted like everyone else.
@@ -191,6 +194,8 @@ export function TablePageView({ pageId, role, space, collabParams, onViewState }
           onActiveViewChange={setActiveViewId}
           comments={tableComments.comments}
           toolbarExtra={tableComments.button}
+          undo={undo}
+          onToast={showToast}
         />
         {tableComments.link}
         {tableComments.panel}

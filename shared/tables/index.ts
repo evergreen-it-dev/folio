@@ -11,3 +11,4 @@ export * from './query.js';
 export * from './csv.js';
 export * from './yaml.js';
 export * from './columnDefaults.js';
+export * from './kanban.js';

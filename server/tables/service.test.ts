@@ -241,6 +241,95 @@ describe('server/tables/service.ts (real fs + real PG)', () => {
         await deleteTestSpace(spaceSlug);
       }
     });
+
+    it('kanban views validate groupBy, strip layout/groupBy on switch to table, and prune groupBy on column delete', async () => {
+      const { spaceSlug, pageId } = await makeTable('Kanban Views');
+      try {
+        const kanban = await service.addView(pageId, {
+          name: 'Board',
+          columns: { hidden: [], order: [], width: {} },
+          sort: [],
+          filter: { op: 'and', rules: [] },
+          frozen: 0,
+          rowHeight: 'short',
+          layout: 'kanban',
+          groupBy: 'status',
+        });
+        expect(kanban.layout).toBe('kanban');
+        expect(kanban.groupBy).toBe('status');
+
+        // Rejects non-groupable (text), multi-select, missing groupBy, and groupBy on non-kanban view.
+        await service.addColumn(pageId, { id: 'tags', name: 'Tags', type: 'select', multiple: true, options: [{ value: 'A', color: 'blue' }] });
+        await expect(
+          service.addView(pageId, {
+            name: 'Bad multi',
+            columns: { hidden: [], order: [], width: {} },
+            sort: [],
+            filter: { op: 'and', rules: [] },
+            frozen: 0,
+            rowHeight: 'short',
+            layout: 'kanban',
+            groupBy: 'tags',
+          }),
+        ).rejects.toMatchObject({ status: 400 });
+        await expect(
+          service.addView(pageId, {
+            name: 'Bad table groupBy',
+            columns: { hidden: [], order: [], width: {} },
+            sort: [],
+            filter: { op: 'and', rules: [] },
+            frozen: 0,
+            rowHeight: 'short',
+            groupBy: 'status',
+          }),
+        ).rejects.toMatchObject({ status: 400 });
+        await expect(
+          service.addView(pageId, {
+            name: 'Bad type',
+            columns: { hidden: [], order: [], width: {} },
+            sort: [],
+            filter: { op: 'and', rules: [] },
+            frozen: 0,
+            rowHeight: 'short',
+            layout: 'kanban',
+            groupBy: 'owner',
+          }),
+        ).rejects.toMatchObject({ status: 400 });
+        await expect(
+          service.addView(pageId, {
+            name: 'Missing groupBy',
+            columns: { hidden: [], order: [], width: {} },
+            sort: [],
+            filter: { op: 'and', rules: [] },
+            frozen: 0,
+            rowHeight: 'short',
+            layout: 'kanban',
+          }),
+        ).rejects.toMatchObject({ status: 400 });
+
+        // Rename-only PATCH preserves layout & groupBy.
+        const renamed = await service.updateView(pageId, kanban.id, { name: 'Sprint Board' });
+        expect(renamed.layout).toBe('kanban');
+        expect(renamed.groupBy).toBe('status');
+
+        // Deleting the groupBy column prunes groupBy on the closed-file path while keeping layout.
+        await service.deleteColumn(pageId, 'status');
+        const afterDelete = await storage.readFreshTableDoc(pageId);
+        const pruned = afterDelete.views.find((v) => v.id === kanban.id)!;
+        expect(pruned.layout).toBe('kanban');
+        expect('groupBy' in pruned).toBe(false);
+
+        // Switching back to table omits both layout and groupBy.
+        const backToTable = await service.updateView(pageId, kanban.id, { layout: 'table' });
+        expect('layout' in backToTable).toBe(false);
+        expect('groupBy' in backToTable).toBe(false);
+        const persisted = (await storage.readFreshTableDoc(pageId)).views.find((v) => v.id === kanban.id)!;
+        expect('layout' in persisted).toBe(false);
+        expect('groupBy' in persisted).toBe(false);
+      } finally {
+        await deleteTestSpace(spaceSlug);
+      }
+    });
   });
 
   // -------------------------------------------------------------------

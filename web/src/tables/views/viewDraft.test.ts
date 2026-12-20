@@ -93,6 +93,30 @@ describe('saveDraft / loadDraft', () => {
     clearDraft('page1', base.id);
     expect(loadDraft('page1', base)).toBeNull();
   });
+
+  it('round-trips switching a saved table view to kanban and a saved kanban view back to table', () => {
+    saveDraft('page1', base, { ...base, layout: 'kanban', groupBy: 'status' });
+    const toKanban = loadDraft('page1', base);
+    expect(toKanban?.layout).toBe('kanban');
+    expect(toKanban?.groupBy).toBe('status');
+
+    const savedKanban: TableView = { ...base, id: 'board', layout: 'kanban', groupBy: 'status' };
+    const backToTable: TableView = { ...base, id: 'board' };
+    saveDraft('page1', savedKanban, backToTable);
+    const loaded = loadDraft('page1', savedKanban);
+    expect(loaded).not.toBeNull();
+    expect('layout' in loaded!).toBe(false);
+    expect('groupBy' in loaded!).toBe(false);
+  });
+
+  it('keeps backward compatibility with legacy drafts that lack layout/groupBy keys', () => {
+    const savedKanban: TableView = { ...base, id: 'board', layout: 'kanban', groupBy: 'status' };
+    window.localStorage.setItem(draftKey('page1', savedKanban.id), JSON.stringify({ rowHeight: 'tall' }));
+    const loaded = loadDraft('page1', savedKanban);
+    expect(loaded?.rowHeight).toBe('tall');
+    expect(loaded?.layout).toBe('kanban');
+    expect(loaded?.groupBy).toBe('status');
+  });
 });
 
 describe('makeView', () => {

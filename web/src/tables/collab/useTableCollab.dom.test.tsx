@@ -185,6 +185,85 @@ describe('useTableUndo', () => {
     expect(result.current.canUndo).toBe(false);
     expect(() => result.current.undo()).not.toThrow();
   });
+
+  it('runIsolated breaks the 400ms capture window and prevents double-undo between toast and Ctrl+Z', () => {
+    const ydoc = seeded();
+    const undoManager = new Y.UndoManager(undoScope(ydoc), {
+      trackedOrigins: new Set([TABLE_LOCAL_ORIGIN]),
+      captureTimeout: 400,
+    });
+    const { result } = renderHook(() => useTableUndo(undoManager));
+
+    // Edit 1 (happens immediately before the move, inside 400 ms).
+    act(() => {
+      ydoc.transact(() => tableRoots(ydoc).rows.get(0).set('owner', 'alice'), TABLE_LOCAL_ORIGIN);
+    });
+
+    // Isolated move on another row/field (must NOT merge with Edit 1).
+    let undoMove!: () => boolean;
+    act(() => {
+      undoMove = result.current.runIsolated(() => {
+        ydoc.transact(() => tableRoots(ydoc).rows.get(1).set('owner', 'bob'), TABLE_LOCAL_ORIGIN);
+      });
+    });
+
+    expect(undoManager.undoStack).toHaveLength(2);
+    expect(tableRoots(ydoc).rows.get(0).get('owner')).toBe('alice');
+    expect(tableRoots(ydoc).rows.get(1).get('owner')).toBe('bob');
+
+    // User presses Ctrl+Z first -> undoes ONLY the move, Edit 1 stays intact.
+    act(() => result.current.undo());
+    expect(tableRoots(ydoc).rows.get(1).get('owner')).toBe('va');
+    expect(tableRoots(ydoc).rows.get(0).get('owner')).toBe('alice');
+
+    // Clicking Toast Undo afterwards must be a safe no-op (no double-undo of Edit 1).
+    let toastUndid = false;
+    act(() => {
+      toastUndid = undoMove();
+    });
+    expect(toastUndid).toBe(false);
+    expect(tableRoots(ydoc).rows.get(0).get('owner')).toBe('alice');
+  });
+
+  it('runIsolated toast Undo reverts only the move and does not merge a quick follow-up edit', () => {
+    const ydoc = seeded();
+    const undoManager = new Y.UndoManager(undoScope(ydoc), {
+      trackedOrigins: new Set([TABLE_LOCAL_ORIGIN]),
+      captureTimeout: 400,
+    });
+    const { result } = renderHook(() => useTableUndo(undoManager));
+
+    let undoMove!: () => boolean;
+    act(() => {
+      undoMove = result.current.runIsolated(() => {
+        ydoc.transact(() => tableRoots(ydoc).rows.get(1).set('owner', 'bob'), TABLE_LOCAL_ORIGIN);
+      });
+    });
+
+    let undone = false;
+    act(() => {
+      undone = undoMove();
+    });
+    expect(undone).toBe(true);
+    expect(tableRoots(ydoc).rows.get(1).get('owner')).toBe('va');
+
+    // A second isolated move followed immediately by another edit creates two separate stack items.
+    let undoSecondMove!: () => boolean;
+    act(() => {
+      undoSecondMove = result.current.runIsolated(() => {
+        ydoc.transact(() => tableRoots(ydoc).rows.get(1).set('owner', 'bob'), TABLE_LOCAL_ORIGIN);
+      });
+      ydoc.transact(() => tableRoots(ydoc).rows.get(0).set('owner', 'carol'), TABLE_LOCAL_ORIGIN);
+    });
+    expect(undoManager.undoStack).toHaveLength(2);
+    // Stale toast Undo refuses to undo the newer edit on top of the stack.
+    let staleUndone = false;
+    act(() => {
+      staleUndone = undoSecondMove();
+    });
+    expect(staleUndone).toBe(false);
+    expect(tableRoots(ydoc).rows.get(0).get('owner')).toBe('carol');
+  });
 });
 
 describe('tableCellText', () => {

@@ -1,4 +1,4 @@
-import { Copy, MoreHorizontal, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { Columns3, Copy, MoreHorizontal, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { TableView } from '@shared/contracts';
 import { Tabs } from '../ui/Tabs';
@@ -22,6 +22,8 @@ export interface ViewTabsProps {
   activeId: string;
   dirty: boolean;
   canSave: boolean;
+  /** False when the current draft is incomplete (e.g. Kanban without a valid grouping column). */
+  canSaveDraft?: boolean;
   onSelect: (id: string) => void;
   onSaveDraft: () => void;
   onSaveAsNew: () => void;
@@ -37,6 +39,7 @@ export function ViewTabs({
   activeId,
   dirty,
   canSave,
+  canSaveDraft = true,
   onSelect,
   onSaveDraft,
   onSaveAsNew,
@@ -58,7 +61,11 @@ export function ViewTabs({
         items={views.map((view) => ({
           id: view.id,
           label: view.name,
-          icon: view.icon ? <span aria-hidden>{view.icon}</span> : undefined,
+          icon: view.icon ? (
+            <span aria-hidden>{view.icon}</span>
+          ) : view.layout === 'kanban' ? (
+            <Columns3 size={12} aria-hidden className="shrink-0 text-neutral-400" />
+          ) : undefined,
           trailing:
             view.id === activeId && canSave ? (
               <Menu
@@ -124,6 +131,7 @@ export function ViewTabs({
                     {t('view.addEmpty')}
                   </MenuItem>
                   <MenuItem
+                    disabled={!canSaveDraft}
                     onSelect={() => {
                       close();
                       onCreate(true);
@@ -144,7 +152,7 @@ export function ViewTabs({
           <Button size="sm" variant="ghost" icon={<RotateCcw size={11} />} onClick={onResetDraft}>
             {t('view.reset')}
           </Button>
-          {canSave && (
+          {canSave && canSaveDraft && (
             <>
               <Button size="sm" variant="primary" onClick={onSaveDraft}>
                 {t('view.saveChanges')}
