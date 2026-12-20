@@ -1011,6 +1011,8 @@ contributor is an agent.
 
 ## Help and security
 
+Quick questions and chat with the team and other users: the Telegram group
+[@foliowiki](https://t.me/foliowiki), the fastest way to get an answer.
 Questions and bug reports: [SUPPORT.md](SUPPORT.md). Please report
 vulnerabilities privately, as described in [SECURITY.md](SECURITY.md).
 

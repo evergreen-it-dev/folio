@@ -4,6 +4,7 @@
 
 | What | Where |
 |---|---|
+| A quick question, or just to talk it over | The Telegram group [@foliowiki](https://t.me/foliowiki), the fastest way to reach the team and other users |
 | Something is broken | [Open a bug report](https://github.com/evergreen-it-dev/folio/issues/new?template=bug_report.yml) |
 | An idea or a missing feature | [Open a feature request](https://github.com/evergreen-it-dev/folio/issues/new?template=feature_request.yml) |
 | A vulnerability | Privately — see [SECURITY.md](SECURITY.md) |
