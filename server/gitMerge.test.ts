@@ -63,7 +63,7 @@ describe('mergeFetchedRemote', () => {
     await sh(b, 'commit', '-qam', 'B');
     await sh(b, 'fetch', '-q', 'origin');
 
-    await expect(git.mergeFetchedRemote(b, 'main')).resolves.toEqual({ conflict: true });
+    await expect(git.mergeFetchedRemote(b, 'main')).resolves.toMatchObject({ conflict: true });
   });
 
   it('a failed merge WITHOUT a conflict throws the real git error and does not pretend to be a conflict', async () => {
@@ -136,7 +136,7 @@ describe('mergeFetchedRemote without a git identity in the environment', () => {
       process.env[key] = value;
     }
     try {
-      await expect(git.mergeFetchedRemote(b, 'main')).resolves.toEqual({ conflict: false });
+      await expect(git.mergeFetchedRemote(b, 'main')).resolves.toMatchObject({ conflict: false });
     } finally {
       for (const [key, value] of Object.entries(saved)) {
         if (value === undefined) delete process.env[key];

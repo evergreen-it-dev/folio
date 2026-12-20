@@ -74,7 +74,11 @@
     "addColumn": "列",
     "rowHeight": "行の高さ",
     "rowCount": "{{shown}} / {{total}}",
-    "readOnly": "閲覧のみ"
+    "readOnly": "閲覧のみ",
+    "layout": "レイアウト",
+    "layoutTable": "テーブル",
+    "layoutKanban": "カンバン",
+    "groupBy": "グループ化"
   },
   "rowHeight": {
     "short": "低",
@@ -245,5 +249,34 @@
     "deleteRow": "行を削除",
     "deleteRows": "{{from}}～{{to}}行目を削除",
     "hideColumn": "列「{{name}}」を非表示"
+  },
+  "kanban": {
+    "noValue": "値なし",
+    "untitled": "無題",
+    "emptyColumn": "カードなし",
+    "addCard": "カードを追加",
+    "addCardIn": "{{column}} にカードを追加",
+    "addCardSubmit": "追加",
+    "cardTitlePlaceholder": "カードのタイトル…",
+    "cardActions": "「{{title}}」の操作",
+    "moveTo": "移動先",
+    "openDetails": "詳細を開く",
+    "deleteCard": "カードを削除",
+    "showMore": "さらに {{count}} 件表示（残り {{remaining}} 件）",
+    "undo": "元に戻す",
+    "movedToast": "「{{title}}」を {{column}} に移動しました",
+    "deletedToast": "「{{title}}」を削除しました",
+    "movedAnnouncement": "{{title}} を {{column}} に移動しました",
+    "createdAnnouncement": "{{column}} に {{title}} を作成しました",
+    "createdHidden": "カードを作成しましたが、適用中のフィルターで非表示になっています",
+    "cardBelowFold": "カードは {{column}} の下部にあります",
+    "chooseGroupColumn": "列を選択…",
+    "switchToTable": "テーブル表示に切り替え",
+    "fallbackTitle": "カンバンのグループ化列が必要です",
+    "fallbackNoColumns": "カードをグループ化するには、ステータス列または単一選択列を追加してください。",
+    "fallbackPickColumn": "グループ化するステータス列または単一選択列を選択してください。",
+    "fallbackDeleted": "グループ化していた列が削除されました。別の列を選ぶかテーブル表示に戻してください。",
+    "fallbackMultiple": "列「{{name}}」は複数選択が有効なため、カンバンのグループ化には使えません。",
+    "fallbackIncompatible": "列「{{name}}」はステータス列でも単一選択列でもありません。"
   }
 }

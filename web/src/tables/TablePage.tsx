@@ -1,7 +1,8 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Plus, Rows3, Search, X } from 'lucide-react';
+import { Columns3, Plus, Rows3, Search, Table2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { TableCellValue, TableColumn, TableDoc, TableRow, TableView } from '@shared/contracts';
+import { defaultKanbanGroupColumn, groupRowsForKanban, isKanbanGroupableColumn } from '@shared/tables/kanban';
 import './i18n/register';
 import { track, trackEdit } from '../analytics';
 import { ViewTabs } from './views/ViewTabs';
@@ -13,6 +14,7 @@ import { RowDetailPanel } from './RowDetailPanel';
 import { SelectionBar } from './SelectionBar';
 import { TableExportMenu } from './TableExportMenu';
 import { PastePreview, parseClipboardGrid } from './PastePreview';
+import { KanbanBoard } from './kanban/KanbanBoard';
 import { ColumnEditor } from './header/ColumnEditor';
 import { AddColumnButton } from './header/AddColumnButton';
 import type { ColumnMenuActions } from './header/ColumnMenu';
@@ -109,6 +111,8 @@ export function TablePage({
   onActiveViewChange,
   comments,
   toolbarExtra,
+  undo,
+  onToast,
 }: TableEditorProps) {
   const { t } = useTranslation('tables');
 
@@ -161,11 +165,41 @@ export function TablePage({
   const updateView = useCallback(
     (patch: Partial<TableView>) => {
       if (!savedView) return;
-      const next: TableView = { ...(draft ?? savedView), ...patch };
-      setDraft(next);
-      saveDraft(pageId, savedView, next);
+      const merged: TableView = { ...(draft ?? savedView), ...patch };
+      if (merged.layout !== 'kanban') {
+        delete merged.layout;
+        delete merged.groupBy;
+      } else if (merged.groupBy === undefined) {
+        delete merged.groupBy;
+      }
+      setDraft(merged);
+      saveDraft(pageId, savedView, merged);
     },
     [draft, savedView, pageId],
+  );
+
+  const isKanban = view?.layout === 'kanban';
+  const eligibleGroupColumns = useMemo(() => doc.columns.filter(isKanbanGroupableColumn), [doc.columns]);
+  const activeGroupColumn = useMemo(
+    () => (isKanban && view?.groupBy ? doc.columns.find((col) => col.id === view.groupBy && isKanbanGroupableColumn(col)) : undefined),
+    [doc.columns, isKanban, view?.groupBy],
+  );
+
+  const switchLayout = useCallback(
+    (nextLayout: 'table' | 'kanban') => {
+      if (!view) return;
+      if (nextLayout === 'table') {
+        updateView({ layout: undefined, groupBy: undefined });
+        return;
+      }
+      const currentValid =
+        view.groupBy && doc.columns.some((col) => col.id === view.groupBy && isKanbanGroupableColumn(col))
+          ? view.groupBy
+          : undefined;
+      const nextGroupBy = currentValid ?? defaultKanbanGroupColumn(doc.columns)?.id;
+      updateView({ layout: 'kanban', groupBy: nextGroupBy });
+    },
+    [doc.columns, updateView, view],
   );
 
   // ----------------------------------------------------------- read model
@@ -217,6 +251,42 @@ export function TablePage({
     );
   }, [rows]);
 
+  // Clear grid row selection when switching to Kanban layout.
+  useEffect(() => {
+    if (isKanban && selected.size > 0) setSelected(new Set());
+  }, [isKanban, selected.size]);
+
+  // Global Cmd/Ctrl+Z and redo shortcuts backed by the table's Y.UndoManager.
+  useEffect(() => {
+    if (readOnly || !undo) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.altKey || !(event.metaKey || event.ctrlKey)) return;
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.isContentEditable ||
+          /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) ||
+          target.closest('[contenteditable="true"], .cm-editor'))
+      ) {
+        return;
+      }
+      const key = event.key.toLowerCase();
+      if (key === 'z' && !event.shiftKey) {
+        if (!undo?.canUndo) return;
+        event.preventDefault();
+        undo.undo();
+        return;
+      }
+      if ((key === 'z' && event.shiftKey) || (key === 'y' && !event.metaKey)) {
+        if (!undo?.canRedo) return;
+        event.preventDefault();
+        undo.redo();
+      }
+    }
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [readOnly, undo]);
+
   // ------------------------------------------------------------ row panel
 
   const [openRowId, setOpenRowId] = useState<string | null>(highlightRowId ?? null);
@@ -248,8 +318,13 @@ export function TablePage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reveal]);
 
-  const openRowIndex = rows.findIndex((row) => row.id === openRowId);
-  const openRow = openRowIndex >= 0 ? rows[openRowIndex] : undefined;
+  const orderedRows = useMemo(() => {
+    if (!isKanban || !activeGroupColumn) return rows;
+    return groupRowsForKanban(rows, activeGroupColumn).flatMap((group) => group.rows);
+  }, [isKanban, activeGroupColumn, rows]);
+
+  const openRowIndex = orderedRows.findIndex((row) => row.id === openRowId);
+  const openRow = openRowIndex >= 0 ? orderedRows[openRowIndex] : undefined;
 
   // ------------------------------------------------------------- mutation
 
@@ -339,8 +414,76 @@ export function TablePage({
       if (type === 'status') column.options = STATUS_OPTIONS.map((option) => ({ ...option }));
       else if (type === 'select') column.options = [];
       dispatch([{ kind: 'columns:create', at: doc.columns.length, column }]);
+      if (isKanban && !activeGroupColumn && isKanbanGroupableColumn(column)) {
+        updateView({ layout: 'kanban', groupBy: column.id });
+      }
     },
-    [dispatch, doc.columns, t],
+    [activeGroupColumn, dispatch, doc.columns, isKanban, t, updateView],
+  );
+
+  const moveKanbanRow = useCallback(
+    (row: TableRow, targetValue: string | null, targetLabel: string, title: string) => {
+      if (!activeGroupColumn) return;
+      const apply = () =>
+        dispatch([{ kind: 'rows:update', rows: [{ id: row.id, values: { [activeGroupColumn.id]: targetValue } }] }]);
+      const undoThis = undo ? undo.runIsolated(apply) : (apply(), null);
+      onToast?.(
+        t('kanban.movedToast', { title, column: targetLabel }),
+        'info',
+        undoThis ? { label: t('kanban.undo'), onClick: () => { undoThis(); } } : undefined,
+      );
+    },
+    [activeGroupColumn, dispatch, onToast, t, undo],
+  );
+
+  const deleteKanbanRow = useCallback(
+    (row: TableRow, title: string) => {
+      const apply = () => dispatch([{ kind: 'rows:delete', ids: [row.id] }]);
+      const undoThis = undo ? undo.runIsolated(apply) : (apply(), null);
+      onToast?.(
+        t('kanban.deletedToast', { title }),
+        'info',
+        undoThis ? { label: t('kanban.undo'), onClick: () => { undoThis(); } } : undefined,
+      );
+    },
+    [dispatch, onToast, t, undo],
+  );
+
+  const createKanbanRow = useCallback(
+    (
+      groupColumn: TableColumn,
+      targetValue: string | null,
+      titleColumn: TableColumn | undefined,
+      titleText: string,
+    ) => {
+      const newRow = makeEmptyRow(doc, makeRowId());
+      newRow.values[groupColumn.id] = targetValue;
+      if (titleColumn && titleColumn.id !== groupColumn.id) {
+        newRow.values[titleColumn.id] =
+          titleColumn.type === 'text' || titleColumn.type === 'longtext'
+            ? titleText
+            : parseCellText(titleColumn, titleText);
+      }
+      const apply = () => dispatch([{ kind: 'rows:create', at: doc.rows.length, rows: [newRow] }]);
+      if (undo) undo.runIsolated(apply);
+      else apply();
+
+      const filtered = view && !ignoreFilters ? applyFilters([newRow], doc.columns, view.filter) : [newRow];
+      const hiddenByFilter = applySearch(filtered, doc.columns, search).length === 0;
+      if (hiddenByFilter) {
+        onToast?.(t('kanban.createdHidden'), 'info', {
+          label: t('grid.clearFilters'),
+          onClick: () => {
+            setIgnoreFilters(true);
+            setSearch('');
+          },
+        });
+      } else if (!titleColumn || (titleColumn.type !== 'text' && titleColumn.type !== 'longtext')) {
+        setOpenRowId(newRow.id);
+      }
+      return { rowId: newRow.id, hiddenByFilter };
+    },
+    [dispatch, doc, ignoreFilters, onToast, search, t, undo, view],
   );
 
   /**
@@ -365,19 +508,27 @@ export function TablePage({
   // ----------------------------------------------------------------- view
   //                                                          save / create
 
+  const canSaveDraft = !isKanban || Boolean(activeGroupColumn);
+
   function saveDraftToView() {
-    if (!savedView || !draft) return;
+    if (!savedView || !draft || !canSaveDraft) return;
     const { id, name, icon, ...rest } = draft;
     void id;
     void name;
     void icon;
-    dispatch([{ kind: 'views:update', id: savedView.id, patch: rest }]);
+    // Pass layout and groupBy explicitly (even when undefined) so switching back to table deletes them in Y.Map.
+    const patch: Partial<TableView> = {
+      ...rest,
+      layout: draft.layout === 'kanban' ? 'kanban' : undefined,
+      groupBy: draft.layout === 'kanban' ? draft.groupBy : undefined,
+    };
+    dispatch([{ kind: 'views:update', id: savedView.id, patch }]);
     clearDraft(pageId, savedView.id);
     setDraft(null);
   }
 
   function saveDraftAsNewView() {
-    if (!draft) return;
+    if (!draft || !canSaveDraft) return;
     const id = `view-${makeRowId()}`;
     const name = window.prompt(t('view.renamePrompt'), t('view.newName'))?.trim();
     if (!name) return;
@@ -404,7 +555,7 @@ export function TablePage({
    * prePasteValues hook), so those are ignored here.
    */
   useEffect(() => {
-    if (readOnly) return;
+    if (readOnly || isKanban) return;
     function onPaste(event: ClipboardEvent) {
       const target = event.target as HTMLElement | null;
       if (target && /^(INPUT|TEXTAREA)$/.test(target.tagName)) return;
@@ -418,7 +569,7 @@ export function TablePage({
     }
     document.addEventListener('paste', onPaste);
     return () => document.removeEventListener('paste', onPaste);
-  }, [readOnly]);
+  }, [isKanban, readOnly]);
 
   function confirmPaste(result: { columns: TableColumn[] | null; rows: string[][]; mode: 'append' | 'replace' }) {
     const patches: TablePatch[] = [];
@@ -507,11 +658,13 @@ export function TablePage({
         activeId={activeViewId}
         dirty={dirty}
         canSave={maySaveViews}
+        canSaveDraft={canSaveDraft}
         onSelect={setActiveViewId}
         onSaveDraft={saveDraftToView}
         onSaveAsNew={saveDraftAsNewView}
         onResetDraft={resetDraft}
         onCreate={(copyCurrent) => {
+          if (copyCurrent && !canSaveDraft) return;
           const id = `view-${makeRowId()}`;
           const name = window.prompt(t('view.renamePrompt'), t('view.newName'))?.trim();
           if (!name) return;
@@ -541,6 +694,54 @@ export function TablePage({
       {/* Toolbar. Scrolls horizontally rather than wrapping on a phone
           (spec §14) so it always stays one row tall. */}
       <div className="flex flex-wrap items-center gap-2 border-b border-neutral-200 px-2 py-1.5 dark:border-neutral-700">
+        <div
+          role="group"
+          aria-label={t('toolbar.layout')}
+          className="inline-flex shrink-0 items-center rounded-md border border-neutral-300 p-0.5 dark:border-neutral-600"
+        >
+          <button
+            type="button"
+            aria-pressed={!isKanban}
+            onClick={() => switchLayout('table')}
+            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs transition-colors ${
+              !isKanban
+                ? 'bg-neutral-200/80 font-medium text-neutral-900 dark:bg-neutral-700 dark:text-neutral-100'
+                : 'text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200'
+            }`}
+          >
+            <Table2 size={12} aria-hidden />
+            <span>{t('toolbar.layoutTable')}</span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={isKanban}
+            onClick={() => switchLayout('kanban')}
+            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs transition-colors ${
+              isKanban
+                ? 'bg-neutral-200/80 font-medium text-neutral-900 dark:bg-neutral-700 dark:text-neutral-100'
+                : 'text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200'
+            }`}
+          >
+            <Columns3 size={12} aria-hidden />
+            <span>{t('toolbar.layoutKanban')}</span>
+          </button>
+        </div>
+
+        {isKanban && eligibleGroupColumns.length > 0 && (
+          <Select
+            label={t('toolbar.groupBy')}
+            value={activeGroupColumn?.id ?? ''}
+            onChange={(columnId) => {
+              if (columnId) updateView({ layout: 'kanban', groupBy: columnId });
+            }}
+            options={[
+              ...(!activeGroupColumn ? [{ value: '', label: t('kanban.chooseGroupColumn') }] : []),
+              ...eligibleGroupColumns.map((col) => ({ value: col.id, label: col.name })),
+            ]}
+            className="shrink-0"
+          />
+        )}
+
         <FilterPanel
           columns={doc.columns}
           filter={view.filter}
@@ -579,28 +780,23 @@ export function TablePage({
           {t('toolbar.rowCount', { shown: rows.length, total: doc.rows.length })}
         </span>
 
-        {/* Row height. It used to be a bare dropdown reading
-            "Low/Medium/High" with nothing to say what it controlled
-            ("it is unclear what this is" — owner). The toolbar is already
-            crowded and §14 keeps it one row tall on a phone, so a permanent
-            "Row height:" label is too heavy: the icon supplies the noun,
-            the tooltip and the control's accessible name supply the words,
-            and both hover AND keyboard focus open the tooltip. */}
-        <Tooltip content={t('toolbar.rowHeight')} className="shrink-0 items-center gap-1">
-          <Rows3 size={13} aria-hidden className="shrink-0 text-neutral-400" />
-          <Select
-            hideLabel
-            label={t('toolbar.rowHeight')}
-            value={view.rowHeight}
-            onChange={(rowHeight) => updateView({ rowHeight: rowHeight as TableView['rowHeight'] })}
-            options={[
-              { value: 'short', label: t('rowHeight.short') },
-              { value: 'medium', label: t('rowHeight.medium') },
-              { value: 'tall', label: t('rowHeight.tall') },
-            ]}
-            className="shrink-0"
-          />
-        </Tooltip>
+        {!isKanban && (
+          <Tooltip content={t('toolbar.rowHeight')} className="shrink-0 items-center gap-1">
+            <Rows3 size={13} aria-hidden className="shrink-0 text-neutral-400" />
+            <Select
+              hideLabel
+              label={t('toolbar.rowHeight')}
+              value={view.rowHeight}
+              onChange={(rowHeight) => updateView({ rowHeight: rowHeight as TableView['rowHeight'] })}
+              options={[
+                { value: 'short', label: t('rowHeight.short') },
+                { value: 'medium', label: t('rowHeight.medium') },
+                { value: 'tall', label: t('rowHeight.tall') },
+              ]}
+              className="shrink-0"
+            />
+          </Tooltip>
+        )}
 
         {toolbarExtra}
 
@@ -623,52 +819,77 @@ export function TablePage({
       )}
 
       <div className="flex min-h-0 flex-1">
-        <div ref={setGridBox} className="min-w-0 flex-1 overflow-auto">
-          <Suspense
-            fallback={<p className="p-4 text-sm text-neutral-400">{t('grid.loading')}</p>}
-          >
-            <LazyGrid
-              height={gridHeight}
-              rows={rows}
-              columns={shownColumns}
-              view={view}
-              onPatch={dispatch}
-              readOnly={readOnly}
-              // Spec §4: with a sort active the visible order isn't the file
-              // order, so positional row add/remove would land somewhere the
-              // user didn't point at.
-              lockRows={view.sort.length > 0}
-              createRow={createRow}
-              deps={gridDeps}
-              selectedIds={selected}
-              onToggleRow={toggleRow}
-              onToggleAll={toggleAll}
-              selectAllLabel={t('row.selectAll')}
-              selectRowLabel={t('row.select')}
-            />
-          </Suspense>
+        {isKanban ? (
+          <KanbanBoard
+            doc={doc}
+            rows={rows}
+            shownColumns={shownColumns}
+            view={view}
+            wasSavedKanban={savedView.layout === 'kanban' && !savedView.groupBy}
+            readOnly={readOnly}
+            comments={comments}
+            onOpenRow={setOpenRowId}
+            onMoveRow={moveKanbanRow}
+            onCreateRow={createKanbanRow}
+            onDeleteRow={deleteKanbanRow}
+            onChangeGroupBy={(columnId) => updateView({ layout: 'kanban', groupBy: columnId })}
+            onSwitchToTable={() => switchLayout('table')}
+            onAddColumn={addColumn}
+            onCardBeyondFold={(rowId, columnLabel) => {
+              onToast?.(t('kanban.cardBelowFold', { column: columnLabel }), 'info', {
+                label: t('kanban.openDetails'),
+                onClick: () => setOpenRowId(rowId),
+              });
+            }}
+          />
+        ) : (
+          <div ref={setGridBox} className="min-w-0 flex-1 overflow-auto">
+            <Suspense
+              fallback={<p className="p-4 text-sm text-neutral-400">{t('grid.loading')}</p>}
+            >
+              <LazyGrid
+                height={gridHeight}
+                rows={rows}
+                columns={shownColumns}
+                view={view}
+                onPatch={dispatch}
+                readOnly={readOnly}
+                // Spec §4: with a sort active the visible order isn't the file
+                // order, so positional row add/remove would land somewhere the
+                // user didn't point at.
+                lockRows={view.sort.length > 0}
+                createRow={createRow}
+                deps={gridDeps}
+                selectedIds={selected}
+                onToggleRow={toggleRow}
+                onToggleAll={toggleAll}
+                selectAllLabel={t('row.selectAll')}
+                selectRowLabel={t('row.select')}
+              />
+            </Suspense>
 
-          {rows.length === 0 && (
-            <p className="p-4 text-center text-sm text-neutral-400">
-              {doc.rows.length === 0 ? t('grid.empty') : t('grid.noMatches')}
-            </p>
-          )}
+            {rows.length === 0 && (
+              <p className="p-4 text-center text-sm text-neutral-400">
+                {doc.rows.length === 0 ? t('grid.empty') : t('grid.noMatches')}
+              </p>
+            )}
 
-          {!readOnly && (
-            <div className="flex gap-2 p-2">
-              <Button size="sm" icon={<Plus size={12} />} onClick={addRow} disabled={view.sort.length > 0}>
-                {t('toolbar.addRow')}
-              </Button>
-              {/* KEPT alongside the grid's own «+» on purpose, not by
-                  oversight. The in-grid slot sits after the LAST column, so
-                  on a wide table you have to scroll to the end to reach it —
-                  and on a phone (§14) horizontal scrolling is exactly what
-                  this button spares you. Both open the same picker and go
-                  through the same `addColumn`, so they can't drift. */}
-              <AddColumnButton variant="full" onCreate={addColumn} />
-            </div>
-          )}
-        </div>
+            {!readOnly && (
+              <div className="flex gap-2 p-2">
+                <Button size="sm" icon={<Plus size={12} />} onClick={addRow} disabled={view.sort.length > 0}>
+                  {t('toolbar.addRow')}
+                </Button>
+                {/* KEPT alongside the grid's own «+» on purpose, not by
+                    oversight. The in-grid slot sits after the LAST column, so
+                    on a wide table you have to scroll to the end to reach it —
+                    and on a phone (§14) horizontal scrolling is exactly what
+                    this button spares you. Both open the same picker and go
+                    through the same `addColumn`, so they can't drift. */}
+                <AddColumnButton variant="full" onCreate={addColumn} />
+              </div>
+            )}
+          </div>
+        )}
 
         {openRow && (
           <RowDetailPanel
@@ -677,12 +898,12 @@ export function TablePage({
             // the point of the panel (spec §4).
             columns={doc.columns}
             index={openRowIndex}
-            total={rows.length}
+            total={orderedRows.length}
             readOnly={readOnly}
             mentionable={mentionable}
             onChange={(columnId, value) => setCell(openRow.id, columnId, value)}
             onNavigate={(delta) => {
-              const next = rows[openRowIndex + delta];
+              const next = orderedRows[openRowIndex + delta];
               if (next) setOpenRowId(next.id);
             }}
             onClose={() => setOpenRowId(null)}

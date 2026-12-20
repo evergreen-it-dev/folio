@@ -60,6 +60,8 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import * as fastifyStaticModule from '@fastify/static';
 import type { User } from '../shared/contracts.js';
 import * as session from './auth/session.js';
+import * as roles from './access/roles.js';
+import * as matterNS from 'gray-matter';
 import * as collab from './collab.js';
 import { query } from './db/pool.js';
 import { HttpError, notFound } from './errors.js';
@@ -75,6 +77,8 @@ import { setSentryUser } from './sentry.js';
 import { CANVAS_MAX_BYTES, parseJsonCanvas } from '../shared/canvas/index.js';
 
 const fastifyStatic = fastifyStaticModule.default;
+// gray-matter is CJS: see the same fallback in storage.ts.
+const matter = (typeof matterNS === 'function' ? matterNS : (matterNS as unknown as { default: typeof matterNS }).default) as typeof matterNS;
 
 /**
  * The safe-serving headers the handler decided for the file it is about to
@@ -275,6 +279,8 @@ async function mayReadFromPageSet(
   sourceBatches: ReadonlyArray<() => Promise<Iterable<PageSource>> | Iterable<PageSource>>,
 ): Promise<boolean> {
   const pages = await pagesAt(space, relPath);
+  // A page file out of the index whose restriction lives on (see unindexedRestrictedId) is never part of a share or a public site.
+  if (pages.length === 0 && (await unindexedRestrictedId(space, relPath))) return false;
   if (pages.length > 0 && pages.every((page) => allowedIds.has(page.id))) return true;
   if (pages.length > 0) {
     if (!pages.every((page) => FILE_LIKE_KINDS.has(page.kind))) return false;
@@ -347,7 +353,35 @@ export async function requireSessionFileAccess(request: FastifyRequest, space: s
   await requireUnindexedFileAccess(request.authUser!, space, relPath);
 }
 
-async function requireUnindexedFileAccess(user: User, space: string, relPath: string): Promise<void> {
+/**
+ * The page id a Markdown file out of the index carries in its front matter, when `page_access` holds a rule for it
+ * (a page on the scan-ignore list, or one a sync took away: its restriction outlives the index row, migration 076).
+ * Undefined for any other file. Light-footprint pages keep their id in the index only, so they cannot be matched here.
+ */
+export async function unindexedRestrictedId(space: string, relPath: string): Promise<string | undefined> {
+  if (!/\.mdx?$/i.test(relPath)) return undefined;
+  const abs = path.join(storage.getSpaceDir(space), relPath);
+  const stat = await fs.stat(abs).catch(() => null);
+  if (!stat?.isFile() || stat.size > 4 * 1024 * 1024) return undefined;
+  let id: unknown;
+  try {
+    id = matter(await fs.readFile(abs, 'utf8'), {}).data.id;
+  } catch {
+    return undefined;
+  }
+  if (typeof id !== 'string' || !id) return undefined;
+  const rule = await query<{ page_id: string }>('SELECT page_id FROM page_access WHERE page_id = $1', [id]);
+  return rule.length > 0 ? id : undefined;
+}
+
+export async function requireUnindexedFileAccess(user: User, space: string, relPath: string): Promise<void> {
+  // An unindexed page file whose id still carries a restriction is read only by those the rule lets in.
+  const restrictedId = await unindexedRestrictedId(space, relPath);
+  if (restrictedId) {
+    const spaceRole = await session.effectiveRole(user, space);
+    const role = spaceRole && !user.disabled ? roles.resolvePageRole(user.id, spaceRole, await roles.loadUnindexedRuleSources(user.id, restrictedId, space)) : undefined;
+    if (!role) throw notFound('file');
+  }
   const hidden = await pageAccess.hiddenPages(user.id, space, await session.canAdministerSpace(user, space));
   if (hidden.length === 0) return;
   const root = storage.getSpaceDir(space);

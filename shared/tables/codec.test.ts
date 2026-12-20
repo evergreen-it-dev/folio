@@ -332,3 +332,40 @@ describe('codec: malformed frontmatter never silently drops rows — returns Tab
     expect(isTableParseError(result)).toBe(true);
   });
 });
+
+describe('codec: kanban view fields', () => {
+  it('omits layout and groupBy from serialized frontmatter when unused', () => {
+    const file = serializeTableFile(makeDoc());
+    expect(file).not.toContain('layout:');
+    expect(file).not.toContain('groupBy:');
+  });
+
+  it('round-trips a view with layout: kanban and groupBy', () => {
+    const doc = makeDoc({
+      views: [
+        ...ALL_NINE_VIEWS,
+        {
+          id: 'kanban',
+          name: 'Kanban',
+          columns: { hidden: [], order: [], width: {} },
+          sort: [],
+          filter: { op: 'and', rules: [] },
+          frozen: 0,
+          rowHeight: 'short',
+          layout: 'kanban',
+          groupBy: 'status_c',
+        },
+      ],
+    });
+    const file = serializeTableFile(doc);
+    expect(file).toContain('layout: kanban');
+    expect(file).toContain('groupBy: status_c');
+    const reparsed = parseTableFile(file);
+    expect(isTableParseError(reparsed)).toBe(false);
+    if (isTableParseError(reparsed)) throw new Error(reparsed.message);
+    expect(reparsed.views[1]?.layout).toBe('kanban');
+    expect(reparsed.views[1]?.groupBy).toBe('status_c');
+    expect(reparsed.views[0]?.layout).toBeUndefined();
+    expect(reparsed.views[0]?.groupBy).toBeUndefined();
+  });
+});

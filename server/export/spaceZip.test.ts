@@ -3,6 +3,7 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { setUpTestSchema, deleteTestSpace } from '../db/testSchema.js';
+import * as authStore from '../auth/store.js';
 import * as storage from '../storage.js';
 import { buildSpaceZip } from './spaceZip.js';
 
@@ -18,14 +19,15 @@ describe('space ZIP export', () => {
   });
 
   it('preserves content paths and assets without exporting git internals', async () => {
-    const space = await storage.createSpace(`ZIP export ${Date.now()}`, null);
+    const admin = await authStore.createUser({ email: `zip-unit-${Date.now()}@example.com`, name: 'Zip admin', passwordHash: 'x', isAdmin: false });
+    const space = await storage.createSpace(`ZIP export ${Date.now()}`, admin.id);
     try {
       await storage.createPage({ space: space.slug, parentPath: '', title: 'Child', kind: 'doc' });
       const root = storage.getSpaceDir(space.slug);
       await fs.mkdir(path.join(root, 'assets'), { recursive: true });
       await fs.writeFile(path.join(root, 'assets', 'sample.txt'), 'asset-body');
 
-      const archive = await JSZip.loadAsync(await buildSpaceZip(space.slug));
+      const archive = await JSZip.loadAsync((await buildSpaceZip(space.slug, admin)).archive);
       const names = Object.keys(archive.files);
       expect(names).toContain('index.md');
       expect(names).toContain('child.md');

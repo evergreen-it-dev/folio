@@ -2065,7 +2065,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
       outputSchema: outputSchemas.folio_table_save_view,
       annotations: { ...WRITE_OVERWRITES, idempotentHint: false }, // without viewId every call adds a view
       title: 'Create or change a data table view',
-      description: `Creates a view (a tab of a data table: its own filter, sort, hidden columns and column order) or changes one, like the view tabs in the web app. Without \`viewId\` a new view is added (\`name\` required); with it only the fields you give change. \`filter\` and \`sort\` use the same shapes as folio_table_query. ${CALL_SCHEMA_FIRST_NOTE} Requires a write-scoped token.`,
+      description: `Creates a view (a tab of a data table: its own filter, sort, hidden columns, column order, and optional kanban layout) or changes one, like the view tabs in the web app. Without \`viewId\` a new view is added (\`name\` required); with it only the fields you give change. \`filter\` and \`sort\` use the same shapes as folio_table_query. Set \`layout: "kanban"\` together with \`groupBy\` (a status or single select column id) for a Kanban view, or \`layout: "table"\` to switch back to the default grid. ${CALL_SCHEMA_FIRST_NOTE} Requires a write-scoped token.`,
       inputSchema: {
         id: z.string().describe('Table page id'),
         viewId: z.string().optional().describe('View to change (from folio_table_schema); omit to create a view'),
@@ -2076,9 +2076,11 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
         columnOrder: z.array(z.string()).optional().describe('Column ids in the order the view shows them'),
         frozen: z.number().int().min(0).max(4).optional().describe('Columns frozen at the left (0-4)'),
         rowHeight: z.enum(['short', 'medium', 'tall']).optional().describe('Row height'),
+        layout: z.enum(['table', 'kanban']).optional().describe('View layout: "table" (default grid) or "kanban" (cards grouped by a status or single select column)'),
+        groupBy: z.string().optional().describe('Column id to group cards by when layout is "kanban" (must be a status or single select column)'),
       },
     },
-    async ({ id, viewId, name, filter, sort, hiddenColumns, columnOrder, frozen, rowHeight }) => {
+    async ({ id, viewId, name, filter, sort, hiddenColumns, columnOrder, frozen, rowHeight, layout, groupBy }) => {
       if (!hasWriteScope) return errorResult('this action requires a token with write scope');
       if (viewId === undefined && !name) return errorResult('name is required to create a view');
       const { entry, error } = await checkTableRole(actor, id, 'editor');
@@ -2089,6 +2091,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
         ...(sort?.map((r) => r.column) ?? []),
         ...(hiddenColumns ?? []),
         ...(columnOrder ?? []),
+        ...(groupBy ? [groupBy] : []),
       ]);
       if (unknown.length) return errorResult(`the table has no column ${unknown.join(', ')} (its columns: ${snapshot.columns.map((c) => c.id).join(', ')})`);
       const current = viewId !== undefined ? snapshot.views.find((v) => v.id === viewId) : undefined;
@@ -2106,10 +2109,12 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
             filter: filter ?? { op: 'and', rules: [] },
             frozen: frozen ?? 0,
             rowHeight: rowHeight ?? 'short',
+            ...(layout !== undefined ? { layout } : {}),
+            ...(groupBy !== undefined ? { groupBy } : {}),
           });
         } else {
-          const patch = Object.fromEntries(Object.entries({ name, columns, sort, filter, frozen, rowHeight }).filter(([, v]) => v !== undefined));
-          if (Object.keys(patch).length === 0) return errorResult('nothing to change: give at least one of name, filter, sort, hiddenColumns, columnOrder, frozen, rowHeight');
+          const patch = Object.fromEntries(Object.entries({ name, columns, sort, filter, frozen, rowHeight, layout, groupBy }).filter(([, v]) => v !== undefined));
+          if (Object.keys(patch).length === 0) return errorResult('nothing to change: give at least one of name, filter, sort, hiddenColumns, columnOrder, frozen, rowHeight, layout, groupBy');
           view = await tableService.updateView(id, viewId, patch);
         }
         gitSync.noteActivity(entry.space);

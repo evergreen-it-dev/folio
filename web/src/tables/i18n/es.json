@@ -74,7 +74,11 @@
     "addColumn": "Columna",
     "rowHeight": "Altura de fila",
     "rowCount": "{{shown}} de {{total}}",
-    "readOnly": "Solo lectura"
+    "readOnly": "Solo lectura",
+    "layout": "Diseño",
+    "layoutTable": "Tabla",
+    "layoutKanban": "Kanban",
+    "groupBy": "Agrupar por"
   },
   "rowHeight": {
     "short": "Baja",
@@ -245,5 +249,34 @@
     "deleteRow": "Eliminar fila",
     "deleteRows": "Eliminar filas {{from}}–{{to}}",
     "hideColumn": "Ocultar columna «{{name}}»"
+  },
+  "kanban": {
+    "noValue": "Sin valor",
+    "untitled": "Sin título",
+    "emptyColumn": "Sin tarjetas",
+    "addCard": "Añadir tarjeta",
+    "addCardIn": "Añadir tarjeta en {{column}}",
+    "addCardSubmit": "Añadir",
+    "cardTitlePlaceholder": "Título de la tarjeta…",
+    "cardActions": "Acciones para «{{title}}»",
+    "moveTo": "Mover a",
+    "openDetails": "Abrir detalles",
+    "deleteCard": "Eliminar tarjeta",
+    "showMore": "Mostrar {{count}} más (quedan {{remaining}})",
+    "undo": "Deshacer",
+    "movedToast": "«{{title}}» movida a {{column}}",
+    "deletedToast": "«{{title}}» eliminada",
+    "movedAnnouncement": "{{title}} movida a {{column}}",
+    "createdAnnouncement": "{{title}} creada en {{column}}",
+    "createdHidden": "Tarjeta creada, pero oculta por los filtros activos",
+    "cardBelowFold": "La tarjeta está más abajo en {{column}}",
+    "chooseGroupColumn": "Elegir columna…",
+    "switchToTable": "Cambiar a vista de tabla",
+    "fallbackTitle": "La vista Kanban necesita una columna de agrupación",
+    "fallbackNoColumns": "Añade una columna Estado o Selección simple para agrupar las tarjetas.",
+    "fallbackPickColumn": "Elige una columna Estado o Selección simple para agrupar las tarjetas.",
+    "fallbackDeleted": "Se eliminó la columna de agrupación. Elige otra o vuelve a la vista de tabla.",
+    "fallbackMultiple": "La columna «{{name}}» permite varios valores y no puede agrupar el Kanban.",
+    "fallbackIncompatible": "La columna «{{name}}» ya no es de tipo Estado ni Selección simple."
   }
 }

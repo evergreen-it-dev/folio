@@ -44,7 +44,7 @@ import { removeSpaceToken } from '../gitCredentials.js';
 import { badRequest, conflict, forbidden, notFound } from '../errors.js';
 import * as proposals from '../proposals.js';
 import { restoreJournal } from '../journal.js';
-import { canReadTrashedTarget, MemberCache, resolveRestoredAccess } from './access.js';
+import { canReadTrashedTarget, dropRulesOfPurgedItem, MemberCache, resolveRestoredAccess } from './access.js';
 import { cleanupEmptyTrashDirs, getTrashRoot } from './paths.js';
 import * as propsSidecar from '../propsSidecar.js';
 
@@ -222,6 +222,7 @@ async function purgeDeletedSpaceLeftovers(spaceRow: TrashRow): Promise<number> {
       continue;
     }
     removed += (await query<{ id: string }>('DELETE FROM trash_items WHERE id = $1 RETURNING id', [row.id])).length;
+    await dropRulesOfPurgedItem(row);
   }
   return removed;
 }
@@ -248,6 +249,7 @@ async function purgeRows(rows: TrashRow[], label: string): Promise<number> {
       }
       await forgetPurgedSpaceToken(row);
       const deleted = (await query<{ id: string }>('DELETE FROM trash_items WHERE id = $1 RETURNING id', [row.id])).length;
+      if (deleted) await dropRulesOfPurgedItem(row);
       return deleted + (deleted ? await purgeDeletedSpaceLeftovers(row) : 0);
     });
   }
@@ -761,6 +763,7 @@ export async function purgeTrashItem(actor: User, id: string, viaToken: boolean)
     await removeTrashFiles(row);
     await forgetPurgedSpaceToken(row);
     await query('DELETE FROM trash_items WHERE id = $1', [row.id]);
+    await dropRulesOfPurgedItem(row);
     await purgeDeletedSpaceLeftovers(row);
   });
   return { ok: true };

@@ -33,6 +33,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 function stubApi(branchesResponse: unknown) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input.toString();
+    if (url.startsWith('/api/spaces/demo-space/git/restricted-count')) return jsonResponse({ pages: 2 });
     if (url.startsWith('/api/me/git-credentials')) return jsonResponse({ credentials: [] });
     if (url.startsWith('/api/git/branches')) return jsonResponse(branchesResponse);
     if (url.startsWith('/api/spaces/demo-space/connect-git')) {
@@ -100,6 +101,8 @@ describe('ConnectGitDialog — empty-remote-only gate', () => {
     await waitFor(() => expect(submitButton().disabled).toBe(false), { timeout: 3000 });
 
     fireEvent.click(submitButton());
+    // GHSA-f4q8 B: a confirmation comes first (what stays on the server, what is pushed).
+    fireEvent.click(await screen.findByRole('button', { name: 'Yes, connect' }));
 
     await waitFor(() =>
       expect(fetchMock.mock.calls.some(([input]) => String(input).startsWith('/api/spaces/demo-space/connect-git'))).toBe(true),
@@ -157,6 +160,8 @@ describe('ConnectGitDialog — an unanswerable probe must not be a dead end', ()
     await waitFor(() => expect(submitButton().disabled).toBe(false), { timeout: 3000 });
 
     fireEvent.click(submitButton());
+    // GHSA-f4q8 B: a confirmation comes first (what stays on the server, what is pushed).
+    fireEvent.click(await screen.findByRole('button', { name: 'Yes, connect' }));
     await waitFor(() =>
       expect(fetchMock.mock.calls.some(([input]) => String(input).startsWith('/api/spaces/demo-space/connect-git'))).toBe(true),
     );

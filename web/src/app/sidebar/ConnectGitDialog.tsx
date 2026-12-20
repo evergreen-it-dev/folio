@@ -47,6 +47,9 @@ export function ConnectGitDialog({ space, onClose, onConnected }: ConnectGitDial
   const branch = branchState.value;
   const [token, setToken] = useState('');
   const [addingCredential, setAddingCredential] = useState(false);
+  // The second step: what leaves the server and what stays on it, confirmed before anything is pushed.
+  const [confirming, setConfirming] = useState(false);
+  const restricted = useQuery({ queryKey: ['git-restricted-count', space], queryFn: () => api.getRestrictedGitCount(space), retry: false });
 
   const credentials = useQuery({ queryKey: ['git-credentials'], queryFn: api.getGitCredentials, retry: false });
   const savedCredentials = credentials.data?.credentials ?? [];
@@ -116,7 +119,7 @@ export function ConnectGitDialog({ space, onClose, onConnected }: ConnectGitDial
           <button
             type="submit"
             form={FORM_ID}
-            disabled={!canSubmit}
+            disabled={!canSubmit || confirming}
             className="rounded-md bg-neutral-900 px-3 py-1.5 text-sm text-white disabled:opacity-50 dark:bg-white dark:text-neutral-900"
           >
             {connect.isPending ? t('sidebar.connectGit.connecting') : t('sidebar.connectGit.action')}
@@ -131,7 +134,7 @@ export function ConnectGitDialog({ space, onClose, onConnected }: ConnectGitDial
         className="flex flex-col gap-3"
         onSubmit={(e) => {
           e.preventDefault();
-          if (canSubmit) connect.mutate();
+          if (canSubmit) setConfirming(true);
         }}
       >
         <LabeledInput
@@ -202,6 +205,27 @@ export function ConnectGitDialog({ space, onClose, onConnected }: ConnectGitDial
         />
         {savedCredentials.length > 0 && (
           <p className="-mt-2 text-xs text-neutral-500 dark:text-neutral-400">{t('sidebar.connectGit.savedTokenHint')}</p>
+        )}
+
+        {confirming && (
+          <div role="alertdialog" aria-label={t('sidebar.connectGit.confirmTitle')} className="rounded-md border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200">
+            <p className="mb-1 font-medium">{t('sidebar.connectGit.confirmTitle')}</p>
+            <p>{t('sidebar.connectGit.confirmBody', { count: restricted.data?.pages ?? 0 })}</p>
+            <p className="mt-1">{t('sidebar.connectGit.confirmHistory')}</p>
+            <div className="mt-2 flex gap-2">
+              <button
+                type="button"
+                disabled={connect.isPending}
+                onClick={() => connect.mutate()}
+                className="rounded-md bg-neutral-900 px-3 py-1.5 text-sm text-white disabled:opacity-50 dark:bg-white dark:text-neutral-900"
+              >
+                {connect.isPending ? t('sidebar.connectGit.connecting') : t('sidebar.connectGit.confirmAction')}
+              </button>
+              <button type="button" onClick={() => setConfirming(false)} className="rounded-md px-3 py-1.5 text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800">
+                {t('ui.cancel')}
+              </button>
+            </div>
+          </div>
         )}
 
         {connect.isError && (

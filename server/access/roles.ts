@@ -218,6 +218,45 @@ export async function loadPageRoleSources(userId: string, pageId: string): Promi
   };
 }
 
+/**
+ * The rule of a page id that is NOT in the index at the moment (a file on the scan-ignore list, or one a sync took away
+ * and may bring back): its own `page_access` row alone, evaluated for `space` as if the page were there. Empty when
+ * the id carries no rule. Migration 076 keeps rules alive without an index row; this is what lets the raw-file route
+ * honour them for the file while it is out of the index.
+ */
+export async function loadUnindexedRuleSources(userId: string, pageId: string, space: string): Promise<PageRoleSources> {
+  const rows = await query<{
+    page_id: string;
+    owner_id: string;
+    user_grant: PageAccessGrantRole | null;
+    group_grants: NonNullable<PageRestriction['groupGrants']>;
+  }>(
+    `SELECT a.page_id, a.owner_id,
+            (SELECT g.role FROM page_access_grants g WHERE g.page_id = a.page_id AND g.user_id = $2::uuid) AS user_grant,
+            COALESCE((SELECT json_agg(json_build_object(
+                               'role', g.role,
+                               'archived', grp.archived_at IS NOT NULL,
+                               'inSpace', EXISTS (SELECT 1 FROM space_group_roles r WHERE r.space_slug = $3 AND r.group_id = g.group_id)
+                                          OR sp.visibility IN ('instance', 'public')))
+                        FROM page_access_grants g
+                        JOIN groups grp ON grp.id = g.group_id
+                        JOIN group_members gm ON gm.group_id = g.group_id AND gm.user_id = $2::uuid
+                        LEFT JOIN spaces sp ON sp.slug = $3
+                       WHERE g.page_id = a.page_id), '[]'::json) AS group_grants
+       FROM page_access a
+      WHERE a.page_id = $1`,
+    [pageId, userId, space],
+  );
+  return {
+    restrictions: rows.map((row) => ({
+      pageId: row.page_id,
+      ownerId: row.owner_id,
+      ...(row.user_grant ? { userGrant: row.user_grant } : {}),
+      groupGrants: row.group_grants,
+    })),
+  };
+}
+
 /** The restricted pages a page is under (its own rule included), root-most first — for the access dialog. */
 export async function restrictionChain(pageId: string): Promise<Array<{ pageId: string; ownerId: string; title: string; path: string }>> {
   const rows = await query<{ page_id: string; owner_id: string; title: string; path: string }>(`SELECT * FROM (${CHAIN_SQL}) c ORDER BY length(path), path`, [pageId]);

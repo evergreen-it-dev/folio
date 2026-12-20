@@ -420,6 +420,14 @@ describe('MCP builders: forms, table columns and views, canvas -> board (real PG
       expect(renamed.view).toMatchObject({ id: viewId, name: 'Not done', rowHeight: 'tall', columns: { hidden: ['estimate'] } });
       expect((await tables.getTableSnapshot(t)).views.find((v) => v.id === viewId)?.filter.rules).toHaveLength(1);
 
+      const asKanban = ok(await call(as(editor), 'folio_table_save_view', { id: t, viewId, layout: 'kanban', groupBy: 'state' }));
+      expect(asKanban.view).toMatchObject({ id: viewId, layout: 'kanban', groupBy: 'state' });
+      const backToTable = ok(await call(as(editor), 'folio_table_save_view', { id: t, viewId, layout: 'table' }));
+      expect('layout' in (backToTable.view as Record<string, unknown>)).toBe(false);
+      expect('groupBy' in (backToTable.view as Record<string, unknown>)).toBe(false);
+
+      fails(await call(as(editor), 'folio_table_save_view', { id: t, name: 'Bad kanban', layout: 'kanban', groupBy: 'task' }), 'status or single select');
+      fails(await call(as(editor), 'folio_table_save_view', { id: t, name: 'Ghost groupBy', layout: 'kanban', groupBy: 'nope' }), 'has no column nope');
       fails(await call(as(editor), 'folio_table_save_view', { id: t }), 'name is required');
       fails(await call(as(editor), 'folio_table_save_view', { id: t, viewId }), 'nothing to change');
       fails(await call(as(editor), 'folio_table_save_view', { id: t, name: 'Bad', sort: [{ column: 'nope', dir: 'asc' }] }), 'has no column nope');

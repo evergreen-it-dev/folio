@@ -416,7 +416,10 @@ describe('git-native spaces (round 3, real git + real PG)', () => {
     expect(await git.hasRemote(dir)).toBe(true);
     const localHeadAfter = (await execFileAsync('git', ['rev-parse', 'HEAD'], { cwd: dir })).stdout.trim();
     expect(localHeadAfter).not.toBe(localHeadBefore);
-    await expect(execFileAsync('git', ['merge-base', '--is-ancestor', localHeadBefore, localHeadAfter], { cwd: dir })).resolves.toBeTruthy();
+    // GHSA-f4q8 B: what reaches the remote is ONE fresh root commit (no history behind it, so no page that was restricted at
+    // any time can leak through an old version); the previous tip stays local in refs/folio/pre-connect.
+    expect((await execFileAsync('git', ['rev-list', '--count', 'HEAD'], { cwd: dir })).stdout.trim()).toBe('1');
+    expect((await execFileAsync('git', ['rev-parse', 'refs/folio/pre-connect'], { cwd: dir })).stdout.trim()).toBe(localHeadBefore);
     const remoteHead = (await execFileAsync('git', ['rev-parse', 'main'], { cwd: bareDir })).stdout.trim();
     expect(remoteHead).toBe(localHeadAfter);
 

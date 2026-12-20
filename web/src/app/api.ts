@@ -547,6 +547,8 @@ export const api = {
    * connectSpaceToRepo doc comment). Returns the updated SpaceInfo on
    * success — callers re-fetch ['spaces'] regardless, same as syncSpace.
    */
+  /** How many restricted pages would stay on the server when the space is connected to git (instance admin). */
+  getRestrictedGitCount: (space: string) => request<{ pages: number }>(`/api/spaces/${encodeURIComponent(space)}/git/restricted-count`),
   connectGitSpace: (space: string, body: ConnectSpaceGitBody) =>
     request<SpaceInfo>(`/api/spaces/${encodeURIComponent(space)}/connect-git`, { method: 'POST', body: JSON.stringify(body) }),
 

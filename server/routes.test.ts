@@ -16,9 +16,11 @@ import { buildAdminSpacesList, buildAgentRulesInfo } from './routes.js';
 
 describe('buildAdminSpacesList (round 22 admin-api, real PG)', () => {
   let teardownSchema: () => Promise<void>;
+  let instanceAdmin: Awaited<ReturnType<typeof authStore.createUser>>;
 
   beforeAll(async () => {
     teardownSchema = await setUpTestSchema();
+    instanceAdmin = await authStore.createUser({ email: `admin-list-root-${Date.now()}@test.local`, name: 'Root', passwordHash: 'x', isAdmin: true });
   });
   afterAll(async () => {
     await teardownSchema();
@@ -35,7 +37,7 @@ describe('buildAdminSpacesList (round 22 admin-api, real PG)', () => {
     await authStore.setMembership(space.slug, viewer.id, 'viewer');
     await storage.createPage({ space: space.slug, parentPath: '', title: 'Second Page', kind: 'doc' });
 
-    const all = await buildAdminSpacesList();
+    const all = await buildAdminSpacesList(instanceAdmin);
     const found = all.find((s) => s.slug === space.slug);
     expect(found).toBeDefined();
     expect(found!.kind).toBe('local');
@@ -75,7 +77,7 @@ describe('buildAdminSpacesList (round 22 admin-api, real PG)', () => {
     const space = await storage.createSpaceFromRepo({ name: `Admin List Remote ${Date.now()}`, repoUrl: bareDir, branch: 'main', rootPath: '', createdBy: null });
 
     try {
-      const all = await buildAdminSpacesList();
+      const all = await buildAdminSpacesList(instanceAdmin);
       const found = all.find((s) => s.slug === space.slug);
       expect(found).toBeDefined();
       expect(found!.kind).toBe('remote');
@@ -87,7 +89,7 @@ describe('buildAdminSpacesList (round 22 admin-api, real PG)', () => {
 
   it('a space with zero members reports an empty members array, not an error', async () => {
     const space = await storage.createSpace(`Admin List No Members ${Date.now()}`, null);
-    const all = await buildAdminSpacesList();
+    const all = await buildAdminSpacesList(instanceAdmin);
     const found = all.find((s) => s.slug === space.slug);
     expect(found?.members).toEqual([]);
     await deleteTestSpace(space.slug);
@@ -102,7 +104,7 @@ describe('buildAdminSpacesList (round 22 admin-api, real PG)', () => {
     await authStore.setMembership(space.slug, withHandle.id, 'viewer');
     await authStore.setMembership(space.slug, noHandle.id, 'viewer');
 
-    const all = await buildAdminSpacesList();
+    const all = await buildAdminSpacesList(instanceAdmin);
     const found = all.find((s) => s.slug === space.slug)!;
     const withHandleMember = found.members.find((m) => m.userId === withHandle.id)!;
     const noHandleMember = found.members.find((m) => m.userId === noHandle.id)!;

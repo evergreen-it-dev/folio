@@ -599,6 +599,36 @@ describe('table bindState / persistDoc (real PG + real files)', () => {
     }
   });
 
+  it('RECONCILE: removing layout and groupBy in the file deletes them from the live view Y.Map', async () => {
+    const { space, id, absPath } = await makeTablePage('Table Reconcile Kanban View');
+    try {
+      const ydoc = new Y.Doc();
+      await collab.bindState(id, ydoc);
+
+      // Add kanban layout + groupBy on disk and reconcile into the live Y.Doc.
+      const withKanban = await readFile(absPath);
+      withKanban.views[0] = { ...withKanban.views[0], layout: 'kanban', groupBy: 'status' };
+      await fs.writeFile(absPath, serializeTableFile(withKanban), 'utf8');
+      await collab.bindState(id, ydoc);
+      expect(collab.tableDocFromYDoc(ydoc).views[0]).toMatchObject({ layout: 'kanban', groupBy: 'status' });
+
+      // Now remove layout + groupBy on disk (external Git edit) and reconcile again.
+      const withoutKanban = await readFile(absPath);
+      const { layout: _l, groupBy: _g, ...plainView } = withoutKanban.views[0];
+      void _l;
+      void _g;
+      withoutKanban.views[0] = plainView;
+      await fs.writeFile(absPath, serializeTableFile(withoutKanban), 'utf8');
+      await collab.bindState(id, ydoc);
+
+      const view = collab.tableDocFromYDoc(ydoc).views[0];
+      expect('layout' in view).toBe(false);
+      expect('groupBy' in view).toBe(false);
+    } finally {
+      await deleteTestSpace(space);
+    }
+  });
+
   it('RECONCILE: a row inserted at the TOP of the file shifts nobody — matching is by id, not by position', async () => {
     const { space, id, absPath } = await makeTablePage('Table Reconcile Insert');
     try {

@@ -467,7 +467,7 @@ export const outputSchemas = {
   folio_table_delete_column: { deleted: z.string().describe('Id of the deleted column') },
   folio_table_save_view: {
     created: z.boolean().describe('True when a new view was added'),
-    view: z.looseObject({ id: z.string().describe('View id'), name: z.string() }).describe('The view after the call: filter, sort, columns (hidden, order), frozen, rowHeight'),
+    view: z.looseObject({ id: z.string().describe('View id'), name: z.string() }).describe('The view after the call: filter, sort, columns (hidden, order), frozen, rowHeight, and optional layout/groupBy'),
   },
   folio_table_delete_view: { deleted: z.string().describe('Id of the deleted view') },
   form_write: {

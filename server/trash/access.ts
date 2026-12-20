@@ -25,7 +25,7 @@ import type { User } from '../../shared/contracts.js';
 import { query } from '../db/pool.js';
 import * as pageAccess from '../pageAccess.js';
 import { groupInSpaceSql } from '../access/roleSql.js';
-import { intersectAccessRules } from '../storage.js';
+import { dropPageAccessRules, intersectAccessRules } from '../storage.js';
 import type { PageAccessRule, RestoredAccess, TrashAccessEntry } from '../storage.js';
 import { isBelow } from '../access/pageTree.js';
 import type { TrashRow } from './service.js';
@@ -177,4 +177,16 @@ async function withInheritance(entries: TrashAccessEntry[], space: string, mapPa
     }
   }
   return own;
+}
+
+/**
+ * A trash item leaves for good (purge, empty, retention): the rules it carried must not stay behind as orphans in
+ * page_access (they no longer die with the index row, migration 076). Rules of a page that is live again are kept.
+ */
+export async function dropRulesOfPurgedItem(row: TrashRow): Promise<void> {
+  const ids = accessEntriesOf(row)
+    .filter((entry) => !entry.inheritedFrom?.length)
+    .map((entry) => entry.pageId);
+  if (row.kind !== 'space' && row.page_id) ids.push(row.page_id);
+  await dropPageAccessRules(ids);
 }

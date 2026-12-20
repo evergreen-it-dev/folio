@@ -74,7 +74,11 @@
     "addColumn": "열",
     "rowHeight": "행 높이",
     "rowCount": "{{total}}개 중 {{shown}}개",
-    "readOnly": "보기 전용"
+    "readOnly": "보기 전용",
+    "layout": "레이아웃",
+    "layoutTable": "표",
+    "layoutKanban": "칸반",
+    "groupBy": "그룹 기준"
   },
   "rowHeight": {
     "short": "낮게",
@@ -245,5 +249,34 @@
     "deleteRow": "행 삭제",
     "deleteRows": "{{from}}–{{to}}행 삭제",
     "hideColumn": "“{{name}}” 열 숨기기"
+  },
+  "kanban": {
+    "noValue": "값 없음",
+    "untitled": "제목 없음",
+    "emptyColumn": "카드 없음",
+    "addCard": "카드 추가",
+    "addCardIn": "{{column}}에 카드 추가",
+    "addCardSubmit": "추가",
+    "cardTitlePlaceholder": "카드 제목…",
+    "cardActions": "“{{title}}” 작업",
+    "moveTo": "이동",
+    "openDetails": "상세 보기",
+    "deleteCard": "카드 삭제",
+    "showMore": "{{count}}개 더 보기 ({{remaining}}개 남음)",
+    "undo": "실행 취소",
+    "movedToast": "“{{title}}”을(를) {{column}}(으)로 이동했습니다",
+    "deletedToast": "“{{title}}”을(를) 삭제했습니다",
+    "movedAnnouncement": "{{title}}을(를) {{column}}(으)로 이동했습니다",
+    "createdAnnouncement": "{{column}}에 {{title}}을(를) 만들었습니다",
+    "createdHidden": "카드가 생성되었지만 활성 필터에 의해 숨겨졌습니다",
+    "cardBelowFold": "카드가 {{column}} 아래쪽에 있습니다",
+    "chooseGroupColumn": "열 선택…",
+    "switchToTable": "표 보기로 전환",
+    "fallbackTitle": "칸반 그룹화 열이 필요합니다",
+    "fallbackNoColumns": "카드를 그룹화하려면 상태 또는 단일 선택 열을 추가하세요.",
+    "fallbackPickColumn": "카드를 그룹화할 상태 또는 단일 선택 열을 선택하세요.",
+    "fallbackDeleted": "그룹화 열이 삭제되었습니다. 다른 열을 선택하거나 표 보기로 돌아가세요.",
+    "fallbackMultiple": "“{{name}}” 열은 다중 선택을 허용하므로 칸반 그룹화에 사용할 수 없습니다.",
+    "fallbackIncompatible": "“{{name}}” 열은 더 이상 상태 또는 단일 선택 열이 아닙니다."
   }
 }

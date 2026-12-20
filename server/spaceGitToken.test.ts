@@ -65,7 +65,7 @@ describe('PUT /api/spaces/:space/git/token (real PG + real git over http with au
   const putToken = (space: string, token: unknown, headers: Record<string, string> = { cookie: adminCookie }) =>
     app.inject({ method: 'PUT', url: `/api/spaces/${space}/git/token`, payload: { token } as Record<string, unknown>, headers });
   const connect = (space: string, repoUrl: string, token: string) =>
-    app.inject({ method: 'POST', url: `/api/spaces/${space}/connect-git`, payload: { repoUrl, branch: 'main', token }, headers: headersFor(adminCookie) });
+    app.inject({ method: 'POST', url: `/api/spaces/${space}/connect-git`, payload: { repoUrl, branch: 'main', token }, headers: headersFor(instanceAdminCookie) });
   const syncStatus = async (space: string) => {
     const res = await app.inject({ method: 'POST', url: `/api/spaces/${space}/sync`, headers: headersFor(adminCookie) });
     expect(res.statusCode, res.body).toBe(200);
@@ -226,7 +226,7 @@ describe('PUT /api/spaces/:space/git/token (real PG + real git over http with au
   it('a connect-git without a token on a connected space is refused (409) before the orphan removal, and keeps the stored token', async () => {
     const { space } = await connectedSpace('Connect No Token');
     const other = await openGit.createEmptyRepo(`open-${repoSeq++}`);
-    const res = await app.inject({ method: 'POST', url: `/api/spaces/${space}/connect-git`, payload: { repoUrl: other, branch: 'main' }, headers: headersFor(adminCookie) });
+    const res = await app.inject({ method: 'POST', url: `/api/spaces/${space}/connect-git`, payload: { repoUrl: other, branch: 'main' }, headers: headersFor(instanceAdminCookie) });
     expect(res.statusCode).toBe(409);
     expect(await storedToken(space)).toBe('tok-right-1');
   });
@@ -235,7 +235,7 @@ describe('PUT /api/spaces/:space/git/token (real PG + real git over http with au
     const local = await newLocalSpace('Connect Orphan');
     await setSpaceToken(local, 'tok-orphan');
     const repoUrl = await openGit.createEmptyRepo(`open-${repoSeq++}`);
-    const res = await app.inject({ method: 'POST', url: `/api/spaces/${local}/connect-git`, payload: { repoUrl, branch: 'main' }, headers: headersFor(adminCookie) });
+    const res = await app.inject({ method: 'POST', url: `/api/spaces/${local}/connect-git`, payload: { repoUrl, branch: 'main' }, headers: headersFor(instanceAdminCookie) });
     expect(res.statusCode, res.body).toBe(200);
     expect(await hasSpaceToken(local)).toBe(false);
   });

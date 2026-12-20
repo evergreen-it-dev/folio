@@ -13,6 +13,7 @@ import { displayAction } from '../audit/logic';
 import { VISIBILITY_OPTIONS, accessLogDetail, makeVisibilityLabelKey, nextVisibilityOnToggle, visibilityBadgeClass, visibilityLabelKey } from './logic';
 import { SyncStatusChip } from '../../git/SyncStatusChip';
 import { normalizeRepoUrlForDisplay } from '../../sidebar/gitRepos';
+import { useAuth } from '../../auth/AuthProvider';
 import { Menu, MenuItem } from '../../ui/Menu';
 import { ConfirmDialog } from '../../ui/ConfirmDialog';
 import '../../i18n/register';
@@ -27,6 +28,7 @@ export function SpacesTab({ matrix }: SpacesTabProps) {
   const errorText = useApiErrorText();
   const queryClient = useQueryClient();
   const showToast = useToast();
+  const { user: me } = useAuth();
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [managingMembers, setManagingMembers] = useState<string | null>(null);
   const [visibilityTarget, setVisibilityTarget] = useState<{ slug: string; name: string; next: SpaceVisibility; current?: SpaceVisibility } | null>(null);
@@ -179,6 +181,9 @@ export function SpacesTab({ matrix }: SpacesTabProps) {
                               )}
                               <MenuItem
                                 icon={<Download size={14} />}
+                                // Export needs a real admin membership (an instance admin self-grants first, audited).
+                                disabled={!space.members.some((m) => m.userId === me?.id && m.role === 'admin')}
+                                title={space.members.some((m) => m.userId === me?.id && m.role === 'admin') ? undefined : t('admin.spaces.exportZipNeedsAccess')}
                                 onSelect={() => {
                                   close();
                                   window.location.assign(`/api/admin/spaces/${encodeURIComponent(space.slug)}/export.zip`);

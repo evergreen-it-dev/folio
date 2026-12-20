@@ -73,6 +73,8 @@ export function registerPublicFormRoutes(app: FastifyInstance): void {
     // kind needs) takes priority over a share token even if one was sent.
     // Outside the protected scope: request.tokenScopes is never set here, the token's scopes come from resolveAuth.
     const resolved = await session.resolveAuth(request);
+    // Same CSRF rule requireSession applies: a Teams-tab cookie is SameSite=None, so a foreign Origin is refused.
+    if (session.teamsCrossOriginRefused(resolved, request)) return reply.status(403).send({ error: 'cross-origin request refused' });
     const authed = resolved?.user ?? null;
     let submitterLabel: string;
     let guestShareId: string | undefined;

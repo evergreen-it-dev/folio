@@ -76,3 +76,8 @@ export function useToast() {
   if (!show) throw new Error('useToast must be used within <ToastProvider>');
   return show;
 }
+
+/** Optional variant for components that may mount outside <ToastProvider> (tests, isolated embeds). */
+export function useToastOptional() {
+  return useContext(ToastContext) ?? undefined;
+}

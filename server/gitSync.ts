@@ -23,11 +23,13 @@ import * as fsp from 'node:fs/promises';
 import { query } from './db/pool.js';
 import { withGitSpaceLock } from './db/redis.js';
 import * as storageMod from './storage.js';
+import * as fileAccess from './fileAccess.js';
 import * as git from './git.js';
+import * as gitRestricted from './gitRestricted.js';
 import { GitError, type GitIdentity } from './git.js';
 import { ensureAskpassScript, hasSpaceToken } from './gitCredentials.js';
-import { canAdministerSpace, effectiveRole, requireMayDelete } from './auth/session.js';
-import { badRequest, forbidden, notFound } from './errors.js';
+import { canAdministerSpace, effectivePageRole, effectiveRole, requireMayDelete, roleAtLeast } from './auth/session.js';
+import { HttpError, badRequest, forbidden, notFound } from './errors.js';
 import type { GitConflictChoice, PageAtShaResponse, PageHistoryEntry, SpaceGitConflict, User } from '../shared/contracts.js';
 // Circular import with collab.ts, which itself imports `* as gitSync from
 // './gitSync.js'` (for noteActivity). Safe here because every use below is
@@ -137,6 +139,15 @@ async function unresolvedConflicts(dir: string, branch: string, askpass: string 
   return unresolved;
 }
 
+/**
+ * A file arrived from the remote at the path of a restricted page (which never goes to git): the file takes the path, the
+ * restricted page is renamed to a free name (gitRestricted.settleCollisions, audited). Inside the sync's pause, before the scan.
+ */
+async function settleRestrictedCollisions(space: string, dir: string, collisions: readonly string[] | undefined): Promise<void> {
+  if (!collisions || collisions.length === 0) return;
+  await gitRestricted.settleCollisions(space, dir, await git.heldRootFor(dir), collisions);
+}
+
 export interface SyncResult {
   status: string;
   ahead: number;
@@ -193,6 +204,7 @@ export async function performSync(space: string, requestedBy?: GitIdentity): Pro
             await git.commitAll(dir, 'folio:update', actor);
             const base = await git.headSha(dir);
             const merge = await git.mergeFetchedRemote(dir, branch, askpass, space);
+            await settleRestrictedCollisions(space, dir, merge.collisions);
             if (merge.conflict) {
               // Remember every conflicted path durably BEFORE the commit below
               // clears git's unmerged index entries: deletion and binary conflicts
@@ -429,6 +441,7 @@ export async function resetSpaceToRemote(space: string, requestedBy?: GitIdentit
       // Until the open rooms hold the reset files, a save firing meanwhile would write their old state back over them.
       const { backupRef, changed } = await collab.withSpaceSavesPaused(space, async () => {
         const reset = await git.resetToRemote(dir, branch, askpass, space);
+        await settleRestrictedCollisions(space, dir, reset.collisions);
         const affectedPageIds: string[] = [];
         for (const repoRelPath of reset.changed) {
           const relPath = relPathUnderRoot(rootPath, repoRelPath);
@@ -468,8 +481,11 @@ export async function resetSpaceToRemote(space: string, requestedBy?: GitIdentit
  * a request can see, often on a poll (GET /api/spaces, the admin spaces
  * list) — a `git grep` per space on every such call would be needless load
  * for the overwhelming majority of spaces, which aren't conflicted at all.
+ *
+ * `viewer` filters the list by page access (no instance-admin or space-admin bypass, same as every page route):
+ * a conflict on a page the viewer cannot read is left out entirely, path included.
  */
-export async function getSpaceConflicts(space: string): Promise<SpaceGitConflict[]> {
+export async function getSpaceConflicts(space: string, viewer: User): Promise<SpaceGitConflict[]> {
   const dir = storageMod.getRepoDir(space);
   const rootPath = storageMod.getRootPath(space);
   const found: Array<{ path: string; kind: SpaceGitConflict['kind']; deletedBy?: 'folio' | 'git' }> = [];
@@ -490,8 +506,18 @@ export async function getSpaceConflicts(space: string): Promise<SpaceGitConflict
       const id = await storageMod.getEntryIdByExactPath(space, relPath);
       if (id) {
         const entry = await storageMod.getEntry(id);
+        // A page the viewer cannot read (restricted to named people, or `.agent/**` for a non-admin) is dropped whole:
+        // its path and title are exactly what the restriction hides.
+        if (entry && !roleAtLeast(await effectivePageRole(viewer, entry), 'viewer')) continue;
         out.push({ ...base, pageId: id, title: entry?.title });
         continue;
+      }
+      // An attachment only restricted pages reference is hidden from this viewer, as /files hides it.
+      try {
+        await fileAccess.requireUnindexedFileAccess(viewer, space, relPath);
+      } catch (err) {
+        if (err instanceof HttpError && err.status === 404) continue;
+        throw err;
       }
     }
     out.push(base);
@@ -516,18 +542,41 @@ async function validateResolution(space: string, repoPath: string, choice: GitCo
   if (!allowed.includes(choice)) throw badRequest(`choice "${choice}" does not fit a ${rec.kind} conflict`);
 }
 
+/**
+ * Write access to the file a conflict resolution is about. An indexed page needs the editor role on THAT page
+ * (restrictions apply, no admin bypass; 404 when the caller cannot even read it, like every page route). A file
+ * the index does not know (an attachment under `assets/`, most binary conflicts) follows the attachment rule of
+ * /files: the route already required a space editor, and a file only restricted pages reference is hidden (404).
+ * Removing such a file outright stays with a space admin, as in v0.4.9.
+ */
+async function assertMayResolveFile(space: string, relPath: string | null, id: string | null | undefined, user: User, viaToken: boolean, choice: GitConflictChoice): Promise<void> {
+  const entry = id ? await storageMod.getEntry(id) : undefined;
+  if (entry) {
+    const role = await effectivePageRole(user, entry);
+    if (!role) throw notFound('page');
+    if (!roleAtLeast(role, 'editor')) throw forbidden('requires editor+ role on this page');
+    return;
+  }
+  if (choice === 'delete-page') {
+    // No index row = no page-level check possible, yet the file gets removed: only a space admin may.
+    if (!(viaToken ? (await effectiveRole(user, space)) === 'admin' : await canAdministerSpace(user, space))) throw forbidden('only a space admin can delete a file that is not an indexed page');
+    return;
+  }
+  // Outside the content root there is no page that could reference it; inside, the same rule as reading it.
+  if (relPath !== null) await fileAccess.requireUnindexedFileAccess(user, space, relPath);
+}
+
 /** `viaToken`: the request came with an API token, which acts only through its own membership (no instance-admin bypass). */
 export async function resolveConflict(space: string, repoPath: string, choice: GitConflictChoice, requestedBy: GitIdentity | undefined, user: User, viaToken = false): Promise<SyncResult> {
   await validateResolution(space, repoPath, choice);
+  // Every choice writes or removes the conflicted file and commits it, so the caller needs write access to that file
+  // (a restricted page included), not just to the space. Re-checked under the lock below.
+  const relPath = relPathUnderRoot(storageMod.getRootPath(space), repoPath);
+  const id = relPath !== null ? await storageMod.getEntryIdByExactPath(space, relPath) : null;
   // "Delete it" goes through the ordinary page delete (trash, property sidecar, index row, links). It takes the
   // space lock itself, so it runs before the locked section below.
-  if (choice === 'delete-page') {
-    const relPath = relPathUnderRoot(storageMod.getRootPath(space), repoPath);
-    const id = relPath !== null ? await storageMod.getEntryIdByExactPath(space, relPath) : null;
-    if (id) await storageMod.deletePage(id, user.id, (e) => requireMayDelete(user, e));
-    // No index row = no page-level check above ran, yet the locked section still removes the file: only a space admin may.
-    else if (!(viaToken ? (await effectiveRole(user, space)) === 'admin' : await canAdministerSpace(user, space))) throw forbidden('only a space admin can delete a file that is not an indexed page');
-  }
+  if (choice === 'delete-page' && id) await storageMod.deletePage(id, user.id, (e) => requireMayDelete(user, e));
+  else await assertMayResolveFile(space, relPath, id, user, viaToken, choice);
   return withGitSpaceLock(space, async () => {
     const actor = requestedBy ?? authorFor(space);
     const dir = storageMod.getRepoDir(space);
@@ -536,11 +585,15 @@ export async function resolveConflict(space: string, repoPath: string, choice: G
     const rec = ledger.find((r) => r.path === repoPath);
     if (!rec || rec.kind === 'text') throw badRequest('no unresolved deletion or binary conflict for this path');
 
+    // Access may have changed, or the file been indexed, since the check above (deletePage re-checks itself).
+    if (choice !== 'delete-page') await assertMayResolveFile(space, relPath, relPath !== null ? await storageMod.getEntryIdByExactPath(space, relPath) : null, user, viaToken, choice);
     // Land pending editor writes first, so they are not written over the choice afterwards.
     await collab.flushAll();
     const abs = path.join(dir, rec.path);
     if (choice === 'delete-page') {
-      await fsp.rm(abs, { force: true });
+      // An indexed page was already moved to the trash by deletePage above: removing the path again could delete a
+      // file recreated since, with no trash copy. Only a file the index never knew still needs removing.
+      if (!id) await fsp.rm(abs, { force: true });
     } else if (choice === 'take-git') {
       if (!rec.theirsSha) throw badRequest('the remote version of this file is not recorded');
       const askpass = (await hasSpaceToken(space)) ? await ensureAskpassScript() : undefined;

@@ -424,6 +424,11 @@ export async function userForRequest(request: FastifyRequest): Promise<User | nu
   return resolved?.user ?? null;
 }
 
+/** True when a Teams-session request with an unsafe method comes from a foreign (or missing) Origin: it must be refused with 403 'cross-origin request refused'. Shared by requireSession and public-scope handlers that call resolveAuth themselves. */
+export function teamsCrossOriginRefused(resolved: ResolvedAuth | null, request: FastifyRequest): boolean {
+  return Boolean(resolved?.teamsSession) && !SAFE_METHODS.has(request.method) && !teamsOriginAllowed(request.headers.origin, request.headers.host);
+}
+
 /**
  * Blanket guard: registered as an onRequest hook on the protected route
  * scope in index.ts (everything except health/auth-state/setup/login — see
@@ -436,7 +441,7 @@ export async function requireSession(request: FastifyRequest, reply: FastifyRepl
     reply.status(401).send({ error: 'authentication required' });
     return;
   }
-  if (resolved.teamsSession && !SAFE_METHODS.has(request.method) && !teamsOriginAllowed(request.headers.origin, request.headers.host)) {
+  if (teamsCrossOriginRefused(resolved, request)) {
     reply.status(403).send({ error: 'cross-origin request refused' });
     return;
   }

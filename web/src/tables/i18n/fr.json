@@ -74,7 +74,11 @@
     "addColumn": "Colonne",
     "rowHeight": "Hauteur des lignes",
     "rowCount": "{{shown}} sur {{total}}",
-    "readOnly": "Lecture seule"
+    "readOnly": "Lecture seule",
+    "layout": "Disposition",
+    "layoutTable": "Tableau",
+    "layoutKanban": "Kanban",
+    "groupBy": "Grouper par"
   },
   "rowHeight": {
     "short": "Basse",
@@ -245,5 +249,34 @@
     "deleteRow": "Supprimer la ligne",
     "deleteRows": "Supprimer les lignes {{from}}–{{to}}",
     "hideColumn": "Masquer la colonne « {{name}} »"
+  },
+  "kanban": {
+    "noValue": "Aucune valeur",
+    "untitled": "Sans titre",
+    "emptyColumn": "Aucune carte",
+    "addCard": "Ajouter une carte",
+    "addCardIn": "Ajouter une carte dans {{column}}",
+    "addCardSubmit": "Ajouter",
+    "cardTitlePlaceholder": "Titre de la carte…",
+    "cardActions": "Actions pour « {{title}} »",
+    "moveTo": "Déplacer vers",
+    "openDetails": "Ouvrir les détails",
+    "deleteCard": "Supprimer la carte",
+    "showMore": "Afficher {{count}} de plus ({{remaining}} restantes)",
+    "undo": "Annuler",
+    "movedToast": "« {{title}} » déplacée vers {{column}}",
+    "deletedToast": "« {{title}} » supprimée",
+    "movedAnnouncement": "{{title}} déplacée vers {{column}}",
+    "createdAnnouncement": "{{title}} créée dans {{column}}",
+    "createdHidden": "Carte créée, mais masquée par les filtres actifs",
+    "cardBelowFold": "La carte se trouve plus bas dans {{column}}",
+    "chooseGroupColumn": "Choisir une colonne…",
+    "switchToTable": "Passer en vue tableau",
+    "fallbackTitle": "Le groupement Kanban nécessite une colonne",
+    "fallbackNoColumns": "Ajoutez une colonne Statut ou Sélection simple pour grouper les cartes.",
+    "fallbackPickColumn": "Choisissez une colonne Statut ou Sélection simple pour grouper les cartes.",
+    "fallbackDeleted": "La colonne de groupement a été supprimée. Choisissez une autre colonne ou revenez au tableau.",
+    "fallbackMultiple": "La colonne « {{name}} » accepte plusieurs valeurs et ne peut pas grouper le Kanban.",
+    "fallbackIncompatible": "La colonne « {{name}} » n’est plus de type Statut ou Sélection simple."
   }
 }

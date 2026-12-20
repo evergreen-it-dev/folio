@@ -57,7 +57,10 @@ describe('unresolved git conflicts are not published (issue #9)', () => {
     await fs.mkdir(seed, { recursive: true });
     await git.initWithCommit(seed, 'seed placeholder');
     await fs.writeFile(path.join(seed, 'index.md'), '---\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB0\n---\n# Home\n', 'utf8');
-    for (const [name, content] of Object.entries(files)) await fs.writeFile(path.join(seed, name), content);
+    for (const [name, content] of Object.entries(files)) {
+      await fs.mkdir(path.dirname(path.join(seed, name)), { recursive: true });
+      await fs.writeFile(path.join(seed, name), content);
+    }
     await git.commitAll(seed, 'seed', ME);
     await run('git', ['remote', 'add', 'origin', bare], { cwd: seed });
     await git.push(seed, 'main');
@@ -102,7 +105,7 @@ describe('unresolved git conflicts are not published (issue #9)', () => {
         expect(again.lastError).toBeTruthy();
         expect(await tip(s.bare)).toBe(upstream);
       }
-      expect((await gitSync.getSpaceConflicts(s.slug)).find((c) => c.path === 'note.md')).toMatchObject({ kind: 'deleted', deletedBy: 'folio' });
+      expect((await gitSync.getSpaceConflicts(s.slug, actor)).find((c) => c.path === 'note.md')).toMatchObject({ kind: 'deleted', deletedBy: 'folio' });
 
       // Restart: fresh module instances, nothing in memory.
       vi.resetModules();
@@ -211,7 +214,7 @@ describe('unresolved git conflicts are not published (issue #9)', () => {
     expect((await gitSync.performSync(s.slug)).status).toBe('conflict');
     expect((await gitSync.performSync(s.slug)).status).toBe('conflict');
     expect(await tip(s.bare)).toBe(upstream);
-    expect((await gitSync.getSpaceConflicts(s.slug))[0]).toMatchObject({ path: 'note.md', kind: 'deleted', deletedBy: 'git' });
+    expect((await gitSync.getSpaceConflicts(s.slug, actor))[0]).toMatchObject({ path: 'note.md', kind: 'deleted', deletedBy: 'git' });
 
     await gitSync.resolveConflict(s.slug, 'note.md', 'keep-page', undefined, actor);
     expect((await gitSync.performSync(s.slug)).status).toBe('clean');
@@ -228,7 +231,7 @@ describe('unresolved git conflicts are not published (issue #9)', () => {
       expect((await gitSync.performSync(s.slug)).status).toBe('conflict');
       expect((await gitSync.performSync(s.slug)).status).toBe('conflict');
       expect(await tip(s.bare)).toBe(upstream);
-      expect((await gitSync.getSpaceConflicts(s.slug))[0]).toMatchObject({ path: 'doc.pdf', kind: 'binary' });
+      expect((await gitSync.getSpaceConflicts(s.slug, actor))[0]).toMatchObject({ path: 'doc.pdf', kind: 'binary' });
       await expect(gitSync.resolveConflict(s.slug, 'doc.pdf', 'delete-page', undefined, actor)).rejects.toThrow();
 
       await gitSync.resolveConflict(s.slug, 'doc.pdf', choice, undefined, actor);
@@ -246,7 +249,7 @@ describe('unresolved git conflicts are not published (issue #9)', () => {
     expect((await gitSync.performSync(s.slug)).status).toBe('conflict');
     expect((await gitSync.performSync(s.slug)).status).toBe('conflict');
     expect(await tip(s.bare)).toBe(upstream);
-    expect((await gitSync.getSpaceConflicts(s.slug))[0]).toMatchObject({ path: 'note.md', kind: 'text' });
+    expect((await gitSync.getSpaceConflicts(s.slug, actor))[0]).toMatchObject({ path: 'note.md', kind: 'text' });
 
     await fs.writeFile(path.join(s.dir, 'note.md'), note('both'), 'utf8');
     expect((await gitSync.performSync(s.slug)).status).toBe('clean');
@@ -275,4 +278,119 @@ describe('unresolved git conflicts are not published (issue #9)', () => {
     expect(await tip(s.bare)).toBe(upstream);
     await deleteTestSpace(s.slug);
   }, 60_000);
+
+  /** A restricted PDF page with a binary conflict; `outsider` is an editor outside the restriction, `granted` one on it. */
+  async function restrictedBinaryConflict() {
+    const s = await setup({ 'doc.pdf': pdf('base') });
+    await otherPush(s.other, s.bare, 'new pdf upstream', () => fs.writeFile(path.join(s.other, 'doc.pdf'), pdf('GIT')));
+    await fs.writeFile(path.join(s.dir, 'doc.pdf'), pdf('FOLIO'));
+    expect((await gitSync.performSync(s.slug)).status).toBe('conflict');
+    const owner = await authStore.createUser({ email: `conf-own-${Date.now()}@example.test`, name: 'Owner', passwordHash: 'x', isAdmin: false });
+    const granted = await authStore.createUser({ email: `conf-grant-${Date.now()}@example.test`, name: 'Granted', passwordHash: 'x', isAdmin: false });
+    await authStore.setMembership(s.slug, owner.id, 'editor');
+    await authStore.setMembership(s.slug, granted.id, 'viewer');
+    const id = (await storage.getEntryIdByExactPath(s.slug, 'doc.pdf'))!;
+    expect(id).toBeTruthy();
+    await pageAccess.setAccess(owner, (await storage.getEntry(id))!, 'restricted', [{ userId: granted.id, role: 'editor' }]);
+    return { s, granted };
+  }
+
+  it('an editor outside a page restriction cannot resolve its conflict (take-git / keep-mine): 404, file and ledger unchanged; a granted editor can', async () => {
+    for (const choice of ['take-git', 'keep-mine'] as const) {
+      const { s, granted } = await restrictedBinaryConflict();
+      // `actor` is a space editor but not on the restricted page: it cannot even read it.
+      await expect(gitSync.resolveConflict(s.slug, 'doc.pdf', choice, undefined, actor)).rejects.toMatchObject({ status: 404 });
+      expect((await fs.readFile(path.join(s.dir, 'doc.pdf'))).equals(pdf('FOLIO'))).toBe(true);
+      expect(await git.readConflictLedger(s.dir)).toMatchObject([{ path: 'doc.pdf', kind: 'binary' }]);
+
+      // On the restriction as a viewer only: readable, so 403.
+      await pageAccess.setAccess(actor, (await storage.getEntry((await storage.getEntryIdByExactPath(s.slug, 'doc.pdf'))!))!, 'restricted', [{ userId: granted.id, role: 'editor' }, { userId: actor.id, role: 'viewer' }]);
+      await expect(gitSync.resolveConflict(s.slug, 'doc.pdf', choice, undefined, actor)).rejects.toMatchObject({ status: 403 });
+      expect((await fs.readFile(path.join(s.dir, 'doc.pdf'))).equals(pdf('FOLIO'))).toBe(true);
+
+      await gitSync.resolveConflict(s.slug, 'doc.pdf', choice, undefined, granted);
+      expect(await git.readConflictLedger(s.dir)).toEqual([]);
+      expect((await fs.readFile(path.join(s.dir, 'doc.pdf'))).equals(pdf(choice === 'take-git' ? 'GIT' : 'FOLIO'))).toBe(true);
+      await deleteTestSpace(s.slug);
+    }
+  }, 90_000);
+
+  it('the conflict list hides a restricted page (path and title) from anyone who cannot read it', async () => {
+    const { s, granted } = await restrictedBinaryConflict();
+    expect((await gitSync.getSpaceConflicts(s.slug, actor)).map((c) => c.path)).not.toContain('doc.pdf');
+    expect(await gitSync.getSpaceConflicts(s.slug, actor)).toEqual([]);
+    // Granted viewer-or-better sees it, with the page id.
+    expect(await gitSync.getSpaceConflicts(s.slug, granted)).toMatchObject([{ path: 'doc.pdf', kind: 'binary', pageId: expect.any(String) }]);
+    // An instance admin without membership has no page access either: nothing leaks to them.
+    const root = await authStore.createUser({ email: `conf-rootadm-${Date.now()}@example.test`, name: 'Root', passwordHash: 'x', isAdmin: true });
+    expect(await gitSync.getSpaceConflicts(s.slug, root)).toEqual([]);
+    await deleteTestSpace(s.slug);
+  }, 60_000);
+
+  it('"delete-page" on an indexed page trashes it once: a file put back at the same path afterwards is not removed again', async () => {
+    const s = await setup({ 'note.md': note('base') });
+    await otherPush(s.other, s.bare, 'edit note', () => fs.writeFile(path.join(s.other, 'note.md'), note('edited in git'), 'utf8'));
+    await fs.rm(path.join(s.dir, 'note.md'));
+    expect((await gitSync.performSync(s.slug)).status).toBe('conflict');
+
+    // Recreate the path right after deletePage released the space lock, before the locked commit section.
+    const realDelete = storage.deletePage;
+    const spy = vi.spyOn(storage, 'deletePage').mockImplementation(async (...args) => {
+      const out = await realDelete(...args);
+      await fs.writeFile(path.join(s.dir, 'note.md'), 'recreated meanwhile');
+      return out;
+    });
+    try {
+      await gitSync.resolveConflict(s.slug, 'note.md', 'delete-page', undefined, actor);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await fs.readFile(path.join(s.dir, 'note.md'), 'utf8')).toBe('recreated meanwhile');
+    expect((await query(`SELECT 1 FROM trash_items WHERE space_slug = $1 AND page_id = $2`, [s.slug, NOTE_ID])).length).toBe(1);
+    expect(await git.readConflictLedger(s.dir)).toEqual([]);
+    await deleteTestSpace(s.slug);
+  }, 60_000);
+
+  const REF_ID = '01ARZ3NDEKTSV4RRFFQ69G5FB2';
+  const refPage = (withImage: boolean) => `---\nid: ${REF_ID}\n---\n# Ref\n\n${withImage ? '![pic](assets/pic.png)\n' : 'no image\n'}`;
+
+  /** An attachment (not an indexed page) with a binary conflict; `ref.md` embeds it when `withImage`. */
+  async function attachmentConflict(withImage: boolean) {
+    const s = await setup({ 'assets/pic.png': pdf('base'), 'ref.md': refPage(withImage) });
+    await otherPush(s.other, s.bare, 'new pic upstream', () => fs.writeFile(path.join(s.other, 'assets/pic.png'), pdf('GIT')));
+    await fs.writeFile(path.join(s.dir, 'assets/pic.png'), pdf('FOLIO'));
+    expect((await gitSync.performSync(s.slug)).status).toBe('conflict');
+    expect(await storage.getEntryIdByExactPath(s.slug, 'assets/pic.png')).toBeFalsy();
+    return s;
+  }
+
+  it('a plain space editor resolves a binary conflict on an unindexed attachment (take-git)', async () => {
+    for (const withImage of [false, true]) {
+      const s = await attachmentConflict(withImage);
+      expect(await gitSync.getSpaceConflicts(s.slug, actor)).toMatchObject([{ path: 'assets/pic.png', kind: 'binary' }]);
+      await gitSync.resolveConflict(s.slug, 'assets/pic.png', 'take-git', undefined, actor);
+      expect((await fs.readFile(path.join(s.dir, 'assets/pic.png'))).equals(pdf('GIT'))).toBe(true);
+      expect(await git.readConflictLedger(s.dir)).toEqual([]);
+      await deleteTestSpace(s.slug);
+    }
+  }, 90_000);
+
+  it('an attachment only a page restricted away from the editor references: 404 for resolving, hidden from the list, visible to a grantee', async () => {
+    const s = await attachmentConflict(true);
+    const owner = await authStore.createUser({ email: `conf-aown-${Date.now()}@example.test`, name: 'Owner', passwordHash: 'x', isAdmin: false });
+    const granted = await authStore.createUser({ email: `conf-agr-${Date.now()}@example.test`, name: 'Granted', passwordHash: 'x', isAdmin: false });
+    await authStore.setMembership(s.slug, owner.id, 'editor');
+    await authStore.setMembership(s.slug, granted.id, 'editor');
+    await pageAccess.setAccess(owner, (await storage.getEntry(REF_ID))!, 'restricted', [{ userId: granted.id, role: 'editor' }]);
+
+    await expect(gitSync.resolveConflict(s.slug, 'assets/pic.png', 'take-git', undefined, actor)).rejects.toMatchObject({ status: 404 });
+    expect((await fs.readFile(path.join(s.dir, 'assets/pic.png'))).equals(pdf('FOLIO'))).toBe(true);
+    expect(await git.readConflictLedger(s.dir)).toMatchObject([{ path: 'assets/pic.png', kind: 'binary' }]);
+    expect(await gitSync.getSpaceConflicts(s.slug, actor)).toEqual([]);
+    expect(await gitSync.getSpaceConflicts(s.slug, granted)).toMatchObject([{ path: 'assets/pic.png' }]);
+
+    await gitSync.resolveConflict(s.slug, 'assets/pic.png', 'take-git', undefined, granted);
+    expect((await fs.readFile(path.join(s.dir, 'assets/pic.png'))).equals(pdf('GIT'))).toBe(true);
+    await deleteTestSpace(s.slug);
+  }, 90_000);
 });

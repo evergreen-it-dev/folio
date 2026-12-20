@@ -4,6 +4,30 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ## [Unreleased]
 
+## [0.4.14] - 2026-12-20
+
+Security release. Fixes the space export and page-restriction gaps reported privately in [GHSA-hpw7-245x-2g7p](https://github.com/evergreen-it-dev/folio/security/advisories/GHSA-hpw7-245x-2g7p) and [GHSA-f4q8-h67h-x5r2](https://github.com/evergreen-it-dev/folio/security/advisories/GHSA-f4q8-h67h-x5r2) by Damien Degois ([@babs](https://github.com/babs)), and adds a Kanban layout for table views (#85 by Damien Degois ([@babs](https://github.com/babs))). Two migrations (076 and 077) run on start.
+
+### Added
+
+- **Kanban layout for data table views** (#85 by Damien Degois ([@babs](https://github.com/babs))). A view can be switched from the grid to a Kanban board grouped by a `status` or a single `select` column: one board column per option, plus one for empty values and one for values no longer in the list. Cards can be dragged between columns (which sets the cell), moved with an accessible card action menu, created in a column with a quick-add, and every change has Undo. Each view keeps its own layout. The view is stored in the table's front matter as `layout: kanban` and `groupBy`, and is omitted when unused. MCP `folio_table_save_view` takes `layout` (`table` or `kanban`) and `groupBy`.
+
+### Security
+
+- **The space ZIP export is for space administrators only, filtered by page access, and audited** ([GHSA-hpw7-245x-2g7p](https://github.com/evergreen-it-dev/folio/security/advisories/GHSA-hpw7-245x-2g7p)). The admin export route used to check only the instance-administrator flag and packed the whole space: private spaces without membership, restricted pages and `.agent/**`. It now needs the administrator role in the space itself (an instance administrator without a role gets `404` and must first give themselves access to the space, which is audited). The archive leaves out pages the exporter cannot read, with their folders, property sidecars and the attachments only those pages use, including a restricted page the scan ignores. Each export is written to the audit log and the space access log as `space.export`, with the number of files and of omitted pages. The menu item is disabled, with a hint, for an instance administrator who is not a space administrator.
+- **Page restrictions outlive the index row** ([GHSA-f4q8-h67h-x5r2](https://github.com/evergreen-it-dev/folio/security/advisories/GHSA-f4q8-h67h-x5r2)). Rules and grants of a page are keyed by its id and are no longer deleted when its index row goes away (a full scan that no longer sees the page, a file moved or renamed outside Folio, a git sync that removes and restores it). Before, such a page came back open to every member of the space. Rules are dropped only on a real deletion (the trash copy exists, or the trash is purged) or when the space is deleted (migration 076). While a restricted Markdown page is out of the index, `/files` serves it only to people its rule lets in, and never to share links or public sites.
+- **Restricted pages never go to a space's git remote** ([GHSA-f4q8-h67h-x5r2](https://github.com/evergreen-it-dev/folio/security/advisories/GHSA-f4q8-h67h-x5r2)). They live only on the Folio server: restricted pages and everything below them, their sidecars and the attachments only they use are kept out of commits and pushes (migration 077). `POST /api/spaces/:space/connect-git` now needs an instance administrator, pushes one fresh root commit of the filtered tree (the local history is kept in `refs/folio/pre-connect`), and is audited as `space.git_connected`; the connect dialog shows how many restricted pages stay on the server. A push first checks the unpushed commits, and commits that ever held a restricted file are squashed onto the remote branch (the old tip stays local in `refs/folio/pre-squash/*`), otherwise the push is refused. What administrators will notice:
+  - A page that becomes restricted stops being pushed and its git history ends there; versions already on the remote stay there. Changing a page's access triggers a commit.
+  - An attachment shared with an open page stays in git.
+  - If the remote has a file at the path of a restricted page, the remote file keeps the path and the restricted page is renamed with a `-restricted` suffix (audited as `git.restricted_renamed`).
+  - Merge and "Take the version from Git" set local restricted files aside instead of letting git overwrite them.
+- **Git conflict resolution and the conflict list respect page access** ([GHSA-f4q8-h67h-x5r2](https://github.com/evergreen-it-dev/folio/security/advisories/GHSA-f4q8-h67h-x5r2)). `resolve-conflict` (take-git, keep-mine, keep-page) needs the editor role on the page itself and answers `404` for a page the caller cannot read, checked again under the git lock; a file the index does not know (an attachment) follows the `/files` rule, and deleting such a file stays with a space administrator. The space conflict list leaves out conflicts on pages and attachments the viewer cannot read, path and title included.
+- **Form submit refuses a Teams session from a foreign Origin** ([GHSA-f4q8-h67h-x5r2](https://github.com/evergreen-it-dev/folio/security/advisories/GHSA-f4q8-h67h-x5r2)). `POST /api/forms/:id/submit` runs outside the protected scope and now applies the same Teams cross-origin check as the rest of the API.
+
+### Fixed
+
+- Resolving a conflict with "delete page" on an indexed page no longer removes the path a second time after the page was moved to the trash.
+
 ## [0.4.13] - 2026-12-20
 
 Opt-in external OIDC / RFC 9068 Bearer JWT authentication on `/mcp` (#81 by Damien Degois ([@babs](https://github.com/babs)), closes #80). Off by default, no migrations.

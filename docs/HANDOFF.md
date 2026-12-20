@@ -4,7 +4,7 @@ The current state of Folio, for whoever picks the work up next — a person or
 an agent. It describes what exists now. It is rewritten with every public
 update rather than appended to, so there is no history to dig through.
 
-Version: **0.4.13**.
+Version: **0.4.14**.
 
 ## What Folio is
 
@@ -40,7 +40,7 @@ endpoints. A restart resets them, and a second process would count on its own.
 |---|---|---|
 | Document | `*.md` | Title is the first `#` heading. Front matter holds Folio's own keys (`id`, `order`, `status`, `icon`, `cover`); keys written by other tools are kept as they are. A space bound to a folder of a repository writes no `id` at all (see "Spaces inside a product repository") |
 | Whiteboard | `*.excalidraw.svg` | An SVG with the editable scene embedded |
-| Data table | `*.table.md` | Schema and views in front matter, rows as a GFM table |
+| Data table | `*.table.md` | Schema and views in front matter (table or optional `kanban` layout grouped by a `status` or single `select` column, omitted when unused), rows as a GFM table |
 | Form | `*.form.md` | Paired one to one with a data table |
 | PDF | `*.pdf` | View only. Never written to by Folio |
 | Office | `*.docx`, `*.xlsx`, `*.pptx` | View only, rendered in the browser |

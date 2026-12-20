@@ -153,4 +153,25 @@ describe('POST /api/forms/:id/submit requires access to the form page', () => {
     expect((await submit(forms.open, {})).statusCode).toBe(404);
     expect(await rowCount(forms.open)).toBe(before);
   });
+
+  it('a Teams-tab session: foreign or missing Origin is refused (403, no row); the instance origin submits', async () => {
+    const teams = await authStore.createSession(viewer.id, {}, { teams: true });
+    const teamsAuth: Auth = { cookie: `${session.SESSION_COOKIE_NAME}=${teams.token}` };
+    const before = await rowCount(forms.open);
+    for (const origin of ['https://evil.example', undefined]) {
+      const res = await submit(forms.open, { ...teamsAuth, ...(origin ? { origin } : {}) });
+      expect(res.statusCode).toBe(403);
+      expect(res.json()).toEqual({ error: 'cross-origin request refused' });
+    }
+    expect(await rowCount(forms.open)).toBe(before);
+    const ok = await submit(forms.open, { ...teamsAuth, origin: 'https://folio.test', host: 'folio.test' });
+    expect(ok.statusCode).toBe(201);
+    expect(await rowCount(forms.open)).toBe(before + 1);
+  });
+
+  it('a normal (non-Teams) session is unaffected by a foreign Origin', async () => {
+    const before = await rowCount(forms.open);
+    expect((await submit(forms.open, { ...viewerAuth, origin: 'https://evil.example' })).statusCode).toBe(201);
+    expect(await rowCount(forms.open)).toBe(before + 1);
+  });
 });

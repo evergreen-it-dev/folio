@@ -178,6 +178,12 @@ export function applyPatch(doc: TableDoc, patch: TablePatch): TableDoc {
           delete values[patch.id];
           return { ...row, values };
         }),
+        views: doc.views.map((view) => {
+          if (view.groupBy !== patch.id) return view;
+          const next = { ...view };
+          delete next.groupBy;
+          return next;
+        }),
       };
     }
     case 'views:create':
@@ -185,7 +191,14 @@ export function applyPatch(doc: TableDoc, patch: TablePatch): TableDoc {
     case 'views:update':
       return {
         ...doc,
-        views: doc.views.map((view) => (view.id === patch.id ? { ...view, ...patch.patch } : view)),
+        views: doc.views.map((view) => {
+          if (view.id !== patch.id) return view;
+          const next = { ...view, ...patch.patch } as Record<string, unknown>;
+          for (const [key, val] of Object.entries(next)) {
+            if (val === undefined) delete next[key];
+          }
+          return next as typeof view;
+        }),
       };
     case 'views:delete':
       // Spec §5: "The last view cannot be deleted" — enforced here as well as

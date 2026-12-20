@@ -29,6 +29,7 @@ import {
   updatePageBodySchema,
   validateRecentPagesBodySchema,
   AGENT_FOLDER,
+  type User,
   officeFormat,
   uiLanguageSchema,
 } from '../shared/contracts.js';
@@ -90,6 +91,7 @@ import * as groupRoutes from './groups/routes.js';
 import * as assets from './assets.js';
 import * as git from './git.js';
 import * as gitSync from './gitSync.js';
+import * as gitRestricted from './gitRestricted.js';
 import { inspectFilePageUpload, replaceFilePage, restoreFilePageVersion } from './filePages.js';
 import { startPeriodicFetchForSpace } from './gitSync.js';
 import * as gitTree from './gitTree.js';
@@ -184,7 +186,7 @@ export interface AdminSpaceInfo {
 }
 
 /** Exported (not just inline in the route below) so it's directly unit-testable without a Fastify app/HTTP layer — see server/routes.test.ts. */
-export async function buildAdminSpacesList(): Promise<AdminSpaceInfo[]> {
+export async function buildAdminSpacesList(viewer: User): Promise<AdminSpaceInfo[]> {
   const spaces = await storage.listSpaces();
   const result: AdminSpaceInfo[] = [];
   for (const s of spaces) {
@@ -201,7 +203,7 @@ export async function buildAdminSpacesList(): Promise<AdminSpaceInfo[]> {
     // load; a `git grep` per space would be wasted work for the common
     // "nothing's conflicted" case).
     const baseGit: SpaceGitInfo = s.git!;
-    const gitInfo: SpaceGitInfo = baseGit.status === 'conflict' ? { ...baseGit, conflicts: await gitSync.getSpaceConflicts(s.slug) } : baseGit;
+    const gitInfo: SpaceGitInfo = baseGit.status === 'conflict' ? { ...baseGit, conflicts: await gitSync.getSpaceConflicts(s.slug, viewer) } : baseGit;
     result.push({
       slug: s.slug,
       name: s.name,
@@ -249,6 +251,17 @@ export function buildAgentRulesInfo(pages: number, canAdminister: boolean, writi
  * requireSpaceRole/requirePageRole in auth/session.ts for the per-route
  * viewer/editor role checks layered on top of that blanket session guard).
  */
+/** Host of a repository URL for the audit trail (https://host/..., ssh://host/..., git@host:path); the path and any credentials stay out. */
+function repoHost(repoUrl: string): string {
+  const scp = /^[\w.-]+@([^:/\s]+):/.exec(repoUrl);
+  if (scp) return scp[1];
+  try {
+    return new URL(repoUrl).host;
+  } catch {
+    return '';
+  }
+}
+
 export function registerRoutes(app: FastifyInstance): void {
   // --- Config -----------------------------------------------------------
 
@@ -423,7 +436,7 @@ export function registerRoutes(app: FastifyInstance): void {
         const info: SpaceInfo = {
           ...s,
           myRole: myRoles[s.slug],
-          git: s.git && s.git.status === 'conflict' ? { ...s.git, conflicts: await gitSync.getSpaceConflicts(s.slug) } : s.git,
+          git: s.git && s.git.status === 'conflict' ? { ...s.git, conflicts: await gitSync.getSpaceConflicts(s.slug, user) } : s.git,
         };
         // The ignore list names folders of the repository: space admins only (the effective `lightFootprint` flag is not a secret).
         if (!adminSlugs.has(s.slug)) delete info.scanIgnore;
@@ -458,15 +471,17 @@ export function registerRoutes(app: FastifyInstance): void {
     // the reconnaissance a stolen read-scoped token should never get.
     session.requireCookieAuth(request);
     session.requireInstanceAdmin(request);
-    return buildAdminSpacesList();
+    return buildAdminSpacesList(request.authUser!);
   });
 
   app.get('/api/admin/spaces/:space/export.zip', async (request, reply) => {
+    // Content, not management: a space ADMIN member only (docs/spec-access.md — no content path on isAdmin alone).
+    // An instance admin who is not a member admin self-grants first (audited). requireSpaceRole has no instance-admin bypass.
     session.requireCookieAuth(request);
-    session.requireInstanceAdmin(request);
     const { space } = request.params as { space: string };
-    if (!(await storage.spaceExists(space))) throw notFound('space');
-    const archive = await buildSpaceZip(space);
+    await session.requireSpaceRole(request, space, 'admin');
+    const { archive, files, omittedPages } = await buildSpaceZip(space, request.authUser!);
+    recordAudit(request.authUser!.id, 'space.export', space, { files, omittedPages });
     reply.header('Content-Type', 'application/zip');
     reply.header('Content-Disposition', `attachment; filename="${space}.zip"`);
     reply.header('Cache-Control', 'no-store');
@@ -676,7 +691,7 @@ export function registerRoutes(app: FastifyInstance): void {
     const info = await storage.getSpaceInfo(space);
     if (!info || !info.git) throw badRequest('space not found');
     if (info.git.status === 'conflict') {
-      return { ...info.git, conflicts: await gitSync.getSpaceConflicts(space) };
+      return { ...info.git, conflicts: await gitSync.getSpaceConflicts(space, request.authUser!) };
     }
     return info.git;
   });
@@ -712,7 +727,7 @@ export function registerRoutes(app: FastifyInstance): void {
     await gitSync.resolveConflict(space, body.path, body.choice, { name: user.name, email: user.email }, user, request.tokenScopes !== undefined);
     const info = await storage.getSpaceInfo(space);
     if (!info || !info.git) throw badRequest('space not found');
-    const git: SpaceGitInfo = info.git.status === 'conflict' ? { ...info.git, conflicts: await gitSync.getSpaceConflicts(space) } : info.git;
+    const git: SpaceGitInfo = info.git.status === 'conflict' ? { ...info.git, conflicts: await gitSync.getSpaceConflicts(space, user) } : info.git;
     return { git };
   });
 
@@ -739,7 +754,7 @@ export function registerRoutes(app: FastifyInstance): void {
     const result = await gitSync.resetSpaceToRemote(space, { name: user.name, email: user.email });
     const info = await storage.getSpaceInfo(space);
     if (!info || !info.git) throw badRequest('space not found');
-    const git: SpaceGitInfo = info.git.status === 'conflict' ? { ...info.git, conflicts: await gitSync.getSpaceConflicts(space) } : info.git;
+    const git: SpaceGitInfo = info.git.status === 'conflict' ? { ...info.git, conflicts: await gitSync.getSpaceConflicts(space, user) } : info.git;
     return { git, backupRef: result.backupRef, changedCount: result.changedCount };
   });
 
@@ -758,9 +773,11 @@ export function registerRoutes(app: FastifyInstance): void {
     assertNotDemo('Connecting a space to a git repository');
     session.requireCookieAuth(request);
     const { space } = request.params as { space: string };
-    await session.requireSpaceRole(request, space, 'admin');
+    // INSTANCE admin only (GHSA-f4q8 B): connecting pushes the space's content to a repository of the caller's choice, a decision about where
+    // the instance's data goes, not a space-level setting. Checked before anything is looked up, so a non-admin learns nothing about the space.
+    const admin = session.requireInstanceAdmin(request);
     session.requireWriteScope(request);
-    const user = request.authUser!;
+    const user = admin;
     const body = parseBody(connectSpaceGitBodySchema, request.body);
     // Same QA-3 P0 guard as POST /api/spaces: a `file://`/bare-path "remote"
     // here would attach a stranger's local repository as this space's origin
@@ -773,9 +790,23 @@ export function registerRoutes(app: FastifyInstance): void {
     }
     git.assertNoRepoUrlUserinfo(body.repoUrl);
     const token = await userGitCredentials.resolveGitToken(user.id, body.repoUrl, body.token);
-    const info = await storage.connectSpaceToRepo(space, { repoUrl: body.repoUrl, branch: body.branch ?? 'main', token });
+    const info = await storage.connectSpaceToRepo(space, {
+      repoUrl: body.repoUrl,
+      branch: body.branch ?? 'main',
+      token,
+      onConnected: ({ restrictedPages }) => recordAudit(user.id, 'space.git_connected', space, { host: repoHost(body.repoUrl), branch: body.branch ?? 'main', restrictedPages }),
+    });
     await startPeriodicFetchForSpace(space);
     return info;
+  });
+
+  /** How many restricted pages would stay on the server if the space were connected to git: the number the "Connect git" confirmation shows. Instance admin only, like connecting itself. */
+  app.get('/api/spaces/:space/git/restricted-count', async (request) => {
+    session.requireCookieAuth(request);
+    session.requireInstanceAdmin(request);
+    const { space } = request.params as { space: string };
+    if (!(await storage.getSpaceInfo(space))) throw notFound('space');
+    return { pages: (await gitRestricted.restrictedPlanFor(space)).set.pages ?? 0 };
   });
 
   /** Replaces or removes the https token of a connected space (contract: setSpaceGitTokenBodySchema). Same gate as connect-git. */
@@ -1215,6 +1246,8 @@ export function registerRoutes(app: FastifyInstance): void {
     session.requireCookieAuth(request);
     const body = parseBody(updatePageAccessBodySchema, request.body);
     await pageAccess.setAccess(request.authUser!, entry, body.visibility, body.grants);
+    // A page that became restricted leaves the repository (and the remote) with the next commit; one that was opened comes back.
+    gitSync.noteActivity(entry.space);
     const role = await session.effectivePageRole(request.authUser!, entry);
     recordAudit(request.authUser!.id, 'page.access', id, { visibility: body.visibility, grants: body.grants.length });
     return pageAccess.getInfo(request.authUser!, entry, role!);

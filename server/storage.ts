@@ -3841,6 +3841,8 @@ export async function connectSpaceToRepo(
     branch: string;
     /** Https token, if any — handed to git for this call only, and stored under the space's slug once the space is connected: a refused connect never touches a token already stored. Without one, a token left under the slug is removed once the remote is known to be empty. */
     token?: string;
+    /** Called once the space is connected, with how many restricted pages stayed out of the pushed commit. */
+    onConnected?: (result: { restrictedPages: number }) => void;
   },
 ): Promise<SpaceInfo & { vaultDetected?: boolean }> {
   const repoUrl = opts.repoUrl.trim();
@@ -3873,6 +3875,8 @@ export async function connectSpaceToRepo(
     if (!token) await removeSpaceToken(space);
 
     const dir = repoDir(space);
+    let previousTip: string | null = null;
+    let restrictedPages = 0;
     try {
       await git.addRemote(dir, repoUrl);
       // A local space's content isn't necessarily committed yet — createPage/writeDocBody
@@ -3885,9 +3889,16 @@ export async function connectSpaceToRepo(
       // there WAS anything new to commit: a space with nothing pending (just its original
       // init commit) still needs that commit to actually reach the — until now genuinely
       // empty — remote.
-      await git.commitAll(dir, `docs(${space}): connect to remote`, { name: 'Folio', email: 'folio@instance' });
+      //
+      // GHSA-f4q8 B: what is pushed is ONE fresh root commit of the working tree WITHOUT the restricted pages (their
+      // files, folders, sidecars and attachments only they use): the history behind it, which holds every past
+      // version of those pages, never leaves the server (the old tip is kept in refs/folio/pre-connect, local only).
+      const root = await git.commitFilteredRoot(dir, `docs(${space}): connect to remote`, { name: 'Folio', email: 'folio@instance' });
+      previousTip = root.previousTip;
+      restrictedPages = root.restricted;
       await git.push(dir, branch, askpassScript, undefined, token);
     } catch (err) {
+      await git.revertFilteredRoot(dir, previousTip).catch(() => {});
       await git.removeRemote(dir, 'origin').catch(() => {});
       throw badRequest(`could not connect the repository: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -3899,6 +3910,7 @@ export async function connectSpaceToRepo(
     ]);
     if (token) await setSpaceToken(space, token);
 
+    opts.onConnected?.({ restrictedPages });
     await scanSpace(space);
     const updated = await getSpaceInfo(space);
     if (!updated) throw new Error('internal: space connected but not indexed');
@@ -5957,7 +5969,7 @@ async function buildSpaceSnapshot(space: string): Promise<TrashSpaceSnapshot | n
   const journalRow = await queryOne<{ journal_folder: string | null; journal_template: string | null }>('SELECT journal_folder, journal_template FROM spaces WHERE slug = $1', [space]);
   const members = await query<{ user_id: string; role: string }>('SELECT user_id, role FROM space_members WHERE space_slug = $1', [space]);
   const groupRoles = await query<{ group_id: string; role: string }>('SELECT group_id, role FROM space_group_roles WHERE space_slug = $1', [space]);
-  // The `DELETE FROM spaces` below cascades to pages_index and, through it, to every page-access rule of the space.
+  // The `DELETE FROM spaces` below cascades to pages_index and, through page_access.space_slug (migration 076), to every page-access rule of the space.
   const access = await snapshotPageAccess(space, { all: true });
   const ids = await snapshotIndexOnlyIds(space, { all: true });
   return {
@@ -5986,6 +5998,16 @@ async function buildSpaceSnapshot(space: string): Promise<TrashSpaceSnapshot | n
     members: members.map((m) => ({ userId: m.user_id, role: m.role })),
     ...(groupRoles.length > 0 ? { groupRoles: groupRoles.map((r) => ({ groupId: r.group_id, role: r.role })) } : {}),
   };
+}
+
+/**
+ * Removes the page-access rules (and, by cascade, their grants) of pages that were REALLY deleted. Only ids that are not
+ * in the index: a page the scan still sees keeps its rule. The scan itself never calls this (a path that vanished from
+ * the scan may come back; the rule must be waiting for it).
+ */
+export async function dropPageAccessRules(pageIds: string[]): Promise<void> {
+  if (pageIds.length === 0) return;
+  await query('DELETE FROM page_access WHERE page_id = ANY($1::text[]) AND NOT EXISTS (SELECT 1 FROM pages_index p WHERE p.id = page_access.page_id)', [pageIds]);
 }
 
 /** The trash payload of a deleted page (or folder): the access rules of the restricted pages it takes along, and (light footprint) the ids its files do not carry; null when there is neither. */
@@ -6101,6 +6123,8 @@ export async function deletePage(id: string, deletedBy: string | null, assertMay
     await propsSidecar.removeSidecars(root, props);
 
     await scanSpace(space);
+    // Rules no longer die with the index row (migration 076): the deletion removes them itself, once the trash item holds a copy.
+    await dropPageAccessRules(((record.payload as TrashPagePayload | null)?.access ?? []).filter((e) => !e.inheritedFrom?.length).map((e) => e.pageId));
     return trashId;
   });
 }

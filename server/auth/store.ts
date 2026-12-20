@@ -668,13 +668,16 @@ const ACCESS_LOG_ACTIONS = [
   'access.group_revoke',
   'space.visibility',
   'space.public_settings',
+  'space.export',
+  'space.git_connected',
+  'git.restricted_renamed',
 ];
 
 /** Group events (053): target = the group id. A space's feed shows those of the groups that hold a role in it now; a user's panel those naming them (meta.targetUserId). */
 const GROUP_LOG_ACTIONS = ['group.create', 'group.update', 'group.archive', 'group.restore', 'group.delete', 'group.member_add', 'group.member_remove', 'group.manager_set'];
 
 /** Space-level events: they have no target user, so they only belong to the space's own feed (never a single user's access panel). */
-const SPACE_LEVEL_ACCESS_LOG_ACTIONS = ['space.visibility', 'space.public_settings', 'access.group_grant', 'access.group_revoke'];
+const SPACE_LEVEL_ACCESS_LOG_ACTIONS = ['space.visibility', 'space.public_settings', 'space.export', 'space.git_connected', 'git.restricted_renamed', 'access.group_grant', 'access.group_revoke'];
 
 interface AuditLogRow {
   id: string;

@@ -755,7 +755,8 @@ docker compose up -d
 ```
 
 Spaces connected to a remote Git repository also keep their pages in that
-repository after each synchronization.
+repository after each synchronization, except restricted pages, which live only
+on the Folio server: back up the data volume and the database as above.
 
 ## One-click and PaaS
 

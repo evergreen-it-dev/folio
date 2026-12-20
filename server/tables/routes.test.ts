@@ -29,6 +29,14 @@ describe('server/tables/routes.ts — local zod schemas', () => {
       expect(parsed.filter).toEqual({ op: 'and', rules: [] });
       expect(parsed.frozen).toBe(0);
       expect(parsed.rowHeight).toBe('short');
+      expect(parsed.layout).toBeUndefined();
+      expect(parsed.groupBy).toBeUndefined();
+    });
+
+    it('accepts kanban layout and groupBy', () => {
+      const parsed = newViewBodySchema.parse({ name: 'Kanban', layout: 'kanban', groupBy: 'status' });
+      expect(parsed.layout).toBe('kanban');
+      expect(parsed.groupBy).toBe('status');
     });
   });
 
@@ -41,17 +49,27 @@ describe('server/tables/routes.ts — local zod schemas', () => {
       expect(parsed.filter).toBeUndefined();
       expect(parsed.frozen).toBeUndefined();
       expect(parsed.rowHeight).toBeUndefined();
+      expect(parsed.layout).toBeUndefined();
+      expect(parsed.groupBy).toBeUndefined();
       // the exact failure mode this test guards against: a naive
       // tableViewSchema.partial() would put `filter: { op: 'and', rules: [] }`
       // here instead of leaving it absent.
       expect('filter' in parsed).toBe(false);
+      expect('layout' in parsed).toBe(false);
+      expect('groupBy' in parsed).toBe(false);
     });
 
     it('an explicitly-provided field still parses and validates normally', () => {
-      const parsed = updateViewBodySchema.parse({ frozen: 2, rowHeight: 'tall' });
+      const parsed = updateViewBodySchema.parse({ frozen: 2, rowHeight: 'tall', layout: 'kanban', groupBy: 'status' });
       expect(parsed.frozen).toBe(2);
       expect(parsed.rowHeight).toBe('tall');
+      expect(parsed.layout).toBe('kanban');
+      expect(parsed.groupBy).toBe('status');
       expect(parsed.name).toBeUndefined();
+    });
+
+    it('rejects an invalid layout name such as board', () => {
+      expect(() => updateViewBodySchema.parse({ layout: 'board' })).toThrow();
     });
 
     it('rejects an out-of-range frozen value the same way the create schema would', () => {

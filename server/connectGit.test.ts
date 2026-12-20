@@ -62,6 +62,8 @@ describe('POST /api/spaces/:space/connect-git — HTTP routes (real PG + real gi
   let adminCookie: string;
   let editorCookie: string;
   let viewerCookie: string;
+  let spaceAdminCookie: string;
+  let spaceAdminId: string;
   let adminId: string;
   let editorId: string;
   let viewerId: string;
@@ -86,13 +88,16 @@ describe('POST /api/spaces/:space/connect-git — HTTP routes (real PG + real gi
     teardownSchema = await setUpTestSchema();
     gitHttp = await startGitHttpServer();
 
-    const admin = await authStore.createUser({ email: `cg-admin-${Date.now()}@test.local`, name: 'CG Admin', passwordHash: 'x', isAdmin: false });
+    const admin = await authStore.createUser({ email: `cg-admin-${Date.now()}@test.local`, name: 'CG Admin', passwordHash: 'x', isAdmin: true });
+    const spaceAdmin = await authStore.createUser({ email: `cg-spaceadmin-${Date.now()}@test.local`, name: 'CG Space Admin', passwordHash: 'x', isAdmin: false });
     const editor = await authStore.createUser({ email: `cg-editor-${Date.now()}@test.local`, name: 'CG Editor', passwordHash: 'x', isAdmin: false });
     const viewer = await authStore.createUser({ email: `cg-viewer-${Date.now()}@test.local`, name: 'CG Viewer', passwordHash: 'x', isAdmin: false });
 
     adminCookie = `${session.SESSION_COOKIE_NAME}=${(await authStore.createSession(admin.id)).token}`;
     editorCookie = `${session.SESSION_COOKIE_NAME}=${(await authStore.createSession(editor.id)).token}`;
     viewerCookie = `${session.SESSION_COOKIE_NAME}=${(await authStore.createSession(viewer.id)).token}`;
+    spaceAdminCookie = `${session.SESSION_COOKIE_NAME}=${(await authStore.createSession(spaceAdmin.id)).token}`;
+    spaceAdminId = spaceAdmin.id;
     adminId = admin.id;
     editorId = editor.id;
     viewerId = viewer.id;
@@ -114,19 +119,21 @@ describe('POST /api/spaces/:space/connect-git — HTTP routes (real PG + real gi
   async function newLocalSpace(name: string): Promise<string> {
     const created = await storage.createSpace(name, adminId);
     await authStore.setMembership(created.slug, adminId, 'admin');
+    await authStore.setMembership(created.slug, spaceAdminId, 'admin');
     await authStore.setMembership(created.slug, editorId, 'editor');
     await authStore.setMembership(created.slug, viewerId, 'viewer');
     createdSpaces.push(created.slug);
     return created.slug;
   }
 
-  it('is gated: 401 without a session, 403 for a viewer AND an editor, 200 for the space admin', async () => {
+  it('is gated (GHSA-f4q8 B): 401 without a session, 403 for a viewer, an editor AND a space admin who is not an instance admin, 200 for an instance admin', async () => {
     const space = await newLocalSpace(`Gate ${Date.now()}`);
     const repoUrl = await makeEmptyRemote('gate');
 
     expect((await connect(space, { repoUrl, branch: 'main' })).statusCode).toBe(401);
     expect((await connect(space, { repoUrl, branch: 'main' }, viewerCookie)).statusCode).toBe(403);
     expect((await connect(space, { repoUrl, branch: 'main' }, editorCookie)).statusCode).toBe(403);
+    expect((await connect(space, { repoUrl, branch: 'main' }, spaceAdminCookie)).statusCode).toBe(403);
 
     const res = await connect(space, { repoUrl, branch: 'main' }, adminCookie);
     expect(res.statusCode).toBe(200);
@@ -152,10 +159,10 @@ describe('POST /api/spaces/:space/connect-git — HTTP routes (real PG + real gi
     expect(res.statusCode).toBe(400);
   });
 
-  it('an unknown space 404s — same requireSpaceRole existence check every other space-scoped route uses', async () => {
+  it('an unknown space 404s for an instance admin, and a non-admin is refused 403 whether or not the space exists', async () => {
     const repoUrl = gitHttp.url('never-created');
-    const res = await connect('definitely-not-a-space', { repoUrl, branch: 'main' }, viewerCookie);
-    expect(res.statusCode).toBe(404);
+    expect((await connect('definitely-not-a-space', { repoUrl, branch: 'main' }, adminCookie)).statusCode).toBe(404);
+    expect((await connect('definitely-not-a-space', { repoUrl, branch: 'main' }, viewerCookie)).statusCode).toBe(403);
   });
 
   // QA-3 P0 (server/git.ts's validateRepoUrl): the same hole POST /api/spaces

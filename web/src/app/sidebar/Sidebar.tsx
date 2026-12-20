@@ -39,7 +39,7 @@ import { emptySearchQuery, formatSearchQuery } from '@shared/searchQuery';
 import { api, type TreeResponse } from '../api';
 import { useApiErrorText } from '../errorText';
 import { useActiveFolderPath, useActivePageId, useLocalStorage } from '../hooks';
-import { useSpaceRole } from '../auth/AuthProvider';
+import { useAuth, useSpaceRole } from '../auth/AuthProvider';
 import { canEditContent, canManageMembers } from '../auth/roles';
 import { UserMenu } from '../auth/UserMenu';
 import { useToast } from '../ui/Toast';
@@ -154,6 +154,7 @@ export function Sidebar({ space, desktopCollapsed, mobileOpen, onMobileClose, on
   const showToast = useToast();
   const queryClient = useQueryClient();
   const role = useSpaceRole(space);
+  const authUser = useAuth().user;
   const [managingMembers, setManagingMembers] = useState(false);
   const [editingAssistantKey, setEditingAssistantKey] = useState(false);
   const [publishing, setPublishing] = useState(false);
@@ -448,7 +449,8 @@ export function Sidebar({ space, desktopCollapsed, mobileOpen, onMobileClose, on
                       only for a space that does NOT have one yet. See
                       ConnectGitDialog's doc comment for why this only ever
                       succeeds against an EMPTY remote. */}
-                  {spaceGit && !spaceGit.repoUrl && (
+                  {/* Instance admin only: connecting sends the space's content to a repository of one's choice (restricted pages stay on the server). */}
+                  {spaceGit && !spaceGit.repoUrl && authUser.isAdmin && (
                     <MenuItem
                       icon={<GitBranch size={14} />}
                       onSelect={() => {

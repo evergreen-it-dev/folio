@@ -23,7 +23,7 @@
  */
 import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
-import { tableColumnSchema, tableViewSchema, tableFilterRuleSchema, type TableCellValue } from '../../shared/contracts.js';
+import { tableColumnSchema, tableViewLayoutSchema, tableViewSchema, tableFilterRuleSchema, type TableCellValue } from '../../shared/contracts.js';
 import * as gitSync from '../gitSync.js';
 import * as session from '../auth/session.js';
 import * as service from './service.js';
@@ -88,6 +88,8 @@ export const updateViewBodySchema = z.object({
   filter: z.object({ op: z.enum(['and', 'or']), rules: z.array(tableFilterRuleSchema) }).optional(),
   frozen: z.number().int().min(0).max(4).optional(),
   rowHeight: z.enum(['short', 'medium', 'tall']).optional(),
+  layout: tableViewLayoutSchema.optional(),
+  groupBy: z.string().nullable().optional(),
 });
 
 const importBodySchema = z.object({
