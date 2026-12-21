@@ -49,6 +49,7 @@ import { requestLogSerializers } from './logRedaction.js';
 import { importJsonIfNeeded } from './auth/importJson.js';
 import { ensurePgReachable, getPool, closePool } from './db/pool.js';
 import { runMigrations } from '../db/migrate.js';
+import { withBootLock } from './bootLock.js';
 import { getRedis, closeRedis } from './db/redis.js';
 import { registerAssetRoute } from './assetRoute.js';
 import { registerFileRoutes } from './fileAccess.js';
@@ -165,15 +166,35 @@ async function main(): Promise<void> {
   await ensurePgReachable().catch((err: Error) => {
     throw new Error(`${err.message}\n(server refusing to start — Folio's storage layer requires PostgreSQL)`);
   });
-  await runMigrations(getPool());
-  // A `running` ai_runs row with no in-memory RunState behind it (runs.ts) is
-  // a run this process died mid-turn — mark it `error` so it doesn't sit
-  // "running" forever after a restart (05.09.2026, continuous runs).
-  await assistantRuns.recoverAfterRestart();
+  // Another process starting on the same database (rolling update, crash loop, replica) waits here for this one's
+  // migrations and registry, and the other way round (server/bootLock.ts). Only PostgreSQL, local files and local git
+  // run inside: no Redis, no routes, no askpass. Page indexing (runBootScan) runs after listen, outside the lock.
+  const spacesToIndex = await withBootLock(getPool(), async (signal) => {
+    await runMigrations(getPool(), signal);
+    signal.throwIfAborted();
+    // A `running` ai_runs row with no in-memory RunState behind it (runs.ts) is
+    // a run this process died mid-turn — mark it `error` so it doesn't sit
+    // "running" forever after a restart (05.09.2026, continuous runs).
+    await assistantRuns.recoverAfterRestart();
+    signal.throwIfAborted();
+    // Single sign-on providers defined in the environment (FOLIO_OIDC_<SLUG>_*, FOLIO_SAML_<SLUG>_*, GOOGLE_*) -> auth_providers rows.
+    await syncEnvProviders().catch((err) => app.log.error({ err: err instanceof Error ? err.message : err }, 'sso: syncing providers from the environment failed'));
+    signal.throwIfAborted();
+    // Migrates any leftover data/spaces/<slug> into data/repos/<slug> (git-initializing it) and registers every
+    // data/repos dir not yet in the `spaces` table (round 3). The one-shot JSON import inserts space_members rows
+    // with a foreign key on spaces(slug), so the registry must exist by the time it runs.
+    //
+    // Incident 15.09: boot used to await the WHOLE scan (every space's pages) before app.listen, in one unguarded
+    // loop; a single space's scan that threw killed the process before it opened its port, on every restart. Now
+    // only the registry (fast, and what importJsonIfNeeded/periodic fetch/collab lookups need) runs before listen;
+    // page indexing runs after, per space and isolated — see server/bootScan.ts.
+    const slugs = await storage.prepareSpacesRegistry();
+    signal.throwIfAborted();
+    await importJsonIfNeeded();
+    return slugs;
+  });
   // A Codex run directory left by a crash may still hold a user's auth.json: gone before anything can start.
   await cleanupCodexRunRoot();
-  // Single sign-on providers defined in the environment (FOLIO_OIDC_<SLUG>_*, FOLIO_SAML_<SLUG>_*, GOOGLE_*) -> auth_providers rows.
-  await syncEnvProviders().catch((err) => app.log.error({ err: err instanceof Error ? err.message : err }, 'sso: syncing providers from the environment failed'));
 
   // Redis is best-effort (transient-only: rate limiting, advisory locks) — instantiate it but
   // never block boot on it; server/db/redis.ts degrades every caller gracefully if it's down.
@@ -330,23 +351,6 @@ async function main(): Promise<void> {
   }
 
   await ensureAskpassScript();
-
-  // Boot scan (storage.scanAllSpaces): migrates any leftover data/spaces/<slug> into
-  // data/repos/<slug> (git-initializing it), registers every data/repos dir not yet in
-  // the `spaces` table (round 3), then indexes every space. This populates `spaces` +
-  // `pages_index` from disk FIRST — the one-shot JSON import inserts space_members rows
-  // that have a foreign key on spaces(slug), so the spaces registry must already exist
-  // by the time it runs.
-  //
-  // Incident 15.09: this used to await the WHOLE scan — every space's pages —
-  // before app.listen, in one unguarded loop. When re-indexing got heavy and a
-  // single space's scan threw, main() rejected and the process died before ever
-  // opening its port, on every restart and every image. Now only the registry
-  // (fast, and what importJsonIfNeeded/periodic fetch/collab lookups need) runs
-  // before listen; page indexing runs after, per space and isolated — see
-  // server/bootScan.ts.
-  const spacesToIndex = await storage.prepareSpacesRegistry();
-  await importJsonIfNeeded();
   await startPeriodicFetchForAllSpaces();
 
   instanceNewPageMode(); // reads FOLIO_NEW_PAGE_MODE now so a bad value is warned about at boot

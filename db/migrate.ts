@@ -9,6 +9,8 @@
  * vitest PG test helper (a freshly-created per-run schema) can call it
  * directly against a pool that's already pointed at the right
  * database/search_path, instead of shelling out to this file as a script.
+ * It takes no lock itself: the callers that can race (server boot, this
+ * script's main) hold the boot lock (server/bootLock.ts) around it.
  */
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -27,7 +29,8 @@ async function listMigrationFiles(): Promise<string[]> {
   }
 }
 
-export async function runMigrations(pool: Pool): Promise<{ applied: string[] }> {
+export async function runMigrations(pool: Pool, signal?: AbortSignal): Promise<{ applied: string[] }> {
+  signal?.throwIfAborted();
   const client = await pool.connect();
   try {
     // A migration may rewrite a large table; the pool's statement timeout is for the application's own short statements.
@@ -44,6 +47,7 @@ export async function runMigrations(pool: Pool): Promise<{ applied: string[] }> 
     const pending = (await listMigrationFiles()).filter((file) => !applied.has(file));
 
     for (const file of pending) {
+      signal?.throwIfAborted();
       const sql = await readFile(path.join(migrationsDir, file), 'utf8');
       await client.query('BEGIN');
       try {
@@ -74,9 +78,15 @@ async function main(): Promise<void> {
   const { Pool } = await import('pg');
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) throw new Error('DATABASE_URL is not set');
-  const pool = new Pool({ connectionString });
+  const pool = new Pool({ connectionString, keepAlive: true });
+  pool.on('error', (err: Error) => {
+    // eslint-disable-next-line no-console
+    console.error('[migrate] idle PostgreSQL client error:', err.message);
+  });
   try {
-    const { applied } = await runMigrations(pool);
+    // Same boot lock as server/index.ts: a manual run never races a server starting on the same schema.
+    const { withBootLock } = await import('../server/bootLock.js');
+    const { applied } = await withBootLock(pool, (signal) => runMigrations(pool, signal));
     if (applied.length === 0) console.log('[migrate] no pending migrations');
   } finally {
     await pool.end();
