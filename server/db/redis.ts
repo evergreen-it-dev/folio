@@ -149,7 +149,22 @@ async function advisoryLock<T>(space: string, fn: () => Promise<T>, options: Spa
     let tried = false;
     while (!tried || Date.now() < deadline) {
       tried = true;
-      if ((await redis.set(key, token, 'PX', ttlMs, 'NX')) === 'OK') {
+      const started = Date.now();
+      const until = Math.min(deadline, started + ttlMs);
+      const request = redis.set(key, token, 'PX', ttlMs, 'NX');
+      let timer: NodeJS.Timeout | undefined;
+      const expired = new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), Math.max(0, until - started));
+      });
+      const reply = await Promise.race([request, expired]).finally(() => clearTimeout(timer));
+      if (reply === undefined || Date.now() >= started + ttlMs || (waitMs > 0 && Date.now() >= deadline)) {
+        // A delayed SET can succeed after the caller has left. Only release our own token.
+        void request.then((result) => {
+          if (result === 'OK') return redis.eval(RELEASE_SCRIPT, 1, key, token);
+        }).catch(() => undefined);
+        throw pageSaving();
+      }
+      if (reply === 'OK') {
         acquired = true;
         break;
       }

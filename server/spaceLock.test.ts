@@ -121,6 +121,20 @@ describe('withSpaceLock with Redis ready', () => {
     expect(fn).not.toHaveBeenCalled();
   });
 
+  it('rejects a stalled SET and releases a late grant without running the writer', async () => {
+    const reply = gate();
+    redis.set.mockImplementationOnce(async () => { await reply.wait; return 'OK'; });
+    const fn = vi.fn(async () => 'late');
+    const pending = withSpaceLock('late-grant', fn, { waitMs: 20 });
+    const outcome = await Promise.race([pending.catch((e) => e.status), sleep(150)]);
+    reply.open();
+    await pending.catch(() => {});
+    await sleep(0);
+    expect(outcome).toBe(503);
+    expect(fn).not.toHaveBeenCalled();
+    expect(redis.eval).toHaveBeenCalledWith(expect.any(String), 1, 'folio:lock:space:late-grant', redis.set.mock.calls[0][1]);
+  });
+
   it('fails with 503 on a Redis error or timeout, never unlocked, and frees the space', async () => {
     const fn = vi.fn(async () => 'never');
     redis.set.mockRejectedValueOnce(new Error('connection lost'));

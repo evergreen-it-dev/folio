@@ -18,6 +18,7 @@ export async function withLocalSpaceMutex<T>(space: string, fn: () => Promise<T>
   if (!waiters) queues.set(space, []);
   else if (waitMs <= 0) throw pageSaving();
   else {
+    const deadline = Date.now() + waitMs;
     await new Promise<void>((resolve, reject) => {
       const waiter: Waiter = {
         resolve,
@@ -30,6 +31,11 @@ export async function withLocalSpaceMutex<T>(space: string, fn: () => Promise<T>
       waiter.timer.unref();
       waiters.push(waiter);
     });
+    // The holder may release from a microtask before an overdue timer runs.
+    if (Date.now() >= deadline) {
+      release(space);
+      throw pageSaving();
+    }
   }
   try {
     return await fn();
