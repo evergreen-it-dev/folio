@@ -1,14 +1,32 @@
 import { useEffect, useRef, useState } from 'react';
 import { Plus, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import type { TableColumn, TableRow } from '@shared/contracts';
+import type { RowMoveTarget, TableColumn, TableRow } from '@shared/contracts';
 import type { KanbanColumnGroup } from '@shared/tables/kanban';
 import { Chip } from '../cells/Chip';
 import { Button } from '../ui/Button';
 import type { TableCommentsProps } from '../types';
-import { KanbanCard, type KanbanMoveTarget } from './KanbanCard';
+import { KanbanCard, type KanbanDropEdge, type KanbanMoveTarget, type KanbanReorder } from './KanbanCard';
 
 export const KANBAN_PAGE_SIZE = 50;
+
+/** Insertion point during a drag: before/after a card, or the column's bottom (`targetRowId: null`). */
+export interface KanbanDropIndicator {
+  columnKey: string;
+  targetRowId: string | null;
+  edge: KanbanDropEdge;
+}
+
+function reorderFor(rows: readonly TableRow[], idx: number, sorted: boolean): KanbanReorder {
+  const last = rows.length - 1;
+  return {
+    sorted,
+    up: idx > 0 ? { before: rows[idx - 1].id } : null,
+    down: idx < last ? { after: rows[idx + 1].id } : null,
+    top: idx > 0 ? { before: rows[0].id } : null,
+    bottom: idx < last ? { after: rows[last].id } : null,
+  };
+}
 
 export interface KanbanColumnProps {
   group: KanbanColumnGroup;
@@ -16,19 +34,24 @@ export interface KanbanColumnProps {
   secondaryColumns: readonly TableColumn[];
   moveTargets: readonly KanbanMoveTarget[];
   readOnly: boolean;
+  /** The view has a sort: manual order is not what is shown, so no reordering here. */
+  isSorted: boolean;
   draggedRowId: string | null;
+  dropIndicator: KanbanDropIndicator | null;
   canAcceptDrop: () => boolean;
   isDropTarget: boolean;
   visibleLimit: number;
   comments?: TableCommentsProps;
   onShowMore: (columnKey: string) => void;
-  onDragOverColumn: (columnKey: string) => void;
+  onDragOverColumn: (belowLastCard: boolean) => void;
+  onDragOverCard: (rowId: string, edge: KanbanDropEdge) => void;
   onDragLeaveColumn: (columnKey: string) => void;
   onDropOnColumn: (group: KanbanColumnGroup) => void;
   onCardDragStart: (rowId: string, sourceKey: string) => void;
   onCardDragEnd: () => void;
   onOpenRow: (rowId: string) => void;
   onMoveCard: (row: TableRow, target: KanbanMoveTarget, sourceKey: string, viaMenu: boolean) => void;
+  onReorderCard: (row: TableRow, target: RowMoveTarget, columnKey: string) => void;
   onDeleteCard: (row: TableRow) => void;
   onCreateCard: (group: KanbanColumnGroup, title: string) => void;
 }
@@ -39,19 +62,23 @@ export function KanbanColumn({
   secondaryColumns,
   moveTargets,
   readOnly,
+  isSorted,
   draggedRowId,
+  dropIndicator,
   canAcceptDrop,
   isDropTarget,
   visibleLimit,
   comments,
   onShowMore,
   onDragOverColumn,
+  onDragOverCard,
   onDragLeaveColumn,
   onDropOnColumn,
   onCardDragStart,
   onCardDragEnd,
   onOpenRow,
   onMoveCard,
+  onReorderCard,
   onDeleteCard,
   onCreateCard,
 }: KanbanColumnProps) {
@@ -60,6 +87,7 @@ export function KanbanColumn({
   const [draftTitle, setDraftTitle] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
   const addButtonRef = useRef<HTMLButtonElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (adding) inputRef.current?.focus();
@@ -92,7 +120,17 @@ export function KanbanColumn({
         if (!canAcceptDrop()) return;
         event.preventDefault();
         event.dataTransfer.dropEffect = 'move';
-        onDragOverColumn(group.key);
+        // Only below the last card means "bottom": the gaps between cards and the header keep the current line.
+        const cards = listRef.current?.querySelectorAll('[data-testid="kanban-card"]');
+        const lastCard = cards && cards.length > 0 ? cards[cards.length - 1] : null;
+        const belowLastCard = !lastCard || event.clientY > lastCard.getBoundingClientRect().bottom;
+        if (belowLastCard && remaining > 0 && visibleRows.length > 0) {
+          // Paginated column: the line sits after the last visible card, so anchor there instead of the hidden tail.
+          onDragOverColumn(false);
+          onDragOverCard(visibleRows[visibleRows.length - 1]!.id, 'after');
+        } else {
+          onDragOverColumn(belowLastCard);
+        }
       }}
       onDragLeave={(event) => {
         // Ignore dragleave fired when crossing into a child inside the same column.
@@ -141,8 +179,9 @@ export function KanbanColumn({
         </span>
       </header>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-2">
-        {visibleRows.map((row) => (
+      {/* pt-1.5 leaves room for the first card's insertion line above it. */}
+      <div ref={listRef} data-kanban-list className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-2 pt-1.5">
+        {visibleRows.map((row, idx) => (
           <KanbanCard
             key={row.id}
             row={row}
@@ -158,6 +197,16 @@ export function KanbanColumn({
             onDelete={onDeleteCard}
             onDragStart={(rowId) => onCardDragStart(rowId, group.key)}
             onDragEnd={onCardDragEnd}
+            dropEdge={
+              dropIndicator?.targetRowId === row.id
+                ? dropIndicator.edge
+                : dropIndicator && dropIndicator.targetRowId === null && idx === visibleRows.length - 1
+                  ? 'after'
+                  : null
+            }
+            onDragOverCard={readOnly ? undefined : onDragOverCard}
+            reorder={!readOnly && group.rows.length > 1 ? reorderFor(group.rows, idx, isSorted) : undefined}
+            onReorder={(cardRow, target) => onReorderCard(cardRow, target, group.key)}
           />
         ))}
 

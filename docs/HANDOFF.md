@@ -246,6 +246,28 @@ person may only view (page access) opens read-only instead of in an editor
 whose typing would be dropped. A write made by an agent goes through the live
 document when the room is open, so it appears in every open tab at once.
 
+**Data-table row order is `$rank`.** Each row's `Y.Map` in a table room
+carries a fractional key under `$rank` (`shared/tables/rank.ts`, used by both
+`server/collab.ts` and `web/src/tables/collab/ydoc.ts`); every reader sorts by
+`canonicalRowOrder` (ranked rows by key, then id, then array position;
+unranked rows last, in array order). The file keeps only the resulting line
+order, so `.table.md` is unchanged. A move (`rows:move` with a `before`/`after`
+anchor or `start`/`end`, REST `move`, MCP `folio_table_move_row`) writes the
+moved row's `$rank` and nothing else; a key made by a move or an insert ends in
+a suffix from the doc's `clientID` and a per-doc sequence, so concurrent drops
+into one gap never tie. Backfill of unranked rows, a tie in the target gap and
+a gap past 256 characters are handled first, in a separate transaction under
+`TABLE_RANK_INIT_ORIGIN` (browser) or at the start of `editTableDoc` (server),
+so Undo reverts only the user's move. An outside edit of the file is applied
+with `reconcileRowRanks` (longest run of rows already in order keeps its keys;
+keys over 64 characters are not kept), never by deleting and reinserting rows.
+A room opened from a snapshot older than `$rank` ranks its rows in their
+current order and stores the snapshot once (same file, no rewrite). Valid keys
+are never rewritten on open: an open tab's Undo still points at them. Table
+sockets carry `tableOrder=rank`; one without it (a tab from before this) is
+admitted read-only on the server, with no editor recorded, so any edits made in
+it are dropped until it reloads.
+
 **Typed text must reach the server, and the browser must know it did.**
 
 - *Editor to document.* `web/src/editor/collab-sync.ts` replaces
@@ -695,8 +717,12 @@ without their access rules.
 - Locks: a restore or a purge takes `withSpaceLock` on the row's space once
   and re-reads the row under it; `emptyTrash` and the retention purge lock row
   by row, so a long purge never outlives the lock's 10 s TTL.
-  `withSpaceLock` is not reentrant (a nested acquire waits 5 s, then runs
-  unlocked) and runs unlocked without Redis.
+  `withSpaceLock` is not reentrant: a nested acquire on the same space waits
+  out `waitMs` and fails with `503`. It always takes an in-process FIFO mutex
+  per space (`server/spaceLock.ts`), then the Redis lock when Redis is ready,
+  within the same `waitMs` budget; a wait timeout or a Redis error answers
+  `503` and never runs the change unlocked. `withGitSpaceLock` keeps its own
+  queue, so a merge can drain a writer that holds the mutex.
 - Backfill: a `<stamp>/<space>` directory that any row covers is skipped
   whole; a leaf file next to a directory of its stem is one item; a directory
   holding `.git` is a space; links are never followed. A page whose own space was
@@ -868,7 +894,7 @@ PostgreSQL, not in Git.
 
 ### Agents
 
-- **MCP** at `/mcp`, 57 tools, each with explicit `title` and
+- **MCP** at `/mcp`, 58 tools, each with explicit `title` and
   `readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`
   annotations, plus a short `instructions` text on `initialize`. `search` and `fetch` are read-only twins of `search_pages` and `read_page` with the same access rules; they exist because ChatGPT deep research and company knowledge only accept tools with exactly those names. Ready-made client setups live in `integrations/` (placeholders only), and `.claude-plugin/marketplace.json` makes the Claude Code plugin installable from this repository. It accepts a
   personal access token (`folio_pat_…`), a Folio OAuth access token
@@ -1054,6 +1080,18 @@ PostgreSQL, not in Git.
   owner id on the row would let boot release its own rows at once.
   Every run starts through `startRun`; never
   insert into `ai_runs` or a user turn anywhere else.
+- Startup work that several processes on one database would race on runs
+  under the boot lock (`withBootLock`, `server/bootLock.ts`): a PostgreSQL
+  session advisory lock keyed by `folio:boot` and `current_schema()`, held on a
+  connection that also runs the migrations. Losing that session rolls back
+  the active migration. The lock covers migrations, `recoverAfterRestart`,
+  `syncEnvProviders`, `prepareSpacesRegistry` and `importJsonIfNeeded`, and is
+  released before routes, Redis, askpass, `app.listen` and `runBootScan`. A
+  waiter gives up after 120 s with a `boot lock timed out` error (SQLSTATE
+  `55P03`). `migrateOnClient` takes no lock itself: its callers (server
+  boot, the `db/migrate.ts` script) hold the boot lock around it. New startup
+  work that writes shared state goes inside the lock; anything slow or not
+  needed before listen stays outside it.
 - A day page of the journal is `<folder>/YYYY-MM-DD.md`, titled with the ISO
   date, and a day has one page: the same date asked twice, or by two clients at
   once, returns the same id. Nothing may name a day page from a localized date.
@@ -1098,6 +1136,11 @@ PostgreSQL, not in Git.
   a row takes a new number too. Rows from before the migration have epoch 0.
   Nothing repairs after the fact. The same rule orders writers from several
   processes (#39): the sequence is the database's.
+- A data-table row is never moved by deleting and reinserting its `Y.Map`
+  (that loses concurrent cell edits, duplicates rows on concurrent moves, and
+  lets Undo wipe a collaborator's edits): order changes only through `$rank`.
+  Valid `$rank` keys are never compacted on room open or reconnect, and
+  `$rank` never reaches row values, REST/MCP payloads or the file.
 - Whatever Folio writes into a Markdown table must remain a valid GFM table
   that GitHub and GitLab render without debris.
 - The tree signal carries no titles, paths or page ids, and goes only to
@@ -1398,6 +1441,11 @@ Each of these was a real defect. They are here so that nobody pays twice.
   ordinary page edits are not audited.
 - The assistant supports one provider. One agent per space.
 - Forms do not follow later changes to the table's columns.
+- Data tables have one manual row order, shared by every view: there is no
+  per-view card order, and the grid has no row drag handle (Kanban only). A
+  server rolled back to 0.4.14 or older reads a reordered room in its physical
+  array order and rewrites the file in that order (the order is in Git history).
+  REST/MCP cannot move rows of a table without an id column (`rowIds: none`).
 - File pages have no share links and no search by content. Their version
   history lists, downloads and restores versions; the compare view shows a
   version as a preview without change marks, and an Office version has no in-browser preview in the history

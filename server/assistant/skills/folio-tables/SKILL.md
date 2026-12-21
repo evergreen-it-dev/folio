@@ -36,7 +36,7 @@ experience with a "similar" table — every table has its own real schema.
    `limit`/`offset`, `format: 'markdown'` for a concise look or `'json'` for
    exact values.
 4. Writing — rows: `folio_table_insert`/`folio_table_update`/
-   `folio_table_delete`; columns: `folio_table_add_column`/
+   `folio_table_move_row`/`folio_table_delete`; columns: `folio_table_add_column`/
    `folio_table_update_column`/`folio_table_delete_column`; views:
    `folio_table_save_view`/`folio_table_delete_view` — in AGENT mode only.
 5. After a write — re-read (`folio_table_query`/`folio_table_schema`) and
@@ -193,6 +193,17 @@ handy when the user says "show it as in the 'In progress' tab". The first
 view ("All records", named in the language of the person who creates the
 table) is created automatically together with the table; the last view
 cannot be deleted.
+
+## Row order
+
+The table has one manual row order: the line order of the file, of views
+without a sort, and of the cards inside each Kanban column. A view with a sort
+shows the sort instead. `folio_table_move_row` moves one row with `rowId` and
+exactly one of `beforeRowId`, `afterRowId` or `position` (`start`/`end`); the
+anchor may be hidden by a view's filter. To move a card to another Kanban
+column, change its cell with `folio_table_update`, then place it with
+`folio_table_move_row`. A table without an id column (`rowIds: none`) cannot
+be reordered through the tools.
 
 ## Typical pitfalls
 

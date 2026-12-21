@@ -23,7 +23,7 @@
  */
 import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
-import { tableColumnSchema, tableViewLayoutSchema, tableViewSchema, tableFilterRuleSchema, type TableCellValue } from '../../shared/contracts.js';
+import { rowMoveTargetSchema, tableColumnSchema, tableViewLayoutSchema, tableViewSchema, tableFilterRuleSchema, type TableCellValue } from '../../shared/contracts.js';
 import * as gitSync from '../gitSync.js';
 import * as session from '../auth/session.js';
 import * as service from './service.js';
@@ -39,7 +39,9 @@ const cellValueSchema: z.ZodType<TableCellValue> = z.union([z.string(), z.number
 const cellValuesRecordSchema = z.record(z.string(), cellValueSchema);
 
 const insertRowsBodySchema = z.object({ rows: z.array(cellValuesRecordSchema).min(1) });
-const updateRowBodySchema = z.object({ values: cellValuesRecordSchema });
+export const updateRowBodySchema = z
+  .object({ values: cellValuesRecordSchema.optional(), move: rowMoveTargetSchema.optional() })
+  .refine((b) => b.values !== undefined || b.move !== undefined, { message: 'provide values, move, or both' });
 const bulkRowsBodySchema = z.object({ rowIds: z.array(z.string()).min(1), values: cellValuesRecordSchema.optional() });
 
 export const newColumnBodySchema = tableColumnSchema.omit({ id: true }).extend({ id: tableColumnSchema.shape.id.optional() });
@@ -193,7 +195,9 @@ export function registerTableRoutes(app: FastifyInstance): void {
     const entry = await requireTableRole(request, pageId, 'editor');
     session.requireWriteScope(request);
     gitSync.recordEditor(entry.space, { name: request.authUser!.name, email: request.authUser!.email });
-    const row = await service.updateRowCells(pageId, rowId, body.values);
+    const row = body.move !== undefined
+      ? await service.moveRow(pageId, rowId, body.move, body.values)
+      : await service.updateRowCells(pageId, rowId, body.values!);
     gitSync.noteActivity(entry.space);
     return row;
   });

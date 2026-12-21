@@ -958,6 +958,16 @@ own container.
   **Kanban** layout grouped by a `status` or single `select` column (with
   cross-column drag and drop, an accessible card action menu, per-column quick
   card creation, and Undo).
+- **Manual row order** — cards are dragged up and down inside a Kanban column,
+  or dropped between two cards of another column, with an insertion line and
+  edge auto-scroll; the card menu has Move up, Move down, Move to top and Move to
+  bottom for keyboard and touch. The order is the table's own: it is the line
+  order of the `.table.md` file and of unsorted grid views, and it is kept
+  under concurrent editing (a moved row keeps its cell edits, two people moving
+  one card never duplicate it, Undo reverts only your move). With a sort on the
+  view, reordering is off (the menu says to clear the sort) and moving to
+  another column still works. REST `PATCH /api/tables/:pageId/rows/:rowId`
+  takes `move` and MCP has `folio_table_move_row`.
 - **Filters** including "me", "today", "this week", "last N days".
 - **Limits**: 20,000 rows, 80 columns, 50,000 characters in a cell, 500 options
   in a list, 50 views. A table above the row limit **opens read-only** instead
@@ -1118,7 +1128,7 @@ work continues; come back and read on from where it stopped.
 ## 12. Integration for external tools (MCP)
 
 The `/mcp` endpoint with a personal access token (`folio_pat_…`), scopes
-`read` and `write`. 57 tools: listing and creating spaces, listing trees, reading, creating, updating, moving, renaming and deleting pages,
+`read` and `write`. 58 tools: listing and creating spaces, listing trees, reading, creating, updating, moving, renaming and deleting pages,
 search (plus `search` and `fetch` for ChatGPT deep research), resolving a Folio link, backlinks
 with context, a page's metadata (outline, tags, properties, links), a space's
 unresolved links and orphan pages, the link graph of a space or a page's neighbourhood, the rows of an Obsidian base (and creating or replacing one), publishing an interactive artifact, listing a space's templates and creating pages from them or saving a page as a template, checking a page against the space's writing rules, a space's tags and property keys, renaming a tag across a space, setting a page's properties, history and reading a page at a given

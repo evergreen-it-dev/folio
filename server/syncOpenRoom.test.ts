@@ -374,6 +374,8 @@ describe('a sync merge into a page with an open collaboration room', () => {
   async function connect(gs: GitSpace, pageId: string): Promise<{ doc: Y.Doc; provider: WebsocketProvider }> {
     const doc = new Y.Doc();
     const provider = new WebsocketProvider(`ws://127.0.0.1:${port}/collab`, pageId, doc, {
+      // A table socket without it is admitted read-only (a tab from before row ranks).
+      params: { tableOrder: 'rank' },
       WebSocketPolyfill: cookieWs(gs.sessionToken),
       connect: true,
       disableBc: true,

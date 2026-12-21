@@ -4,7 +4,7 @@
  */
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as authStore from './auth/store.js';
 import { withSpaceLock } from './db/redis.js';
 import { deleteTestSpace, setUpTestSchema } from './db/testSchema.js';
@@ -20,19 +20,6 @@ async function startedBehindLock<T>(slug: string, start: () => Promise<T>[]): Pr
   });
   return Promise.all(pending);
 }
-
-// Without Redis withSpaceLock runs unlocked, so stand in for it with an in-process FIFO mutex per space.
-vi.mock('./db/redis.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./db/redis.js')>();
-  const tails = new Map<string, Promise<unknown>>();
-  const withSpaceLock = async <T,>(space: string, fn: () => Promise<T>): Promise<T> => {
-    const prev = tails.get(space) ?? Promise.resolve();
-    const run = prev.then(fn, fn);
-    tails.set(space, run.catch(() => undefined));
-    return run;
-  };
-  return { ...actual, withSpaceLock };
-});
 
 describe('move waiting for the space lock (real PG)', () => {
   let teardownSchema: () => Promise<void>;

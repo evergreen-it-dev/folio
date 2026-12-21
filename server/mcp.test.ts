@@ -63,11 +63,11 @@ describe('server/mcp.ts — server identity', () => {
 describe('server/mcp.ts — tool annotations and instructions', () => {
   const actor: McpActor = { user: { id: 'nobody' } as User, scopes: ['read'], tokenId: 'test-annotations-token' };
 
-  it('annotates all 57 tools: a title, explicit booleans, and readOnlyHint or destructiveHint', async () => {
+  it('annotates all 58 tools: a title, explicit booleans, and readOnlyHint or destructiveHint', async () => {
     const { client, close } = await connectedClient(actor);
     try {
       const { tools } = await client.listTools();
-      expect(tools).toHaveLength(57);
+      expect(tools).toHaveLength(58);
       for (const tool of tools) {
         const a = tool.annotations;
         expect(a?.title ?? tool.title, `${tool.name} title`).toBeTruthy();
@@ -86,7 +86,7 @@ describe('server/mcp.ts — tool annotations and instructions', () => {
       expect(readOnly).toContain('fetch');
       // Tools that replace or delete content say so.
       const byName = new Map(tools.map((t) => [t.name, t.annotations]));
-      for (const name of ['update_page', 'move_page', 'rename_page', 'delete_page', 'update_board', 'folio_table_update', 'folio_table_delete', 'set_page_properties', 'save_base', 'rename_tag', 'update_form', 'folio_table_update_column', 'folio_table_delete_column', 'folio_table_save_view', 'folio_table_delete_view']) expect(byName.get(name)?.destructiveHint, name).toBe(true);
+      for (const name of ['update_page', 'move_page', 'rename_page', 'delete_page', 'update_board', 'folio_table_update', 'folio_table_move_row', 'folio_table_delete', 'set_page_properties', 'save_base', 'rename_tag', 'update_form', 'folio_table_update_column', 'folio_table_delete_column', 'folio_table_save_view', 'folio_table_delete_view']) expect(byName.get(name)?.destructiveHint, name).toBe(true);
       for (const name of ['create_page', 'create_space', 'resolve_comment', 'create_board', 'folio_table_insert', 'folio_table_create', 'folio_table_add_column', 'create_form', 'convert_canvas_to_board']) expect(byName.get(name)?.destructiveHint, name).toBe(false);
       // rename_tag rewrites many files, so clients should ask; it is not the same call twice (the second finds nothing)
       expect(byName.get('rename_tag')?.destructiveHint).toBe(true);
@@ -118,7 +118,7 @@ describe('server/mcp.ts — tool annotations and instructions', () => {
       expect(writers.map((t) => t.name).sort()).toEqual(
         [
           'add_comment', 'board_ops', 'convert_canvas_to_board', 'create_board', 'create_form', 'create_page', 'create_page_from_template', 'create_space', 'create_template', 'delete_page', 'folio_table_add_column', 'folio_table_create', 'folio_table_delete',
-          'folio_table_delete_column', 'folio_table_delete_view', 'folio_table_insert', 'folio_table_save_view', 'folio_table_update', 'folio_table_update_column', 'journal_day', 'move_page', 'publish_artifact', 'rename_page', 'rename_tag',
+          'folio_table_delete_column', 'folio_table_delete_view', 'folio_table_insert', 'folio_table_move_row', 'folio_table_save_view', 'folio_table_update', 'folio_table_update_column', 'journal_day', 'move_page', 'publish_artifact', 'rename_page', 'rename_tag',
           'reply_comment', 'resolve_comment', 'save_base', 'save_page_as_template', 'set_page_properties', 'update_board', 'update_form', 'update_page',
         ],
       );
@@ -398,6 +398,31 @@ describe('server/mcp.ts — folio_table_* tools (real fs + real PG, in-memory MC
           }),
         ) as { affected: number };
         expect(byFilter.affected).toBe(1);
+
+        // 005-AC11: folio_table_update still needs `values`: a filtered call without them is refused, never a bulk no-op
+        const noValues = await editor.client.callTool({ name: 'folio_table_update', arguments: { id: pageId, filter: { op: 'and', rules: [] }, limit: 10 } });
+        expect(noValues.isError).toBe(true);
+
+        // 005-AC11: folio_table_move_row places a row by anchor or at an end, and refuses bad targets
+        const order = async () => (await storage.readFreshTableDoc(pageId)).rows.map((r) => r.id);
+        const movedRow = resultJson(
+          await editor.client.callTool({ name: 'folio_table_move_row', arguments: { id: pageId, rowId: bobRow.id, beforeRowId: aliceRow.id } }),
+        ) as { id: string };
+        expect(movedRow.id).toBe(bobRow.id);
+        expect(await order()).toEqual([bobRow.id, aliceRow.id]);
+        await editor.client.callTool({ name: 'folio_table_move_row', arguments: { id: pageId, rowId: bobRow.id, position: 'end' } });
+        expect(await order()).toEqual([aliceRow.id, bobRow.id]);
+        for (const args of [
+          { rowId: bobRow.id, beforeRowId: 'gone' },
+          { rowId: bobRow.id, afterRowId: bobRow.id },
+          { rowId: bobRow.id, beforeRowId: aliceRow.id, position: 'start' },
+          { rowId: bobRow.id },
+          { rowId: 'no-such-row', position: 'start' },
+        ]) {
+          const refused = await editor.client.callTool({ name: 'folio_table_move_row', arguments: { id: pageId, ...args } });
+          expect(refused.isError, JSON.stringify(args)).toBe(true);
+        }
+        expect(await order()).toEqual([aliceRow.id, bobRow.id]);
 
         // list picks this table up in its space
         const listed = resultJson(await editor.client.callTool({ name: 'folio_table_list', arguments: { space: spaceSlug } })) as { id: string }[];
@@ -783,6 +808,7 @@ describe('server/mcp.ts — search and fetch (ChatGPT deep research format; real
       expect(inserted.rows).toHaveLength(1);
       expect(await run('folio_table_update', { id: table.id, rowId: inserted.rows[0].id, values: { count: 2 } })).toMatchObject({ id: inserted.rows[0].id });
       expect(await run('folio_table_update', { id: table.id, filter: { op: 'and', rules: [] }, limit: 10, values: { count: 3 } })).toMatchObject({ affected: 1 });
+      expect(await run('folio_table_move_row', { id: table.id, rowId: inserted.rows[0].id, position: 'start' })).toMatchObject({ id: inserted.rows[0].id });
       expect(await run('folio_table_delete', { id: table.id, rowIds: [inserted.rows[0].id] })).toMatchObject({ affected: 1 });
     } finally {
       await close();

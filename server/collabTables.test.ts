@@ -20,7 +20,7 @@
  *     at once). This is the evidence for spec §6.2/§17.6: live collaborative
  *     table editing over sockets, not "optimistic REST".
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as http from 'node:http';
 import WS from 'ws';
@@ -31,8 +31,9 @@ import * as storage from './storage.js';
 import * as collab from './collab.js';
 import * as authStore from './auth/store.js';
 import * as shares from './shares.js';
+import * as gitSync from './gitSync.js';
 import { query } from './db/pool.js';
-import { getOutOfListLabels, isTableParseError, parseTableFile, serializeTableFile } from '../shared/tables/index.js';
+import { ROW_RANK_KEY, RANK_RECONCILE_ANCHOR_LIMIT, getOutOfListLabels, isTableParseError, parseTableFile, serializeTableFile } from '../shared/tables/index.js';
 import type { TableColumn, TableDoc, TableRow } from '../shared/contracts.js';
 
 // ---------------------------------------------------------------------------
@@ -550,16 +551,15 @@ describe('table bindState / persistDoc (real PG + real files)', () => {
     }
   });
 
-  it('RECONCILE: an external row REORDER is a permutation — the moved row produces NO value diff, unmoved rows are not touched at all', async () => {
+  it('005-AC6 RECONCILE: an external row REORDER keeps every row\'s CRDT identity — only the moved row\'s `$rank` changes', async () => {
     const { space, id, absPath } = await makeTablePage('Table Reconcile Order');
     try {
       const ydoc = new Y.Doc();
       await collab.bindState(id, ydoc);
 
-      // Remember the identity of the two rows that do NOT move.
+      // Remember the identity of every row, the moved one included.
       const roots = collab.tableRoots(ydoc);
-      const untouched1 = roots.rows.get(0);
-      const untouched2 = roots.rows.get(1);
+      const maps = roots.rows.toArray();
 
       // Every observed VALUE change from here on — what a collaborator sees.
       const valueChanges: string[] = [];
@@ -584,12 +584,12 @@ describe('table bindState / persistDoc (real PG + real files)', () => {
       const doc = collab.tableDocFromYDoc(ydoc);
       expect(doc.rows.map((r) => r.id)).toEqual(['r0000003', 'r0000001', 'r0000002']);
       // THE ASSERTION THIS TEST EXISTS FOR: not one cell value was reported as
-      // changed. A position-based reconcile would have rewritten all three rows.
-      expect(valueChanges).toEqual([]);
-      // And the two rows that did not move kept their exact CRDT identity —
-      // any concurrent edit in flight on them still merges.
-      expect(collab.tableRoots(ydoc).rows.get(1)).toBe(untouched1);
-      expect(collab.tableRoots(ydoc).rows.get(2)).toBe(untouched2);
+      // changed, only the moved row's rank. A position-based reconcile would have rewritten all three rows.
+      expect(valueChanges).toEqual(['r0000003.$rank']);
+      // Every row, the moved one too, kept its exact CRDT identity: any
+      // concurrent edit in flight on it still merges.
+      expect(collab.tableRoots(ydoc).rows.toArray()).toEqual(maps);
+      maps.forEach((m, i) => expect(collab.tableRoots(ydoc).rows.get(i)).toBe(m));
       // Values are all still correct, matched by id and not shifted by one.
       expect(rowById(doc, 'r0000001').values.owner).toBe('sk');
       expect(rowById(doc, 'r0000002').values.owner).toBe('va');
@@ -892,7 +892,7 @@ describe('table collab API (editTableDoc, getLiveTable, applyH1Rename)', () => {
       const after = await collab.editTableDoc(id, [
         { kind: 'rows:create', at: 0, rows: [row('r0000000', 'W7', 'first', 'Inserted at the top', false, 'TODO')] },
         { kind: 'rows:update', rows: [{ id: 'r0000002', values: { owner: 'patched' } }] },
-        { kind: 'rows:move', id: 'r0000003', to: 0 },
+        { kind: 'rows:move', id: 'r0000003', target: 'start' },
       ]);
       expect(after.rows.map((r) => r.id)).toEqual(['r0000003', 'r0000000', 'r0000001', 'r0000002']);
       expect(rowById(after, 'r0000002').values.owner).toBe('patched');
@@ -996,6 +996,187 @@ describe('table collab API (editTableDoc, getLiveTable, applyH1Rename)', () => {
 
       await collab.persistDoc(id, ydoc);
       expect(await fs.readFile(absPath, 'utf8')).toContain('# Renamed Plan');
+    } finally {
+      liveDocs.delete(id);
+      await deleteTestSpace(space);
+    }
+  });
+});
+
+// ===========================================================================
+// 3a. MANUAL ROW ORDER (`$rank`, spec 005) — real PG + real files
+// ===========================================================================
+
+describe('manual row order ($rank) on the server', () => {
+  let teardownSchema: () => Promise<void>;
+  let liveDocs: Map<string, Y.Doc>;
+  beforeAll(async () => {
+    teardownSchema = await setUpTestSchema();
+    const { createRequire } = await import('node:module');
+    liveDocs = (createRequire(import.meta.url)('y-websocket/bin/utils') as { docs: Map<string, Y.Doc> }).docs;
+  });
+  afterAll(async () => {
+    await teardownSchema();
+  });
+
+  async function makeTablePage(label: string, doc?: (id: string) => TableDoc): Promise<{ space: string; id: string; absPath: string }> {
+    const space = await storage.createSpace(`${label} ${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, null);
+    const page = await storage.createPage({ space: space.slug, parentPath: '', title: 'Weekly Plan', kind: 'table', columns: COLUMNS });
+    await storage.writeTableDoc(page.id, (doc ?? fixtureDoc)(page.id));
+    return { space: space.slug, id: page.id, absPath: (await storage.requireEntry(page.id)).absPath };
+  }
+  const ids = (d: Y.Doc) => collab.tableDocFromYDoc(d).rows.map((r) => r.id);
+  const rowMap = (d: Y.Doc, id: string) => collab.tableRoots(d).rows.toArray().find((m) => m.get('id') === id)!;
+  const rankOf = (d: Y.Doc, id: string) => rowMap(d, id).get(ROW_RANK_KEY) as string | undefined;
+
+  it('005-AC5: a snapshot from before ranks is backfilled once on open, with the same order and no file rewrite', async () => {
+    const { space, id, absPath } = await makeTablePage('Rank Legacy');
+    try {
+      const first = new Y.Doc();
+      await collab.bindState(id, first);
+      first.transact(() => {
+        for (const m of collab.tableRoots(first).rows.toArray()) m.delete(ROW_RANK_KEY);
+      });
+      const row = await collab.loadSnapshotRow(id);
+      await collab.storeSnapshot(id, first, { marker: row!.fileBodySha256 ?? undefined, pending: null });
+      const fileBefore = await fs.readFile(absPath, 'utf8');
+
+      const reopened = new Y.Doc();
+      await collab.bindState(id, reopened);
+      expect(ids(reopened)).toEqual(['r0000001', 'r0000002', 'r0000003']);
+      for (const rid of ids(reopened)) expect(rankOf(reopened, rid)).toBeTypeOf('string');
+      expect(await fs.readFile(absPath, 'utf8')).toBe(fileBefore);
+      // The normalized state was stored: a further open restores the ranks and writes nothing.
+      const stored = new Y.Doc();
+      Y.applyUpdate(stored, (await collab.loadSnapshot(id))!);
+      expect(rankOf(stored, 'r0000001')).toBe(rankOf(reopened, 'r0000001'));
+      const again = new Y.Doc();
+      const seedWrites: unknown[] = [];
+      again.on('afterTransaction', (tr: Y.Transaction) => {
+        if (tr.origin === collab.TABLE_SEED_ORIGIN && tr.changed.size > 0) seedWrites.push(tr.origin);
+      });
+      await collab.bindState(id, again);
+      expect(seedWrites).toEqual([]);
+    } finally {
+      await deleteTestSpace(space);
+    }
+  });
+
+  it('005-AC4: a move to a long key survives a room reopen, and the reconnecting tab can still undo and redo it', async () => {
+    const { space, id, absPath } = await makeTablePage('Rank Reconnect');
+    try {
+      const client = await import('../web/src/tables/collab/ydoc.js');
+      const server = new Y.Doc();
+      await collab.bindState(id, server);
+      const tab = fork(server);
+      const undo = new Y.UndoManager(client.undoScope(tab), { trackedOrigins: new Set([client.TABLE_LOCAL_ORIGIN]) });
+      const long = `a0${'V'.repeat(70)}`;
+      tab.transact(() => {
+        rowMap(tab, 'r0000001').set(ROW_RANK_KEY, long);
+        rowMap(tab, 'r0000002').set(ROW_RANK_KEY, `${long}2`);
+      }, 'peer');
+      client.applyTablePatches(tab, [{ kind: 'rows:move', id: 'r0000003', target: { after: 'r0000001' } }]);
+      const moved = rankOf(tab, 'r0000003')!;
+      expect(moved.length).toBeGreaterThan(RANK_RECONCILE_ANCHOR_LIMIT);
+      sync(server, tab);
+      await collab.persistDoc(id, server);
+      expect(parseTableFile(await fs.readFile(absPath, 'utf8'))).toMatchObject({ rows: [{ id: 'r0000001' }, { id: 'r0000003' }, { id: 'r0000002' }] });
+
+      const reopened = new Y.Doc();
+      await collab.bindState(id, reopened);
+      expect(rankOf(reopened, 'r0000003')).toBe(moved); // no compaction on open
+      sync(reopened, tab);
+      undo.undo();
+      sync(reopened, tab);
+      expect(ids(reopened)).toEqual(['r0000001', 'r0000002', 'r0000003']);
+      undo.redo();
+      sync(reopened, tab);
+      expect(ids(reopened)).toEqual(['r0000001', 'r0000003', 'r0000002']);
+    } finally {
+      await deleteTestSpace(space);
+    }
+  });
+
+  it('005-AC6: an outside reorder compacts keys longer than the anchor limit and keeps every row map', async () => {
+    const { space, id, absPath } = await makeTablePage('Rank Compact');
+    try {
+      const ydoc = new Y.Doc();
+      await collab.bindState(id, ydoc);
+      const maps = collab.tableRoots(ydoc).rows.toArray();
+      ydoc.transact(() => rowMap(ydoc, 'r0000002').set(ROW_RANK_KEY, `a0${'V'.repeat(80)}`), 'peer');
+      const onDisk = parseTableFile(await fs.readFile(absPath, 'utf8')) as TableDoc;
+      onDisk.rows = [onDisk.rows[2], onDisk.rows[0], onDisk.rows[1]];
+      await fs.writeFile(absPath, serializeTableFile(onDisk), 'utf8');
+      await collab.bindState(id, ydoc);
+      expect(ids(ydoc)).toEqual(['r0000003', 'r0000001', 'r0000002']);
+      for (const rid of ids(ydoc)) expect(rankOf(ydoc, rid)!.length).toBeLessThanOrEqual(RANK_RECONCILE_ANCHOR_LIMIT);
+      expect(collab.tableRoots(ydoc).rows.toArray()).toEqual(maps);
+    } finally {
+      await deleteTestSpace(space);
+    }
+  });
+
+  it('005-AC7: a reordered table serializes with no `$rank` and no new front matter, for both rowIds modes', async () => {
+    for (const rowIds of ['column', 'none'] as const) {
+      const client = await import('../web/src/tables/collab/ydoc.js');
+      const original = { ...fixtureDoc(), meta: { id: '01jcxyz8q0w3m4e5r6', version: 1 as const, rowIds } };
+      const ydoc = seededYDoc(original);
+      const before = serializeTableFile(collab.tableDocFromYDoc(ydoc));
+      client.applyTablePatches(ydoc, [{ kind: 'rows:move', id: 'r0000003', target: 'start' }]);
+      const after = serializeTableFile(collab.tableDocFromYDoc(ydoc));
+      expect(after).not.toContain('$rank');
+      expect(after.split('<!-- folio:table:begin -->')[0]).toBe(before.split('<!-- folio:table:begin -->')[0]);
+      const reparsed = parseTableFile(after) as TableDoc;
+      expect(reparsed.meta).toEqual(original.meta);
+      expect(reparsed.rows.map((r) => r.values.goal)).toEqual(['Plan next week', 'Ship the thing', 'Review the other thing']);
+    }
+  });
+
+  it('005-AC11: editTableDoc moveRow writes the cell and the place in one transaction; inserts and creates take ranks', async () => {
+    const { space, id } = await makeTablePage('Rank Edit');
+    const ydoc = new Y.Doc();
+    await collab.bindState(id, ydoc);
+    liveDocs.set(id, ydoc);
+    try {
+      let transactions = 0;
+      ydoc.on('afterTransaction', () => transactions++);
+      const after = await collab.editTableDoc(id, { type: 'moveRow', rowId: 'r0000003', target: { before: 'r0000001' }, values: { status: 'TODO' } });
+      expect(transactions).toBe(1);
+      expect(after.rows.map((r) => r.id)).toEqual(['r0000003', 'r0000001', 'r0000002']);
+      expect(rowById(after, 'r0000003').values.status).toBe('TODO');
+
+      const inserted = await collab.editTableDoc(id, [
+        { type: 'insertRows', rows: [row('r0000004', 'W9', 'zz', 'Appended', false, 'TODO')] },
+        { kind: 'rows:create', at: 1, rows: [row('r0000005', 'W9', 'yy', 'Second', false, 'TODO')] },
+      ]);
+      expect(inserted.rows.map((r) => r.id)).toEqual(['r0000003', 'r0000005', 'r0000001', 'r0000002', 'r0000004']);
+      expect(rankOf(ydoc, 'r0000004')).toBeTypeOf('string');
+
+      // A missing anchor leaves the row in place but still applies the values.
+      const kept = await collab.editTableDoc(id, { type: 'moveRow', rowId: 'r0000002', target: { after: 'gone' }, values: { owner: 'still' } });
+      expect(kept.rows.map((r) => r.id)).toEqual(inserted.rows.map((r) => r.id));
+      expect(rowById(kept, 'r0000002').values.owner).toBe('still');
+    } finally {
+      liveDocs.delete(id);
+      await deleteTestSpace(space);
+    }
+  });
+
+  it('005-AC5: editTableDoc backfills a legacy room before a move, never rewriting a valid key', async () => {
+    const { space, id } = await makeTablePage('Rank Edit Legacy');
+    const ydoc = new Y.Doc();
+    await collab.bindState(id, ydoc);
+    liveDocs.set(id, ydoc);
+    try {
+      const keep = rankOf(ydoc, 'r0000001');
+      ydoc.transact(() => {
+        rowMap(ydoc, 'r0000002').delete(ROW_RANK_KEY);
+        rowMap(ydoc, 'r0000003').delete(ROW_RANK_KEY);
+      }, 'legacy');
+      const after = await collab.editTableDoc(id, { kind: 'rows:move', id: 'r0000003', target: 'start' });
+      expect(after.rows.map((r) => r.id)).toEqual(['r0000003', 'r0000001', 'r0000002']);
+      expect(rankOf(ydoc, 'r0000001')).toBe(keep);
+      expect(rankOf(ydoc, 'r0000002')).toBeTypeOf('string');
     } finally {
       liveDocs.delete(id);
       await deleteTestSpace(space);
@@ -1177,6 +1358,7 @@ describe('LIVE table editing over real websockets (spec §6.2 / §17.6)', () => 
       const clients = tokens.map((t) => {
         const doc = new Y.Doc();
         const provider = new WebsocketProvider(`ws://127.0.0.1:${port}/collab`, page.id, doc, {
+          params: { tableOrder: 'rank' },
           WebSocketPolyfill: cookieWs(t.token),
           connect: true,
           disableBc: true,
@@ -1187,7 +1369,7 @@ describe('LIVE table editing over real websockets (spec §6.2 / §17.6)', () => 
       // --- plus one anonymous guest on a share link ------------------------
       const guestDoc = new Y.Doc();
       const guestProvider = new WebsocketProvider(`ws://127.0.0.1:${port}/collab`, page.id, guestDoc, {
-        params: { share: shareToken },
+        params: { share: shareToken, tableOrder: 'rank' },
         WebSocketPolyfill: WS as unknown as typeof globalThis.WebSocket,
         connect: true,
         disableBc: true,
@@ -1277,6 +1459,7 @@ describe('LIVE table editing over real websockets (spec §6.2 / §17.6)', () => 
     try {
       const editorDoc = new Y.Doc();
       const editorProvider = new WebsocketProvider(`ws://127.0.0.1:${port}/collab`, page.id, editorDoc, {
+        params: { tableOrder: 'rank' },
         WebSocketPolyfill: cookieWs(editorSession.token),
         connect: true,
         disableBc: true,
@@ -1287,7 +1470,7 @@ describe('LIVE table editing over real websockets (spec §6.2 / §17.6)', () => 
 
       const viewerDoc = new Y.Doc();
       const viewerProvider = new WebsocketProvider(`ws://127.0.0.1:${port}/collab`, page.id, viewerDoc, {
-        params: { share: viewToken },
+        params: { share: viewToken, tableOrder: 'rank' },
         WebSocketPolyfill: WS as unknown as typeof globalThis.WebSocket,
         connect: true,
         disableBc: true,
@@ -1304,6 +1487,58 @@ describe('LIVE table editing over real websockets (spec §6.2 / §17.6)', () => 
       await new Promise((r) => setTimeout(r, 600));
       expect(collab.tableDocFromYDoc(editorDoc).rows[1].values.owner).toBe('va');
     } finally {
+      for (const p of providers) p.destroy();
+      await query('DELETE FROM ydoc_state WHERE page_id = $1', [page.id]).catch(() => undefined);
+      await deleteTestSpace(space.slug);
+    }
+  }, 60_000);
+  it('005-AC10: a table socket without tableOrder=rank is admitted read-only and records no editor; strangers still get 401', async () => {
+    const owner = await authStore.createUser({ email: `t-stale-${Date.now()}@collab-test.local`, name: 'Owner', passwordHash: 'x', isAdmin: false });
+    const space = await storage.createSpace(`Live Table Stale ${Date.now()}`, owner.id);
+    const page = await storage.createPage({ space: space.slug, parentPath: '', title: 'Weekly Plan', kind: 'table', columns: COLUMNS });
+    await storage.writeTableDoc(page.id, fixtureDoc(page.id));
+    await authStore.setMembership(space.slug, owner.id, 'editor');
+    const session = await authStore.createSession(owner.id);
+    const recorded = vi.spyOn(gitSync, 'recordEditor');
+
+    const providers: WebsocketProvider[] = [];
+    const connect = (params: Record<string, string>) => {
+      const doc = new Y.Doc();
+      const provider = new WebsocketProvider(`ws://127.0.0.1:${port}/collab`, page.id, doc, {
+        params,
+        WebSocketPolyfill: cookieWs(session.token),
+        connect: true,
+        disableBc: true,
+      });
+      providers.push(provider);
+      return { doc, provider };
+    };
+    try {
+      const stale = connect({});
+      await waitSynced(stale.provider);
+      await pollUntil(() => collab.tableRoots(stale.doc).rows.length === 3);
+      expect(recorded).not.toHaveBeenCalled();
+
+      const current = connect({ tableOrder: 'rank' });
+      await waitSynced(current.provider);
+      expect(recorded).toHaveBeenCalledTimes(1);
+
+      // The stale tab still receives edits...
+      current.doc.transact(() => collab.tableRoots(current.doc).rows.get(0).set('owner', 'current-wrote'), 'local');
+      await pollUntil(() => collab.tableDocFromYDoc(stale.doc).rows[0]?.values.owner === 'current-wrote');
+      // ...but its own writes never reach the room.
+      stale.doc.transact(() => collab.tableRoots(stale.doc).rows.push([buildRowLike('r00000st', 'stale')]), 'local');
+      await new Promise((r) => setTimeout(r, 600));
+      expect(collab.tableDocFromYDoc(current.doc).rows.map((r) => r.id)).not.toContain('r00000st');
+
+      const status = await new Promise<number>((resolve) => {
+        const ws = new WS(`ws://127.0.0.1:${port}/collab/${page.id}`);
+        ws.on('unexpected-response', (_req, res) => resolve(res.statusCode ?? 0));
+        ws.on('open', () => resolve(101));
+      });
+      expect(status).toBe(401);
+    } finally {
+      recorded.mockRestore();
       for (const p of providers) p.destroy();
       await query('DELETE FROM ydoc_state WHERE page_id = $1', [page.id]).catch(() => undefined);
       await deleteTestSpace(space.slug);

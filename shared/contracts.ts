@@ -2578,6 +2578,17 @@ export type TableCellValue = string | number | boolean | string[] | null;
 
 export interface TableRow { id: string; values: Record<string, TableCellValue> }
 
+const rowIdRefSchema = z.string().min(1).max(256);
+
+/** Where a moved row lands in the table's manual order: next to another row (by id), or at either end. */
+export const rowMoveTargetSchema = z.union([
+  z.object({ before: rowIdRefSchema }).strict(),
+  z.object({ after: rowIdRefSchema }).strict(),
+  z.literal('start'),
+  z.literal('end'),
+]);
+export type RowMoveTarget = z.infer<typeof rowMoveTargetSchema>;
+
 export interface TableDoc {
   meta: { id: string; version: 1; rowIds: 'column' | 'none' };
   head: string;                 // the prose above the table (including the H1 heading)

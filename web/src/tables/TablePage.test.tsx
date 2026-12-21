@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import i18next from 'i18next';
 import type { TableRow } from '@shared/contracts';
 import { TablePage } from './TablePage';
+import type { TablePatchSink } from './types';
 import { STATUS_OPTIONS, makeMockTableDoc } from './fixtures';
 import './i18n/register';
 
@@ -371,10 +372,30 @@ describe('TablePage — column width (spec §5: per view, via the draft)', () =>
   });
 
   it('resetting the draft puts the width back', async () => {
-    render(<TablePage pageId="p" doc={makeMockTableDoc()} onPatch={vi.fn()} />);
+    render(<TablePage pageId="p" doc={makeMockTableDoc()} onPatch={vi.fn<TablePatchSink>()} />);
     await grid();
     fireEvent.click(screen.getByTestId('resize'));
     fireEvent.click(await screen.findByText('Reset'));
     await waitFor(() => expect(window.localStorage.getItem('folio:table-draft:p:all')).toBeNull());
+  });
+});
+
+describe('TablePage batching (spec 005)', () => {
+  it('005-AC4: hands a multi-patch dispatch to onPatch.batch in one call, never patch by patch', async () => {
+    const doc = makeMockTableDoc();
+    const kanban = { ...doc, views: [{ ...doc.views[0]!, layout: 'kanban' as const, groupBy: 'status' }] };
+    const single = vi.fn<TablePatchSink>();
+    const batch = vi.fn();
+    render(<TablePage pageId="p" doc={kanban} onPatch={Object.assign(single, { batch })} />);
+
+    const title = kanban.rows[0]!.values.task as string;
+    fireEvent.click(screen.getByRole('button', { name: `Actions for “${title}”` }));
+    const other = STATUS_OPTIONS.find((o) => o.value !== kanban.rows[0]!.values.status)!;
+    fireEvent.click(await screen.findByRole('menuitem', { name: other.value }));
+
+    expect(single).not.toHaveBeenCalled();
+    expect(batch).toHaveBeenCalledTimes(1);
+    const patches = batch.mock.calls[0]![0] as { kind: string }[];
+    expect(patches.map((p) => p.kind)).toEqual(['rows:update', 'rows:move']);
   });
 });

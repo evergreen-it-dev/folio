@@ -39,7 +39,7 @@ import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { GetPromptRequestSchema, ListPromptsRequestSchema, type CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import type { ApiTokenScope, PageMeta, SpaceRole, TableColumn, TableRow, User } from '../shared/contracts.js';
+import type { ApiTokenScope, PageMeta, RowMoveTarget, SpaceRole, TableColumn, TableRow, User } from '../shared/contracts.js';
 import { tableColumnSchema, tableColumnTypeSchema, tableFilterRuleSchema, tableOptionSchema, uiLanguageSchema } from '../shared/contracts.js';
 import * as storage from './storage.js';
 import { resolveTextLanguage } from './serverText.js';
@@ -151,6 +151,7 @@ export const MCP_WRITE_TOOL_NAMES: ReadonlySet<string> = new Set([
   'create_template',
   'folio_table_insert',
   'folio_table_update',
+  'folio_table_move_row',
   'folio_table_delete',
   'folio_table_add_column',
   'folio_table_create',
@@ -1915,6 +1916,42 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
       gitSync.noteActivity(entry.space);
       recordAudit(actor.user.id, 'table.rows_updated', id, { source: 'mcp', tool: 'folio_table_update', count: result.affected });
       return structuredResult(result);
+    },
+  );
+
+  server.registerTool(
+    'folio_table_move_row',
+    {
+      outputSchema: outputSchemas.folio_table_move_row,
+      annotations: WRITE_OVERWRITES,
+      title: 'Move a data table row',
+      description:
+        'Moves one row in the table\'s manual order (the order of the file, of unsorted table views and of Kanban cards): immediately before or after another row, or to the start or end. Give exactly one of beforeRowId, afterRowId, position. The anchor row may be hidden by a view filter. Not available on tables without an id column (rowIds: none). Requires a write-scoped token.',
+      inputSchema: {
+        id: z.string().describe('Table page id'),
+        rowId: z.string().min(1).max(256).describe('Row id to move'),
+        beforeRowId: z.string().min(1).max(256).optional().describe('Place rowId immediately before this row id'),
+        afterRowId: z.string().min(1).max(256).optional().describe('Place rowId immediately after this row id'),
+        position: z.enum(['start', 'end']).optional().describe('Place rowId at the start or end of the table'),
+      },
+    },
+    async ({ id, rowId, beforeRowId, afterRowId, position }) => {
+      if (!hasWriteScope) return errorResult('this action requires a token with write scope');
+      const given = [beforeRowId, afterRowId, position].filter((v) => v !== undefined).length;
+      if (given !== 1) return errorResult('provide exactly one of beforeRowId, afterRowId, position');
+      const { entry, error } = await checkTableRole(actor, id, 'editor');
+      if (error || !entry) return errorResult(error ?? 'page not found');
+      const target: RowMoveTarget = beforeRowId !== undefined ? { before: beforeRowId } : afterRowId !== undefined ? { after: afterRowId } : position!;
+      gitSync.recordEditor(entry.space, { name: actor.user.name, email: actor.user.email });
+      try {
+        const row = await tableService.moveRow(id, rowId, target);
+        gitSync.noteActivity(entry.space);
+        recordAudit(actor.user.id, 'table.row_moved', id, { source: 'mcp', tool: 'folio_table_move_row', rowId, target });
+        return structuredResult(row);
+      } catch (err) {
+        if (err instanceof HttpError) return errorResult(err.message);
+        throw err;
+      }
     },
   );
 
