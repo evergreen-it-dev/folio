@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { writeFileAtomic } from './atomicWrite.js';
 import { query, queryOne } from './db/pool.js';
 import { classifyForServing, type ServePolicy } from './safeServe.js';
 
@@ -28,11 +29,11 @@ function localPathFor(sha256: string): string {
 async function localPut(sha256: string, data: Buffer): Promise<void> {
   const file = localPathFor(sha256);
   await fs.mkdir(path.dirname(file), { recursive: true });
-  try {
-    await fs.access(file);
-  } catch {
-    await fs.writeFile(file, data); // content-addressed: identical bytes already there, nothing to do
-  }
+  // Content-addressed: a file of the right size already holds these bytes. A shorter
+  // leftover of a crashed write is replaced, not trusted forever.
+  const existing = await fs.stat(file).catch(() => null);
+  if (existing?.isFile() && existing.size === data.length) return;
+  await writeFileAtomic(file, data);
 }
 async function localRead(sha256: string): Promise<Buffer | null> {
   try {

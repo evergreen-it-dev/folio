@@ -354,7 +354,8 @@ it are dropped until it reloads.
   kept state (logged). Kept states, the registry of rooms and the bounded waits
   are per process: with several replicas (#39) two processes can hold different
   states of one page, which this layer does not reconcile. Boards keep their own path and store no hash. Files
-  are written atomically (temporary file, then rename); the temporary files are
+  are written atomically (temporary file, then rename; `server/atomicWrite.ts`,
+  also used for boards and the local asset store); the temporary files are
   excluded from every `git add -A` and orphans are removed by a scan. A live
   room never holds `\r`: CRLF and CR become LF wherever text enters a `Y.Text`.
   Before the server replaces all of a live room's text (a file changed while
@@ -573,7 +574,9 @@ the same files.
   storage"; `PUT /api/spaces/:space/asset-mode`, audited as `space.asset_mode`)
   sends new pasted images to `assets/` under the content root and links them
   with a relative path (`assetLinkTarget` in `uploads.ts`), so GitHub shows
-  them.
+  them. The bytes go to a temporary file that is hard-linked under the first
+  free name (`writeFileAtomicExclusive`), so two uploads of one name, even from
+  two processes, get two files and never a half-written one.
 - **Moving a page keeps links working.** `collab.movePage` (and its undo)
   recalculates the relative links of the moved pages and rewrites the links to
   them from other pages, all in one commit (`docs: move <old> -> <new>`).
@@ -1514,6 +1517,11 @@ Each of these was a real defect. They are here so that nobody pays twice.
 - On Android the keyboard uses `EditContext`, and composition events may not
   reach the editor, so text typed right under a table can still stick to it.
 - `/api/health` reports the process only, not the database.
+- A temporary file left in `data/assets` by a crash mid-upload is never swept
+  (only space scans remove orphans); the next upload of the same bytes still
+  writes the full file. Without hard links, repo uploads reserve each name
+  with an empty directory before renaming. A crash can leave a reservation
+  behind, so the next upload skips that name.
 
 **Not verified**
 

@@ -597,7 +597,7 @@ export async function resolveConflict(space: string, repoPath: string, choice: G
     } else if (choice === 'take-git') {
       if (!rec.theirsSha) throw badRequest('the remote version of this file is not recorded');
       const askpass = (await hasSpaceToken(space)) ? await ensureAskpassScript() : undefined;
-      await fsp.writeFile(abs, await git.readBlob(dir, rec.theirsSha, askpass, space));
+      await storageMod.writeFileAtomic(abs, await git.readBlob(dir, rec.theirsSha, askpass, space));
     }
     await git.writeConflictLedger(dir, ledger.filter((r) => r.path !== rec.path));
     await git.commitAll(dir, `folio: resolve conflict in ${rec.path} (${choice})`, actor);

@@ -13,7 +13,7 @@ import { stat, readFile, writeFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 
 /**
- * Never staged: server/storage.ts writeFileAtomic's temp files
+ * Never staged: server/atomicWrite.ts's temp files (writeFileAtomic, writeFileAtomicExclusive)
  * (`.<file>.<pid>.<random>.tmp`). One only outlives its write when the process
  * died mid-write, and must not reach a commit then; the next space scan removes it.
  */

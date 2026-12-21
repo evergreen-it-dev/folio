@@ -4,6 +4,13 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
+
+vi.mock('./atomicWrite.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./atomicWrite.js')>();
+  return { ...real, writeFileAtomic: vi.fn(real.writeFileAtomic) };
+});
+
+import { writeFileAtomic } from './atomicWrite.js';
 import { setUpTestSchema, deleteTestSpace } from './db/testSchema.js';
 import * as storage from './storage.js';
 import * as git from './git.js';
@@ -367,9 +374,21 @@ describe('unresolved git conflicts are not published (issue #9)', () => {
   it('a plain space editor resolves a binary conflict on an unindexed attachment (take-git)', async () => {
     for (const withImage of [false, true]) {
       const s = await attachmentConflict(withImage);
+      const assetAbs = path.join(s.dir, 'assets/pic.png');
       expect(await gitSync.getSpaceConflicts(s.slug, actor)).toMatchObject([{ path: 'assets/pic.png', kind: 'binary' }]);
+
+      // If the atomic write fails (e.g. ENOSPC), the existing asset bytes and conflict ledger stay intact.
+      if (!withImage) {
+        vi.mocked(writeFileAtomic).mockRejectedValueOnce(Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }));
+        await expect(gitSync.resolveConflict(s.slug, 'assets/pic.png', 'take-git', undefined, actor)).rejects.toMatchObject({ code: 'ENOSPC' });
+        expect((await fs.readFile(assetAbs)).equals(pdf('FOLIO'))).toBe(true);
+        expect(await git.readConflictLedger(s.dir)).toMatchObject([{ path: 'assets/pic.png', kind: 'binary' }]);
+      }
+
+      vi.mocked(writeFileAtomic).mockClear();
       await gitSync.resolveConflict(s.slug, 'assets/pic.png', 'take-git', undefined, actor);
-      expect((await fs.readFile(path.join(s.dir, 'assets/pic.png'))).equals(pdf('GIT'))).toBe(true);
+      expect(vi.mocked(writeFileAtomic).mock.calls.some(([abs]) => abs === assetAbs)).toBe(true);
+      expect((await fs.readFile(assetAbs)).equals(pdf('GIT'))).toBe(true);
       expect(await git.readConflictLedger(s.dir)).toEqual([]);
       await deleteTestSpace(s.slug);
     }

@@ -2872,7 +2872,7 @@ async function runWhiteboardImportJob(
   const boardId = (await storage.getEntryIdByExactPath(spaceSlug, relPath)) ?? ulid();
   const absPath = path.join(storage.getSpaceDir(spaceSlug), relPath);
   await fs.mkdir(path.dirname(absPath), { recursive: true });
-  await fs.writeFile(absPath, storage.withBoardId(converted.svg, boardId), 'utf8');
+  await storage.writeFileAtomic(absPath, storage.withBoardId(converted.svg, boardId));
 
   await mergeConfluenceMap(spaceSlug, { [target.whiteboardId]: relPath });
   await storage.scanSpace(spaceSlug);
