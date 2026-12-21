@@ -1335,3 +1335,26 @@ async function restoreHeld(dir: string, held: readonly string[]): Promise<string
 
 /** Where `restoreHeld` leaves the collisions (and where settleCollisions reads them from). */
 export const heldRootFor = heldRootOf;
+
+/**
+ * Puts back every file a killed process left under `.git/folio-held` (a merge or reset interrupted mid-way): the
+ * untracked ones return to their paths, the ones git tracks again are returned as collisions for
+ * gitRestricted.settleCollisions. Cluster acquisition runs it before the scan, so a restricted page never vanishes.
+ */
+export async function recoverHeld(dir: string): Promise<{ restored: string[]; trackedCollisions: string[] }> {
+  const { readdir } = await import('node:fs/promises');
+  const heldRoot = await heldRootOf(dir);
+  const held: string[] = [];
+  const walk = async (abs: string, rel: string): Promise<void> => {
+    const entries = await readdir(abs, { withFileTypes: true }).catch(() => []);
+    for (const e of entries) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) await walk(path.join(abs, e.name), r);
+      else if (e.isFile()) held.push(r);
+    }
+  };
+  await walk(heldRoot, '');
+  const trackedCollisions = await restoreHeld(dir, held);
+  const collided = new Set(trackedCollisions);
+  return { restored: held.filter((p) => !collided.has(p)), trackedCollisions };
+}

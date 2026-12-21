@@ -35,7 +35,8 @@ import { registerAuthProviderRoutes } from './auth/providerRoutes.js';
 import { registerScimAdminRoutes } from './scim/routes.js';
 import { registerArtifactRoutes } from './artifact/routes.js';
 
-export function registerProtectedRoutes(protectedScope: FastifyInstance): void {
+/** `skipBootBackfill` (cluster mode): the trash backfill writes data/, so it runs on lease acquisition instead (server/cluster/recovery.ts). */
+export function registerProtectedRoutes(protectedScope: FastifyInstance, opts: { skipBootBackfill?: boolean } = {}): void {
   protectedScope.addHook('onRequest', session.requireSession);
   // Agent write mode for API tokens (server/reviewModeGuard.ts). onRoute before the routes: it sees only routes added after it.
   protectedScope.addHook('onRoute', assertRouteClassified);
@@ -67,7 +68,7 @@ export function registerProtectedRoutes(protectedScope: FastifyInstance): void {
   // 16.10.2026: the shared page timer — state in memory, fan-out over the /events socket (server/pageTimer.ts).
   registerPageTimerRoutes(protectedScope);
   registerSpaceFilesRoutes(protectedScope);
-  registerTrashRoutes(protectedScope);
+  registerTrashRoutes(protectedScope, opts);
   registerPageChangeRoutes(protectedScope);
   registerAssistantRoutes(protectedScope);
   registerAssistantAdminRoutes(protectedScope);

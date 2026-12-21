@@ -259,15 +259,16 @@ export async function withCodexUserLock<T>(userId: string, work: () => Promise<T
 
 // ---------- shutdown ----------
 
-const shutdownController = new AbortController();
+let shutdownController = new AbortController();
 const inFlightAuths = new Set<Promise<unknown>>();
 
-/** Aborts when the server is shutting down; a Codex run combines it with its own signals. */
-export const codexShutdownSignal: AbortSignal = shutdownController.signal;
+/** Aborts when the server is shutting down (or the cluster pod is fenced); a Codex run combines it with its own signals. */
+export function getCodexShutdownSignal(): AbortSignal {
+  return shutdownController.signal;
+}
 
-/** Server shutdown: stops every Codex run, then waits (at most `capMs`) for the write-back and the cleanup of their directories. */
-export async function shutdownCodexRuns(capMs = 5_000): Promise<void> {
-  shutdownController.abort(new Error('The server is shutting down'));
+async function stopCodexRuns(reason: string, capMs: number): Promise<void> {
+  shutdownController.abort(new Error(reason));
   if (inFlightAuths.size === 0) return;
   let timer: NodeJS.Timeout | undefined;
   await Promise.race([
@@ -275,6 +276,21 @@ export async function shutdownCodexRuns(capMs = 5_000): Promise<void> {
     new Promise<void>((resolve) => { timer = setTimeout(resolve, capMs); }),
   ]);
   clearTimeout(timer);
+}
+
+/** Server shutdown: stops every Codex run, then waits (at most `capMs`) for the write-back and the cleanup of their directories. */
+export async function shutdownCodexRuns(capMs = 5_000): Promise<void> {
+  await stopCodexRuns('The server is shutting down', capMs);
+}
+
+/**
+ * Cluster fence or step-down: the same stop, then a fresh controller, so a pod that leads again later can run Codex.
+ * Runs started before the fence keep the aborted signal they captured.
+ */
+export async function fenceCodexRuns(capMs = 2_000): Promise<void> {
+  const done = stopCodexRuns('This instance stopped leading the cluster', capMs);
+  shutdownController = new AbortController();
+  await done;
 }
 
 export interface CodexAuthStore {

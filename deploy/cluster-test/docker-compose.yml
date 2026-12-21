@@ -1,0 +1,95 @@
+# Hot-standby failure harness (issue #39, stage 2): two Folio containers on one PostgreSQL and one shared data
+# volume. Driven by run.mjs; not a production manifest.
+#
+#   node deploy/cluster-test/run.mjs            # build, run every scenario, tear down
+#
+# The pods reach PostgreSQL and Redis only through the `backend` network, so `docker network disconnect` of a pod
+# from it is a real network cut, while the test runner keeps reaching the pod on its published port.
+# For the NFS (actimeo=0) or CephFS soak, replace the `shared-data` volume definition with one on that mount
+# (driver_opts below), keep FOLIO_CLUSTER_MOUNT_CHECK=enforce and run run.mjs with --soak.
+
+name: folio-cluster-test
+
+x-folio: &folio
+  build:
+    context: ../..
+  image: folio-cluster-test:local
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_started
+  environment: &folio-env
+    DATABASE_URL: postgres://folio:folio@postgres:5432/folio
+    REDIS_URL: redis://redis:6379
+    FOLIO_CLUSTER_MODE: hot-standby
+    FOLIO_SECRET: cluster-test-secret-change-me-0123456789
+    FOLIO_CLUSTER_LEASE_TTL_MS: "5000"
+    FOLIO_CLUSTER_RENEW_INTERVAL_MS: "1000"
+    FOLIO_CLUSTER_LEASE_MARGIN_MS: "1500"
+    FOLIO_CLUSTER_HANDOVER_TIMEOUT_MS: "15000"
+    # A local Docker volume is ext4/overlay: passes. An NFS volume without actimeo=0 is refused.
+    FOLIO_CLUSTER_MOUNT_CHECK: enforce
+    # Test-only: a write whose bytes carry this marker stalls 12 s between its record and its disk write.
+    FOLIO_CLUSTER_ALLOW_TEST_FAILPOINTS: "1"
+    FOLIO_CLUSTER_TEST_STALL_WRITE: CLUSTER-TEST-STALL=12000
+  volumes:
+    - shared-data:/app/data
+  networks:
+    - backend
+    - front
+  stop_grace_period: 35s
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: folio
+      POSTGRES_PASSWORD: folio
+      POSTGRES_DB: folio
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U folio -d folio"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks:
+      - backend
+
+  redis:
+    image: redis:7-alpine
+    networks:
+      - backend
+
+  folio-a:
+    <<: *folio
+    ports:
+      - "127.0.0.1:48701:4870"
+
+  folio-b:
+    <<: *folio
+    ports:
+      - "127.0.0.1:48702:4870"
+
+  # The rolling-update canary: same image, a newer declared version. Started by run.mjs only.
+  folio-canary:
+    <<: *folio
+    profiles: ["canary"]
+    environment:
+      <<: *folio-env
+      FOLIO_CLUSTER_VERSION: "99.0.0"
+    ports:
+      - "127.0.0.1:48703:4870"
+
+volumes:
+  shared-data: {}
+  # NFS soak example (replace the line above):
+  # shared-data:
+  #   driver: local
+  #   driver_opts:
+  #     type: nfs
+  #     o: addr=nfs.example.com,nfsvers=4.1,hard,actimeo=0,rw
+  #     device: ":/exports/folio-cluster-test"
+
+networks:
+  backend: {}
+  front: {}

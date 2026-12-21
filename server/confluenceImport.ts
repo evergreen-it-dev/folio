@@ -61,6 +61,8 @@ import * as userConfluenceCredentials from './userConfluenceCredentials.js';
 import * as whiteboard from './confluenceWhiteboard.js';
 import { badRequest, notFound } from './errors.js';
 import { serverText } from './serverText.js';
+import { writeFileAtomic } from './atomicWrite.js';
+import * as lateWrite from './cluster/lateWrite.js';
 
 // gray-matter is CJS (`export =`) — same interop pattern as storage.ts.
 const matter = (typeof matterNS === 'function' ? matterNS : (matterNS as unknown as { default: typeof matterNS }).default) as typeof matterNS;
@@ -286,14 +288,16 @@ export function extractConfluenceContentId(url: string): ConfluenceContentRef | 
 const CONFLUENCE_MAP_FILE = '.confluence-map.json';
 
 export async function readConfluenceMap(spaceSlug: string): Promise<Record<string, string>> {
+  // Propagate DB/lease errors (e.g. 57P01, pageSaving 503) so mergeConfluenceMap never overwrites the map with {}.
+  const raw = await lateWrite.readRepoTextFileOptional(path.join(storage.getSpaceDir(spaceSlug), CONFLUENCE_MAP_FILE));
+  if (raw === undefined) return {};
   try {
-    const raw = await fs.readFile(path.join(storage.getSpaceDir(spaceSlug), CONFLUENCE_MAP_FILE), 'utf8');
     const parsed: unknown = JSON.parse(raw);
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       return Object.fromEntries(Object.entries(parsed as Record<string, unknown>).filter(([, v]) => typeof v === 'string')) as Record<string, string>;
     }
   } catch {
-    /* no map yet, or unreadable — same as empty */
+    /* corrupt JSON — treat as empty */
   }
   return {};
 }
@@ -303,7 +307,7 @@ export async function mergeConfluenceMap(spaceSlug: string, entries: Record<stri
   const current = await readConfluenceMap(spaceSlug);
   const merged = { ...current, ...entries };
   const sorted = Object.fromEntries(Object.entries(merged).sort(([a], [b]) => a.localeCompare(b)));
-  await fs.writeFile(path.join(storage.getSpaceDir(spaceSlug), CONFLUENCE_MAP_FILE), JSON.stringify(sorted, null, 1) + '\n', 'utf8');
+  await writeFileAtomic(path.join(storage.getSpaceDir(spaceSlug), CONFLUENCE_MAP_FILE), JSON.stringify(sorted, null, 1) + '\n');
 }
 
 export function parseConfluenceUrl(pageUrl: string): ParsedConfluenceUrl {
@@ -2876,7 +2880,7 @@ async function runWhiteboardImportJob(
 
   await mergeConfluenceMap(spaceSlug, { [target.whiteboardId]: relPath });
   await storage.scanSpace(spaceSlug);
-  await git.commitAll(storage.getRepoDir(spaceSlug), `docs: import board from Confluence «${metadata.title}»`, editorIdentity);
+  await lateWrite.commitAllVerified(spaceSlug, storage.getRepoDir(spaceSlug), () => git.commitAll(storage.getRepoDir(spaceSlug), `docs: import board from Confluence «${metadata.title}»`, editorIdentity));
 
   setJob(jobId, { status: 'done', done: 1, boards: 1, currentTitle: null, warnings: converted.warnings });
 }
@@ -3026,13 +3030,13 @@ async function runImportJob(jobId: string, source: ConfluenceSource, editorIdent
     const out = matter.stringify(body, fm);
     const absPath = path.join(spaceDir, relPath);
     await fs.mkdir(path.dirname(absPath), { recursive: true });
-    await fs.writeFile(absPath, out, 'utf8');
+    await writeFileAtomic(absPath, out);
     void myDir; // computed for parity with the hands-run script's per-page asset dir; assets themselves already live in the global store, not alongside the page.
   }
 
   await mergeConfluenceMap(spaceSlug, Object.fromEntries([...relPaths].filter(([pid]) => pages.has(pid))));
   await storage.scanSpace(spaceSlug);
-  await git.commitAll(storage.getRepoDir(spaceSlug), `docs: import from Confluence «${root.title}»`, editorIdentity);
+  await lateWrite.commitAllVerified(spaceSlug, storage.getRepoDir(spaceSlug), () => git.commitAll(storage.getRepoDir(spaceSlug), `docs: import from Confluence «${root.title}»`, editorIdentity));
 
   setJob(jobId, { status: 'done', currentTitle: null });
 }

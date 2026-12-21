@@ -24,7 +24,7 @@ import {
   CodexNotConnectedError,
   RUN_MCP_TOKEN_ENV,
   buildCodexChildEnv,
-  codexShutdownSignal,
+  getCodexShutdownSignal,
   resolveCodexBinary,
   withCodexAuth,
   type CodexAuthStore,
@@ -367,7 +367,7 @@ export async function runCodexAssistant(input: RunAssistantInput, deps: CodexRun
   input.onMilestone?.('tools-ready');
   // The deadlines start only once this run holds the user's Codex lock; waiting behind another run is bounded separately.
   let guard: RunGuard | undefined;
-  const stopSignal = AbortSignal.any([...(input.signal ? [input.signal] : []), codexShutdownSignal]);
+  const stopSignal = AbortSignal.any([...(input.signal ? [input.signal] : []), getCodexShutdownSignal()]);
   let mcp: ReturnType<typeof openCodexRunMcp> | undefined;
   try {
     const parts = buildAssistantPromptParts(workspace, input.runMode, input.message);

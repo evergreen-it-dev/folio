@@ -4,8 +4,8 @@
  * inside it safely for /art, writing a whole new bundle atomically enough
  * (temp sibling + rename swap), and zipping it for download.
  *
- * Pure fs — no database, no space lookups — so storage.ts can use it without
- * an import cycle.
+ * No space lookups, so storage.ts can use it without an import cycle; in cluster
+ * mode the swap goes through the late-write protocol (server/cluster/lateWrite.ts).
  */
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -13,6 +13,8 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import { ARTIFACT_LIMITS, type ArtifactManifest } from '../../shared/contracts.js';
 import { ARTIFACT_MANIFEST_FILE, htmlVisibleText, parseArtifactManifest, type ParsedArtifactManifest } from './manifest.js';
+import { writeFileAtomic } from '../atomicWrite.js';
+import { readRepoBytes, readRepoTextFile, repairIfStaleLateWrite, replaceRepoDir } from '../cluster/lateWrite.js';
 
 /**
  * Temp siblings a bundle write leaves only when its process died mid-swap: `.q3.artifact.<pid>.<hex>.tmp` (new) and
@@ -114,12 +116,23 @@ export interface BundleInfo extends ParsedArtifactManifest {
 /** Text of the bundle's artifact.yaml, null without one (or when it is not a regular file / too large). */
 export async function readManifestText(dirAbs: string): Promise<string | null> {
   const abs = path.join(dirAbs, ARTIFACT_MANIFEST_FILE);
+  // Repair stale late-writes (including a stale unlink or oversized write) before lstat, and let DB/lease errors propagate.
+  await repairIfStaleLateWrite(abs);
+  let st;
   try {
-    const st = await fs.lstat(abs);
-    if (!st.isFile() || st.size > 256 * 1024) return null;
+    st = await fs.lstat(abs);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+    throw err;
+  }
+  if (!st.isFile() || st.size > 256 * 1024) return null;
+  try {
     return await fs.readFile(abs, 'utf8');
-  } catch {
-    return null;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR') return null;
+    throw err;
   }
 }
 
@@ -166,7 +179,7 @@ export async function bundleSearchText(dirAbs: string, info: Pick<BundleInfo, 'm
     if (abs) {
       const st = await fs.stat(abs).catch(() => null);
       if (st && st.size <= 8 * 1024 * 1024) {
-        parts.push(htmlVisibleText(await fs.readFile(abs, 'utf8').catch(() => '')));
+        parts.push(htmlVisibleText(await readRepoTextFile(abs).catch(() => '')));
       }
     }
   }
@@ -199,37 +212,18 @@ export async function writeBundleDir(targetAbs: string, files: ReadonlyMap<strin
     await fs.rm(tmp, { recursive: true, force: true }).catch(() => {});
     throw err;
   }
-  let hadOld = false;
   try {
-    await fs.rename(targetAbs, old);
-    hadOld = true;
+    // The swap is tracked per file in cluster mode (server/cluster/lateWrite.ts); staging stays an untracked temp dir.
+    await replaceRepoDir(tmp, targetAbs, old);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-      await fs.rm(tmp, { recursive: true, force: true }).catch(() => {});
-      throw err;
-    }
-  }
-  try {
-    await fs.rename(tmp, targetAbs);
-  } catch (err) {
-    if (hadOld) await fs.rename(old, targetAbs).catch(() => {});
     await fs.rm(tmp, { recursive: true, force: true }).catch(() => {});
     throw err;
   }
-  if (hadOld) await fs.rm(old, { recursive: true, force: true }).catch(() => {});
 }
 
 /** Replaces only artifact.yaml of an existing bundle (atomic file write). */
 export async function writeManifestFile(dirAbs: string, text: string): Promise<void> {
-  const abs = path.join(dirAbs, ARTIFACT_MANIFEST_FILE);
-  const tmp = path.join(dirAbs, `.${ARTIFACT_MANIFEST_FILE}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`);
-  await fs.writeFile(tmp, text, 'utf8');
-  try {
-    await fs.rename(tmp, abs);
-  } catch (err) {
-    await fs.rm(tmp, { force: true }).catch(() => {});
-    throw err;
-  }
+  await writeFileAtomic(path.join(dirAbs, ARTIFACT_MANIFEST_FILE), text);
 }
 
 /** The bundle as a zip (the manifest included), rooted at `<stem>.artifact/`. */
@@ -240,7 +234,7 @@ export async function zipBundle(dirAbs: string): Promise<Buffer> {
   for (const f of files) {
     const abs = await resolveBundleFile(dirAbs, f.path);
     if (!abs) continue;
-    root.file(f.path, await fs.readFile(abs), { date: new Date(f.mtimeMs) });
+    root.file(f.path, await readRepoBytes(abs), { date: new Date(f.mtimeMs) });
   }
   return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 6 } });
 }

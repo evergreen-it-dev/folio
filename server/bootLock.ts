@@ -13,7 +13,11 @@ import type { Pool, PoolClient } from 'pg';
 
 export const DEFAULT_BOOT_LOCK_TIMEOUT_MS = 120_000;
 
-const LOCK_ID = `hashtextextended($1 || ':' || COALESCE(current_schema(), ''), 0)`;
+/** The boot lock's name. The cluster lease claim (server/cluster/coordinator.ts) takes the same key, so a claim never runs during a migration. */
+export const BOOT_LOCK_KEY = 'folio:boot';
+/** The advisory lock id SQL for a key passed as $1 (schema-scoped). */
+export const BOOT_LOCK_ID_SQL = `hashtextextended($1 || ':' || COALESCE(current_schema(), ''), 0)`;
+const LOCK_ID = BOOT_LOCK_ID_SQL;
 
 export interface BootLockOptions {
   /** How long to wait for another process's boot to finish before giving up. */
@@ -25,7 +29,7 @@ export interface BootLockOptions {
 export async function withBootLock<T>(pool: Pool, fn: (signal: AbortSignal, client: PoolClient) => Promise<T>, options: BootLockOptions = {}): Promise<T> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_BOOT_LOCK_TIMEOUT_MS;
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new RangeError(`boot lock timeout must be a positive integer of milliseconds, got ${timeoutMs}`);
-  const key = options.key ?? 'folio:boot';
+  const key = options.key ?? BOOT_LOCK_KEY;
 
   const client = await pool.connect();
   const controller = new AbortController();

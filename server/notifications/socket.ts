@@ -14,6 +14,7 @@ import type { Server as HttpServer } from 'node:http';
 import * as WS from 'ws';
 import * as session from '../auth/session.js';
 import { trackConnection } from '../liveConnections.js';
+import { acceptsTraffic } from '../cluster/index.js';
 import type { NotificationSocketEvent } from '../../shared/contracts.js';
 
 /**
@@ -126,6 +127,21 @@ function rejectUpgrade(socket: { write: (chunk: string) => void; destroy: () => 
   socket.destroy();
 }
 
+/** Cluster drain or fence: every /events socket goes (1012: the client reconnects, to the new leader). `immediate`: no close handshake wait. */
+export function closeAll(immediate: boolean): void {
+  for (const set of [...connectionsByUser.values()]) {
+    for (const conn of [...set]) {
+      try {
+        conn.close(1012);
+      } catch {
+        // already closed
+      }
+      if (immediate) conn.terminate();
+      else setTimeout(() => conn.terminate(), 1_500).unref();
+    }
+  }
+}
+
 export function attachToServer(httpServer: HttpServer): void {
   const wss = new WS.WebSocketServer({ noServer: true });
   httpServer.on('upgrade', (req, socket, head) => {
@@ -134,6 +150,11 @@ export function attachToServer(httpServer: HttpServer): void {
       // An early return for paths that are not ours — otherwise this
       // listener would cut /collab connections, which the neighbor serves.
       if (url.pathname !== '/events') return;
+      // A standby, draining or fenced pod takes no socket (cluster mode).
+      if (!acceptsTraffic()) {
+        rejectUpgrade(socket, 503, 'Service Unavailable');
+        return;
+      }
 
       const token = session.upgradeSessionToken(req);
       const user = await session.userForToken(token);

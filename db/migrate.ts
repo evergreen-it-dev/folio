@@ -29,6 +29,12 @@ async function listMigrationFiles(): Promise<string[]> {
   }
 }
 
+/** The schema this build carries: how many migration files, and the highest name (duplicate numeric prefixes count apart). */
+export async function getLocalSchemaVersion(): Promise<{ migrationCount: number; maxMigration: string }> {
+  const files = await listMigrationFiles();
+  return { migrationCount: files.length, maxMigration: files[files.length - 1] ?? '' };
+}
+
 export async function runMigrations(pool: Pool, signal?: AbortSignal): Promise<{ applied: string[] }> {
   signal?.throwIfAborted();
   const client = await pool.connect();

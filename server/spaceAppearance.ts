@@ -55,6 +55,7 @@ import type { GitIdentity } from './git.js';
 import * as gitSync from './gitSync.js';
 import { classifyForServing, contentDisposition, SANDBOX_CSP } from './safeServe.js';
 import * as storage from './storage.js';
+import { readRepoBytes, readRepoTextFile, removeRepoPath } from './cluster/lateWrite.js';
 
 export const APPEARANCE_FILES: readonly AppearanceFile[] = ['site.json', 'site.css', 'export.css', 'pdf-header.html', 'pdf-footer.html'];
 const PDF_FILES: ReadonlySet<AppearanceFile> = new Set(['export.css', 'pdf-header.html', 'pdf-footer.html']);
@@ -127,6 +128,11 @@ interface CachedText {
 const textCache = new Map<string, CachedText>();
 const TEXT_CACHE_MAX = 500;
 
+/** Clears cached `.folio/` files on cluster fence, lease release, or acquisition. */
+export function clearSpaceAppearanceCache(): void {
+  textCache.clear();
+}
+
 /** A `.folio/<file>` as text with its etag, or null (missing, a symlink, `.folio` itself a symlink). Cached by mtime+size. */
 async function readFolioText(space: string, file: string): Promise<{ content: string; etag: string } | null> {
   const dir = appearanceDir(space);
@@ -136,7 +142,7 @@ async function readFolioText(space: string, file: string): Promise<{ content: st
   if (!st) return null;
   const hit = textCache.get(abs);
   if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return { content: hit.content, etag: hit.etag };
-  const buf = await fs.readFile(abs);
+  const buf = await readRepoBytes(abs);
   const entry: CachedText = { mtimeMs: st.mtimeMs, size: st.size, content: buf.toString('utf8'), etag: sha1(buf) };
   if (textCache.size >= TEXT_CACHE_MAX) textCache.clear();
   textCache.set(abs, entry);
@@ -229,7 +235,7 @@ export interface ServedAsset {
 /** An asset with the headers to serve it: images inline (SVG under the sandbox CSP), fonts as font/*, everything nosniff. Null when absent or mislabeled. */
 export async function readAsset(space: string, name: string): Promise<ServedAsset | null> {
   if (!(await statSiteAsset(space, name))) return null;
-  const bytes = await fs.readFile(path.join(assetsDirAbs(space), name));
+  const bytes = await readRepoBytes(path.join(assetsDirAbs(space), name));
   const type = verifiedAssetType(name, bytes);
   if (!type) return null;
   const headers: Record<string, string> = {
@@ -268,7 +274,7 @@ interface LegacyState {
 }
 
 async function readPlainFile(abs: string): Promise<string | undefined> {
-  return (await plainStat(abs, 'file')) ? fs.readFile(abs, 'utf8') : undefined;
+  return (await plainStat(abs, 'file')) ? readRepoTextFile(abs) : undefined;
 }
 
 async function readLegacy(space: string): Promise<LegacyState> {
@@ -689,18 +695,18 @@ async function applyPlan(space: string, plan: Plan, extraAbs: Map<string, string
   for (const [rel, value] of plan) {
     const abs = path.join(contentDir, ...rel.split('/'));
     if (value === null) {
-      if (await plainStat(abs, 'file')) await fs.rm(abs, { force: true });
+      if (await plainStat(abs, 'file')) await removeRepoPath(abs);
     } else {
       // Never write through a symlink planted at the file's own path.
       const st = await fs.lstat(abs).catch(() => null);
-      if (st?.isSymbolicLink()) await fs.rm(abs, { force: true });
+      if (st?.isSymbolicLink()) await removeRepoPath(abs);
       await storage.writeFileAtomic(abs, value);
     }
     textCache.delete(abs);
     touched.push(toRepoRel(abs));
   }
   for (const [abs, value] of extraAbs) {
-    if (value === null) await fs.rm(abs, { force: true });
+    if (value === null) await removeRepoPath(abs);
     else await storage.writeFileAtomic(abs, value);
     touched.push(toRepoRel(abs));
   }
@@ -904,7 +910,7 @@ async function readNestedFolioText(space: string, relUnderFolio: string): Promis
   if (!(await dirIsSafe(abs))) return null;
   const file = path.join(abs, path.posix.basename(relUnderFolio));
   if (!(await plainStat(file, 'file'))) return null;
-  const buf = await fs.readFile(file);
+  const buf = await readRepoBytes(file);
   return { content: buf.toString('utf8'), etag: sha1(buf) };
 }
 

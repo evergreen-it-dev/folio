@@ -36,6 +36,9 @@ import type { GitConflictChoice, PageAtShaResponse, PageHistoryEntry, SpaceGitCo
 // inside a function body, called long after both modules have finished
 // loading — never at this module's own top level.
 import * as collab from './collab.js';
+import * as cluster from './cluster/index.js';
+import * as lateWrite from './cluster/lateWrite.js';
+import { pageSaving } from './errors.js';
 
 const FOLIO_IDENTITY: GitIdentity = { name: 'Folio', email: 'folio@instance' };
 const QUIET_PERIOD_MS = 90_000;
@@ -56,9 +59,27 @@ export function authorFor(space: string): GitIdentity {
 // --- quiet-period auto-commit --------------------------------------------
 
 const quietTimers = new Map<string, ReturnType<typeof setTimeout>>();
+/** Cluster handover drain: activity is only recorded (no 90 s timer), and committed by flushAllPendingSyncs({ commitOnly }). */
+let draining = false;
+const dirtyDuringDrain = new Set<string>();
+
+export function setDraining(on: boolean): void {
+  draining = on;
+}
+
+/** Cluster fence: drops every pending auto-commit without committing (the next leader commits what is on disk). */
+export function cancelAllQuietTimers(): void {
+  for (const t of quietTimers.values()) clearTimeout(t);
+  quietTimers.clear();
+  dirtyDuringDrain.clear();
+}
 
 /** Called after every write-back (collab debounce flush, direct PUT, structural mutation). Resets the space's ~90s quiet timer. */
 export function noteActivity(space: string): void {
+  if (draining) {
+    dirtyDuringDrain.add(space);
+    return;
+  }
   const existing = quietTimers.get(space);
   if (existing) clearTimeout(existing);
   quietTimers.set(
@@ -73,15 +94,40 @@ export function noteActivity(space: string): void {
   );
 }
 
-/** Cancels every pending quiet timer and runs its sync immediately — used on graceful shutdown so a killed process doesn't lose an in-flight edit's commit. */
-export async function flushAllPendingSyncs(): Promise<void> {
-  const spaces = [...quietTimers.keys()];
+/**
+ * Cancels every pending quiet timer and runs its sync immediately — used on graceful shutdown so a killed process doesn't lose an in-flight edit's commit.
+ * `commitOnly` (cluster handover): commits each dirty space under its git lock, never pushes, and stops at `deadlineMs`
+ * (performance.now() based); what is left uncommitted stays on the shared volume for the next leader.
+ */
+export async function flushAllPendingSyncs(opts: { commitOnly?: boolean; deadlineMs?: number } = {}): Promise<void> {
+  const spaces = [...new Set([...quietTimers.keys(), ...dirtyDuringDrain])];
   for (const space of spaces) {
     const t = quietTimers.get(space);
     if (t) clearTimeout(t);
     quietTimers.delete(space);
   }
-  await Promise.all(spaces.map((space) => performSync(space).catch(() => {})));
+  dirtyDuringDrain.clear();
+  if (!opts.commitOnly) {
+    await Promise.all(spaces.map((space) => performSync(space).catch(() => {})));
+    return;
+  }
+  for (const space of spaces) {
+    if (opts.deadlineMs !== undefined && performance.now() >= opts.deadlineMs) break;
+    await withGitSpaceLock(space, async () => {
+      const dir = storageMod.getRepoDir(space);
+      await commitVerified(space, dir, 'folio:update', authorFor(space));
+    }).catch((err) => console.error(`[git-sync] handover commit failed for "${space}":`, err));
+  }
+}
+
+/** git.commitAll with the cluster late-write guard (lateWrite.commitAllVerified); plain commitAll in single-instance mode. */
+function commitVerified(space: string, dir: string, message: string, author: GitIdentity): Promise<boolean> {
+  return lateWrite.commitAllVerified(space, dir, () => git.commitAll(dir, message, author));
+}
+
+/** Cluster mode: a sync phase that mutates the clone never starts once this pod lost the lease. */
+function assertLease(): void {
+  if (cluster.isClusterMode() && !cluster.getHeldLease()) throw pageSaving();
 }
 
 // --- core sync -------------------------------------------------------------
@@ -166,6 +212,8 @@ export async function performSync(space: string, requestedBy?: GitIdentity): Pro
   return withGitSpaceLock(space, async () => {
     const actor = requestedBy ?? authorFor(space);
     const dir = storageMod.getRepoDir(space);
+    // A pod that lost the lease (or never had it) neither commits nor reports a status.
+    if (cluster.isClusterMode() && !cluster.getHeldLease()) return { status: 'error', ahead: 0, behind: 0, lastError: 'this instance does not hold the cluster lease' };
     const branch = await storageMod.getSpaceInfo(space).then((s) => s?.git?.branch ?? 'main');
 
     await setSpaceStatus(space, { status: 'syncing' }, actor);
@@ -181,9 +229,10 @@ export async function performSync(space: string, requestedBy?: GitIdentity): Pro
       let roomBases = await collab.settleRoomsForSync(space);
       // Before the fetch: a fetch that fails (no network, an expired token, a deleted remote) must not keep the
       // local edits out of the history.
-      await git.commitAll(dir, 'folio:update', actor);
+      await commitVerified(space, dir, 'folio:update', actor);
 
       if (remote) {
+        assertLease();
         // A fetch only brings objects in: the working tree is not touched, so the rooms keep saving while it runs,
         // and what they saved meanwhile is settled and committed once more before the merge.
         await git.fetch(dir, askpass, space);
@@ -201,10 +250,13 @@ export async function performSync(space: string, requestedBy?: GitIdentity): Pro
           ({ conflict, preMerge } = await collab.withSpaceSavesPaused(space, async () => {
             // Include direct edits admitted while fetching. A dirty working tree here
             // could otherwise make Git refuse to merge a file we have just edited.
-            await git.commitAll(dir, 'folio:update', actor);
+            await commitVerified(space, dir, 'folio:update', actor);
+            assertLease();
             const base = await git.headSha(dir);
             const merge = await git.mergeFetchedRemote(dir, branch, askpass, space);
             await settleRestrictedCollisions(space, dir, merge.collisions);
+            // What the remote brought is legitimate content: a later stale write is repaired to it, not to the old bytes.
+            if (cluster.isClusterMode()) await lateWrite.recordExternalPaths(space, await git.filesChangedBetween(dir, base, 'HEAD', askpass, space));
             if (merge.conflict) {
               // Remember every conflicted path durably BEFORE the commit below
               // clears git's unmerged index entries: deletion and binary conflicts
@@ -262,8 +314,16 @@ export async function performSync(space: string, requestedBy?: GitIdentity): Pro
         // recorded in the ledger until someone explicitly resolves it.
         const unresolved = await unresolvedConflicts(dir, branch, askpass, space);
         const stillConflicted = unresolved.length > 0;
+        let pushDeferred = false;
         if (!stillConflicted) {
-          await git.push(dir, branch, askpass, space);
+          assertLease();
+          // Cluster mode: no outgoing commit may carry a stale late write (lateWrite.beforePush); null otherwise.
+          const gate = await lateWrite.beforePush(space, dir, branch, () => git.commitAll(dir, 'folio:update', actor));
+          if (gate && !gate.ok) pushDeferred = true;
+          else {
+            await git.push(dir, branch, askpass, space);
+            await lateWrite.afterPush(space, gate);
+          }
         }
         const ab = await git.aheadBehind(dir, branch);
         if (heldBack > 0) {
@@ -272,14 +332,16 @@ export async function performSync(space: string, requestedBy?: GitIdentity): Pro
           return { status: 'error', ahead: ab.ahead, behind: ab.behind, lastError: message };
         }
         const status = stillConflicted ? 'conflict' : ab.ahead > 0 ? 'ahead' : ab.behind > 0 ? 'behind' : 'clean';
-        await setSpaceStatus(space, { status, lastSyncAt: true, lastError: stillConflicted ? UNRESOLVED_MESSAGE : null }, actor);
-        return { status, ahead: ab.ahead, behind: ab.behind, lastError: stillConflicted ? UNRESOLVED_MESSAGE : null };
+        const lastError = stillConflicted ? UNRESOLVED_MESSAGE : pushDeferred ? 'push deferred: outgoing history is being rebuilt after a stale write' : null;
+        await setSpaceStatus(space, { status, lastSyncAt: true, lastError }, actor);
+        return { status, ahead: ab.ahead, behind: ab.behind, lastError };
       }
 
       await setSpaceStatus(space, { status: 'local', lastSyncAt: true, lastError: null }, actor);
       return { status: 'local', ahead: 0, behind: 0, lastError: null };
     } catch (err) {
       collab.endHoldWindow(space); // a sync that failed midway applies nothing more: the held rooms may retry
+      if (cluster.isClusterMode() && !cluster.getHeldLease()) return { status: 'error', ahead: 0, behind: 0, lastError: 'this instance lost the cluster lease' };
       const message = err instanceof GitError ? err.message : err instanceof Error ? err.message : String(err);
       await setSpaceStatus(space, { status: 'error', lastSyncAt: true, lastError: message }, actor);
       return { status: 'error', ahead: 0, behind: 0, lastError: message };
@@ -378,7 +440,7 @@ async function reconcileMergedRooms(
  * if there was nothing to commit).
  */
 export async function commitNow(space: string, message: string, author: GitIdentity): Promise<boolean> {
-  return withGitSpaceLock(space, () => git.commitAll(storageMod.getRepoDir(space), message, author));
+  return withGitSpaceLock(space, () => commitVerified(space, storageMod.getRepoDir(space), message, author));
 }
 
 // --- reset-to-remote ("Take the version from Git") -------------------------
@@ -440,8 +502,10 @@ export async function resetSpaceToRemote(space: string, requestedBy?: GitIdentit
       await collab.flushAll();
       // Until the open rooms hold the reset files, a save firing meanwhile would write their old state back over them.
       const { backupRef, changed } = await collab.withSpaceSavesPaused(space, async () => {
+        assertLease();
         const reset = await git.resetToRemote(dir, branch, askpass, space);
         await settleRestrictedCollisions(space, dir, reset.collisions);
+        await lateWrite.recordExternalPaths(space, reset.changed);
         const affectedPageIds: string[] = [];
         for (const repoRelPath of reset.changed) {
           const relPath = relPathUnderRoot(rootPath, repoRelPath);
@@ -593,14 +657,14 @@ export async function resolveConflict(space: string, repoPath: string, choice: G
     if (choice === 'delete-page') {
       // An indexed page was already moved to the trash by deletePage above: removing the path again could delete a
       // file recreated since, with no trash copy. Only a file the index never knew still needs removing.
-      if (!id) await fsp.rm(abs, { force: true });
+      if (!id) await lateWrite.removeRepoPath(abs);
     } else if (choice === 'take-git') {
       if (!rec.theirsSha) throw badRequest('the remote version of this file is not recorded');
       const askpass = (await hasSpaceToken(space)) ? await ensureAskpassScript() : undefined;
       await storageMod.writeFileAtomic(abs, await git.readBlob(dir, rec.theirsSha, askpass, space));
     }
     await git.writeConflictLedger(dir, ledger.filter((r) => r.path !== rec.path));
-    await git.commitAll(dir, `folio: resolve conflict in ${rec.path} (${choice})`, actor);
+    await commitVerified(space, dir, `folio: resolve conflict in ${rec.path} (${choice})`, actor);
     await storageMod.scanSpace(space);
 
     const askpass = (await hasSpaceToken(space)) ? await ensureAskpassScript() : undefined;

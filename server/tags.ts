@@ -53,6 +53,7 @@ import * as session from './auth/session.js';
 import * as collab from './collab.js';
 import { query } from './db/pool.js';
 import { withSpaceLock } from './db/redis.js';
+import { readRepoTextFileOptional } from './cluster/lateWrite.js';
 import { badRequest, notFound } from './errors.js';
 import * as git from './git.js';
 import * as gitSync from './gitSync.js';
@@ -588,7 +589,7 @@ async function renameOwnPropertyTag(entry: storage.PageIndexEntry, from: string,
 async function renamePageTag(entry: storage.PageIndexEntry, from: string, to: string): Promise<boolean> {
   // A room still closing has not written its last text to the file yet: read after it has.
   await collab.roomSettled(entry.id);
-  const raw = await fs.readFile(entry.absPath, 'utf8').catch(() => undefined);
+  const raw = await readRepoTextFileOptional(entry.absPath);
   if (raw === undefined) return false;
   let fileBody: string;
   try {

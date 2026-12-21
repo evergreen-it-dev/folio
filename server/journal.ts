@@ -9,7 +9,6 @@
  * Get-or-create is serialized per (space, date) inside this process, on top of the space lock the two storage
  * creators take themselves (that lock is not re-entrant, so it cannot also wrap the lookup).
  */
-import * as fsp from 'node:fs/promises';
 import * as nodePath from 'node:path';
 import type { User } from '../shared/contracts.js';
 import { DEFAULT_JOURNAL_FOLDER, MAX_JOURNAL_FOLDER_LENGTH, MAX_JOURNAL_RANGE_DAYS, isJournalDate, type JournalDay, type JournalSettings } from '../shared/journal.js';
@@ -23,6 +22,7 @@ import { recordPageChange, snapshotPageChange } from './pageChanges.js';
 import * as gitSync from './gitSync.js';
 import * as storage from './storage.js';
 import { substituteTemplate } from './templateVars.js';
+import { removeRepoPath } from './cluster/lateWrite.js';
 
 export { DEFAULT_JOURNAL_FOLDER };
 
@@ -253,7 +253,7 @@ export async function ensureDay(user: User, space: string, date: string, opts: {
       }
       // Anything else after the file was written (not indexed): take the orphan away instead of leaving it behind.
       if (!(err instanceof HttpError)) {
-        for (const ext of ['.md', '.mdx']) await fsp.rm(nodePath.join(storage.getSpaceDir(space), settings.folder, `${date}${ext}`), { force: true }).catch(() => undefined);
+        for (const ext of ['.md', '.mdx']) await removeRepoPath(nodePath.join(storage.getSpaceDir(space), settings.folder, `${date}${ext}`)).catch(() => undefined);
       }
       throw err;
     }

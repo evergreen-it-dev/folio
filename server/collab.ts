@@ -19,7 +19,6 @@
  *  - writeState: flush immediately when the last connection to a doc closes.
  */
 import { createRequire } from 'node:module';
-import * as fs from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import type { IncomingMessage, Server as HttpServer } from 'node:http';
 import * as Y from 'yjs';
@@ -68,6 +67,8 @@ import { decodeScenePayload, extractScenePayload, renderSceneSvg } from './confl
 import { orderBoardElements, placeBoundTexts, withBoardIndexes } from './boardOrder.js';
 import type { ExcalidrawElement, ExcalidrawScene } from './confluenceWhiteboard.js';
 import { trackConnection } from './liveConnections.js';
+import * as cluster from './cluster/index.js';
+import { readRepoTextFile } from './cluster/lateWrite.js';
 
 interface PersistenceHooks {
   bindState: (docName: string, doc: Y.Doc) => Promise<void> | void;
@@ -500,7 +501,7 @@ export async function reapplyUnmerged(docName: string, ydoc: Y.Doc): Promise<boo
       unmergedRooms.delete(docName);
       return true;
     }
-    const raw = await fs.readFile(entry.absPath, 'utf8');
+    const raw = await readRepoTextFile(entry.absPath);
     // No reconciliation has taken place while both versions are still in the file.
     if (GIT_CONFLICT_MARKER_RE.test(raw)) return false;
     if (held.fileHash === undefined || fileBodyHash(raw) !== held.fileHash) {
@@ -729,7 +730,7 @@ export async function withSpaceSavesPaused<T>(space: string, fn: () => Promise<T
           holdClosedRoom(id, room);
         }
       }
-      pausedSpaces.delete(space);
+      if (pausedSpaces.get(space) === pause) pausedSpaces.delete(space);
       resumeSpaceWrites(space);
       // A long pause may have used up a room's retries: its writer would otherwise wait for the next edit.
       for (const name of pause.refused) writers.get(name)?.schedule();
@@ -1360,6 +1361,8 @@ export interface SnapshotHashes {
 
 /** The one upsert every snapshot write goes through — storeSnapshot (a live room's own state) and storeClientSnapshot (a client's, below). */
 async function upsertSnapshotRow(pageId: string, snapshot: Uint8Array, hashes: SnapshotHashes = {}, epoch: number): Promise<boolean> {
+  // A fenced pod (or a room of an earlier lease generation) never writes ydoc_state.
+  if (cluster.isClusterMode() && !cluster.getHeldLease()) throw pageSaving();
   // `false`: a newer room owns the row and the write was not applied (the WHERE of the update).
   const rows = await query(
     `INSERT INTO ydoc_state (page_id, snapshot, updated_at, file_body_sha256, pending_file_sha256, room_epoch) VALUES ($1, $2, now(), $3, $5, $7)
@@ -2297,7 +2300,7 @@ export function reconcileTableYDoc(ydoc: Y.Doc, file: TableDoc): void {
 async function readTableFileState(entry: TableEntry): Promise<{ raw?: string; doc?: TableDoc; error?: string }> {
   let raw: string;
   try {
-    raw = await fs.readFile(entry.absPath, 'utf8');
+    raw = await readRepoTextFile(entry.absPath);
   } catch (err) {
     return { error: `unreadable file (${String(err)})` };
   }
@@ -3521,149 +3524,180 @@ function dropUnboundRoom(docName: string, ydoc: Y.Doc): void {
 }
 
 async function bindStateInner(docName: string, ydoc: Y.Doc): Promise<void> {
-  // A room still in its final save: loading now could read the row before its last snapshot step.
-  // After the wait runs out its state is kept in memory, and this open resumes that instead.
-  await closingRoomSaved(docName);
-  // After the wait, not before it: the wait must start at once (its timer), and a room of this page that is closing has
-  // an older number whatever happens. A page has one room at a time, so the opens cannot swap places.
-  roomEpochs.set(ydoc, await nextRoomEpoch());
-  const entry = await storage.getEntry(docName);
-  const ytext = ydoc.getText('content');
-  let snapshotAheadOfFile = false;
+  // Capture the fence and lease generations BEFORE the first await: a fence mid-open drops this room instead of
+  // registering a writer or adopting a snapshot under a later lease generation (spec §5.3).
+  const startFenceGen = collabFenceGeneration;
+  const leaseGeneration = cluster.getHeldLease()?.generation;
+  if (cluster.isClusterMode() && leaseGeneration === undefined) throw pageSaving();
+  const checkNotFenced = () => {
+    if (startFenceGen !== collabFenceGeneration) throw pageSaving();
+  };
+  return cluster.withLeaseGeneration(leaseGeneration, async () => {
+    // A room still in its final save: loading now could read the row before its last snapshot step.
+    // After the wait runs out its state is kept in memory, and this open resumes that instead.
+    await closingRoomSaved(docName);
+    checkNotFenced();
+    // After the wait, not before it: the wait must start at once (its timer), and a room of this page that is closing has
+    // an older number whatever happens. A page has one room at a time, so the opens cannot swap places.
+    roomEpochs.set(ydoc, await nextRoomEpoch());
+    checkNotFenced();
+    const entry = await storage.getEntry(docName);
+    checkNotFenced();
+    const ytext = ydoc.getText('content');
+    let snapshotAheadOfFile = false;
 
-  if (isTableEntry(entry)) {
-    // Round 26 table branch. Same three guarantees as the doc branch below —
-    // awaited seeding, snapshot-first restore, file-wins reconciliation — but
-    // over the structured Y.Doc, and reconciling BY KEY (spec §6 rule 4).
-    snapshotAheadOfFile = await bindTableState(docName, ydoc, entry);
-  } else if (isBoardEntry(entry)) {
-    // Round 29 board branch — see the "BOARD COLLAB" section below.
-    snapshotAheadOfFile = await bindBoardState(docName, ydoc, entry);
-  } else if (entry && entry.kind === 'doc') {
-    roomEntries.set(ydoc, entry);
-    const { kept, fromClosed } = takeKeptState(docName, entry.space);
-    // A load error fails the open (ensureDocSeeded drops the room): seeding from the file would overwrite a newer stored state.
-    const row = kept ? undefined : await loadSnapshotRow(docName);
-    const snapshot = kept?.state ?? row?.snapshot;
+    if (isTableEntry(entry)) {
+      // Round 26 table branch. Same three guarantees as the doc branch below —
+      // awaited seeding, snapshot-first restore, file-wins reconciliation — but
+      // over the structured Y.Doc, and reconciling BY KEY (spec §6 rule 4).
+      snapshotAheadOfFile = await bindTableState(docName, ydoc, entry);
+      checkNotFenced();
+    } else if (isBoardEntry(entry)) {
+      // Round 29 board branch — see the "BOARD COLLAB" section below.
+      snapshotAheadOfFile = await bindBoardState(docName, ydoc, entry);
+      checkNotFenced();
+    } else if (entry && entry.kind === 'doc') {
+      roomEntries.set(ydoc, entry);
+      const { kept, fromClosed } = takeKeptState(docName, entry.space);
+      // A load error fails the open (ensureDocSeeded drops the room): seeding from the file would overwrite a newer stored state.
+      const row = kept ? undefined : await loadSnapshotRow(docName);
+      checkNotFenced();
+      const snapshot = kept?.state ?? row?.snapshot;
 
-    if (snapshot) {
-      // yEngineFor, not the plain ESM `Y` import directly — see its doc comment up top.
-      // Applying via the WRONG copy silently corrupts the doc (length bookkeeping
-      // updates, but toString() reads back empty or duplicated).
-      yEngineFor(ydoc).applyUpdate(ydoc, snapshot);
-      const hadCarriageReturns = ytext.toString().includes('\r');
-      stripCarriageReturns(ytext);
-      // Stored once the writer exists (below): the cleaned text goes to the snapshot and the file.
-      if (hadCarriageReturns) snapshotAheadOfFile = true;
-      // An unreadable file is NOT an empty or an index-cached one: the
-      // reconcile below would replace the restored text with whatever stood in
-      // for it. Nothing is reconciled until the file can be read.
-      const rawFileBody = await storage.readFreshDocBody(docName).catch((err) => {
-        // eslint-disable-next-line no-console
-        console.error(`[collab] could not read the file of ${docName} on open; keeping the stored room state:`, err);
-        return undefined;
-      });
-      const fileBody = rawFileBody === undefined ? undefined : normalizeEol(rawFileBody);
-      // Compared with the final newline aside on both sides (docFileBody), not as
-      // raw text: a file may lack it (Folio keeps that), and so may the Y.Text. A page
-      // typed to the end without a final "\n" has a file that is "different" by
-      // that one character on every resume; the whole-body replace below would
-      // then delete and reinsert every character under new CRDT identity — and a
-      // client that kept typing on top of the old characters (an offline-created
-      // page connecting its own doc for the first time is exactly that) merges the
-      // replacement in next to its edits: the doubling, from a difference that
-      // was never real.
-      if (fileBody !== undefined) {
-        const fileMoved = storage.docFileBody(fileBody) !== storage.docFileBody(ytext.toString());
-        const fileHash = docHash(fileBody);
-        roomFileHashes.set(ydoc, fileHash);
-        // A kept state is not in the row: it is newer than a file that is the room's own (hashes it kept), and a file
-        // equal to its text is adopted below, without a replace.
-        const ownKept = !!kept && (fromClosed || kept.fileHashes.includes(fileHash));
-        const ownMarker = !kept && fileHash === row?.fileBodySha256;
-        const ownPending = !kept && !ownMarker && fileHash === row?.pendingFileSha256;
-        if (ownPending) await promoteOpenedPending(docName, ydoc, fileHash, () => storage.patchEntryContent(entry, fileBody));
-        if (ownKept && !fileMoved) {
-          // The file already holds the kept text: store it now, so the state leaves memory.
-          await adoptOpenedFile(docName, ydoc, fileHash);
-        } else if (ownMarker || ownPending || ownKept) {
-          if (fileMoved) {
-            // The snapshot is newer than the file (the file still holds exactly what
-            // this room last wrote): keep it, and write it out as soon as the writer exists.
-            // eslint-disable-next-line no-console
-            console.warn(`[collab] ${docName}: stored room state is newer than its file; keeping it and rewriting the file`);
-            snapshotAheadOfFile = true;
+      if (snapshot) {
+        // yEngineFor, not the plain ESM `Y` import directly — see its doc comment up top.
+        // Applying via the WRONG copy silently corrupts the doc (length bookkeeping
+        // updates, but toString() reads back empty or duplicated).
+        yEngineFor(ydoc).applyUpdate(ydoc, snapshot);
+        const hadCarriageReturns = ytext.toString().includes('\r');
+        stripCarriageReturns(ytext);
+        // Stored once the writer exists (below): the cleaned text goes to the snapshot and the file.
+        if (hadCarriageReturns) snapshotAheadOfFile = true;
+        // An unreadable file is NOT an empty or an index-cached one: the
+        // reconcile below would replace the restored text with whatever stood in
+        // for it. Nothing is reconciled until the file can be read.
+        const rawFileBody = await storage.readFreshDocBody(docName).catch((err) => {
+          // eslint-disable-next-line no-console
+          console.error(`[collab] could not read the file of ${docName} on open; keeping the stored room state:`, err);
+          return undefined;
+        });
+        checkNotFenced();
+        const fileBody = rawFileBody === undefined ? undefined : normalizeEol(rawFileBody);
+        // Compared with the final newline aside on both sides (docFileBody), not as
+        // raw text: a file may lack it (Folio keeps that), and so may the Y.Text. A page
+        // typed to the end without a final "\n" has a file that is "different" by
+        // that one character on every resume; the whole-body replace below would
+        // then delete and reinsert every character under new CRDT identity — and a
+        // client that kept typing on top of the old characters (an offline-created
+        // page connecting its own doc for the first time is exactly that) merges the
+        // replacement in next to its edits: the doubling, from a difference that
+        // was never real.
+        if (fileBody !== undefined) {
+          const fileMoved = storage.docFileBody(fileBody) !== storage.docFileBody(ytext.toString());
+          const fileHash = docHash(fileBody);
+          roomFileHashes.set(ydoc, fileHash);
+          // A kept state is not in the row: it is newer than a file that is the room's own (hashes it kept), and a file
+          // equal to its text is adopted below, without a replace.
+          const ownKept = !!kept && (fromClosed || kept.fileHashes.includes(fileHash));
+          const ownMarker = !kept && fileHash === row?.fileBodySha256;
+          const ownPending = !kept && !ownMarker && fileHash === row?.pendingFileSha256;
+          if (ownPending) await promoteOpenedPending(docName, ydoc, fileHash, () => storage.patchEntryContent(entry, fileBody));
+          if (ownKept && !fileMoved) {
+            // The file already holds the kept text: store it now, so the state leaves memory.
+            await adoptOpenedFile(docName, ydoc, fileHash);
+          } else if (ownMarker || ownPending || ownKept) {
+            if (fileMoved) {
+              // The snapshot is newer than the file (the file still holds exactly what
+              // this room last wrote): keep it, and write it out as soon as the writer exists.
+              // eslint-disable-next-line no-console
+              console.warn(`[collab] ${docName}: stored room state is newer than its file; keeping it and rewriting the file`);
+              snapshotAheadOfFile = true;
+            }
+          } else {
+            if (fileMoved) {
+              await backupRoomText(docName, 'file changed while the room was closed', ytext.toString());
+              checkNotFenced();
+              // The file changed while the server was down (external edit, git pull/merge
+              // applied straight to disk while nothing was live to see it as a Yjs update).
+              // Apply the difference as a REAL EDIT on top of the restored doc — never a
+              // reseed — so a concurrently-reconnecting client's ops still merge with this
+              // correctly, the same as with any other live edit. Simplest correct approach
+              // is a whole-body replace; a real text-diff would be gentler on any
+              // concurrent cursors/selections but isn't needed for correctness — an
+              // acceptable follow-up, not a gap in this fix.
+              ydoc.transact(() => {
+                ytext.delete(0, ytext.length);
+                ytext.insert(0, fileBody);
+              });
+            }
+            // Not a file this room wrote: adopt it.
+            await adoptOpenedFile(docName, ydoc, fileHash);
           }
-        } else {
-          if (fileMoved) {
-            await backupRoomText(docName, 'file changed while the room was closed', ytext.toString());
-            // The file changed while the server was down (external edit, git pull/merge
-            // applied straight to disk while nothing was live to see it as a Yjs update).
-            // Apply the difference as a REAL EDIT on top of the restored doc — never a
-            // reseed — so a concurrently-reconnecting client's ops still merge with this
-            // correctly, the same as with any other live edit. Simplest correct approach
-            // is a whole-body replace; a real text-diff would be gentler on any
-            // concurrent cursors/selections but isn't needed for correctness — an
-            // acceptable follow-up, not a gap in this fix.
-            ydoc.transact(() => {
-              ytext.delete(0, ytext.length);
-              ytext.insert(0, fileBody);
-            });
-          }
-          // Not a file this room wrote: adopt it.
-          await adoptOpenedFile(docName, ydoc, fileHash);
         }
+      } else if (ytext.length === 0) {
+        // An unreadable file fails the open: the index's copy of the body is not the page (no comments, no directives).
+        const body = normalizeEol(await storage.readFreshDocBody(docName));
+        checkNotFenced();
+        // Re-check length: bindState is async, and a concurrent update could have raced ahead of us.
+        if (ytext.length === 0 && body) {
+          ydoc.transact(() => ytext.insert(0, body));
+        }
+        await adoptOpenedFile(docName, ydoc, docHash(body));
       }
-    } else if (ytext.length === 0) {
-      // An unreadable file fails the open: the index's copy of the body is not the page (no comments, no directives).
-      const body = normalizeEol(await storage.readFreshDocBody(docName));
-      // Re-check length: bindState is async, and a concurrent update could have raced ahead of us.
-      if (ytext.length === 0 && body) {
-        ydoc.transact(() => ytext.insert(0, body));
-      }
-      await adoptOpenedFile(docName, ydoc, docHash(body));
     }
-  }
 
-  // A failed write is retried — with a growing pause — instead of waiting for
-  // the next keystroke, which may never come. Only while THIS room is the open
-  // one: a closed room's retry would write its old state over a newer room's
-  // file and snapshot, or over a fresh git pull. A closed room needs no retry —
-  // its snapshot was stored before the file step, so the next open recognizes
-  // the file as its own write, resumes the snapshot and rewrites the file (snapshotAheadOfFile).
-  let failures = 0;
-  let retryTimer: ReturnType<typeof setTimeout> | undefined;
-  const writer = createDebouncedWriter(async () => {
-    if (retryTimer) clearTimeout(retryTimer);
-    retryTimer = undefined;
-    const ok = await persistDoc(docName, ydoc);
-    if (ok) {
-      failures = 0;
-      return;
-    }
-    // Held back by a pause (a reset or a sync merge): no failure, no retry timer; the pause's end reschedules the writer.
-    if (refusedByPause.delete(ydoc)) return;
-    failures += 1;
-    if (failures > PERSIST_MAX_RETRIES) {
-      // eslint-disable-next-line no-console
-      console.error(`[collab] giving up writing page ${docName} after ${failures} attempts; the next edit or the room's close retries it`);
-      // The next edit starts a fresh round of attempts.
-      failures = 0;
-      return;
-    }
-    if (!isOpenRoom(docName, ydoc)) return;
-    retryTimer = setTimeout(() => {
+    checkNotFenced();
+
+    // A failed write is retried — with a growing pause — instead of waiting for
+    // the next keystroke, which may never come. Only while THIS room is the open
+    // one: a closed room's retry would write its old state over a newer room's
+    // file and snapshot, or over a fresh git pull. A closed room needs no retry —
+    // its snapshot was stored before the file step, so the next open recognizes
+    // the file as its own write, resumes the snapshot and rewrites the file (snapshotAheadOfFile).
+    let failures = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    const writer = createDebouncedWriter(async () => {
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimers.delete(retryTimer);
+      }
       retryTimer = undefined;
-      if (isOpenRoom(docName, ydoc)) writer.schedule();
-    }, Math.min(persistRetryBaseMs * 2 ** (failures - 1), PERSIST_RETRY_MAX_MS));
-    retryTimer.unref?.();
-  }, WRITE_DEBOUNCE_MS);
-  writers.set(docName, writer);
-  roomWriters.set(ydoc, writer);
-  if (entry) writerSpaces.set(writer, entry.space);
-  ydoc.on('update', () => writer.schedule());
-  if (snapshotAheadOfFile) writer.schedule();
+      if (startFenceGen !== collabFenceGeneration) return;
+      const ok = await cluster.withLeaseGeneration(leaseGeneration, () => persistDoc(docName, ydoc));
+      if (ok) {
+        failures = 0;
+        return;
+      }
+      // Held back by a pause (a reset or a sync merge): no failure, no retry timer; the pause's end reschedules the writer.
+      if (refusedByPause.delete(ydoc)) return;
+      failures += 1;
+      if (failures > PERSIST_MAX_RETRIES) {
+        // eslint-disable-next-line no-console
+        console.error(`[collab] giving up writing page ${docName} after ${failures} attempts; the next edit or the room's close retries it`);
+        // The next edit starts a fresh round of attempts.
+        failures = 0;
+        return;
+      }
+      if (startFenceGen !== collabFenceGeneration || !isOpenRoom(docName, ydoc)) return;
+      const timer = setTimeout(() => {
+        retryTimers.delete(timer);
+        retryTimer = undefined;
+        if (startFenceGen === collabFenceGeneration && isOpenRoom(docName, ydoc)) writer.schedule();
+      }, Math.min(persistRetryBaseMs * 2 ** (failures - 1), PERSIST_RETRY_MAX_MS));
+      timer.unref?.();
+      retryTimer = timer;
+      retryTimers.add(timer);
+    }, WRITE_DEBOUNCE_MS);
+    writers.set(docName, writer);
+    roomWriters.set(ydoc, writer);
+    if (entry) writerSpaces.set(writer, entry.space);
+    ydoc.on('update', () => writer.schedule());
+    if (snapshotAheadOfFile) writer.schedule();
+  });
 }
+
+/** Every pending persist retry timer of every room: a fence clears them all at once. */
+const retryTimers = new Set<ReturnType<typeof setTimeout>>();
 
 /** True while `ydoc` is the room y-websocket serves for `docName` — not one already closed (and maybe replaced). */
 function isOpenRoom(docName: string, ydoc: Y.Doc): boolean {
@@ -3706,13 +3740,108 @@ async function writeState(docName: string, ydoc: Y.Doc): Promise<void> {
   }
 }
 
-/** Registers the persistence hooks with y-websocket. Call once at server boot. */
-export function initCollab(): void {
+/** Registers the persistence hooks with y-websocket. Call once at server boot. In cluster mode pruning starts on acquisition. */
+export function initCollab(opts: { startPruning?: boolean } = {}): void {
   setPersistence({ bindState, writeState });
-  // page_text_backups is pruned per page on insert; a page nobody touches
-  // again keeps its rows, so everything past retention also goes at boot and daily.
+  if (opts.startPruning ?? true) startBackupPruning();
+}
+
+let pruningTimer: ReturnType<typeof setInterval> | undefined;
+
+/**
+ * page_text_backups is pruned per page on insert; a page nobody touches again keeps its rows, so everything past
+ * retention also goes at start and daily. Idempotent.
+ */
+export function startBackupPruning(): void {
+  if (pruningTimer) return;
   void pruneTextBackups();
-  setInterval(() => void pruneTextBackups(), 24 * 60 * 60 * 1000).unref();
+  pruningTimer = setInterval(() => void pruneTextBackups(), 24 * 60 * 60 * 1000).unref();
+}
+
+/** Idempotent. */
+export function stopBackupPruning(): void {
+  if (pruningTimer) clearInterval(pruningTimer);
+  pruningTimer = undefined;
+}
+
+type ClosableConn = { close: (code?: number) => void; terminate?: () => void };
+
+function detachAndClose(ydoc: Y.Doc, immediate: boolean): void {
+  // Out of the room first: y-websocket's close handler then never calls writeState, nor drops a later room of that name.
+  const conns = (ydoc as unknown as { conns?: Map<ClosableConn, unknown> }).conns;
+  for (const conn of [...(conns?.keys() ?? [])]) {
+    conns!.delete(conn);
+    try {
+      conn.close(1012);
+    } catch {
+      // already closed
+    }
+    if (immediate) conn.terminate?.();
+    else setTimeout(() => conn.terminate?.(), 1_500).unref();
+  }
+}
+
+/**
+ * Cluster fence (server/cluster): every room is dropped at once, with no save of any kind. The rooms' state is in
+ * ydoc_state already (a save that did not reach it is the new leader's to redo from the file and snapshot it finds);
+ * NEVER a file write, and ydoc_state is neither written nor deleted.
+ */
+/** Bumped on every cluster fence so an in-flight bindStateInner never registers a writer after the fence. */
+let collabFenceGeneration = 0;
+
+export function fenceAllRooms(): void {
+  collabFenceGeneration += 1;
+  for (const w of writers.values()) w.cancel();
+  for (const t of retryTimers) clearTimeout(t);
+  retryTimers.clear();
+  if (keptRetryTimer) clearTimeout(keptRetryTimer);
+  keptRetryTimer = undefined;
+  const rooms = new Set<Y.Doc>([...docs.values(), ...closingRoomDocs.values(), ...[...closedHolds.values()].map((h) => h.room)]);
+  for (const ydoc of rooms) supersededRooms.add(ydoc);
+  for (const [docName, ydoc] of [...docs.entries()]) {
+    detachAndClose(ydoc, true);
+    docs.delete(docName);
+    ydoc.destroy();
+  }
+  for (const hold of closedHolds.values()) hold.resolve();
+  clearRoomMaps();
+}
+
+/**
+ * Handover drain, after flushAll + settleForShutdown: the rooms are saved; their sockets close (1012, clients reconnect
+ * to the new leader) and the maps are emptied. `shuttingDown` goes back off so this pod can open rooms again if it
+ * ever leads again (a failed canary).
+ */
+export function clearRoomsAfterFlush(): void {
+  for (const w of writers.values()) w.cancel();
+  for (const t of retryTimers) clearTimeout(t);
+  retryTimers.clear();
+  for (const [docName, ydoc] of [...docs.entries()]) {
+    supersededRooms.add(ydoc);
+    detachAndClose(ydoc, false);
+    docs.delete(docName);
+    ydoc.destroy();
+  }
+  for (const hold of closedHolds.values()) hold.resolve();
+  clearRoomMaps();
+  shuttingDown = false;
+}
+
+function clearRoomMaps(): void {
+  closedHolds.clear();
+  writers.clear();
+  seededDocs.clear();
+  seedingPromises.clear();
+  unstoredStates.clear();
+  unmergedRooms.clear();
+  closingRooms.clear();
+  closingRoomDocs.clear();
+  pausedSpaces.clear();
+}
+
+/** Open rooms right now (tests, probes). */
+export function openRoomCount(): number {
+  return docs.size;
 }
 
 /** Deletes every page_text_backups row older than the retention period. Never throws. */
@@ -4613,6 +4742,11 @@ export function attachToServer(httpServer: HttpServer): void {
     void (async () => {
       const url = new URL(req.url ?? '/', 'http://internal');
       if (!url.pathname.startsWith('/collab')) return;
+      // A standby, draining or fenced pod opens no room (cluster mode).
+      if (!cluster.acceptsTraffic()) {
+        rejectUpgrade(socket, 503, 'Service Unavailable');
+        return;
+      }
       const docName = decodeURIComponent(url.pathname.replace(/^\/collab\/?/, ''));
       if (!docName) {
         rejectUpgrade(socket, 400, 'Bad Request');

@@ -23,6 +23,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import * as yamlModule from 'js-yaml';
+import { readRepoTextFile } from './cluster/lateWrite.js';
 import { PUBLIC_SITE_PATH_PREFIX } from '../shared/contracts.js';
 import type { PublicPageSeo, PublicSiteMeta } from './pageMeta.js';
 import {
@@ -98,7 +99,7 @@ export async function pageSeoFields(entry: Pick<PageIndexEntry, 'absPath' | 'kin
     if (!st.isFile()) return { unlisted: false };
     const hit = fmCache.get(entry.absPath);
     if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.value;
-    const value = seoFieldsFromMarkdown(await fs.readFile(entry.absPath, 'utf8'));
+    const value = seoFieldsFromMarkdown(await readRepoTextFile(entry.absPath));
     if (fmCache.size >= FM_CACHE_MAX) fmCache.clear();
     fmCache.set(entry.absPath, { mtimeMs: st.mtimeMs, size: st.size, value });
     return value;
