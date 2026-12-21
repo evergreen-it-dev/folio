@@ -65,7 +65,7 @@ Folio는 팀을 위한 LLM 위키입니다. 에이전트가 Markdown 페이지�
 
 [![evergreen-it-dev/folio MCP server](https://glama.ai/mcp/servers/evergreen-it-dev/folio/badges/score.svg)](https://glama.ai/mcp/servers/evergreen-it-dev/folio)
 
-**MCP 서버.** `/mcp`에서 57개의 도구를 제공합니다. 스페이스 목록과 검색, 페이지 읽기·쓰기·이동, 양식 만들기, 데이터 표 조회와 수정, 화이트보드와 Obsidian 베이스 생성·편집, 인터랙티브 아티팩트 게시, 변경 이력과 댓글 읽기·쓰기, 링크 그래프 조회 등을 할 수 있습니다. 개인 액세스 토큰으로 연결하거나, 공급업체 클라우드에서 실행되는 클라이언트(claude.ai, Claude Desktop, ChatGPT)는 OAuth 2.1로 연결합니다. ChatGPT 딥 리서치용으로 `search`와 `fetch`도 있습니다.
+**MCP 서버.** `/mcp`에서 58개의 도구를 제공합니다. 스페이스 목록과 검색, 페이지 읽기·쓰기·이동, 양식 만들기, 데이터 표 조회와 수정, 화이트보드와 Obsidian 베이스 생성·편집, 인터랙티브 아티팩트 게시, 변경 이력과 댓글 읽기·쓰기, 링크 그래프 조회 등을 할 수 있습니다. 개인 액세스 토큰으로 연결하거나, 공급업체 클라우드에서 실행되는 클라이언트(claude.ai, Claude Desktop, ChatGPT)는 OAuth 2.1로 연결합니다. ChatGPT 딥 리서치용으로 `search`와 `fetch`도 있습니다.
 
 ```bash
 claude mcp add folio --transport http https://wiki.example.com/mcp \

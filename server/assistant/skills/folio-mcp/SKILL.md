@@ -84,6 +84,7 @@ audit of the current user of the session, without a separate token.
 | `convert_canvas_to_board` | Make a new editable board from an Obsidian canvas (the canvas stays as it is) |
 | `folio_table_insert` | Add rows |
 | `folio_table_update` | Change values in cells — by `rowId` or by a filter (then `limit` is mandatory) |
+| `folio_table_move_row` | Move one row in the table's manual order (file order, unsorted views, Kanban cards): `rowId` plus exactly one of `beforeRowId`, `afterRowId`, `position` (`start`/`end`). Not for tables with `rowIds: none` |
 | `folio_table_delete` | Delete rows by `rowId` |
 | `rename_tag` | Rename a tag across a space (`from`, `to`): `#tag` in bodies, `tags:`/`labels:` in front matter, tags of tables/boards/files; children follow; pages the user cannot edit are skipped and counted. One commit. Ask first: it touches many pages |
 | `set_page_properties` | Set a page's properties (front matter) for any page kind. `properties` is the whole map by default (omitted keys are removed); with `merge: true` only the given keys change and `null` removes one — prefer `merge: true` to set one key. Optional `etag` from a previous call; a conflict error carries the current etag |

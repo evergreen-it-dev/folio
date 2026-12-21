@@ -50,7 +50,10 @@ export function useTableCollab(pageId: string, collabUrl: string, collabParams?:
     const provider = new WebsocketProvider(collabUrl, pageId, doc, {
       // Tab broadcasts are keyed only by page. Keep all exchanges on the authenticated socket.
       disableBc: true,
-      params: authUser && !collabParams?.share ? { ...collabParams, offlineOwner: authUser.id } : collabParams,
+      // tableOrder=rank: the server admits a table socket without it (a tab from before `$rank`) read-only.
+      params: authUser && !collabParams?.share
+        ? { ...collabParams, offlineOwner: authUser.id, tableOrder: 'rank' }
+        : { ...collabParams, tableOrder: 'rank' },
     });
     const user = authUser ? resolveAuthedIdentity(authUser, PALETTE) : anonUser();
     provider.awareness.setLocalStateField('user', user);

@@ -92,6 +92,44 @@ describe('server/tables/service.ts (real fs + real PG)', () => {
       }
     });
 
+    it('005-AC11 moveRow places a closed table\'s row by anchor, with optional values, and refuses bad targets', async () => {
+      const { spaceSlug, pageId } = await makeTable('Move Row');
+      try {
+        const { rows } = await service.insertRows(pageId, ['a', 'b', 'c', 'd'].map((owner) => ({ owner, status: 'PLANNING' })));
+        const [a, b, c, d] = rows.map((r) => r.id);
+        const order = async () => (await storage.readFreshTableDoc(pageId)).rows.map((r) => r.values.owner);
+
+        const moved = await service.moveRow(pageId, a, { after: c }, { status: 'DONE' });
+        expect(moved).toEqual({ id: a, values: { owner: 'a', week: null, status: 'DONE' } });
+        expect(await order()).toEqual(['b', 'c', 'a', 'd']);
+        await service.moveRow(pageId, d, { before: b });
+        expect(await order()).toEqual(['d', 'b', 'c', 'a']);
+        await service.moveRow(pageId, d, 'end');
+        await service.moveRow(pageId, a, 'start');
+        expect(await order()).toEqual(['a', 'b', 'c', 'd']);
+
+        await expect(service.moveRow(pageId, 'no-such-row', 'end')).rejects.toMatchObject({ status: 404 });
+        await expect(service.moveRow(pageId, a, { before: 'gone' })).rejects.toMatchObject({ status: 400, message: 'unknown target row' });
+        await expect(service.moveRow(pageId, a, { after: a })).rejects.toMatchObject({ status: 400 });
+        expect(await order()).toEqual(['a', 'b', 'c', 'd']);
+      } finally {
+        await deleteTestSpace(spaceSlug);
+      }
+    });
+
+    it('005-AC11 moveRow refuses a table without an id column (rowIds: none)', async () => {
+      const { spaceSlug, pageId } = await makeTable('Move Row None');
+      try {
+        await service.insertRows(pageId, [{ owner: 'a' }, { owner: 'b' }]);
+        const doc = await storage.readFreshTableDoc(pageId);
+        await storage.writeTableDoc(pageId, { ...doc, meta: { ...doc.meta, rowIds: 'none' } });
+        const rows = (await storage.readFreshTableDoc(pageId)).rows;
+        await expect(service.moveRow(pageId, rows[1].id, 'start')).rejects.toMatchObject({ status: 400, message: 'row reordering via API requires rowIds: "column"' });
+      } finally {
+        await deleteTestSpace(spaceSlug);
+      }
+    });
+
     it('deleteRow removes exactly that row; a missing rowId 404s', async () => {
       const { spaceSlug, pageId } = await makeTable('Delete Row');
       try {

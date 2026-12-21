@@ -1,7 +1,7 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Columns3, Plus, Rows3, Search, Table2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import type { TableCellValue, TableColumn, TableDoc, TableRow, TableView } from '@shared/contracts';
+import type { RowMoveTarget, TableCellValue, TableColumn, TableDoc, TableRow, TableView } from '@shared/contracts';
 import { defaultKanbanGroupColumn, groupRowsForKanban, isKanbanGroupableColumn } from '@shared/tables/kanban';
 import './i18n/register';
 import { track, trackEdit } from '../analytics';
@@ -27,7 +27,7 @@ import { applyFilters, applySearch, applySort, parseCellText, uniqueColumnId } f
 import { cellPlace } from './commentCells';
 import { applyPatches, makeEmptyRow, makeRowId } from './patch';
 import { canSaveViews, canEdit } from './types';
-import type { TableEditorProps, TablePatch } from './types';
+import type { TableBatchPatchSink, TableEditorProps, TablePatch } from './types';
 import { exportFilename, exportMime, serializeExport } from './export';
 import type { ExportFormat } from './export';
 import { downloadBlob } from '../diagrams/download';
@@ -70,7 +70,7 @@ const LazyGrid = lazy(() => import('./TableGrid'));
  * Controlled when the parent passes `onPatch` (wave 3, CRDT-backed);
  * self-managed otherwise (wave 1 mocks, tests, storybook-ish usage).
  */
-function useDocState(initial: TableDoc, onPatch?: (patch: TablePatch) => void, pageId?: string) {
+function useDocState(initial: TableDoc, onPatch?: TableBatchPatchSink, pageId?: string) {
   const [local, setLocal] = useState(initial);
   const controlled = Boolean(onPatch);
 
@@ -89,7 +89,9 @@ function useDocState(initial: TableDoc, onPatch?: (patch: TablePatch) => void, p
       if (patches.some((patch) => patch.kind === 'rows:create')) track('table_row_add');
       if (pageId && patches.some((patch) => patch.kind.startsWith('rows:') || patch.kind.startsWith('columns:'))) trackEdit('table', pageId);
       if (onPatch) {
-        for (const patch of patches) onPatch(patch);
+        // One transaction for the whole dispatch: one undo step, one frame to peers, no half-applied state.
+        if (onPatch.batch) onPatch.batch(patches);
+        else for (const patch of patches) onPatch(patch);
         return;
       }
       setLocal((previous) => applyPatches(previous, patches));
@@ -422,13 +424,16 @@ export function TablePage({
   );
 
   const moveKanbanRow = useCallback(
-    (row: TableRow, targetValue: string | null, targetLabel: string, title: string) => {
+    (row: TableRow, targetValue: string | null, targetLabel: string, title: string, target?: RowMoveTarget, sameColumn = false) => {
       if (!activeGroupColumn) return;
-      const apply = () =>
-        dispatch([{ kind: 'rows:update', rows: [{ id: row.id, values: { [activeGroupColumn.id]: targetValue } }] }]);
+      const patches: TablePatch[] = [];
+      if (!sameColumn) patches.push({ kind: 'rows:update', rows: [{ id: row.id, values: { [activeGroupColumn.id]: targetValue } }] });
+      if (target) patches.push({ kind: 'rows:move', id: row.id, target });
+      if (patches.length === 0) return;
+      const apply = () => dispatch(patches);
       const undoThis = undo ? undo.runIsolated(apply) : (apply(), null);
       onToast?.(
-        t('kanban.movedToast', { title, column: targetLabel }),
+        t(sameColumn ? 'kanban.reorderedToast' : 'kanban.movedToast', { title, column: targetLabel }),
         'info',
         undoThis ? { label: t('kanban.undo'), onClick: () => { undoThis(); } } : undefined,
       );

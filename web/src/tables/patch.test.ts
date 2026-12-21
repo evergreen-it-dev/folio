@@ -130,14 +130,17 @@ describe('applyPatch', () => {
   it('moves a row without losing it', () => {
     const doc = makeMockTableDoc();
     const moved = doc.rows[0]!.id;
-    const next = applyPatch(doc, { kind: 'rows:move', id: moved, to: 2 });
+    const next = applyPatch(doc, { kind: 'rows:move', id: moved, target: { after: doc.rows[2]!.id } });
     expect(next.rows).toHaveLength(doc.rows.length);
     expect(next.rows[2]?.id).toBe(moved);
+    const back = applyPatch(next, { kind: 'rows:move', id: moved, target: 'start' });
+    expect(back.rows.map((r) => r.id)).toEqual(doc.rows.map((r) => r.id));
   });
 
-  it('is a no-op for a move of an unknown row id', () => {
+  it('is a no-op for a move of an unknown row id or anchor', () => {
     const doc = makeMockTableDoc();
-    expect(applyPatch(doc, { kind: 'rows:move', id: 'nope', to: 0 })).toBe(doc);
+    expect(applyPatch(doc, { kind: 'rows:move', id: 'nope', target: 'start' })).toBe(doc);
+    expect(applyPatch(doc, { kind: 'rows:move', id: doc.rows[0]!.id, target: { before: 'nope' } })).toBe(doc);
   });
 });
 

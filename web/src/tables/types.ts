@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import type { TableCellValue, TableColumn, TableDoc, TableRow, TableView } from '@shared/contracts';
+import type { RowMoveTarget, TableCellValue, TableColumn, TableDoc, TableRow, TableView } from '@shared/contracts';
 
 /**
  * Round 26 (DATA TABLES) — TABLES-UI zone-local types.
@@ -43,7 +43,8 @@ export type TablePatch =
   // the collab side in wave 3 gets the real value union to switch on.
   | { kind: 'rows:update'; rows: { id: string; values: Record<string, TableCellValue> }[] }
   | { kind: 'rows:delete'; ids: string[] }
-  | { kind: 'rows:move'; id: string; to: number }
+  // Manual order: only the row's own rank changes (never a clone-delete-reinsert).
+  | { kind: 'rows:move'; id: string; target: RowMoveTarget }
   | { kind: 'columns:create'; at: number; column: TableColumn }
   | { kind: 'columns:update'; id: string; patch: Partial<TableColumn> }
   | { kind: 'columns:delete'; id: string }
@@ -53,6 +54,9 @@ export type TablePatch =
 
 /** Where a TablePatch goes. Wave 1: local state. Wave 3: the CRDT binding. */
 export type TablePatchSink = (patch: TablePatch) => void;
+
+/** A sink that can also apply several patches as one transaction (one undo step, one frame to peers). */
+export type TableBatchPatchSink = TablePatchSink & { batch?: (patches: readonly TablePatch[]) => void };
 
 /**
  * A view being edited locally without being saved (spec §5): "playing with
@@ -120,7 +124,7 @@ export interface TableEditorProps {
   /** Deep link from Cmd+K / `?row=<id>` (spec §11). */
   highlightRowId?: string;
   /** Wave 3 wires this to editTableDoc; wave 1 leaves it to internal mock state. */
-  onPatch?: TablePatchSink;
+  onPatch?: TableBatchPatchSink;
   /** Mentionable users for the `user` column type; empty in wave 1 mocks. */
   mentionable?: string[];
   /**

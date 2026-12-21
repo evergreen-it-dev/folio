@@ -18,9 +18,25 @@
  * specifically to avoid this; this test is the regression guard.
  */
 import { describe, expect, it } from 'vitest';
-import { newViewBodySchema, updateViewBodySchema, updateColumnBodySchema } from './routes.js';
+import { newViewBodySchema, updateRowBodySchema, updateViewBodySchema, updateColumnBodySchema } from './routes.js';
 
 describe('server/tables/routes.ts — local zod schemas', () => {
+  describe('005-AC11 updateRowBodySchema (PATCH /rows/:rowId) — values, move, or both', () => {
+    it('keeps a values-only body working and accepts every move target', () => {
+      expect(updateRowBodySchema.parse({ values: { status: 'DONE' } })).toEqual({ values: { status: 'DONE' } });
+      for (const move of [{ before: 'r1' }, { after: 'r1' }, 'start', 'end'] as const) {
+        expect(updateRowBodySchema.parse({ move })).toEqual({ move });
+      }
+      expect(updateRowBodySchema.parse({ values: { status: 'DOING' }, move: { before: 'r7' } })).toEqual({ values: { status: 'DOING' }, move: { before: 'r7' } });
+    });
+
+    it('rejects an empty body and malformed targets', () => {
+      for (const body of [{}, { move: 'middle' }, { move: { before: '' } }, { move: { before: 'a', after: 'b' } }, { move: { before: 'x'.repeat(257) } }]) {
+        expect(updateRowBodySchema.safeParse(body).success, JSON.stringify(body).slice(0, 60)).toBe(false);
+      }
+    });
+  });
+
   describe('newViewBodySchema (CREATE) — omitted fields SHOULD resolve to their sensible defaults', () => {
     it('fills in columns/sort/filter/frozen/rowHeight when the caller only sends a name', () => {
       const parsed = newViewBodySchema.parse({ name: 'My View' });
