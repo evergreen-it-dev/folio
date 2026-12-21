@@ -91,14 +91,15 @@ describe('writeFileAtomic', () => {
 });
 
 describe('writeFileAtomicExclusive', () => {
-  it('concurrent writers of one name each get their own file, all bytes intact, no temp left', async () => {
+  it.each(['link', 'rename'])('concurrent writers keep all files and bytes with %s', async (method) => {
+    if (method === 'rename') failures.link = errno('EPERM');
     const payloads = Array.from({ length: 6 }, (_, i) => Buffer.from(`payload ${i} `.repeat(1000)));
     const results = await Promise.all(payloads.map((p) => writeFileAtomicExclusive(dir, 'My-Diagram', '.png', p)));
     const names = results.map((r) => r.name);
     expect(new Set(names).size).toBe(6);
     expect([...names].sort()).toEqual(['My-Diagram-2.png', 'My-Diagram-3.png', 'My-Diagram-4.png', 'My-Diagram-5.png', 'My-Diagram-6.png', 'My-Diagram.png']);
     for (const [i, r] of results.entries()) expect(await fs.readFile(r.absPath)).toEqual(payloads[i]);
-    expect((await fs.readdir(dir)).filter(isAtomicTempName)).toEqual([]);
+    expect((await fs.readdir(dir)).sort()).toEqual([...names].sort());
   });
 
   it('never replaces an existing file', async () => {

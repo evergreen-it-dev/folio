@@ -1471,8 +1471,9 @@ Each of these was a real defect. They are here so that nobody pays twice.
 - `/api/health` reports the process only, not the database.
 - A temporary file left in `data/assets` by a crash mid-upload is never swept
   (only space scans remove orphans); the next upload of the same bytes still
-  writes the full file. On a filesystem without hard links, two concurrent
-  repo-mode uploads of one name can still race for it (rename fallback).
+  writes the full file. Without hard links, repo uploads reserve each name
+  with an empty directory before renaming. A crash can leave a reservation
+  behind, so the next upload skips that name.
 
 **Not verified**
 

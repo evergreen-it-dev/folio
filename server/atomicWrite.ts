@@ -3,6 +3,7 @@
  * content-addressed asset store (assets.ts). Dependency-free on purpose:
  * assets.ts never touches space repos and must not import storage.ts.
  */
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 
@@ -99,10 +100,28 @@ export async function writeFileAtomicExclusive(dir: string, stem: string, ext: s
           linksWork = false;
         }
       }
-      // Fallback: no hard links on this filesystem; check-then-rename can race two same-name writers, fine for dev setups.
-      if (await fs.lstat(absPath).then(() => true, () => false)) continue;
-      await fs.rename(tmp, absPath);
-      return { name, absPath };
+      // Without hard links, reserve the candidate across processes before checking it.
+      // Empty directories are invisible to Git. A crash only skips that candidate.
+      const key = createHash('sha256').update(name.normalize().toLowerCase()).digest('hex');
+      const claim = path.join(dir, `.upload-${key}`);
+      try {
+        await fs.mkdir(claim);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'EEXIST') continue;
+        throw err;
+      }
+      try {
+        try {
+          await fs.lstat(absPath);
+          continue;
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+        }
+        await fs.rename(tmp, absPath);
+        return { name, absPath };
+      } finally {
+        await fs.rmdir(claim).catch(() => undefined);
+      }
     }
   } finally {
     await fs.rm(tmp, { force: true }).catch(() => undefined);
