@@ -47,6 +47,7 @@ import {
   generateRowId,
   gridToTableValues,
   inferColumns,
+  moveRowInOrder,
   isKanbanGroupableColumn,
   isTableParseError,
   isTableYamlParseError,
@@ -62,6 +63,7 @@ import {
 } from '../../shared/tables/index.js';
 import type {
   PageMeta,
+  RowMoveTarget,
   TableCellValue,
   TableColumn,
   TableDoc,
@@ -81,6 +83,8 @@ export type TableDocPatch =
   | { type: 'insertRows'; rows: TableRow[] }
   | { type: 'replaceRows'; rows: TableRow[] }
   | { type: 'updateRows'; rowIds: string[]; values: Record<string, TableCellValue> }
+  /** Optional cell change and new place of one row, in one write (a Kanban move to another column and position). */
+  | { type: 'moveRow'; rowId: string; target: RowMoveTarget; values?: Record<string, TableCellValue> }
   | { type: 'deleteRows'; rowIds: string[] }
   | { type: 'addColumn'; column: TableColumn }
   | { type: 'updateColumn'; columnId: string; column: Partial<Omit<TableColumn, 'id'>>; rowValues?: Record<string, TableCellValue> }
@@ -125,6 +129,12 @@ export function applyTablePatch(doc: TableDoc, patch: TableDocPatch): TableDoc {
     case 'updateRows': {
       const ids = new Set(patch.rowIds);
       return { ...doc, rows: doc.rows.map((r) => (ids.has(r.id) ? { ...r, values: { ...r.values, ...patch.values } } : r)) };
+    }
+    case 'moveRow': {
+      const values = patch.values;
+      const updated = values ? doc.rows.map((r) => (r.id === patch.rowId ? { ...r, values: { ...r.values, ...values } } : r)) : doc.rows;
+      // An anchor deleted since the caller's read leaves the row where it is; the values still apply.
+      return { ...doc, rows: [...moveRowInOrder(updated, patch.rowId, patch.target)] };
     }
     case 'deleteRows': {
       const ids = new Set(patch.rowIds);
@@ -389,6 +399,29 @@ export async function updateRowCells(pageId: string, rowId: string, values: Reco
   const updated = next.rows.find((r) => r.id === rowId);
   if (!updated) throw notFound('row');
   return updated;
+}
+
+/**
+ * PATCH /api/tables/:pageId/rows/:rowId with `move` (and MCP folio_table_move_row):
+ * places the row before/after another row or at either end of the table's
+ * order, with an optional cell change in the same write. An anchor hidden by a
+ * view's filter still counts: the order is the table's, not a view's.
+ */
+export async function moveRow(pageId: string, rowId: string, target: RowMoveTarget, values?: Record<string, TableCellValue>): Promise<TableRow> {
+  const doc = await loadDoc(pageId);
+  // Without an id column a closed table mints new row ids on every read, so an id given now names nothing stable.
+  if (doc.meta.rowIds === 'none') throw badRequest('row reordering via API requires rowIds: "column"');
+  if (!doc.rows.some((r) => r.id === rowId)) throw notFound('row');
+  if (typeof target === 'object') {
+    const anchor = 'before' in target ? target.before : target.after;
+    if (anchor === rowId) throw badRequest('a row cannot be placed next to itself');
+    if (!doc.rows.some((r) => r.id === anchor)) throw badRequest('unknown target row');
+  }
+  if (values) checkCellLengths(doc.columns, values);
+  const next = await applyPatch(pageId, { type: 'moveRow', rowId, target, values });
+  const moved = next.rows.find((r) => r.id === rowId);
+  if (!moved) throw notFound('row');
+  return moved;
 }
 
 export async function deleteRow(pageId: string, rowId: string): Promise<void> {

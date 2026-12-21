@@ -456,6 +456,10 @@ export const outputSchemas = {
     values: z.record(z.string(), cellValueOutput).optional().describe('The row after the update (update by rowId)'),
     affected: z.number().optional().describe('Rows changed (update by filter)'),
   },
+  folio_table_move_row: {
+    id: z.string().describe('Id of the moved row'),
+    values: z.record(z.string(), cellValueOutput).describe('The row after the move'),
+  },
   folio_table_delete: { affected: z.number().describe('Rows deleted') },
   folio_table_add_column: columnOutput.shape,
   folio_table_create: pageMetaOutput.shape,

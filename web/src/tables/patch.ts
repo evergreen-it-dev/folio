@@ -1,5 +1,6 @@
 import type { TableCellValue, TableDoc, TableRow } from '@shared/contracts';
 import { defaultCellValue } from '@shared/tables/values';
+import { moveRowInOrder } from '@shared/tables/rank';
 import type { TablePatch } from './types';
 
 /**
@@ -143,12 +144,8 @@ export function applyPatch(doc: TableDoc, patch: TablePatch): TableDoc {
       return { ...doc, rows: doc.rows.filter((row) => !doomed.has(row.id)) };
     }
     case 'rows:move': {
-      const from = doc.rows.findIndex((row) => row.id === patch.id);
-      if (from === -1) return doc;
-      const rows = [...doc.rows];
-      const [moved] = rows.splice(from, 1);
-      if (moved) rows.splice(patch.to, 0, moved);
-      return { ...doc, rows };
+      const rows = moveRowInOrder(doc.rows, patch.id, patch.target);
+      return rows === doc.rows ? doc : { ...doc, rows: [...rows] };
     }
     case 'columns:create': {
       const columns = [...doc.columns];

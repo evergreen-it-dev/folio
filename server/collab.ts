@@ -45,8 +45,25 @@ import { pauseSpaceWrites, resumeSpaceWrites, withSpaceWrite } from './spaceWrit
 import { badRequest, HttpError, pageSaving } from './errors.js';
 import { captureServerException } from './sentry.js';
 import { tableColumnSchema, tableViewSchema } from '../shared/contracts.js';
-import type { PageKind, PageMeta, TableCellValue, TableColumn, TableDoc, TableRow, TableView } from '../shared/contracts.js';
-import { isOverHardRowLimit, isTableParseError, parseTableFile, serializeTableFile } from '../shared/tables/index.js';
+import type { PageKind, PageMeta, RowMoveTarget, TableCellValue, TableColumn, TableDoc, TableRow, TableView } from '../shared/contracts.js';
+import {
+  RANK_RECONCILE_ANCHOR_LIMIT,
+  ROW_RANK_KEY,
+  allocateInsertRanks,
+  applyRankWrites,
+  encodeOpSuffix,
+  generateNKeysBetween,
+  isOverHardRowLimit,
+  isTableParseError,
+  isValidRank,
+  moveRowRank,
+  nextRankSeq,
+  orderedRowMaps,
+  parseTableFile,
+  planRankPreparation,
+  serializeTableFile,
+  type RankRequest,
+} from '../shared/tables/index.js';
 import { decodeScenePayload, extractScenePayload, renderSceneSvg } from './confluenceWhiteboard.js';
 import { orderBoardElements, placeBoundTexts, withBoardIndexes } from './boardOrder.js';
 import type { ExcalidrawElement, ExcalidrawScene } from './confluenceWhiteboard.js';
@@ -1528,7 +1545,7 @@ export type TablePatch =
   | { kind: 'rows:create'; at: number; rows: TableRow[] }
   | { kind: 'rows:update'; rows: { id: string; values: Record<string, TableCellValue> }[] }
   | { kind: 'rows:delete'; ids: string[] }
-  | { kind: 'rows:move'; id: string; to: number }
+  | { kind: 'rows:move'; id: string; target: RowMoveTarget }
   | { kind: 'columns:create'; at: number; column: TableColumn }
   | { kind: 'columns:update'; id: string; patch: Partial<TableColumn> }
   | { kind: 'columns:delete'; id: string }
@@ -1557,6 +1574,7 @@ export type TableDocPatch =
   | { type: 'insertRows'; rows: TableRow[] }
   | { type: 'replaceRows'; rows: TableRow[] }
   | { type: 'updateRows'; rowIds: string[]; values: Record<string, TableCellValue> }
+  | { type: 'moveRow'; rowId: string; target: RowMoveTarget; values?: Record<string, TableCellValue> }
   | { type: 'deleteRows'; rowIds: string[] }
   | { type: 'addColumn'; column: TableColumn }
   | { type: 'updateColumn'; columnId: string; column: Partial<Omit<TableColumn, 'id'>>; rowValues?: Record<string, TableCellValue> }
@@ -1790,7 +1808,8 @@ export function tableDocFromYDoc(ydoc: Y.Doc): TableDoc {
     tail: r.tail.toString(),
     columns,
     views: r.views.toArray().map((m) => pruneDanglingColumnRefs(viewFromY(m), columnIds)),
-    rows: r.rows.toArray().map((m) => rowFromY(m, columns)),
+    // `$rank` order, shared with the browser (shared/tables/rank.ts): the file's line order follows it.
+    rows: orderedRowMaps(r.rows).map((m) => rowFromY(m, columns)),
   };
 }
 
@@ -2052,11 +2071,8 @@ function idOf(m: YMapAny): string {
  * possible. Yjs 13 has no Y.Array move operation, so a moved element must be
  * deleted and reinserted as a fresh clone — which costs it its CRDT identity.
  * That cost is why this computes the minimal move set instead of reordering
- * everything: rows nobody moved are never touched at all, and keep every
- * in-flight concurrent edit. (KNOWN LIMITATION, flagged: a row that DID move
- * loses concurrent character-level edits to its `longtext` cells made in the
- * same instant. Only reachable via an external file reorder during a live
- * session; a real Y.Array move op would remove it entirely.)
+ * everything. Used for columns and views; rows are ordered by `$rank` instead
+ * (reconcileRowRanks), so a row keeps its identity even when it moves.
  */
 function reorderByKey(E: typeof Y, arr: Y.Array<YMapAny>, targetIds: readonly string[]): void {
   const current = arr.toArray().map(idOf);
@@ -2123,6 +2139,64 @@ function upsertByKey<T>(
   }
 }
 
+/**
+ * Brings the rows' `$rank` order to `targetIds` (the file's order) by writing
+ * the keys of as few rows as possible: the longest run of rows already in the
+ * right order keeps its keys and every other row gets a key between its kept
+ * neighbours. No row is deleted or recreated. Keys longer than
+ * RANK_RECONCILE_ANCHOR_LIMIT are never kept, so a file rewritten outside
+ * compacts them.
+ */
+function reconcileRowRanks(rows: Y.Array<YMapAny>, targetIds: readonly string[]): void {
+  const byId = new Map<string, YMapAny>();
+  for (let i = 0; i < rows.length; i++) byId.set(idOf(rows.get(i)), rows.get(i));
+  const rankOf = (m: YMapAny) => m.get(ROW_RANK_KEY);
+  const anchors = orderedRowMaps(rows)
+    .filter((m) => {
+      const rank = rankOf(m);
+      return isValidRank(rank) && rank.length <= RANK_RECONCILE_ANCHOR_LIMIT;
+    })
+    .map(idOf);
+  const lis = stableKeepSet(anchors, targetIds);
+  const keep = new Set<string>();
+  let prev: string | null = null;
+  for (const id of targetIds) {
+    if (!lis.has(id)) continue;
+    const rank = rankOf(byId.get(id)!) as string;
+    if (prev !== null && rank <= prev) continue; // equal keys cannot both be anchors
+    keep.add(id);
+    prev = rank;
+  }
+
+  const writes: [YMapAny, string][] = [];
+  let lo: string | null = null;
+  let gap: YMapAny[] = [];
+  const flush = (hi: string | null) => {
+    if (gap.length > 0) generateNKeysBetween(lo, hi, gap.length).forEach((key, i) => writes.push([gap[i], key]));
+    gap = [];
+  };
+  try {
+    for (const id of targetIds) {
+      const m = byId.get(id);
+      if (!m) continue;
+      if (!keep.has(id)) {
+        gap.push(m);
+        continue;
+      }
+      const rank = rankOf(m) as string;
+      flush(rank);
+      lo = rank;
+    }
+    flush(null);
+  } catch {
+    // A gap too narrow for its rows: rank the whole table afresh, in file order.
+    writes.length = 0;
+    const present = targetIds.map((id) => byId.get(id)).filter((m): m is YMapAny => m !== undefined);
+    generateNKeysBetween(null, null, present.length).forEach((key, i) => writes.push([present[i], key]));
+  }
+  for (const [m, key] of writes) if (rankOf(m) !== key) m.set(ROW_RANK_KEY, key);
+}
+
 /** In-place cell merge. Compares before writing so an unchanged row emits no operations at all. */
 function reconcileRowMap(E: typeof Y, m: YMapAny, columns: readonly TableColumn[], row: TableRow): void {
   for (const col of columns) {
@@ -2171,7 +2245,14 @@ export function seedTableYDoc(ydoc: Y.Doc, file: TableDoc): void {
   if (file.head) r.head.insert(0, file.head);
   if (file.tail) r.tail.insert(0, file.tail);
   r.columns.push(file.columns.map((c) => buildColumnMap(E, c)));
-  r.rows.push(file.rows.map((row) => buildRowMap(E, file.columns, row)));
+  const ranks = generateNKeysBetween(null, null, file.rows.length);
+  r.rows.push(
+    file.rows.map((row, i) => {
+      const m = buildRowMap(E, file.columns, row);
+      m.set(ROW_RANK_KEY, ranks[i]);
+      return m;
+    }),
+  );
   r.views.push(file.views.map((v) => buildViewMap(E, v)));
 }
 
@@ -2194,7 +2275,7 @@ export function reconcileTableYDoc(ydoc: Y.Doc, file: TableDoc): void {
   // just made authoritative — so a column the file dropped is already gone
   // from `columns` and its per-row values are already orphans by this point.
   upsertByKey(r.rows, file.rows, (row) => row.id, (row) => buildRowMap(E, file.columns, row), (m, row) => reconcileRowMap(E, m, file.columns, row));
-  reorderByKey(E, r.rows, file.rows.map((row) => row.id));
+  reconcileRowRanks(r.rows, file.rows.map((row) => row.id));
 
   upsertByKey(r.views, file.views, (v) => v.id, (v) => buildViewMap(E, v), (m, v) => reconcileViewMap(m, v));
   reorderByKey(E, r.views, file.views.map((v) => v.id));
@@ -2495,8 +2576,12 @@ async function bindTableState(docName: string, ydoc: Y.Doc, entry: TableEntry): 
   if (ownPending) await promoteOpenedPending(docName, ydoc, fileHash, () => storage.indexTableDoc(entry, parsed));
   if (ownMarker || ownPending || ownKept) {
     if (roomTableHash(ydoc) === fileHash) {
+      // A snapshot from before `$rank`: rank its rows in their current order (same file, so no rewrite) and store it.
+      // Valid keys are never rewritten here: an open tab's Undo still points at them.
+      const writes = planRankPreparation(tableRoots(ydoc).rows, []);
+      if (writes.length > 0) ydoc.transact(() => applyRankWrites(writes), TABLE_SEED_ORIGIN);
       // A kept state the file already holds is stored now, so it leaves memory.
-      if (ownKept) await adoptOpenedFile(docName, ydoc, fileHash);
+      if (ownKept || writes.length > 0) await adoptOpenedFile(docName, ydoc, fileHash);
       return false;
     }
     // eslint-disable-next-line no-console
@@ -2559,17 +2644,32 @@ function findIndexById(arr: Y.Array<YMapAny>, id: string): number {
   return -1;
 }
 
+function opSuffix(ydoc: Y.Doc): string {
+  return encodeOpSuffix(ydoc.clientID, nextRankSeq(ydoc));
+}
+
+/** Appends rows to the Y.Array with keys at sorted position `at` (end when undefined); left unranked only if the gap is unusable. */
+function insertRankedRows(E: typeof Y, ydoc: Y.Doc, rows: readonly TableRow[], at?: number): void {
+  const r = tableRoots(ydoc);
+  const cols = r.columns.toArray().map(columnFromY);
+  const ranks = allocateInsertRanks(r.rows, at, rows.length, opSuffix(ydoc));
+  r.rows.push(
+    rows.map((row, i) => {
+      const m = buildRowMap(E, cols, row);
+      if (ranks) m.set(ROW_RANK_KEY, ranks[i]);
+      return m;
+    }),
+  );
+}
+
 function applyTablePatch(E: typeof Y, ydoc: Y.Doc, patch: TablePatch): void {
   const r = tableRoots(ydoc);
   const columns = () => r.columns.toArray().map(columnFromY);
 
   switch (patch.kind) {
-    case 'rows:create': {
-      const cols = columns();
-      const at = Math.max(0, Math.min(patch.at, r.rows.length));
-      r.rows.insert(at, patch.rows.map((row) => buildRowMap(E, cols, row)));
+    case 'rows:create':
+      insertRankedRows(E, ydoc, patch.rows, patch.at);
       return;
-    }
     case 'rows:update': {
       const cols = columns();
       const byId = new Map(cols.map((c) => [c.id, c]));
@@ -2597,15 +2697,10 @@ function applyTablePatch(E: typeof Y, ydoc: Y.Doc, patch: TablePatch): void {
       for (let i = r.rows.length - 1; i >= 0; i--) if (doomed.has(idOf(r.rows.get(i)))) r.rows.delete(i, 1);
       return;
     }
-    case 'rows:move': {
-      const from = findIndexById(r.rows, patch.id);
-      if (from === -1) return;
-      // No Y.Array move op in Yjs 13 — clone, delete, reinsert. See reorderByKey.
-      const clone = cloneYMap(E, r.rows.get(from));
-      r.rows.delete(from, 1);
-      r.rows.insert(Math.max(0, Math.min(patch.to, r.rows.length)), [clone]);
+    case 'rows:move':
+      // Only the row's `$rank` changes: no clone, so concurrent edits of its cells survive.
+      moveRowRank(r.rows, patch.id, patch.target, opSuffix(ydoc));
       return;
-    }
     case 'columns:create': {
       if (findIndexById(r.columns, patch.column.id) !== -1) return; // id already taken
       r.columns.insert(Math.max(0, Math.min(patch.at, r.columns.length)), [buildColumnMap(E, patch.column)]);
@@ -2655,11 +2750,13 @@ function applyTableDocPatch(E: typeof Y, ydoc: Y.Doc, patch: TableDocPatch): voi
   const columns = () => r.columns.toArray().map(columnFromY);
 
   switch (patch.type) {
-    case 'insertRows': {
-      const cols = columns();
-      r.rows.push(patch.rows.map((row) => buildRowMap(E, cols, row)));
+    case 'insertRows':
+      insertRankedRows(E, ydoc, patch.rows);
       return;
-    }
+    case 'moveRow':
+      if (patch.values) applyTablePatch(E, ydoc, { kind: 'rows:update', rows: [{ id: patch.rowId, values: patch.values }] });
+      applyTablePatch(E, ydoc, { kind: 'rows:move', id: patch.rowId, target: patch.target });
+      return;
     case 'replaceRows':
     case 'replaceAll': {
       // A whole-collection replace is still applied BY KEY, not as "clear and
@@ -2681,7 +2778,7 @@ function applyTableDocPatch(E: typeof Y, ydoc: Y.Doc, patch: TableDocPatch): voi
       }
       const cols = columns();
       upsertByKey(r.rows, patch.rows, (row) => row.id, (row) => buildRowMap(E, cols, row), (m, row) => reconcileRowMap(E, m, cols, row));
-      reorderByKey(E, r.rows, patch.rows.map((row) => row.id));
+      reconcileRowRanks(r.rows, patch.rows.map((row) => row.id));
       return;
     }
     case 'updateRows': {
@@ -2738,6 +2835,17 @@ function applyTableDocPatch(E: typeof Y, ydoc: Y.Doc, patch: TableDocPatch): voi
     default:
       return;
   }
+}
+
+function rankRequestOf(patch: TableEditPatch): RankRequest | undefined {
+  if ('kind' in patch) {
+    if (patch.kind === 'rows:create') return { kind: 'insert', at: patch.at, count: patch.rows.length };
+    if (patch.kind === 'rows:move') return { kind: 'move', id: patch.id, target: patch.target };
+    return undefined;
+  }
+  if (patch.type === 'insertRows') return { kind: 'insert', count: patch.rows.length };
+  if (patch.type === 'moveRow') return { kind: 'move', id: patch.rowId, target: patch.target };
+  return undefined;
 }
 
 function applyEitherPatch(E: typeof Y, ydoc: Y.Doc, patch: TableEditPatch): void {
@@ -2813,7 +2921,10 @@ export async function editTableDoc(id: string, patch: TableEditPatch | readonly 
 
   const patches: readonly TableEditPatch[] = Array.isArray(patch) ? (patch as readonly TableEditPatch[]) : [patch as TableEditPatch];
   const E = yEngineFor(ydoc);
+  const requests = patches.map(rankRequestOf).filter((q): q is RankRequest => q !== undefined);
   ydoc.transact(() => {
+    // Backfill/tie/overflow `$rank` writes first; no browser undo stack tracks this origin.
+    if (requests.length > 0) applyRankWrites(planRankPreparation(tableRoots(ydoc).rows, requests));
     for (const p of patches) applyEitherPatch(E, ydoc, p);
   }, TABLE_EDIT_ORIGIN);
 
@@ -4625,7 +4736,9 @@ export function attachToServer(httpServer: HttpServer): void {
         return;
       }
 
-      if (session.roleAtLeast(role, 'editor')) {
+      // A table tab from before `$rank` would write rows the order cannot see: it stays connected, read-only, until reloaded.
+      const staleTableClient = entry.kind === 'table' && url.searchParams.get('tableOrder') !== 'rank';
+      if (session.roleAtLeast(role, 'editor') && !staleTableClient) {
         gitSync.recordEditor(entry.space, guestIdentity ?? { name: user!.name, email: user!.email });
       }
 
@@ -4647,7 +4760,7 @@ export function attachToServer(httpServer: HttpServer): void {
       wss.handleUpgrade(req, socket, head, (conn) => {
         if (sessionAuthorized && user && sessionToken) trackConnection(user.id, sessionToken, conn);
         if (publicVisitor) makeSilentViewer(conn);
-        else if (role === 'viewer') makeReadOnly(conn);
+        else if (role === 'viewer' || staleTableClient) makeReadOnly(conn);
         setupWSConnection(conn, req, { docName });
         // After setupWSConnection, so our listener runs alongside its own.
         (conn as MinimalEmitter).on('message', (...args: unknown[]) => {

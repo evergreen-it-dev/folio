@@ -41,6 +41,7 @@ export const REVIEW_REFUSED_TOOL_NAMES: ReadonlySet<string> = new Set([
   'rename_page',
   'folio_table_insert',
   'folio_table_update',
+  'folio_table_move_row',
   'folio_table_delete',
   'folio_table_add_column',
   'folio_table_create',

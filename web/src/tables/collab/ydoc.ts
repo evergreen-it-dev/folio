@@ -20,7 +20,8 @@
  *   head:    Y.Text             prose above the table (incl. the H1)
  *   tail:    Y.Text             prose below the table
  *   columns: Y.Array<Y.Map>     { id, name, type, …, options: Y.Array<Y.Map> }
- *   rows:    Y.Array<Y.Map>     { id, <colId>: scalar | Y.Text (longtext) }
+ *   rows:    Y.Array<Y.Map>     { id, $rank, <colId>: scalar | Y.Text (longtext) }
+ *            (row ORDER is `$rank`, see shared/tables/rank.ts; array position only breaks ties)
  *   views:   Y.Array<Y.Map>     { id, name, columns, sort, filter, … }
  *
  * See docs/spec-tables.md §6 for the rationale (rows/columns/views are
@@ -37,6 +38,18 @@
 import * as Y from 'yjs';
 import { tableColumnSchema, tableViewSchema } from '@shared/contracts';
 import type { TableCellValue, TableColumn, TableDoc, TableRow, TableView } from '@shared/contracts';
+import {
+  ROW_RANK_KEY,
+  allocateInsertRanks,
+  applyRankWrites,
+  encodeOpSuffix,
+  generateNKeysBetween,
+  moveRowRank,
+  nextRankSeq,
+  orderedRowMaps,
+  planRankPreparation,
+  type RankRequest,
+} from '@shared/tables/rank';
 import type { TablePatch } from '../types';
 
 /**
@@ -47,6 +60,12 @@ import type { TablePatch } from '../types';
  * stack.
  */
 export const TABLE_LOCAL_ORIGIN = 'folio:table:local';
+/**
+ * Origin of the `$rank` backfill/repair that runs just before a move or an
+ * insert. Not tracked by the UndoManager, so Undo reverts the user's move and
+ * leaves the other rows' freshly given keys alone.
+ */
+export const TABLE_RANK_INIT_ORIGIN = 'folio:table:rank-init';
 
 const TABLE_SEEDED_KEY = 'seeded';
 
@@ -164,7 +183,14 @@ export function seedTableYDoc(ydoc: Y.Doc, file: TableDoc): void {
   if (file.head) r.head.insert(0, file.head);
   if (file.tail) r.tail.insert(0, file.tail);
   r.columns.push(file.columns.map(buildColumnMap));
-  r.rows.push(file.rows.map((row) => buildRowMap(file.columns, row)));
+  const ranks = generateNKeysBetween(null, null, file.rows.length);
+  r.rows.push(
+    file.rows.map((row, i) => {
+      const m = buildRowMap(file.columns, row);
+      m.set(ROW_RANK_KEY, ranks[i]);
+      return m;
+    }),
+  );
   r.views.push(file.views.map(buildViewMap));
 }
 
@@ -251,7 +277,7 @@ export function tableDocFromYDoc(ydoc: Y.Doc): TableDoc {
     tail: r.tail.toString(),
     columns,
     views: r.views.toArray().map((m) => pruneDanglingColumnRefs(viewFromY(m), columnIds)),
-    rows: r.rows.toArray().map((m) => rowFromY(m, columns)),
+    rows: orderedRowMaps(r.rows).map((m) => rowFromY(m, columns)),
   };
 }
 
@@ -286,21 +312,6 @@ export function setYText(t: Y.Text, next: string): void {
   if (inserted) t.insert(prefix, inserted);
 }
 
-function cloneYValue(v: unknown): unknown {
-  if (v instanceof Y.Text) return newText(v.toString());
-  if (v instanceof Y.Map) {
-    const out = new Y.Map<unknown>();
-    for (const [k, x] of v.entries()) out.set(k, cloneYValue(x));
-    return out;
-  }
-  if (v instanceof Y.Array) {
-    const arr = new Y.Array<unknown>();
-    arr.push(v.toArray().map(cloneYValue));
-    return arr;
-  }
-  return v;
-}
-
 function idOf(m: YMapAny): string {
   return String(m.get('id') ?? '');
 }
@@ -314,23 +325,36 @@ function findIndexById(arr: Y.Array<YMapAny>, id: string): number {
 // Patch application
 // ---------------------------------------------------------------------------
 
+function opSuffix(ydoc: Y.Doc): string {
+  return encodeOpSuffix(ydoc.clientID, nextRankSeq(ydoc));
+}
+
 /**
  * Applies one `TablePatch` (the grid's vocabulary — see ../types) to the
- * Y.Doc. Every lookup is BY ID: by the time a patch built from the grid's
- * operation list reaches the CRDT, a collaborator may have inserted or
- * deleted rows above it, so a positional write would land on the wrong row.
+ * Y.Doc, inside the caller's transaction. Every lookup is BY ID: by the time a
+ * patch built from the grid's operation list reaches the CRDT, a collaborator
+ * may have inserted or deleted rows above it, so a positional write would land
+ * on the wrong row.
  *
  * Unknown ids are ignored rather than throwing: spec §6.1's outcome for
  * "edited a row someone else just deleted" is that the edit dissolves.
  */
-export function applyTablePatch(ydoc: Y.Doc, patch: TablePatch): void {
+function applyTablePatchInTx(ydoc: Y.Doc, patch: TablePatch): void {
   const r = tableRoots(ydoc);
   const columns = () => r.columns.toArray().map(columnFromY);
 
   switch (patch.kind) {
     case 'rows:create': {
       const cols = columns();
-      r.rows.insert(Math.max(0, Math.min(patch.at, r.rows.length)), patch.rows.map((row) => buildRowMap(cols, row)));
+      // `at` is a position in the table's order; null (gap unusable) leaves the rows unranked, last, until the next backfill.
+      const ranks = allocateInsertRanks(r.rows, patch.at, patch.rows.length, opSuffix(ydoc));
+      r.rows.push(
+        patch.rows.map((row, i) => {
+          const m = buildRowMap(cols, row);
+          if (ranks) m.set(ROW_RANK_KEY, ranks[i]);
+          return m;
+        }),
+      );
       return;
     }
     case 'rows:update': {
@@ -359,17 +383,10 @@ export function applyTablePatch(ydoc: Y.Doc, patch: TablePatch): void {
       for (let i = r.rows.length - 1; i >= 0; i--) if (doomed.has(idOf(r.rows.get(i)))) r.rows.delete(i, 1);
       return;
     }
-    case 'rows:move': {
-      const from = findIndexById(r.rows, patch.id);
-      if (from === -1) return;
-      // Yjs 13 has no Y.Array move op, so a moved row is cloned, deleted and
-      // reinserted — it is the ONE operation that costs a row its CRDT
-      // identity, which is why nothing else in this file reorders anything.
-      const clone = cloneYValue(r.rows.get(from)) as YMapAny;
-      r.rows.delete(from, 1);
-      r.rows.insert(Math.max(0, Math.min(patch.to, r.rows.length)), [clone]);
+    case 'rows:move':
+      // Only this row's `$rank` changes: a concurrent edit of its cells, or of another row, merges untouched.
+      moveRowRank(r.rows, patch.id, patch.target, opSuffix(ydoc));
       return;
-    }
     case 'columns:create':
       if (findIndexById(r.columns, patch.column.id) !== -1) return;
       r.columns.insert(Math.max(0, Math.min(patch.at, r.columns.length)), [buildColumnMap(patch.column)]);
@@ -405,12 +422,36 @@ export function applyTablePatch(ydoc: Y.Doc, patch: TablePatch): void {
   }
 }
 
-/** Applies a batch as ONE transaction under the local origin: one undo step, one debounce window, one commit. */
+function rankRequests(patches: readonly TablePatch[]): RankRequest[] {
+  const out: RankRequest[] = [];
+  for (const p of patches) {
+    if (p.kind === 'rows:create') out.push({ kind: 'insert', at: p.at, count: p.rows.length });
+    else if (p.kind === 'rows:move') out.push({ kind: 'move', id: p.id, target: p.target });
+  }
+  return out;
+}
+
+/**
+ * Applies a batch as ONE transaction under `origin`: one undo step, one
+ * debounce window, one commit. A move or insert may first need `$rank` writes
+ * on other rows (backfill, tie, overflow); those go in their own transaction
+ * BEFORE it, never nested (a nested transaction would take the outer origin).
+ */
 export function applyTablePatches(ydoc: Y.Doc, patches: readonly TablePatch[], origin: unknown = TABLE_LOCAL_ORIGIN): void {
   if (patches.length === 0) return;
+  const requests = rankRequests(patches);
+  if (requests.length > 0) {
+    const writes = planRankPreparation(tableRoots(ydoc).rows, requests);
+    if (writes.length > 0) ydoc.transact(() => applyRankWrites(writes), TABLE_RANK_INIT_ORIGIN);
+  }
   ydoc.transact(() => {
-    for (const p of patches) applyTablePatch(ydoc, p);
+    for (const p of patches) applyTablePatchInTx(ydoc, p);
   }, origin);
+}
+
+/** One patch, same guarantees as applyTablePatches. */
+export function applyTablePatch(ydoc: Y.Doc, patch: TablePatch): void {
+  applyTablePatches(ydoc, [patch]);
 }
 
 /**

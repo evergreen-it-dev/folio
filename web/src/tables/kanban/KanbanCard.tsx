@@ -1,6 +1,6 @@
-import { Check, ExternalLink, MessageSquare, MoreHorizontal, SquareArrowOutUpRight, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, Check, ExternalLink, MessageSquare, MoreHorizontal, SquareArrowOutUpRight, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import type { TableCellValue, TableColumn, TableRow } from '@shared/contracts';
+import type { RowMoveTarget, TableCellValue, TableColumn, TableRow } from '@shared/contracts';
 import { Menu, MenuItem } from '../../app/ui/Menu';
 import { Swatch, ValueChips } from '../cells/Chip';
 import { parseLink } from '../cells/CellComponents';
@@ -13,6 +13,17 @@ export interface KanbanMoveTarget {
   label: string;
   value: string | null;
   color?: TableColor;
+}
+
+export type KanbanDropEdge = 'before' | 'after';
+
+/** Keyboard/touch reorder targets for a card in its column; null = already there. */
+export interface KanbanReorder {
+  sorted: boolean;
+  up: RowMoveTarget | null;
+  down: RowMoveTarget | null;
+  top: RowMoveTarget | null;
+  bottom: RowMoveTarget | null;
 }
 
 export interface KanbanCardProps {
@@ -29,6 +40,12 @@ export interface KanbanCardProps {
   onDelete: (row: TableRow) => void;
   onDragStart: (rowId: string) => void;
   onDragEnd: () => void;
+  /** Where the insertion line is drawn on this card during a drag. */
+  dropEdge?: KanbanDropEdge | null;
+  onDragOverCard?: (rowId: string, edge: KanbanDropEdge) => void;
+  /** Absent when the column holds one card. */
+  reorder?: KanbanReorder;
+  onReorder?: (row: TableRow, target: RowMoveTarget) => void;
 }
 
 function isSafeLinkUrl(url: string): boolean {
@@ -132,6 +149,10 @@ export function KanbanCard({
   onDelete,
   onDragStart,
   onDragEnd,
+  dropEdge = null,
+  onDragOverCard,
+  reorder,
+  onReorder,
 }: KanbanCardProps) {
   const { t } = useTranslation('tables');
   const title = cardTitleText(row, titleColumn, t('kanban.untitled'));
@@ -157,6 +178,14 @@ export function KanbanCard({
         onDragStart(row.id);
       }}
       onDragEnd={() => onDragEnd()}
+      onDragOver={
+        onDragOverCard
+          ? (event) => {
+              const rect = event.currentTarget.getBoundingClientRect();
+              onDragOverCard(row.id, event.clientY < rect.top + rect.height / 2 ? 'before' : 'after');
+            }
+          : undefined
+      }
       onClick={() => {
         if (window.getSelection()?.toString()) return;
         onOpenRow(row.id);
@@ -165,6 +194,14 @@ export function KanbanCard({
         !readOnly ? 'active:cursor-grabbing' : ''
       } ${dragging ? 'opacity-40' : ''}`}
     >
+      {dropEdge && (
+        // Drawn in the gap between cards (gap-2), so nothing shifts under the pointer.
+        <div
+          aria-hidden
+          data-testid="kanban-drop-indicator"
+          className={`pointer-events-none absolute inset-x-0 h-0.5 rounded-full bg-blue-500 ${dropEdge === 'before' ? '-top-1.5' : '-bottom-1.5'}`}
+        />
+      )}
       <div className="flex items-start gap-1.5">
         <button
           type="button"
@@ -194,6 +231,40 @@ export function KanbanCard({
             >
               {(close) => (
                 <>
+                  {reorder && reorder.sorted && (
+                    <>
+                      <MenuItem disabled onSelect={() => undefined}>
+                        {t('kanban.clearSortToReorder')}
+                      </MenuItem>
+                      <div className="my-1 border-t border-neutral-200 dark:border-neutral-700" />
+                    </>
+                  )}
+                  {reorder && !reorder.sorted && onReorder && (
+                    <>
+                      {(
+                        [
+                          ['moveUp', reorder.up, <ArrowUp key="i" size={13} />],
+                          ['moveDown', reorder.down, <ArrowDown key="i" size={13} />],
+                          ['moveToTop', reorder.top, <ArrowUpToLine key="i" size={13} />],
+                          ['moveToBottom', reorder.bottom, <ArrowDownToLine key="i" size={13} />],
+                        ] as const
+                      ).map(([key, target, icon]) => (
+                        <MenuItem
+                          key={key}
+                          disabled={target === null}
+                          icon={icon}
+                          onSelect={() => {
+                            if (!target) return;
+                            close();
+                            onReorder(row, target);
+                          }}
+                        >
+                          {t(`kanban.${key}`)}
+                        </MenuItem>
+                      ))}
+                      <div className="my-1 border-t border-neutral-200 dark:border-neutral-700" />
+                    </>
+                  )}
                   <div className="px-2.5 py-1 text-[11px] font-medium text-neutral-400 dark:text-neutral-500">
                     {t('kanban.moveTo')}
                   </div>

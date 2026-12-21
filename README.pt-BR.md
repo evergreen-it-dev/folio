@@ -140,7 +140,7 @@ vão parar nas mesmas páginas.
 
 [![evergreen-it-dev/folio MCP server](https://glama.ai/mcp/servers/evergreen-it-dev/folio/badges/score.svg)](https://glama.ai/mcp/servers/evergreen-it-dev/folio)
 
-**Servidor MCP.** 57 ferramentas em `/mcp`: listar e buscar espaços, ler,
+**Servidor MCP.** 58 ferramentas em `/mcp`: listar e buscar espaços, ler,
 escrever e mover páginas, formulários, tabelas de dados, quadros brancos, bases
 do Obsidian, artefatos, histórico, threads de comentários, verificar uma página
 conforme as regras de escrita do espaço, e mais. Conecte com um token de acesso
