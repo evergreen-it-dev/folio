@@ -15,6 +15,10 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 - **Startup takes a boot lock** (#39). Processes starting on the same database and schema (a rolling update, a restart loop, replicas) now take turns for migrations, space registration, the SSO environment sync and the one-shot JSON import, through a PostgreSQL advisory lock. A process that waits more than 120 s stops with a `boot lock timed out` error. `tsx db/migrate.ts` takes the same lock. Page indexing still runs after the server starts listening, outside the lock.
 
+### Fixed
+
+- Changes that take the space lock (page moves, trash restores and purges, tag renames and others) are serialized in the server process even without Redis. Before, they ran unlocked when Redis was absent or unreachable; now a caller that waits too long gets `503` and its change is not applied.
+
 ## [0.4.14] - 2026-12-20
 
 Security release. Fixes the space export and page-restriction gaps reported privately in [GHSA-hpw7-245x-2g7p](https://github.com/evergreen-it-dev/folio/security/advisories/GHSA-hpw7-245x-2g7p) and [GHSA-f4q8-h67h-x5r2](https://github.com/evergreen-it-dev/folio/security/advisories/GHSA-f4q8-h67h-x5r2) by Damien Degois ([@babs](https://github.com/babs)), and adds a Kanban layout for table views (#85 by Damien Degois ([@babs](https://github.com/babs))). Two migrations (076 and 077) run on start.
