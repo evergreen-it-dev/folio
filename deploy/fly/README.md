@@ -46,7 +46,7 @@ node ../smoke.mjs https://<your-app>.fly.dev   # on a fresh instance only
 ```
 
 **Redis is optional here.** Folio uses it for rate limits and short locks, and
-degrades without it ("in-memory rate limit, unlocked space mutations"), which
+degrades without it ("in-memory rate limit, in-process space locks only"), which
 is correct for a single machine. If you want it, create an Upstash Redis
 (`fly redis create`) and set `REDIS_URL`.
 

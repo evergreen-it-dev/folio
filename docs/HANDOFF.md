@@ -692,8 +692,12 @@ without their access rules.
 - Locks: a restore or a purge takes `withSpaceLock` on the row's space once
   and re-reads the row under it; `emptyTrash` and the retention purge lock row
   by row, so a long purge never outlives the lock's 10 s TTL.
-  `withSpaceLock` is not reentrant (a nested acquire waits 5 s, then runs
-  unlocked) and runs unlocked without Redis.
+  `withSpaceLock` is not reentrant: a nested acquire on the same space waits
+  out `waitMs` and fails with `503`. It always takes an in-process FIFO mutex
+  per space (`server/spaceLock.ts`), then the Redis lock when Redis is ready,
+  within the same `waitMs` budget; a wait timeout or a Redis error answers
+  `503` and never runs the change unlocked. `withGitSpaceLock` keeps its own
+  queue, so a merge can drain a writer that holds the mutex.
 - Backfill: a `<stamp>/<space>` directory that any row covers is skipped
   whole; a leaf file next to a directory of its stem is one item; a directory
   holding `.git` is a space; links are never followed. A page whose own space was

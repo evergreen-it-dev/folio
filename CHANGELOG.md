@@ -10,6 +10,10 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 - **Artifacts from Codex, Gemini and Google One are labelled as such**, next to Claude and Cursor. MCP `publish_artifact` takes the origins `codex`, `gemini` and `google-one`, and the import dialog has a **Source** field.
 - The Codex plugin includes [folio-artifacts](skills/folio-artifacts/SKILL.md) for building and publishing interactive HTML pages through MCP.
 
+### Fixed
+
+- Changes that take the space lock (page moves, trash restores and purges, tag renames and others) are serialized in the server process even without Redis. Before, they ran unlocked when Redis was absent or unreachable; now a caller that waits too long gets `503` and its change is not applied.
+
 ## [0.4.14] - 2026-12-20
 
 Security release. Fixes the space export and page-restriction gaps reported privately in [GHSA-hpw7-245x-2g7p](https://github.com/evergreen-it-dev/folio/security/advisories/GHSA-hpw7-245x-2g7p) and [GHSA-f4q8-h67h-x5r2](https://github.com/evergreen-it-dev/folio/security/advisories/GHSA-f4q8-h67h-x5r2) by Damien Degois ([@babs](https://github.com/babs)), and adds a Kanban layout for table views (#85 by Damien Degois ([@babs](https://github.com/babs))). Two migrations (076 and 077) run on start.

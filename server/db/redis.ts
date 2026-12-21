@@ -1,14 +1,15 @@
 /**
  * Redis (ioredis): transient-only state — login rate-limiting and per-space
  * advisory locks (later: realtime presence/state). Never a system of record
- * (DEV-PLAN: "core data does not live in Redis"). When Redis is offline at
- * entry the local gates still apply. Once acquisition starts, a timeout
- * or disconnect cannot authorize a competing writer.
+ * (DEV-PLAN: "core data does not live in Redis"). A space lock always holds
+ * the in-process mutex first; Redis adds the cross-process lock when it is
+ * ready. A timeout or disconnect fails the call, never runs it unlocked.
  */
 import { randomBytes } from 'node:crypto';
 import Redis from 'ioredis';
 import { requireWritableSpace, withSpaceWrite } from '../spaceWrites.js';
 import { pageSaving } from '../errors.js';
+import { withLocalSpaceMutex } from '../spaceLock.js';
 import { loadEnv } from '../env.js';
 
 let client: Redis | undefined;
@@ -29,7 +30,7 @@ export function getRedis(): Redis {
       if (!warnedUnavailable) {
         warnedUnavailable = true;
         // eslint-disable-next-line no-console
-        console.warn(`[redis] unavailable, degrading (in-memory rate limit, unlocked space mutations): ${err.message}`);
+        console.warn(`[redis] unavailable, degrading (in-memory rate limit, in-process space locks only): ${err.message}`);
       }
     });
     client.on('ready', () => {
@@ -87,7 +88,7 @@ export async function checkLoginRateLimitRedis(ip: string): Promise<RateLimitRes
 // Per-space advisory locks: SET NX PX to acquire, a token-checked Lua script
 // to release (never delete a lock you don't own — e.g. one that already
 // expired and was re-acquired by someone else). Serializes structural
-// mutations and Git operations per space while Redis is available.
+// mutations and Git operations per space across processes while Redis is available.
 // ---------------------------------------------------------------------------
 
 const RELEASE_SCRIPT = `if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end`;
@@ -98,24 +99,31 @@ export interface SpaceLockOptions {
   waitMs?: number;
 }
 
-// Check again after Redis acquisition: a merge can start while the caller waits.
+// Check again after each wait: a merge can pause the space meanwhile. The local
+// wait counts against waitMs, so Redis only gets what is left of it.
 export async function withSpaceLock<T>(space: string, fn: () => Promise<T>, options: SpaceLockOptions = {}): Promise<T> {
   requireWritableSpace(space);
-  return advisoryLock(space, () => withSpaceWrite(space, fn), options);
+  const waitMs = options.waitMs ?? 5_000;
+  const deadline = Date.now() + waitMs;
+  return withLocalSpaceMutex(space, async () => {
+    requireWritableSpace(space);
+    return advisoryLock(space, () => withSpaceWrite(space, fn), { ...options, waitMs: Math.max(0, deadline - Date.now()) });
+  }, waitMs);
 }
 
 // Keep Git operations serialized in this process even when Redis is offline.
-// Do not use the ordinary writer gate here: a merge itself pauses and drains it.
+// Neither the ordinary writer gate nor the space mutex: a merge pauses and drains
+// writers, and a writer holding the mutex must finish for that drain to end.
 const gitTails = new Map<string, Promise<void>>();
 
-export async function withGitSpaceLock<T>(space: string, fn: () => Promise<T>): Promise<T> {
+export async function withGitSpaceLock<T>(space: string, fn: () => Promise<T>, options: SpaceLockOptions = {}): Promise<T> {
   const previous = gitTails.get(space) ?? Promise.resolve();
   let release!: () => void;
   const tail = new Promise<void>((resolve) => { release = resolve; });
   gitTails.set(space, tail);
   try {
     await previous;
-    return await advisoryLock(space, fn, {});
+    return await advisoryLock(space, fn, options);
   } finally {
     release();
     if (gitTails.get(space) === tail) gitTails.delete(space);
@@ -137,13 +145,17 @@ async function advisoryLock<T>(space: string, fn: () => Promise<T>, options: Spa
   let acquired = false;
 
   try {
-    while (Date.now() < deadline) {
-      const res = await redis.set(key, token, 'PX', ttlMs, 'NX');
-      if (res === 'OK') {
+    // Try at least once: a caller whose local wait used up its budget may still find the lock free.
+    let tried = false;
+    while (!tried || Date.now() < deadline) {
+      tried = true;
+      if ((await redis.set(key, token, 'PX', ttlMs, 'NX')) === 'OK') {
         acquired = true;
         break;
       }
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      const remaining = deadline - Date.now();
+      if (!(remaining > 0)) break;
+      await new Promise((resolve) => setTimeout(resolve, Math.min(100, remaining)));
     }
   } catch {
     throw pageSaving();
