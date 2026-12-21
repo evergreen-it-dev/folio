@@ -34,6 +34,7 @@ import { translitSlug } from './translit.js';
 import { getPool, query, queryOne, withTransaction } from './db/pool.js';
 import { restrictionChainSql } from './access/roleSql.js';
 import { withSpaceWrite } from './spaceWrites.js';
+import { isAtomicTempName, removeOrphanTempFile, writeFileAtomic, writeFileAtomicExclusive } from './atomicWrite.js';
 import { withSpaceLock } from './db/redis.js';
 import * as links from './links.js';
 import * as pageIndex from './indexV2/store.js';
@@ -428,52 +429,7 @@ async function requireFileAtIndexedPath(abs: string): Promise<void> {
   });
 }
 
-/** The name writeFileAtomic gives its temp files: `.<file>.<pid>.<random>.tmp`. */
-const ATOMIC_TEMP_RE = /^\..+\.\d+\.[0-9a-z]+\.tmp$/;
-export function isAtomicTempName(name: string): boolean {
-  return ATOMIC_TEMP_RE.test(name);
-}
-
-/** A temp file older than this cannot belong to a write still in progress. */
-const ORPHAN_TEMP_AGE_MS = 60_000;
-
-/** Removes an orphaned writeFileAtomic temp file — never one young enough to be a write in progress. Never throws. */
-export async function removeOrphanTempFile(abs: string): Promise<void> {
-  try {
-    const stat = await fs.stat(abs);
-    if (Date.now() - stat.mtimeMs < ORPHAN_TEMP_AGE_MS) return;
-    await fs.rm(abs, { force: true });
-  } catch {
-    /* gone already, or unreadable — the next scan tries again */
-  }
-}
-
-/**
- * Writes `content` to `abs` so that the file is either the old one or the new
- * one, never half of the new one: a full disk (ENOSPC) or a crash mid-write
- * used to leave the page's only on-disk copy truncated. The temp file sits in
- * the same directory (rename is atomic only within a filesystem), is dot-named
- * and not `.md`, so no scan indexes it, and is removed if anything fails.
- */
-export async function writeFileAtomic(abs: string, content: string | Buffer): Promise<void> {
-  const tmp = path.join(path.dirname(abs), `.${path.basename(abs)}.${process.pid}.${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}.tmp`);
-  // git.ts excludes this shape from every `git add -A` (ATOMIC_TEMP_PATHSPEC).
-  try {
-    // The replaced file keeps its mode: a doc committed as 100755 used to come
-    // back 100644 from any write, a diff in git for nothing anyone did.
-    const mode = await fs.stat(abs).then(
-      (s) => s.mode & 0o7777,
-      () => undefined,
-    );
-    if (typeof content === 'string') await fs.writeFile(tmp, content, 'utf8');
-    else await fs.writeFile(tmp, content); // bytes of a pdf/office file: no encoding
-    if (mode !== undefined) await fs.chmod(tmp, mode);
-    await fs.rename(tmp, abs);
-  } catch (err) {
-    await fs.rm(tmp, { force: true }).catch(() => undefined);
-    throw err;
-  }
-}
+export { isAtomicTempName, removeOrphanTempFile, writeFileAtomic } from './atomicWrite.js';
 
 /**
  * A client may PUT a full file (frontmatter block + body) instead of a bare
@@ -3166,7 +3122,7 @@ export async function createPage(body: CreatePageBody, initial?: CreatePageIniti
         title,
         undefined,
       );
-      await fs.writeFile(path.join(spaceDir(body.space), relPath), svg, 'utf8');
+      await writeFileAtomic(path.join(spaceDir(body.space), relPath), svg);
     } else if (body.kind === 'table') {
       // Round 26 (DATA TABLES), spec §8: created via the SAME endpoint as a doc/board
       // (kind: 'table'), optionally with a `columns` template. Starter file is
@@ -4968,10 +4924,10 @@ async function rewritePageFileId(space: string, abs: string, kind: PageKind, new
   } else {
     const raw = await fs.readFile(abs, 'utf8');
     if (opts.keepOrder) {
-      await fs.writeFile(abs, withBoardId(raw, newId), 'utf8');
+      await writeFileAtomic(abs, withBoardId(raw, newId));
     } else {
       const { title, icon } = splitBoardHeader(raw);
-      await fs.writeFile(abs, withBoardHeader(raw, newId, undefined, title, icon), 'utf8');
+      await writeFileAtomic(abs, withBoardHeader(raw, newId, undefined, title, icon));
     }
   }
 }
@@ -5310,7 +5266,7 @@ async function copyPageInternal(
       await fs.cp(source.absPath, destAbs, { recursive: true, filter: bundleCopyFilter(source.absPath) });
     } else {
       const raw = await fs.readFile(source.absPath, 'utf8');
-      await fs.writeFile(destAbs, withBoardHeader(raw, copiedId, undefined, source.title, source.icon), 'utf8');
+      await writeFileAtomic(destAbs, withBoardHeader(raw, copiedId, undefined, source.title, source.icon));
     }
 
     // A board's / file's properties (its sidecar) travel with the copy.
@@ -6355,13 +6311,10 @@ async function writeRepoAsset(space: string, originalName: string, data: Buffer)
   const safeName = sanitizeAssetFilename(originalName);
   const ext = path.extname(safeName);
   const stem = safeName.slice(0, safeName.length - ext.length) || 'asset';
-  let finalName = safeName || `asset${ext}`;
-  let n = 2;
-  while (await pathExists(path.join(assetsDir, finalName))) finalName = `${stem}-${n++}${ext}`;
-
-  await fs.writeFile(path.join(assetsDir, finalName), data);
+  // withSpaceWrite is not a mutex: the name is claimed atomically, so two same-name uploads never overwrite each other.
+  const { name: finalName, absPath } = await writeFileAtomicExclusive(assetsDir, stem, ext, data);
   // Indexed as a file right away (wave 3): the embed the editor inserts next resolves to it without waiting for a scan.
-  await spaceFiles.recordFile(space, `assets/${finalName}`, path.join(assetsDir, finalName));
+  await spaceFiles.recordFile(space, `assets/${finalName}`, absPath);
   return { url: `/files/${space}/assets/${finalName}`, path: `assets/${finalName}` };
 }
 

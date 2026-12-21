@@ -163,6 +163,17 @@ describe('space asset mode (store | repo) — real PG + real git, fastify inject
     expect(await fs.readFile(path.join(storage.getRepoDir(space), second.path))).toEqual(PNG_BYTES);
   });
 
+  it('concurrent same-name saveAssetIntoRepo calls get distinct names with every payload intact', async () => {
+    const space = await newSpace(`Race ${Date.now()}`);
+    const payloads = Array.from({ length: 8 }, (_, i) => Buffer.concat([PNG_BYTES, Buffer.from(String(i).repeat(64 * 1024))]));
+    const saved = await Promise.all(payloads.map((p) => storage.saveAssetIntoRepo(space, 'My Diagram.png', p)));
+    expect(saved.map((s) => s.path).sort()).toEqual(['assets/My-Diagram.png', ...[2, 3, 4, 5, 6, 7, 8].map((n) => `assets/My-Diagram-${n}.png`)].sort());
+    for (const [i, s] of saved.entries()) expect(await fs.readFile(path.join(storage.getRepoDir(space), s.path))).toEqual(payloads[i]);
+    const left = await fs.readdir(path.join(storage.getRepoDir(space), 'assets'));
+    expect(left.filter(storage.isAtomicTempName)).toEqual([]);
+    expect(left).toHaveLength(8);
+  });
+
   it('saveAssetIntoRepo with a rootPath writes under <rootPath>/assets and still returns assets/<name>', async () => {
     const space = await newSpace(`Rooted ${Date.now()}`);
     await storage.setSpaceRootPathCache(space, 'docs');

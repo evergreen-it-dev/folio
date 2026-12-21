@@ -11,8 +11,9 @@
  * couple of tests that register a Y.Doc into y-websocket's own `docs` map to
  * exercise the "live room open" branch of editBoardScene/getLiveBoardScene.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
 import * as http from 'node:http';
 import WS from 'ws';
 import * as Y from 'yjs';
@@ -26,6 +27,13 @@ import { query } from './db/pool.js';
 import { decodeScenePayload, extractScenePayload, renderSceneSvg, textEl } from './confluenceWhiteboard.js';
 import { buildSceneFromSketch, type BoardSketch } from './boardSketch.js';
 import type { ExcalidrawElement, ExcalidrawScene } from './confluenceWhiteboard.js';
+import { writeFileAtomic } from './atomicWrite.js';
+
+// Pass-through spy: lets a test check which .excalidraw.svg writes went through the crash-safe path.
+vi.mock('./atomicWrite.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./atomicWrite.js')>();
+  return { ...real, writeFileAtomic: vi.fn(real.writeFileAtomic) };
+});
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -859,4 +867,45 @@ describe('LIVE board editing over real websockets (round 29)', () => {
       await deleteTestSpace(space.slug);
     }
   }, 20_000);
+});
+
+describe('board files are written atomically (create, copy, subtree copy)', () => {
+  let teardownSchema: () => Promise<void>;
+  beforeAll(async () => {
+    teardownSchema = await setUpTestSchema();
+  });
+  afterAll(async () => {
+    await teardownSchema();
+  });
+
+  const atomicBoardWrites = (): string[] =>
+    vi.mocked(writeFileAtomic).mock.calls.map(([abs]) => abs).filter((abs) => abs.endsWith('.excalidraw.svg'));
+
+  it('every .excalidraw.svg the store writes goes through writeFileAtomic', async () => {
+    const space = await storage.createSpace(`Atomic Board ${Date.now()}`, null);
+    try {
+      vi.mocked(writeFileAtomic).mockClear();
+      const board = await storage.createPage({ space: space.slug, parentPath: '', title: 'Board', kind: 'board' });
+      const boardAbs = (await storage.requireEntry(board.id)).absPath;
+      expect(atomicBoardWrites()).toEqual([boardAbs]);
+
+      vi.mocked(writeFileAtomic).mockClear();
+      const copy = await storage.copyPage(board.id, space.slug, '');
+      expect(atomicBoardWrites()).toEqual([(await storage.requireEntry(copy.id)).absPath]);
+
+      // A directory page with a board inside: the subtree copy re-stamps the board's id in place.
+      const dir = storage.getSpaceDir(space.slug);
+      await fs.mkdir(path.join(dir, 'tree'), { recursive: true });
+      await fs.writeFile(path.join(dir, 'tree', 'index.md'), '# Tree\n', 'utf8');
+      await fs.copyFile(boardAbs, path.join(dir, 'tree', 'inner.excalidraw.svg'));
+      await storage.scanSpace(space.slug);
+      const treeId = (await storage.getEntryIdByExactPath(space.slug, 'tree/index.md'))!;
+      vi.mocked(writeFileAtomic).mockClear();
+      const folderCopy = await storage.copyPage(treeId, space.slug, '');
+      const copiedDir = path.dirname((await storage.requireEntry(folderCopy.id)).absPath);
+      expect(atomicBoardWrites()).toEqual([path.join(copiedDir, 'inner.excalidraw.svg')]);
+    } finally {
+      await deleteTestSpace(space.slug);
+    }
+  });
 });
