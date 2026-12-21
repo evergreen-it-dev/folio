@@ -1055,6 +1055,18 @@ PostgreSQL, not in Git.
   owner id on the row would let boot release its own rows at once.
   Every run starts through `startRun`; never
   insert into `ai_runs` or a user turn anywhere else.
+- Startup work that several processes on one database would race on runs
+  under the boot lock (`withBootLock`, `server/bootLock.ts`): a PostgreSQL
+  session advisory lock keyed by `folio:boot` and `current_schema()`, held on a
+  connection that also runs the migrations. Losing that session rolls back
+  the active migration. The lock covers migrations, `recoverAfterRestart`,
+  `syncEnvProviders`, `prepareSpacesRegistry` and `importJsonIfNeeded`, and is
+  released before routes, Redis, askpass, `app.listen` and `runBootScan`. A
+  waiter gives up after 120 s with a `boot lock timed out` error (SQLSTATE
+  `55P03`). `migrateOnClient` takes no lock itself: its callers (server
+  boot, the `db/migrate.ts` script) hold the boot lock around it. New startup
+  work that writes shared state goes inside the lock; anything slow or not
+  needed before listen stays outside it.
 - A day page of the journal is `<folder>/YYYY-MM-DD.md`, titled with the ISO
   date, and a day has one page: the same date asked twice, or by two clients at
   once, returns the same id. Nothing may name a day page from a localized date.

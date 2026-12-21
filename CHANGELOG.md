@@ -10,6 +10,10 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 - **Artifacts from Codex, Gemini and Google One are labelled as such**, next to Claude and Cursor. MCP `publish_artifact` takes the origins `codex`, `gemini` and `google-one`, and the import dialog has a **Source** field.
 - The Codex plugin includes [folio-artifacts](skills/folio-artifacts/SKILL.md) for building and publishing interactive HTML pages through MCP.
 
+### Changed
+
+- **Startup takes a boot lock** (#39). Processes starting on the same database and schema (a rolling update, a restart loop, replicas) now take turns for migrations, space registration, the SSO environment sync and the one-shot JSON import, through a PostgreSQL advisory lock. A process that waits more than 120 s stops with a `boot lock timed out` error. `tsx db/migrate.ts` takes the same lock. Page indexing still runs after the server starts listening, outside the lock.
+
 ### Fixed
 
 - Changes that take the space lock (page moves, trash restores and purges, tag renames and others) are serialized in the server process even without Redis. Before, they ran unlocked when Redis was absent or unreachable; now a caller that waits too long gets `503` and its change is not applied.
