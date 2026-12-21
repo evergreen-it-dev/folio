@@ -6,10 +6,10 @@
  *
  * The lock is keyed by `current_schema()` too, so per-run test schemas never
  * block each other while processes on the same schema strictly take turns.
- * It is held by a connection of its own for the whole of `fn`; the work inside
- * `fn` uses its own pooled connections.
+ * It is held by a connection of its own for the whole of `fn`; migrations use this
+ * same session so they cannot outlive the lock. Other steps use the pool.
  */
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 
 export const DEFAULT_BOOT_LOCK_TIMEOUT_MS = 120_000;
 
@@ -22,7 +22,7 @@ export interface BootLockOptions {
   key?: string;
 }
 
-export async function withBootLock<T>(pool: Pool, fn: (signal: AbortSignal) => Promise<T>, options: BootLockOptions = {}): Promise<T> {
+export async function withBootLock<T>(pool: Pool, fn: (signal: AbortSignal, client: PoolClient) => Promise<T>, options: BootLockOptions = {}): Promise<T> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_BOOT_LOCK_TIMEOUT_MS;
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new RangeError(`boot lock timeout must be a positive integer of milliseconds, got ${timeoutMs}`);
   const key = options.key ?? 'folio:boot';
@@ -56,7 +56,7 @@ export async function withBootLock<T>(pool: Pool, fn: (signal: AbortSignal) => P
     }
     acquired = true;
     await client.query('RESET lock_timeout');
-    const result = await fn(controller.signal);
+    const result = await fn(controller.signal, client);
     if (lost) {
       throw (controller.signal.reason instanceof Error
         ? controller.signal.reason

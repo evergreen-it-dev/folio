@@ -246,17 +246,17 @@ describe('two concurrent boots on a fresh schema', () => {
   });
 
   it('AC2: migrations and the space registry run once each, with no DDL or duplicate-key error', async () => {
-    const { runMigrations } = await import('../db/migrate.js');
+    const { migrateOnClient } = await import('../db/migrate.js');
     const boot = (pool: Pool) =>
-      withBootLock(pool, async (signal) => {
-        const { applied } = await runMigrations(pool, signal);
+      withBootLock(pool, async (signal, client) => {
+        const { applied } = await migrateOnClient(client, signal);
         signal.throwIfAborted();
         // Restrict to our test slug so the checkout's own data/repos and data/spaces are never touched.
         const slugs = await storage.registerReposOnBoot([slug]);
         return { applied, slugs };
       });
 
-    const [a, b] = await Promise.all([boot(poolOn(schema)), boot(poolOn(schema))]);
+    const [a, b] = await Promise.all([boot(poolOn(schema, { max: 1, connectionTimeoutMillis: 2000 })), boot(poolOn(schema, { max: 1, connectionTimeoutMillis: 2000 }))]);
 
     // One boot applied everything, the other found nothing left to do.
     const migrationFiles = (await fs.readdir(path.join(import.meta.dirname, '../db/migrations'))).filter((f) => f.endsWith('.sql'));

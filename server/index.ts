@@ -48,7 +48,7 @@ import { registerGitHubConnectRoutes } from './auth/githubConnect.js';
 import { requestLogSerializers } from './logRedaction.js';
 import { importJsonIfNeeded } from './auth/importJson.js';
 import { ensurePgReachable, getPool, closePool } from './db/pool.js';
-import { runMigrations } from '../db/migrate.js';
+import { migrateOnClient } from '../db/migrate.js';
 import { withBootLock } from './bootLock.js';
 import { getRedis, closeRedis } from './db/redis.js';
 import { registerAssetRoute } from './assetRoute.js';
@@ -169,8 +169,8 @@ async function main(): Promise<void> {
   // Another process starting on the same database (rolling update, crash loop, replica) waits here for this one's
   // migrations and registry, and the other way round (server/bootLock.ts). Only PostgreSQL, local files and local git
   // run inside: no Redis, no routes, no askpass. Page indexing (runBootScan) runs after listen, outside the lock.
-  const spacesToIndex = await withBootLock(getPool(), async (signal) => {
-    await runMigrations(getPool(), signal);
+  const spacesToIndex = await withBootLock(getPool(), async (signal, client) => {
+    await migrateOnClient(client, signal);
     signal.throwIfAborted();
     // A `running` ai_runs row with no in-memory RunState behind it (runs.ts) is
     // a run this process died mid-turn — mark it `error` so it doesn't sit

@@ -1054,11 +1054,12 @@ PostgreSQL, not in Git.
 - Startup work that several processes on one database would race on runs
   under the boot lock (`withBootLock`, `server/bootLock.ts`): a PostgreSQL
   session advisory lock keyed by `folio:boot` and `current_schema()`, held on a
-  connection of its own. It covers migrations, `recoverAfterRestart`,
+  connection that also runs the migrations. Losing that session rolls back
+  the active migration. The lock covers migrations, `recoverAfterRestart`,
   `syncEnvProviders`, `prepareSpacesRegistry` and `importJsonIfNeeded`, and is
   released before routes, Redis, askpass, `app.listen` and `runBootScan`. A
   waiter gives up after 120 s with a `boot lock timed out` error (SQLSTATE
-  `55P03`). `runMigrations` takes no lock itself: its racing callers (server
+  `55P03`). `migrateOnClient` takes no lock itself: its callers (server
   boot, the `db/migrate.ts` script) hold the boot lock around it. New startup
   work that writes shared state goes inside the lock; anything slow or not
   needed before listen stays outside it.
