@@ -52,6 +52,7 @@ export function ArtifactImportDialog({ space, initialParentPath = '', replacePag
   const showToast = useToast();
   const replacing = replacePageId !== undefined;
   const [tab, setTab] = useState<Tab>('link');
+  const [origin, setOrigin] = useState<ArtifactPublishBody['origin']>();
   const [title, setTitle] = useState('');
   const [link, setLink] = useState('');
   const [file, setFile] = useState<File | null>(null);
@@ -80,6 +81,7 @@ export function ArtifactImportDialog({ space, initialParentPath = '', replacePag
         fields.origin = 'other';
         fields.html = html;
       }
+      if (origin) fields.origin = origin;
       if (replacePageId) return api.replaceArtifact(replacePageId, fields, upload);
       return api.publishArtifact(space, { parentPath: initialParentPath, ...fields }, upload);
     },
@@ -193,6 +195,21 @@ export function ArtifactImportDialog({ space, initialParentPath = '', replacePag
             run.reset();
           }}
         />
+
+        <label className="flex items-center gap-2">
+          {t('source.other')}
+          <select
+            className={inputClass}
+            value={origin ?? ''}
+            disabled={run.isPending}
+            onChange={(event) => setOrigin((event.target.value || undefined) as ArtifactPublishBody['origin'])}
+          >
+            <option value="">—</option>
+            {(['claude', 'cursor', 'codex', 'gemini', 'google-one'] as const).map((tool) => (
+              <option key={tool} value={tool}>{t(`source.${tool}`)}</option>
+            ))}
+          </select>
+        </label>
 
         {tab === 'link' && (
           <div className="flex flex-col gap-1">

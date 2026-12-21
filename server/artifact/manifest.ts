@@ -138,6 +138,12 @@ export function parseArtifactManifest(text: string | null, dirName: string): Par
     if (Object.keys(source).length > 0) manifest.source = source;
   }
 
+  // Older publishers could only record the authoring tool as a page property.
+  if (!manifest.source?.origin || manifest.source.origin === 'other') {
+    const legacy = artifactOriginSchema.safeParse(data.artifactOrigin);
+    if (legacy.success) manifest.source = { ...manifest.source, origin: legacy.data };
+  }
+
   if (data.embed && typeof data.embed === 'object' && !Array.isArray(data.embed)) {
     const e = data.embed as Record<string, unknown>;
     const url = str(e.url);

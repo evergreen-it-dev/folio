@@ -6,6 +6,9 @@
   "source": {
     "claude": "From Claude",
     "cursor": "From Cursor",
+    "codex": "From Codex",
+    "gemini": "From Gemini",
+    "google-one": "From Google One",
     "url": "From a link",
     "upload": "Uploaded file",
     "other": "Source",
@@ -20,7 +23,19 @@
     "replace": "Replace…"
   },
   "partial": "Works partially: {{what}} are not available in Folio.",
+  "live": {
+    "ask": "Send this request from the artifact to a new Folio assistant chat?",
+    "page": "Let this artifact read the page?",
+    "table": "Let this artifact read all table rows?",
+    "comments": "Let this artifact read comments?",
+    "trust": "Until you leave the page. Artifact code can share this data. Allow only trusted code.",
+    "append": "Append to the document?",
+    "setCell": "Change this cell?",
+    "commentCell": "Comment on this cell?",
+    "reply": "Send this reply?"
+  },
   "capability": {
+    "folio": "Folio data",
     "claude": "calls to Claude",
     "network": "network requests",
     "connectors": "connectors",

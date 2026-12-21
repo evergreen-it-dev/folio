@@ -6,6 +6,9 @@
   "source": {
     "claude": "Claude에서 생성",
     "cursor": "Cursor에서 생성",
+    "codex": "Codex에서 생성",
+    "gemini": "Gemini에서 생성",
+    "google-one": "Google One에서 생성",
     "url": "링크에서 가져옴",
     "upload": "업로드한 파일",
     "other": "출처",
@@ -20,7 +23,19 @@
     "replace": "교체…"
   },
   "partial": "일부 기능만 동작합니다: Folio에서 {{what}} 기능을 사용할 수 없습니다.",
+  "live": {
+    "ask": "Folio 어시스턴트의 새 채팅으로 이 요청을 보낼까요?",
+    "page": "아티팩트의 페이지 읽기를 허용할까요?",
+    "table": "표의 모든 행 읽기를 허용할까요?",
+    "comments": "댓글 읽기를 허용할까요?",
+    "trust": "페이지를 떠날 때까지 유효합니다. 코드가 데이터를 공유할 수 있습니다. 신뢰하는 코드만 허용하세요.",
+    "append": "문서 끝에 추가할까요?",
+    "setCell": "셀을 변경할까요?",
+    "commentCell": "셀에 댓글을 달까요?",
+    "reply": "답글을 보낼까요?"
+  },
   "capability": {
+    "folio": "Folio 데이터",
     "claude": "Claude 호출",
     "network": "네트워크 요청",
     "connectors": "커넥터",

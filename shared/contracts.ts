@@ -3527,10 +3527,10 @@ export const ARTIFACT_LIMITS = {
 
 export const artifactTypeSchema = z.enum(['html', 'react', 'svg', 'markdown', 'mermaid', 'canvas-tsx', 'embed']);
 export type ArtifactType = z.infer<typeof artifactTypeSchema>;
-export const artifactOriginSchema = z.enum(['claude', 'cursor', 'url', 'upload', 'other']);
+export const artifactOriginSchema = z.enum(['claude', 'cursor', 'codex', 'gemini', 'google-one', 'url', 'upload', 'other']);
 export type ArtifactOrigin = z.infer<typeof artifactOriginSchema>;
-/** What an artifact expects from its host. Folio provides only 'storage'; the rest → "works partially" banner. */
-export const artifactCapabilitySchema = z.enum(['storage', 'claude', 'network', 'connectors']);
+/** What an artifact expects from its host. Signed-in readers can also grant 'folio' access; the rest → "works partially" banner. */
+export const artifactCapabilitySchema = z.enum(['storage', 'folio', 'claude', 'network', 'connectors']);
 export type ArtifactCapability = z.infer<typeof artifactCapabilitySchema>;
 
 /** Top-level keys of artifact.yaml that are NOT page properties. */

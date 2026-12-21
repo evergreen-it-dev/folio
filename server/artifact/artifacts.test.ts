@@ -332,3 +332,11 @@ describe('bridge script (jsdom, no host frame: in-memory fallback)', () => {
     win.close();
   });
 });
+
+it.each(['codex', 'gemini', 'google-one'] as const)('preserves %s through import and manifest round trip', async (origin) => {
+  const bundle = await prepareArtifactBundle({ parentPath: '', html: '<title>Demo</title>', origin });
+  const yaml = writeArtifactManifest(null, { folio: 'artifact', version: 1, ...bundle.manifest });
+  expect(parseArtifactManifest(yaml, 'a.artifact').manifest.source?.origin).toBe(origin);
+  expect(parseArtifactManifest('artifactOrigin: ' + origin, 'a.artifact').manifest.source?.origin).toBe(origin);
+  expect(parseArtifactManifest(yaml + 'artifactOrigin: cursor\n', 'a.artifact').manifest.source?.origin).toBe(origin);
+});

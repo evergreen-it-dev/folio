@@ -6,6 +6,9 @@
   "source": {
     "claude": "Do Claude",
     "cursor": "Do Cursor",
+    "codex": "Do Codex",
+    "gemini": "Do Gemini",
+    "google-one": "Do Google One",
     "url": "De um link",
     "upload": "Arquivo enviado",
     "other": "Origem",
@@ -20,7 +23,19 @@
     "replace": "Substituir…"
   },
   "partial": "Funciona parcialmente: {{what}} não estão disponíveis no Folio.",
+  "live": {
+    "ask": "Enviar esta solicitação para uma nova conversa com o assistente do Folio?",
+    "page": "Permitir que o artefato leia a página?",
+    "table": "Permitir que o artefato leia todas as linhas?",
+    "comments": "Permitir que o artefato leia os comentários?",
+    "trust": "Até sair da página. O código pode compartilhar os dados. Permita apenas código confiável.",
+    "append": "Adicionar ao final do documento?",
+    "setCell": "Alterar a célula?",
+    "commentCell": "Comentar a célula?",
+    "reply": "Enviar a resposta?"
+  },
   "capability": {
+    "folio": "dados do Folio",
     "claude": "chamadas ao Claude",
     "network": "requisições de rede",
     "connectors": "conectores",

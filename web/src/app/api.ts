@@ -841,6 +841,11 @@ export const api = {
    * routes/PageContent.tsx — so this is used for page identity and as the
    * non-collab read path.
    */
+  setTableCell: (pageId: string, rowId: string, columnId: string, value: TableRow['values'][string]) =>
+    request<TableRow>(`/api/tables/${encodeURIComponent(pageId)}/rows/${encodeURIComponent(rowId)}`, {
+      method: 'PATCH', body: JSON.stringify({ values: { [columnId]: value } }),
+    }),
+
   getTable: (pageId: string) => request<TableSnapshot>(`/api/tables/${encodeURIComponent(pageId)}`),
 
   /**

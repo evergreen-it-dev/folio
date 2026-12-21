@@ -1,7 +1,7 @@
 ---
 name: Folio Artifacts
 description: Build and publish interactive pages (kind artifact) with publish_artifact — dashboards, calculators, filterable reports, charts; the HTML rules, the CDN allowlist, state with window.storage, replacing an artifact.
-version: "1.0.0"
+version: "1.1.0"
 tags: [folio, artifacts, html]
 ---
 
@@ -31,7 +31,7 @@ Only in `AGENT` mode (`publish_artifact` is a write tool).
 | `entry` | Entry file when it is not `index.html` |
 | `sourceCode`, `sourceFileName` | The original JSX/TSX, kept verbatim next to the page (with `type: react` or `canvas-tsx`) |
 | `type` | `html` (default), `react`, `svg`, `markdown`, `mermaid`, `canvas-tsx` |
-| `origin`, `capabilities`, `properties` | Where it came from (`other` for something you built), what it needs from its host besides storage, page properties |
+| `origin`, `capabilities`, `properties` | Where it came from (`other` for something you built), use codex, gemini or google-one for those imports, what it needs from its host besides storage, page properties |
 
 The `url` and `embedCode` inputs of the public MCP tool are not available in
 the built-in chat: write the page yourself.
@@ -42,11 +42,9 @@ Tell the user about the warnings. End the answer with the link
 
 ## Rules for the HTML
 
-- One file that runs with no build step and no server. Inline the CSS, the JS
-  and the DATA (the numbers the page shows come from what you read with the
-  tools; paste them into the page as JSON).
+- One file that runs with no build step and no server. Inline CSS and JS. Embed data only for an explicitly static report whose audience can read it.
 - No `fetch` of any API, including Folio's own: the frame has an opaque origin
-  and a strict security policy. Whatever the page needs must be inside it.
+  and a strict security policy. For live data use window.folio.
 - Scripts, styles and fonts may load only from `cdnjs.cloudflare.com`,
   `cdn.jsdelivr.net`, `unpkg.com`, `cdn.tailwindcss.com`, `code.jquery.com`,
   `esm.sh` (and Google Fonts). Pin a version in the URL, for example
@@ -73,8 +71,22 @@ Tell the user about the warnings. End the answer with the link
    icon and properties are kept unless you send new ones. Do not replace an
    artifact whose entry you could only read partly, unless the user asked for
    a rewrite.
-4. Confirm with the link; say that the data is a snapshot (it is not live)
-   when the page shows numbers read from Folio.
+4. Return the link. Label snapshots with their date. For live views, explain refresh and access.
+
+## Live data and assistant requests
+
+
+
+Use personal window.storage for preferences. Shared storage is visible to other readers.
+If the server supports the folio capability, declare capabilities ["folio"] for live data.
+Use await window.folio.page(docId), table(tableId) or comments(pageId) and re-read on refresh.
+Table cells are row.values[columnId]. Handle denied access and anonymous views.
+On explicit reader action only, call setCell(tableId,rowId,columnId,value),
+append(docId,text), commentCell(tableId,rowId,columnId,text) or reply(pageId,threadId,text)
+on window.folio. Keep text within 500 characters. Never auto-retry a write.
+When window.folio.ask exists, let the reader review and send a short selection to
+Folio's assistant (up to 900 characters). Provide a copy fallback for other hosts.
+An external Codex session requires a separately configured receiver and explicit consent.
 
 ## Not an artifact
 

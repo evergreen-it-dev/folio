@@ -70,6 +70,45 @@
     else p.reject(new Error(typeof data.error === 'string' ? data.error : 'storage error'));
   });
 
+  // The port belongs to this document. A navigation cannot inherit its grants or replies.
+  var channel;
+  var calls = new Map();
+  function call(method, pageId, args) {
+    return new Promise(function (resolve, reject) {
+      if (!parentWin) return reject(new Error('Open this artifact in Folio'));
+      if (!channel) {
+        channel = new MessageChannel();
+        channel.port1.onmessage = function (event) {
+          var reply = event.data;
+          var entry = calls.get(reply.id);
+          if (!entry) return;
+          calls.delete(reply.id);
+          clearTimeout(entry.timer);
+          if (reply.ok) entry.resolve(reply.result);
+          else entry.reject(new Error(reply.error));
+        };
+        parentWin.postMessage({ folio: 'artifact-data' }, '*', [channel.port2]);
+      }
+      var id = nextId++;
+      channel.port1.postMessage({ id: id, method: method, pageId: pageId, args: args });
+      var timer = setTimeout(function () {
+        calls.delete(id);
+        reject(new Error('Folio request timed out. Check the result before retrying.'));
+      }, 120000);
+      calls.set(id, { resolve: resolve, reject: reject, timer: timer });
+    });
+  }
+  window.folio = {
+    ask: function (message) { return call('ask', null, { message: message }); },
+    page: function (id) { return call('page', id); },
+    table: function (id) { return call('table', id); },
+    comments: function (id) { return call('comments', id); },
+    append: function (id, text) { return call('append', id, { text: text }); },
+    setCell: function (id, row, column, value) { return call('setCell', id, { row: row, column: column, value: value }); },
+    commentCell: function (id, row, column, text) { return call('commentCell', id, { row: row, column: column, text: text }); },
+    reply: function (id, thread, text) { return call('reply', id, { thread: thread, text: text }); }
+  };
+
   // ---- local fallback (no host, or the host is gone): in-memory only ----
   function bucket(shared) {
     return shared ? state.shared : state.personal;

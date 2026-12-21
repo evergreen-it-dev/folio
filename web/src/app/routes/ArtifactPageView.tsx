@@ -2,6 +2,8 @@ import { useState } from 'react';
 import type { PageDoc } from '@shared/contracts';
 import { ArtifactView } from '../../artifact/ArtifactView';
 import { ArtifactImportDialog } from '../../artifact/ArtifactImportDialog';
+import { useAssistantUi } from '../assistant/AssistantHost';
+import { useAssistantRun } from '../assistant/runState';
 import { api } from '../api';
 
 export interface ArtifactPageViewProps {
@@ -15,6 +17,8 @@ export interface ArtifactPageViewProps {
  * editors, which reopens the import dialog on this page. The frame reloads when the bundle was replaced.
  */
 export function ArtifactPageView({ page, canReplace }: ArtifactPageViewProps) {
+  const assistant = useAssistantUi();
+  const run = useAssistantRun();
   const [replacing, setReplacing] = useState(false);
   const [replaced, setReplaced] = useState(0);
   if (!page.artifact) return null;
@@ -26,6 +30,7 @@ export function ArtifactPageView({ page, canReplace }: ArtifactPageViewProps) {
         title={page.title}
         version={`${page.updatedAt}:${replaced}`}
         downloadUrl={api.artifactDownloadUrl(page.id)}
+        onAsk={run.isRunning ? undefined : (message) => assistant.ask({ message, runMode: 'ask', startNew: true })}
         onReplace={canReplace ? () => setReplacing(true) : undefined}
       />
       {replacing && (

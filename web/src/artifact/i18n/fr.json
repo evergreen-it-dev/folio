@@ -6,6 +6,9 @@
   "source": {
     "claude": "Depuis Claude",
     "cursor": "Depuis Cursor",
+    "codex": "Depuis Codex",
+    "gemini": "Depuis Gemini",
+    "google-one": "Depuis Google One",
     "url": "Depuis un lien",
     "upload": "Fichier téléversé",
     "other": "Source",
@@ -20,7 +23,19 @@
     "replace": "Remplacer…"
   },
   "partial": "Fonctionne partiellement : {{what}} ne sont pas disponibles dans Folio.",
+  "live": {
+    "ask": "Envoyer cette demande à une nouvelle conversation avec l’assistant Folio ?",
+    "page": "Autoriser cet artefact à lire la page ?",
+    "table": "Autoriser cet artefact à lire toutes les lignes ?",
+    "comments": "Autoriser cet artefact à lire les commentaires ?",
+    "trust": "Jusqu’à la fermeture de la page. Le code peut partager ces données. N’autorisez que du code fiable.",
+    "append": "Ajouter à la fin du document ?",
+    "setCell": "Modifier la cellule ?",
+    "commentCell": "Commenter la cellule ?",
+    "reply": "Envoyer la réponse ?"
+  },
   "capability": {
+    "folio": "données Folio",
     "claude": "les appels à Claude",
     "network": "les requêtes réseau",
     "connectors": "les connecteurs",

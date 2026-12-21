@@ -16,6 +16,7 @@ import { useTranslation } from 'react-i18next';
 import { AppWindow, ChevronDown, ChevronRight, Code, Download, ExternalLink, Maximize2, Minimize2, RefreshCw, TriangleAlert } from 'lucide-react';
 import { ARTIFACT_IFRAME_SANDBOX, type ArtifactCapability, type ArtifactPayload } from '@shared/contracts';
 import { ArtifactSourceDialog } from './ArtifactSourceDialog';
+import { useFolioData } from './folioData';
 import { useArtifactBridge } from './useArtifactBridge';
 import './i18n/register';
 
@@ -31,6 +32,7 @@ export interface ArtifactViewProps {
   downloadUrl?: string;
   /** Editors: opens the import dialog in replace mode; absent = no Replace button. */
   onReplace?: () => void;
+  onAsk?: (message: string) => void;
   /** An element outside the view (the share page's header) that takes the action buttons instead of the view's own toolbar row. */
   toolbarHost?: HTMLElement | null;
 }
@@ -48,7 +50,7 @@ function safeHttpUrl(url: string | undefined): string | null {
 
 const DEFAULT_EMBED_HEIGHT = 640;
 
-export function ArtifactView({ payload, pageId, title, version, allowServerState = true, downloadUrl, onReplace, toolbarHost }: ArtifactViewProps) {
+export function ArtifactView({ payload, pageId, title, version, allowServerState = true, downloadUrl, onReplace, onAsk, toolbarHost }: ArtifactViewProps) {
   const { t } = useTranslation('artifact');
   const rootRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
@@ -64,6 +66,8 @@ export function ArtifactView({ payload, pageId, title, version, allowServerState
   if (frame.key !== frameKey) setFrame({ key: frameKey, src: payload.src });
   const src = frame.key === frameKey ? frame.src : payload.src;
 
+  const live = !isEmbed && allowServerState && payload.stateServer && payload.capabilities.includes('folio');
+  useFolioData(frameRef, frameKey, live, !isEmbed && allowServerState && payload.stateServer ? onAsk : undefined);
   useArtifactBridge(frameRef, pageId, payload.stateServer && allowServerState, !isEmbed);
 
   useEffect(() => {
@@ -83,7 +87,7 @@ export function ArtifactView({ payload, pageId, title, version, allowServerState
   }
 
   const frameUrl = isEmbed ? payload.embedUrl : src;
-  const unsupported: ArtifactCapability[] = payload.capabilities.filter((c) => c !== 'storage');
+  const unsupported: ArtifactCapability[] = payload.capabilities.filter((c) => c !== 'storage' && !(live && c === 'folio'));
   const sourceUrl = safeHttpUrl(payload.source?.url);
   const origin = payload.source?.origin;
   // Pasted HTML (no origin, or 'other' without a link) has nothing to say about where it came from: no badge.

@@ -520,8 +520,8 @@ export async function prepareArtifactBundle(body: ArtifactPublishBody, upload?: 
     if (zipStemTitle) derivedTitle = htmlTitle(files.get(entry)!.toString('utf8')) ?? derivedTitle;
   }
 
-  const extra = (capabilities ?? []).filter((c) => c !== 'storage');
-  if (extra.length > 0) warnings.push(`Folio provides only storage to artifacts; ${extra.join(', ')} will not work.`);
+  const extra = (capabilities ?? []).filter((c) => c !== 'storage' && (c !== 'folio' || type === 'embed'));
+  if (extra.length > 0) warnings.push(`Unsupported artifact capabilities: ${extra.join(', ')} will not work.`);
 
   const manifest: PreparedBundle['manifest'] = { type };
   if (entry) manifest.entry = entry;

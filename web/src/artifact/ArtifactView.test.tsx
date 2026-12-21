@@ -119,3 +119,58 @@ describe('ArtifactView', () => {
     expect(post).not.toHaveBeenCalled();
   });
 });
+
+it.each([
+  [true, true, true],
+  [true, false, false],
+  [false, true, false],
+])('gates the data port by session (%s) and declaration (%s)', async (session, declared, allowed) => {
+  const { api } = await import('../app/api');
+  const get = vi.spyOn(api, 'getPage').mockResolvedValue({
+    id: 'doc', kind: 'doc', title: 'Source', space: 's', path: 'doc.md', markdown: 'body',
+  } as Awaited<ReturnType<typeof api.getPage>>);
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+  try {
+    render(<ArtifactView payload={payload({ stateServer: true, capabilities: declared ? ['folio'] : [] })}
+      pageId="a" title="Dash" allowServerState={session} />);
+    const frame = screen.getByTitle('Dash (artifact)') as HTMLIFrameElement;
+    const port = { onmessage: vi.fn(), postMessage: vi.fn(), close: vi.fn() };
+    const connect = (source: Window | null) => window.dispatchEvent(new MessageEvent('message', {
+      source, data: { folio: 'artifact-data' }, ports: [port as unknown as MessagePort],
+    }));
+    const initial = port.onmessage;
+    connect(window);
+    expect(port.onmessage).toBe(initial);
+    connect(frame.contentWindow);
+    await port.onmessage({ data: { id: 1, method: 'page', pageId: 'doc' } });
+    expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({ ok: allowed }));
+    expect(get).toHaveBeenCalledTimes(allowed ? 1 : 0);
+  } finally {
+    get.mockRestore();
+    confirm.mockRestore();
+  }
+});
+
+it('passes only confirmed messages to the assistant without requiring table access', async () => {
+  const ask = vi.fn();
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
+  try {
+    render(<ArtifactView payload={payload({ stateServer: true })} pageId="a" title="Study" onAsk={ask} />);
+    const frame = screen.getByTitle('Study (artifact)') as HTMLIFrameElement;
+    const port = { onmessage: vi.fn(), postMessage: vi.fn(), close: vi.fn() };
+    window.dispatchEvent(new MessageEvent('message', {
+      source: frame.contentWindow, data: { folio: 'artifact-data' }, ports: [port as unknown as MessagePort],
+    }));
+    const send = (message: string) => port.onmessage({ data: { id: 2, method: 'ask', args: { message } } });
+    await send('No');
+    await send('x'.repeat(901));
+    await send('Yes');
+    expect(ask.mock.calls).toEqual([['Yes']]);
+    expect(confirm).toHaveBeenCalledTimes(2);
+  } finally { confirm.mockRestore(); }
+});
+
+it.each([['codex', 'Codex'], ['gemini', 'Gemini'], ['google-one', 'Google One']] as const)('labels %s without a source URL', (origin, label) => {
+  render(<ArtifactView payload={payload({ source: { origin } })} pageId="a" title="Study" />);
+  expect(screen.getByText('From ' + label)).toBeTruthy();
+});
