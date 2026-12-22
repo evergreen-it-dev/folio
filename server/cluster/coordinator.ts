@@ -167,14 +167,18 @@ export class ClusterCoordinator implements ClusterRuntime {
 
   private readonly qq: Queryable = { query: (s, p) => this.q(s, p) };
 
-  private async tx<T>(fn: () => Promise<T>): Promise<T> {
-    await this.q('BEGIN');
+  private async tx<T>(fn: (client: Client) => Promise<T>): Promise<T> {
+    // Never reconnect mid-transaction. COMMIT on a fresh session would succeed
+    // with a warning even though the old session rolled back the claim.
+    const client = await this.getClient();
     try {
-      const r = await fn();
-      await this.q('COMMIT');
-      return r;
+      await client.query('BEGIN');
+      const result = await fn(client);
+      const commit = await client.query('COMMIT');
+      if (commit.command !== 'COMMIT') throw new Error('cluster transaction rolled back');
+      return result;
     } catch (err) {
-      await this.q('ROLLBACK').catch(() => this.dropClient());
+      await client.query('ROLLBACK').catch(() => this.dropClient(client));
       throw err;
     }
   }
@@ -281,10 +285,10 @@ export class ClusterCoordinator implements ClusterRuntime {
     const state = this.state;
     const holding = LEASE_HOLDING_STATES.has(state);
     let lostLease = false;
-    const result = await this.tx(async () => {
-      const pod = await this.q(`UPDATE cluster_pods SET lease_until = now() + make_interval(secs => $2) WHERE id = $1 AND fenced_at IS NULL`, [this.podId, secs(this.cfg.leaseTtlMs)]);
+    const result = await this.tx(async (client) => {
+      const pod = await client.query(`UPDATE cluster_pods SET lease_until = now() + make_interval(secs => $2) WHERE id = $1 AND fenced_at IS NULL`, [this.podId, secs(this.cfg.leaseTtlMs)]);
       if (holding) {
-        const r = await this.q(
+        const r = await client.query(
           `UPDATE cluster_instance_lease SET lease_until = now() + make_interval(secs => $3)
             WHERE id = 1 AND holder_pod_id = $1 AND term = $2 AND lease_until > now() RETURNING term`,
           [this.podId, this.term.toString(), secs(this.cfg.leaseTtlMs)],
@@ -294,9 +298,9 @@ export class ClusterCoordinator implements ClusterRuntime {
           throw new Error('lease lost');
         }
       }
-      const floor = await readAppliedFloor(this.qq);
-      const live = await readLivePods(this.qq, this.podId);
-      return { podRowAlive: pod.rowCount > 0, floor, live };
+      const floor = await readAppliedFloor(client);
+      const live = await readLivePods(client, this.podId);
+      return { podRowAlive: (pod.rowCount ?? 0) > 0, floor, live };
     }).catch((err) => {
       if (lostLease) return null;
       throw err;
@@ -364,24 +368,22 @@ export class ClusterCoordinator implements ClusterRuntime {
     if (!this.migrationsApplied || this.state !== 'standby') return;
     const reqGen = this.generation;
     const sentAt = performance.now();
-    const outcome = await this.tx(async () => {
-      const lock = await this.q<{ ok: boolean }>(`SELECT pg_try_advisory_xact_lock(${BOOT_LOCK_ID_SQL}) AS ok`, [BOOT_LOCK_KEY]);
+    const outcome = await this.tx(async (client) => {
+      const lock = await client.query<{ ok: boolean }>(`SELECT pg_try_advisory_xact_lock(${BOOT_LOCK_ID_SQL}) AS ok`, [BOOT_LOCK_KEY]);
       if (!lock.rows[0]?.ok) return { kind: 'busy' as const }; // a pod is migrating right now
-      const floor = await readAppliedFloor(this.qq);
+      const floor = await readAppliedFloor(client);
       const cmp = compareSchemaFloor(this.opts.me, floor);
       if (cmp < 0) return { kind: 'outdated' as const };
       if (cmp > 0) return { kind: 'migrate' as const };
-      const live = await readLivePods(this.qq, this.podId);
+      const live = await readLivePods(client, this.podId);
       if (live.some((p) => compareClusterVersion(podVersion(p), this.opts.me) > 0)) return { kind: 'outdated' as const };
-      // A draining holder keeps its lease until it releases it explicitly: no NOT draining here.
-      const r = await this.q<{ term: string }>(
+      // Only the lease row decides ownership. A separate heartbeat can expire before a concurrent renewal commits.
+      const r = await client.query<{ term: string }>(
         `UPDATE cluster_instance_lease
             SET holder_pod_id = $1, term = term + 1, acquired_at = now(),
                 lease_until = now() + make_interval(secs => $2), released_at = NULL
           WHERE id = 1
-            AND (holder_pod_id IS NULL OR lease_until <= now()
-                 OR NOT EXISTS (SELECT 1 FROM cluster_pods p
-                                 WHERE p.id = cluster_instance_lease.holder_pod_id AND p.lease_until > now() AND p.fenced_at IS NULL))
+            AND (holder_pod_id IS NULL OR lease_until <= now())
           RETURNING term`,
         [this.podId, secs(this.cfg.leaseTtlMs)],
       );
@@ -438,15 +440,15 @@ export class ClusterCoordinator implements ClusterRuntime {
     this.acquiringPromise = p;
   }
 
-  private async releaseLease(term: bigint): Promise<void> {
-    await this.tx(async () => {
-      await this.q(
+  private async releaseLease(term: bigint, owner = this.podId): Promise<void> {
+    await this.tx(async (client) => {
+      await client.query(
         `UPDATE cluster_instance_lease SET holder_pod_id = NULL, released_at = now(), lease_until = to_timestamp(0)
           WHERE id = 1 AND holder_pod_id = $1 AND term = $2`,
-        [this.podId, term.toString()],
+        [owner, term.toString()],
       );
-      await this.q(`UPDATE cluster_pods SET draining = true, lease_until = now() WHERE id = $1`, [this.podId]);
-      await this.q(`SELECT pg_notify('folio_cluster', 'released')`);
+      await client.query(`UPDATE cluster_pods SET draining = true, lease_until = now() WHERE id = $1`, [owner]);
+      await client.query(`SELECT pg_notify('folio_cluster', 'released')`);
     });
   }
 
@@ -528,6 +530,7 @@ export class ClusterCoordinator implements ClusterRuntime {
         await this.registerPod();
         const live = await readLivePods(this.qq, this.podId);
         if (this.state !== 'fenced' || this.generation !== myGen) return;
+        this.renewPaused = false;
         this.state = isSuperseded(this.opts.me, floor, live) ? 'outdated' : 'standby';
         this.log(`[cluster] re-registered as pod ${this.podId} (${this.state})`);
         void this.tick();
@@ -568,6 +571,7 @@ export class ClusterCoordinator implements ClusterRuntime {
   private async stepDown(reason: 'sigterm' | 'version'): Promise<void> {
     const myGen = this.generation;
     const myTerm = this.term;
+    const owner = this.podId;
     const drainDeadline = performance.now() + this.cfg.handoverTimeoutMs;
     const remainingMs = () => Math.max(0, drainDeadline - performance.now());
     this.state = 'draining';
@@ -594,7 +598,7 @@ export class ClusterCoordinator implements ClusterRuntime {
         () => true,
         (err) => {
           this.log(`[cluster] drain failed: ${err instanceof Error ? err.message : String(err)}`);
-          return true;
+          return false;
         },
       );
     const drainFinished = await Promise.race([
@@ -605,17 +609,19 @@ export class ClusterCoordinator implements ClusterRuntime {
     if (this.generation !== myGen) return; // fenced during the drain: the fence did the rest
     if (!drainFinished) {
       // A flush/git step hung past handoverTimeoutMs: stop renewing and exit hard without releasing the lease early.
-      this.log('[cluster] handover drain exceeded budget; exiting without releasing the lease');
+      this.log('[cluster] handover drain failed or exceeded budget; exiting without releasing the lease');
       this.clearTimers();
-      await this.fenceLocalOnly('handover drain exceeded budget', Math.min(500, Math.max(50, Math.floor(this.cfg.handoverTimeoutMs / 4))));
+      await this.fenceLocalOnly('handover drain failed or exceeded budget', Math.min(500, Math.max(50, Math.floor(this.cfg.handoverTimeoutMs / 4))));
       this.opts.hooks.exitHard();
       return;
     }
     await this.registry.drainAll();
+    if (this.generation !== myGen) return;
     this.renewPaused = true;
     await this.renewInFlight;
+    if (this.generation !== myGen) return;
     try {
-      await this.releaseLease(myTerm);
+      await this.releaseLease(myTerm, owner);
     } catch (err) {
       this.log(`[cluster] lease release failed (it expires on its own): ${err instanceof Error ? err.message : String(err)}`);
     }

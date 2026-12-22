@@ -659,7 +659,9 @@ over on a crash, a `SIGTERM` or a rolling upgrade. Code: `server/cluster/`.
   timeout: stop timers, wait for admitted requests, interrupt assistant runs,
   flush and close rooms, commit dirty spaces without pushing, release the
   lease with `NOTIFY folio_cluster`. If acquisition cannot be interrupted in
-  time, the process exits without releasing and the lease expires.
+  time or the drain fails, the process exits without releasing and the lease
+  expires. Each lease transaction stays on one connection through commit.
+  HTTP requests keep their admission generation even if the pod is elected again.
 - **Late writes** (`server/cluster/lateWrite.ts`). A fenced leader stalled on a
   hard NFS mount can finish a write long after it lost the lease. Every
   mutation under `data/repos` (the `writeFileAtomic` hook and the
@@ -672,6 +674,10 @@ over on a crash, a `SIGTERM` or a rolling upgrade. Code: `server/cluster/`.
   its generation when they meet those bytes. `cluster_accepted_hashes` keeps a
   deliberate revert to the same bytes from being taken for the stale write;
   contaminated local commits are rebuilt (never amended) before a push.
+  Migration 079 records the source of each tracked rename and the parked
+  directory of a bundle swap. Recovery restores interrupted swaps before
+  interpreting missing files as deletions. Only the instance lease determines
+  who can take over, even if a pod heartbeat expires first.
 - **Probes.** `/healthz` (and `/api/health`) is always 200. `/readyz` is 200
   only for the active leader with PostgreSQL reachable; everything else gets
   `503` with `Retry-After: 2`, probes excepted.
@@ -1540,9 +1546,10 @@ Each of these was a real defect. They are here so that nobody pays twice.
 - One leader serves everything: no per-space ownership, no relay between pods
   (stage 3), and the in-process limits (public-site downloads, Folio AI
   questions, demo limits) stay per pod (stage 4).
-- A late write of a file larger than 4 MiB is repaired from git `HEAD`; an
-  untracked one is only reported (`[cluster] stale late write detected on ...: unrecoverable`,
-  and `[cluster] HIGH SEVERITY` when a commit/push still carries stale bytes after a rebuild).
+- For files larger than 4 MiB, recovery uses Git `HEAD` only when its bytes
+  match the recorded generation hash. If the accepted bytes are unavailable,
+  the guarded read fails with 503 and the repair stays pending. Restore the
+  matching bytes from backup before retrying.
 
 **Product**
 

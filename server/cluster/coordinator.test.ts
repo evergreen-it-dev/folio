@@ -193,6 +193,39 @@ describe('cluster lease (AC3, AC4)', () => {
     expect(['fenced', 'standby']).toContain(p1.state);
   }, 20_000);
 
+  it('never serves if the claim connection dies between UPDATE and COMMIT', async () => {
+    const { c, t } = pod({ newClient: () => {
+      const client = newClusterLeaseClient();
+      const query = client.query.bind(client) as (...args: unknown[]) => Promise<unknown>;
+      (client as unknown as { query: typeof query }).query = async (...args) => {
+        const result = await query(...args);
+        if (String(args[0]).includes('term = term + 1')) client.emit('error', new Error('connection lost'));
+        return result;
+      };
+      return client;
+    } });
+    await c.registerPod();
+    await c.start('standby');
+    expect((await leaseRow()).holder_pod_id).toBeNull();
+    expect(t.acquired).toBe(0);
+    expect(c.isServing()).toBe(false);
+  });
+
+  it('never steals a live instance lease when the separate pod heartbeat expires', async () => {
+    const { c: leader } = pod();
+    await leader.registerPod();
+    await leader.start('standby');
+    await waitFor(() => leader.isServing());
+    leader.freezeRenew(true);
+    await getPool().query('UPDATE cluster_pods SET lease_until = now() WHERE id = $1', [leader.podId]);
+    const { c: standby } = pod();
+    await standby.registerPod();
+    await standby.start('standby');
+    expect(leader.isServing()).toBe(true);
+    expect(standby.state).toBe('standby');
+    expect((await leaseRow()).holder_pod_id).toBe(leader.podId);
+  });
+
   it('a claim never runs while another pod holds the boot lock (migrations)', async () => {
     const { c: p1 } = pod();
     await p1.registerPod();
@@ -326,7 +359,7 @@ describe('boot migrations and the shared secret (AC2)', () => {
     expect(await booting3.waitForOlderLeader(2_000)).toBe('superseded');
   }, 20_000);
 
-  it('exits hard without releasing the lease when hooks.drain hangs past handoverTimeoutMs', async () => {
+  it.each(['hangs', 'rejects'])('exits hard without releasing the lease when hooks.drain %s', async (failure) => {
     let exitedHard = false;
     const shortCfg = parseClusterConfig({
       FOLIO_CLUSTER_MODE: 'hot-standby',
@@ -341,7 +374,7 @@ describe('boot migrations and the shared secret (AC2)', () => {
       me,
       hooks: {
         acquire: async () => {},
-        drain: () => new Promise<void>(() => {}), // hangs indefinitely
+        drain: () => failure === 'hangs' ? new Promise<void>(() => {}) : Promise.reject(new Error('flush failed')),
         fenceLocal: () => new Promise<void>(() => {}), // async cleanup (e.g. warm slot) also hangs
         afterRelease: () => {},
         runMigrations: async () => 'applied',
@@ -396,9 +429,9 @@ describe('boot migrations and the shared secret (AC2)', () => {
     pods.push(c);
     await c.registerPod();
     await c.start('standby');
+    // After fencing, even this pod must wait for the previous instance lease to expire.
     await sleep(2_200);
-    // With renewInterval=500ms and exponential backoff (500ms -> 1000ms -> 2000ms), it retries (>= 2) without spinning (<= 4).
-    expect(c.fencesCount).toBeGreaterThanOrEqual(2);
-    expect(c.fencesCount).toBeLessThanOrEqual(4);
+    expect(c.fencesCount).toBe(1);
+    await waitFor(() => c.fencesCount === 2, fastCfg.leaseTtlMs, 'retry after expiry');
   }, 10_000);
 });

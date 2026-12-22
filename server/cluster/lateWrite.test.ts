@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setUpTestSchema } from '../db/testSchema.js';
 import { getPool, query } from '../db/pool.js';
 import { REPOS_DIR } from '../reposDir.js';
@@ -13,6 +13,8 @@ import * as cluster from './index.js';
 import type { HeldLease } from './index.js';
 import * as lw from './lateWrite.js';
 import { runGit, runGitBytes } from './gitExec.js';
+
+vi.mock('node:fs/promises', async (original) => ({ ...await original<typeof import('node:fs/promises')>() }));
 
 /**
  * The late-write engine against a real PostgreSQL and real files. "Pod A" is the fenced former leader (term 1),
@@ -354,6 +356,29 @@ describe('git provenance (spec §8.3.4)', () => {
     return out;
   }
 
+  it('rebuilds a commit if a stale deletion arrives during git add', async () => {
+    const s = await gitSpace(true);
+    await writeFileAtomic(s.abs('docs/p.md'), 'V2');
+    const stale = await stalledElsewhere(s.slug, 'docs/p.md', null, 'pod-a', 1n, 'unlink');
+    let first = true;
+    await lw.commitAllVerified(s.slug, s.dir, async () => {
+      if (first) await stale.land();
+      first = false;
+      return s.commit()();
+    });
+    expect(await blobsOf(s.dir, 'HEAD', 'docs/p.md')).toEqual(['V2', 'V0']);
+  });
+
+  it('records remote bytes from the merge commit when stale data lands before the scan', async () => {
+    const s = await gitSpace(false);
+    const stale = await stalledElsewhere(s.slug, 'docs/p.md', 'stale', 'pod-a', 1n);
+    await fs.writeFile(s.abs('docs/p.md'), 'remote');
+    await s.commit()();
+    await stale.land();
+    await lw.recordExternalPaths(s.slug, ['docs/p.md']);
+    expect(await lw.readRepoTextFile(s.abs('docs/p.md'))).toBe('remote');
+  });
+
   it('a stale write slipping in between the repair and `git add` is undone and recommitted clean', async () => {
     const s = await gitSpace(true);
     await writeFileAtomic(s.abs('docs/p.md'), 'V2');
@@ -447,6 +472,7 @@ describe('git provenance (spec §8.3.4)', () => {
     await stalledElsewhere(s.slug, 'docs/p.md', 'V1', 'pod-a', 1n);
     // Remote git merge/reset writes V1 legitimately on disk.
     await fs.writeFile(s.abs('docs/p.md'), 'V1', 'utf8');
+    await git.initWithCommit(s.dir, 'remote revert');
     await lw.recordExternalPaths(s.slug, ['docs/p.md']);
     expect(await fs.readFile(s.abs('docs/p.md'), 'utf8')).toBe('V1');
     const g = await gen(s.slug, 'docs/p.md');
@@ -620,5 +646,80 @@ describe('git provenance (spec §8.3.4)', () => {
     } finally {
       await fs.chmod(unreadable, 0o644);
     }
+  });
+});
+
+describe('late-write read consistency', () => {
+  it('returns the verified buffer when a stale write lands just after inspection', async () => {
+    const { slug, abs } = await newSpace();
+    const file = abs('docs/a.md');
+    const old = await stalledElsewhere(slug, 'docs/a.md', 'stale', 'pod-a', 1n);
+    await become('pod-b', 2n);
+    await writeFileAtomic(file, 'current');
+    const read = fs.readFile;
+    const spy = vi.spyOn(fs, 'readFile').mockImplementationOnce(async () => {
+      const current = await read(file);
+      await old.land();
+      return current;
+    });
+    try {
+      expect(await lw.readRepoTextFile(file)).toBe('current');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await lw.readRepoTextFile(file)).toBe('current');
+  });
+
+  it('does not replace an uncommitted large generation with unrelated HEAD bytes', async () => {
+    const { slug, abs, dir } = await newSpace();
+    const file = abs('docs/b.bin');
+    await fs.writeFile(file, 'old HEAD');
+    await git.initWithCommit(dir, 'init');
+    const old = await stalledElsewhere(slug, 'docs/b.bin', 'stale', 'pod-a', 1n);
+    await become('pod-b', 2n);
+    await writeFileAtomic(file, Buffer.alloc(lw.MAX_LOSSLESS_GENERATION_BYTES + 1, 65));
+    const before = await gen(slug, 'docs/b.bin');
+    await old.land();
+    await expect(lw.readRepoBytes(file)).rejects.toMatchObject({ status: 503 });
+    expect(await gen(slug, 'docs/b.bin')).toEqual(before);
+    expect((await inflight(slug))[0]?.repaired_at).toBeNull();
+  });
+});
+
+describe('recovery of multi-path operations', () => {
+  it('restores both sides of a stalled rename that moved newer source bytes', async () => {
+    const { slug, abs } = await newSpace();
+    await become('pod-a', 1n);
+    await writeFileAtomic(abs('docs/a'), 'X');
+    await writeFileAtomic(abs('docs/b'), 'X');
+    await lw.__internalForTests.insertInflight([
+      { spaceSlug: slug, relPath: 'docs/a', op: 'rename_from', sha: '' },
+      { spaceSlug: slug, relPath: 'docs/b', op: 'write', sha: sha('X'), source: { spaceSlug: slug, relPath: 'docs/a' } },
+    ], lease!);
+    await become('pod-b', 2n);
+    await lw.reconcileInflightWritesOnAcquire(2n);
+    await writeFileAtomic(abs('docs/a'), 'Y');
+    await writeFileAtomic(abs('docs/b'), 'Z');
+    await fs.rename(abs('docs/a'), abs('docs/b'));
+    expect(await lw.readRepoTextFile(abs('docs/b'))).toBe('Z');
+    expect(await lw.readRepoTextFile(abs('docs/a'))).toBe('Y');
+  });
+
+  it('restores the parked bundle after a crash between the two renames', async () => {
+    const { slug, abs } = await newSpace();
+    const backup = '.x.artifact.1.old.tmp';
+    await become('pod-a', 1n);
+    await fs.mkdir(abs('docs/x.artifact'));
+    await writeFileAtomic(abs('docs/x.artifact/index.html'), 'original');
+    await lw.__internalForTests.insertInflight([
+      { spaceSlug: slug, relPath: 'docs/x.artifact/index.html', op: 'unlink', sha: '' },
+      { spaceSlug: slug, relPath: 'docs/x.artifact', op: 'swap', sha: '', source: { spaceSlug: slug, relPath: backup } },
+    ], lease!);
+    await become('pod-b', 2n);
+    await lw.reconcileInflightWritesOnAcquire(2n);
+    await fs.rename(abs('docs/x.artifact'), abs('docs/' + backup));
+    await become('pod-c', 3n);
+    await lw.reconcileInflightWritesOnAcquire(3n);
+    expect(await lw.readRepoTextFile(abs('docs/x.artifact/index.html'))).toBe('original');
   });
 });

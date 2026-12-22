@@ -14,7 +14,7 @@ import type { Server as HttpServer } from 'node:http';
 import * as WS from 'ws';
 import * as session from '../auth/session.js';
 import { trackConnection } from '../liveConnections.js';
-import { acceptsTraffic } from '../cluster/index.js';
+import { acceptsTraffic, getHeldLease } from '../cluster/index.js';
 import type { NotificationSocketEvent } from '../../shared/contracts.js';
 
 /**
@@ -156,6 +156,7 @@ export function attachToServer(httpServer: HttpServer): void {
         return;
       }
 
+      const generation = getHeldLease()?.generation;
       const token = session.upgradeSessionToken(req);
       const user = await session.userForToken(token);
       if (!user || user.disabled || !token) {
@@ -163,6 +164,7 @@ export function attachToServer(httpServer: HttpServer): void {
         return;
       }
 
+      if (!acceptsTraffic() || generation !== getHeldLease()?.generation) return rejectUpgrade(socket, 503, 'Service Unavailable');
       wss.handleUpgrade(req, socket, head, (conn) => {
         register(user.id, token, conn);
       });

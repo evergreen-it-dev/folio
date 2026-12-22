@@ -336,10 +336,14 @@ export async function ensureDocSeeded(docName: string): Promise<void> {
   docs.set(docName, doc);
   const pendingWrite = storage.pendingBodyWrite(docName);
   const seed = (pendingWrite
-    ? pendingWrite.catch(() => undefined).then(() => bindState(docName, doc))
+    ? pendingWrite.catch(() => undefined).then(() => {
+        if (docs.get(docName) !== doc) throw pageSaving();
+        return bindState(docName, doc);
+      })
     : bindState(docName, doc))
     .then(
       () => {
+        if (docs.get(docName) !== doc) throw pageSaving();
         seededDocs.set(docName, doc);
         seededRooms.add(doc);
       },
@@ -351,7 +355,7 @@ export async function ensureDocSeeded(docName: string): Promise<void> {
       },
     )
     .finally(() => {
-      seedingPromises.delete(docName);
+      if (seedingPromises.get(docName) === seed) seedingPromises.delete(docName);
     });
   seedingPromises.set(docName, seed);
   await seed;
@@ -3764,6 +3768,15 @@ export function stopBackupPruning(): void {
   pruningTimer = undefined;
 }
 
+// Freeze inbound edits before the final flush. Leave the documents and
+// connections in place until persistence finishes and the sockets close.
+export function stopRoomInput(): void {
+  for (const doc of docs.values()) {
+    const conns = (doc as unknown as { conns?: Map<{ removeAllListeners(event: 'message'): void }, unknown> }).conns;
+    for (const conn of conns?.keys() ?? []) conn.removeAllListeners('message');
+  }
+}
+
 type ClosableConn = { close: (code?: number) => void; terminate?: () => void };
 
 function detachAndClose(ydoc: Y.Doc, immediate: boolean): void {
@@ -3805,6 +3818,7 @@ export function fenceAllRooms(): void {
   }
   for (const hold of closedHolds.values()) hold.resolve();
   clearRoomMaps();
+  shuttingDown = false;
 }
 
 /**
@@ -3813,6 +3827,7 @@ export function fenceAllRooms(): void {
  * ever leads again (a failed canary).
  */
 export function clearRoomsAfterFlush(): void {
+  collabFenceGeneration++;
   for (const w of writers.values()) w.cancel();
   for (const t of retryTimers) clearTimeout(t);
   retryTimers.clear();
@@ -4743,7 +4758,9 @@ export function attachToServer(httpServer: HttpServer): void {
       const url = new URL(req.url ?? '/', 'http://internal');
       if (!url.pathname.startsWith('/collab')) return;
       // A standby, draining or fenced pod opens no room (cluster mode).
-      if (!cluster.acceptsTraffic()) {
+      const generation = cluster.getHeldLease()?.generation;
+      const admitted = () => cluster.acceptsTraffic() && (!cluster.isClusterMode() || (generation !== undefined && cluster.getHeldLease()?.generation === generation));
+      if (!admitted()) {
         rejectUpgrade(socket, 503, 'Service Unavailable');
         return;
       }
@@ -4870,6 +4887,7 @@ export function attachToServer(httpServer: HttpServer): void {
         return;
       }
 
+      if (!admitted()) return rejectUpgrade(socket, 503, 'Service Unavailable');
       // A table tab from before `$rank` would write rows the order cannot see: it stays connected, read-only, until reloaded.
       const staleTableClient = entry.kind === 'table' && url.searchParams.get('tableOrder') !== 'rank';
       if (session.roleAtLeast(role, 'editor') && !staleTableClient) {
@@ -4890,6 +4908,7 @@ export function attachToServer(httpServer: HttpServer): void {
         return;
       }
 
+      if (!admitted()) return rejectUpgrade(socket, 503, 'Service Unavailable');
       const sessionToken = cookieToken;
       wss.handleUpgrade(req, socket, head, (conn) => {
         if (sessionAuthorized && user && sessionToken) trackConnection(user.id, sessionToken, conn);

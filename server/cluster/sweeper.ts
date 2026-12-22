@@ -15,7 +15,7 @@ export async function runSweeperOnce(db: Queryable, currentPodId: string): Promi
       WHERE status = 'running'
         AND (pod_id IS NULL
              OR (pod_id <> $1 AND NOT EXISTS (SELECT 1 FROM cluster_pods p
-                                               WHERE p.id = ai_runs.pod_id AND p.lease_until > now() AND p.fenced_at IS NULL)))
+                                               WHERE p.id = ai_runs.pod_id AND p.lease_until > now() AND p.fenced_at IS NULL AND NOT p.draining)))
       RETURNING id`,
     [currentPodId],
   );

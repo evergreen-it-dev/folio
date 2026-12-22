@@ -453,31 +453,48 @@ function waitUntil(cond: () => boolean, budgetMs: number): Promise<void> {
 
 /** Handover drain steps 2-7 (spec §7): everything is bounded by the drain deadline, the lease keeps renewing meanwhile. */
 async function drainForHandover(ctx: DrainContext): Promise<void> {
+  const check = () => {
+    if (!ctx.stillHolding()) throw new Error('lease lost during drain');
+  };
+  check();
   const cfg = clusterConfig;
   gitSync.setDraining(true);
   stopAllPeriodicFetch();
   stopReviewReminders();
   collab.stopBackupPruning();
   await coordinator?.registry.dispose('sweeper');
+  check();
   assistantRuns.stopMaintenanceTimer();
   await waitUntil(() => activeRequestCount() === 0, Math.min(5_000, Math.floor(cfg.handoverTimeoutMs * 0.2), ctx.remainingMs()));
+  check();
   await assistantRuns.markRunsInterrupted(Math.min(3_000, ctx.remainingMs())).catch(() => 0);
+  check();
+  assistantRuns.fenceAllRuns();
+  collab.stopRoomInput();
   if (ctx.stillHolding() && ctx.remainingMs() > 0) {
     await collab.flushAll({ shutdown: true });
+    check();
     await collab.settleForShutdown(Math.min(10_000, Math.floor(cfg.handoverTimeoutMs * 0.4), ctx.remainingMs()));
+    check();
   }
   // Sockets close either way: their clients reconnect to whoever leads next.
   notificationSocket.closeAll(false);
   collab.clearRoomsAfterFlush();
   if (ctx.stillHolding() && ctx.remainingMs() > 0) {
     await gitSync.flushAllPendingSyncs({ commitOnly: true, deadlineMs: performance.now() + ctx.remainingMs() });
+    check();
   }
   await flushPendingRetries(ctx.remainingMs());
+  check();
   await closeAllWarmSlots().catch(() => undefined);
+  check();
   shutdownCodexLogins();
   await fenceCodexRuns(Math.min(3_000, ctx.remainingMs())).catch(() => undefined);
+  check();
   await stopTreeSignal().catch(() => undefined);
+  check();
   await stopGitTreeCache().catch(() => undefined);
+  check();
   // Only effective if this pod ever leads again (a failed canary rolled back).
   if (ctx.reason === 'version') gitSync.setDraining(false);
 }
@@ -524,8 +541,9 @@ async function mainCluster(): Promise<void> {
       budgetMs,
     });
   const hooks: CoordinatorHooks = {
-    acquire: (ctx) => acquireAllSpaces(ctx, { registry: coordinator!.registry, sweepIntervalMs: Math.max(cfg.leaseTtlMs, 10_000) }).then(() => undefined),
-    drain: drainForHandover,
+    acquire: (ctx) => cluster.withLeaseGeneration(ctx.generation, () =>
+      acquireAllSpaces(ctx, { registry: coordinator!.registry, sweepIntervalMs: Math.max(cfg.leaseTtlMs, 10_000) }).then(() => undefined)),
+    drain: (ctx) => cluster.withLeaseGeneration(cluster.getHeldLease()?.generation, () => drainForHandover(ctx)),
     fenceLocal,
     afterRelease: () => {
       storage.clearSpaceCaches();

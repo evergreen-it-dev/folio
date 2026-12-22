@@ -536,7 +536,7 @@ export async function startRun(input: StartRunInput): Promise<{ runId: string; c
   const startLease = cluster.isClusterMode() ? cluster.getHeldLease() : null;
   if (cluster.isClusterMode() && !startLease) throw pageSaving();
   const checkStartNotFenced = () => {
-    if (startFenceGen !== runsFenceGeneration) throw pageSaving();
+    if (!cluster.acceptsTraffic() || startFenceGen !== runsFenceGeneration) throw pageSaving();
     if (cluster.isClusterMode() && cluster.getHeldLease()?.generation !== startLease?.generation) throw pageSaving();
   };
   await authorizeAssistantNavigation(input.user, input);
@@ -568,6 +568,7 @@ export async function startRun(input: StartRunInput): Promise<{ runId: string; c
             userMessageId: userMessage.id,
             podId,
           });
+          checkStartNotFenced();
         });
         break;
       } catch (err) {
@@ -579,7 +580,7 @@ export async function startRun(input: StartRunInput): Promise<{ runId: string; c
     }
     checkStartNotFenced();
   } catch (err) {
-    activeByConversation.delete(conversationId);
+    if (activeByConversation.get(conversationId) === runId) activeByConversation.delete(conversationId);
     throw err;
   }
 
@@ -1052,6 +1053,8 @@ export function fenceAllRuns(): void {
   for (const run of runsById.values()) {
     if (run.status !== 'running') continue;
     run.fenced = true;
+    emit(run, { type: 'stopped', conversationId: run.conversationId });
+    run.subscribers.clear();
     if (run.pingTimer) clearInterval(run.pingTimer);
     if (run.heartbeatTimer) clearInterval(run.heartbeatTimer);
     run.approvals.close();

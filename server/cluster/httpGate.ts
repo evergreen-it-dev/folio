@@ -21,10 +21,11 @@ export interface Readiness {
 }
 
 export function registerProbesAndGate(app: FastifyInstance, readiness: () => Promise<Readiness>, state: () => string = cluster.clusterState): void {
-  app.addHook('onRequest', async (request, reply) => {
+  app.addHook('onRequest', (request, reply, next) => {
     const pathname = request.url.split('?')[0];
-    if ((request.method === 'GET' || request.method === 'HEAD') && PROBE_PATHS.has(pathname)) return;
-    if (!cluster.acceptsTraffic()) {
+    if ((request.method === 'GET' || request.method === 'HEAD') && PROBE_PATHS.has(pathname)) return next();
+    const lease = cluster.getHeldLease();
+    if (!cluster.acceptsTraffic() || (cluster.isClusterMode() && !lease)) {
       return reply.status(503).header('Retry-After', '2').send({ error: 'instance is not ready to serve traffic', state: state() });
     }
     activeRequests++;
@@ -37,11 +38,16 @@ export function registerProbesAndGate(app: FastifyInstance, readiness: () => Pro
     // Never request.raw 'close': under Node 24 it fires once the body is read, while the handler still runs.
     reply.raw.once('finish', release);
     reply.raw.once('close', release);
+    // An admitted request can outlive the drain and this pod can win a later term.
+    cluster.withLeaseGeneration(lease?.generation, next);
   });
   app.get('/healthz', async () => ({ ok: true }));
   app.get('/api/health', async () => ({ ok: true }));
   app.get('/readyz', async (_request, reply) => {
     const r = await readiness();
+    if (r.status === 200 && !cluster.acceptsTraffic()) {
+      return reply.status(503).send({ ok: false, state: state(), reason: 'leadership_changed' });
+    }
     return reply.status(r.status).send(r.body);
   });
 }

@@ -37,7 +37,10 @@ export class AcquisitionAborted extends Error {
 async function staleLockFiles(gitDir: string): Promise<string[]> {
   const out: string[] = [];
   const walk = async (abs: string, depth: number): Promise<void> => {
-    const entries = await fs.readdir(abs, { withFileTypes: true }).catch(() => []);
+    const entries = await fs.readdir(abs, { withFileTypes: true }).catch((err) => {
+      if (err.code === 'ENOENT') return [];
+      throw err;
+    });
     for (const e of entries) {
       const p = path.join(abs, e.name);
       if (e.isDirectory()) {
@@ -56,43 +59,69 @@ async function staleLockFiles(gitDir: string): Promise<string[]> {
  * One space's git working tree made usable again: initialized if missing, stale locks moved aside (not deleted: a
  * remote kernel may still hold one), an interrupted merge aborted, parked restricted files put back.
  */
-export async function recoverSpaceGit(slug: string): Promise<{ initialized: boolean; locks: number; mergeAborted: boolean; restored: number; collisions: number }> {
+export async function recoverSpaceGit(slug: string, ctx?: AcquireContext): Promise<{ initialized: boolean; locks: number; mergeAborted: boolean; restored: number; collisions: number }> {
+  const check = () => {
+    if (ctx && !ctx.isStillAcquiring()) throw new AcquisitionAborted();
+  };
+  check();
   const dir = path.join(REPOS_DIR, slug);
-  if (!(await git.isGitRepo(dir))) {
+  // A transient volume error is not an invitation to initialize a new repository.
+  const hasRepo = await fs.stat(path.join(dir, '.git')).then(() => true, (err) => {
+    if (err.code === 'ENOENT') return false;
+    throw err;
+  });
+  if (!hasRepo) {
+    check();
     await git.initWithCommit(dir, 'folio: initialize repository');
     return { initialized: true, locks: 0, mergeAborted: false, restored: 0, collisions: 0 };
   }
-  const gitDir = (await runGit(dir, ['rev-parse', '--absolute-git-dir'])).trim();
+  const gitDir = (await runGit(dir, ['rev-parse', '--absolute-git-dir'], ctx?.signal)).trim();
   const locks = await staleLockFiles(gitDir);
   if (locks.length > 0) {
     const quarantine = path.join(gitDir, 'folio-stale-locks');
+    check();
     await fs.mkdir(quarantine, { recursive: true });
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     for (const lock of locks) {
       const flat = path.relative(gitDir, lock).split(path.sep).join('__');
       // .git internals: never a page file, so not a tracked repo mutation.
-      await fs.rename(lock, path.join(quarantine, `${flat}.${stamp}`)).catch(() => undefined);
+      check();
+      await fs.rename(lock, path.join(quarantine, `${flat}.${stamp}`)).catch((err) => {
+        if (err.code !== 'ENOENT') throw err;
+      });
     }
     // eslint-disable-next-line no-console
     console.warn(`[cluster] ${slug}: quarantined ${locks.length} stale git lock(s) under ${quarantine}`);
   }
   let mergeAborted = false;
-  if (await fs.stat(path.join(gitDir, 'MERGE_HEAD')).then(() => true, () => false)) {
-    mergeAborted = (await gitOk(dir, ['merge', '--abort'])) || (await gitOk(dir, ['reset', '--merge']));
+  if (await fs.stat(path.join(gitDir, 'MERGE_HEAD')).then(() => true, (err) => {
+    if (err.code === 'ENOENT') return false;
+    throw err;
+  })) {
+    check();
+    mergeAborted = await gitOk(dir, ['merge', '--abort'], ctx?.signal);
+    if (!mergeAborted) {
+      check();
+      mergeAborted = await gitOk(dir, ['reset', '--merge'], ctx?.signal);
+    }
+    if (!mergeAborted) throw new Error(`[cluster] ${slug}: could not abort interrupted merge`);
     // eslint-disable-next-line no-console
-    console.warn(`[cluster] ${slug}: interrupted merge ${mergeAborted ? 'aborted' : 'could NOT be aborted'}`);
+    console.warn(`[cluster] ${slug}: interrupted merge aborted`);
   }
-  const { restored, trackedCollisions } = await git.recoverHeld(dir);
+  check();
+  const { restored, trackedCollisions } = await git.recoverHeld(dir, check);
   const heldRoot = await git.heldRootFor(dir);
+  check();
   if (trackedCollisions.length > 0) await gitRestricted.settleCollisions(slug, dir, heldRoot, trackedCollisions);
-  await removeEmptyDirs(heldRoot);
+  await removeEmptyDirs(heldRoot, check);
   return { initialized: false, locks: locks.length, mergeAborted, restored: restored.length, collisions: trackedCollisions.length };
 }
 
-async function removeEmptyDirs(dir: string): Promise<void> {
+async function removeEmptyDirs(dir: string, check: () => void): Promise<void> {
   const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => null);
   if (!entries) return;
-  for (const e of entries) if (e.isDirectory()) await removeEmptyDirs(path.join(dir, e.name));
+  for (const e of entries) if (e.isDirectory()) await removeEmptyDirs(path.join(dir, e.name), check);
+  check();
   await fs.rmdir(dir).catch(() => undefined); // fails while not empty: exactly what we want
 }
 
@@ -107,6 +136,7 @@ export async function acquireAllSpaces(ctx: AcquireContext, o: AcquireOptions): 
     if (!ctx.isStillAcquiring()) throw new AcquisitionAborted();
   };
   check();
+  gitSync.setDraining(false);
   await runSweeperOnce(getPool(), ctx.podId);
   storage.clearSpaceCaches();
   clearSpaceAppearanceCache();
@@ -129,9 +159,9 @@ export async function acquireAllSpaces(ctx: AcquireContext, o: AcquireOptions): 
     console.log(`[cluster] in-flight writes of earlier terms: ${rec.deleted} settled, ${rec.adopted} adopted, ${rec.kept} kept for late detection`);
   }
   check();
+  // A broken Git recovery must stop acquisition. Only indexing errors are isolated per space.
+  for (const slug of slugs) await recoverSpaceGit(slug, ctx);
   await runBootScan(slugs, async (slug) => {
-    if (!ctx.isStillAcquiring()) return;
-    await recoverSpaceGit(slug);
     if (!ctx.isStillAcquiring()) return;
     await storage.scanSpaceForBoot(slug, { signal: ctx.signal });
   });

@@ -73,6 +73,28 @@ describe('probes and traffic gate', () => {
     await a.close();
   });
 
+  it('does not let a running request borrow a later lease or report readiness after losing it', async () => {
+    let generation = 1;
+    cluster.configureCluster(parseClusterConfig({ FOLIO_CLUSTER_MODE: 'hot-standby', FOLIO_SECRET: 'x'.repeat(32) }));
+    cluster.setClusterRuntime({
+      state: 'active', podId: 'p', isServing: () => serving, fencePod: () => {},
+      getHeldLease: () => ({ podId: 'p', generation, term: BigInt(generation) }),
+    });
+    const a = Fastify();
+    registerProbesAndGate(a, async () => {
+      serving = false;
+      return { status: 200, body: { ok: true } };
+    });
+    a.post('/write', async () => {
+      await Promise.resolve();
+      generation++;
+      return { allowed: !!cluster.getHeldLease() };
+    });
+    expect((await a.inject({ method: 'POST', url: '/write' })).json()).toEqual({ allowed: false });
+    expect((await a.inject({ method: 'GET', url: '/readyz' })).statusCode).toBe(503);
+    await a.close();
+  });
+
   it('reports custom schema-outdated state on non-probe 503 responses', async () => {
     cluster.configureCluster(parseClusterConfig({ FOLIO_CLUSTER_MODE: 'hot-standby', FOLIO_SECRET: 'x'.repeat(32) }));
     const a = Fastify();

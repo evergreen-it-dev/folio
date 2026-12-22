@@ -27,7 +27,7 @@ import path from 'node:path';
 import type { PageKind } from '../shared/contracts.js';
 import { readFrontmatterBlock, writeFrontmatterKeys, type FrontmatterKeyEdit } from './frontmatter.js';
 import { writeFileAtomic } from './atomicWrite.js';
-import { removeRepoPath, repairIfStaleLateWrite } from './cluster/lateWrite.js';
+import { readRepoTextFile, removeRepoPath, repairIfStaleLateWrite } from './cluster/lateWrite.js';
 
 export const SIDECAR_DIR = '.folio';
 export const SIDECAR_SUFFIX = '.props.yaml';
@@ -101,7 +101,7 @@ export async function readSidecarText(contentRoot: string, pageRelPath: string):
   }
   if (!st.isFile() || st.size > SIDECAR_MAX_BYTES) return null;
   try {
-    return await fs.readFile(abs, 'utf8');
+    return await readRepoTextFile(abs);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException | null)?.code;
     if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR') return null;
@@ -208,7 +208,10 @@ export async function listSidecars(contentRoot: string): Promise<Map<string, str
       await repairIfStaleLateWrite(abs);
       const st = await fs.lstat(abs).catch(() => null);
       if (!st || !st.isFile() || st.size > SIDECAR_MAX_BYTES) continue;
-      const text = await fs.readFile(abs, 'utf8').catch(() => null);
+      const text = await readRepoTextFile(abs).catch((err) => {
+        if (['ENOENT', 'EISDIR', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO'].includes(err?.code)) return null;
+        throw err;
+      });
       if (text !== null) out.set(pageRel, text);
     }
   }

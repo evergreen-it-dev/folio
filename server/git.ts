@@ -974,11 +974,7 @@ export async function resetToRemote(
     await execGit(dir, ['branch', backupRef, 'HEAD']);
   }
 
-  const { stdout: diffOut } = await execGit(dir, ['diff', '--name-only', 'HEAD', `origin/${branch}`], env);
-  const changed = diffOut
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean);
+  const changed = await filesChangedBetween(dir, 'HEAD', `origin/${branch}`, askpassScript, spaceSlug);
 
   // Restricted files live only here: git would overwrite them where the remote has a file of that path, and they are not the remote's to take away.
   const held = await holdRestricted(dir, restricted, changed);
@@ -1314,7 +1310,7 @@ async function holdRestricted(dir: string, set: RestrictedSet | null, incoming: 
  * stays under `.git/folio-held` for the caller (gitRestricted.settleCollisions); a path git does not track has at most
  * the remote's leftover on disk (a modify/delete conflict, resolved as "stays deleted"), which gives way to the local file.
  */
-async function restoreHeld(dir: string, held: readonly string[]): Promise<string[]> {
+async function restoreHeld(dir: string, held: readonly string[], check?: () => void): Promise<string[]> {
   if (held.length === 0) return [];
   const { mkdir, rename, rm } = await import('node:fs/promises');
   const heldRoot = await heldRootOf(dir);
@@ -1326,8 +1322,11 @@ async function restoreHeld(dir: string, held: readonly string[]): Promise<string
       collisions.push(p);
       continue;
     }
+    check?.();
     await rm(path.join(dir, p), { force: true });
+    check?.();
     await mkdir(path.dirname(path.join(dir, p)), { recursive: true });
+    check?.();
     await rename(path.join(heldRoot, p), path.join(dir, p));
   }
   return collisions;
@@ -1341,12 +1340,15 @@ export const heldRootFor = heldRootOf;
  * untracked ones return to their paths, the ones git tracks again are returned as collisions for
  * gitRestricted.settleCollisions. Cluster acquisition runs it before the scan, so a restricted page never vanishes.
  */
-export async function recoverHeld(dir: string): Promise<{ restored: string[]; trackedCollisions: string[] }> {
+export async function recoverHeld(dir: string, check?: () => void): Promise<{ restored: string[]; trackedCollisions: string[] }> {
   const { readdir } = await import('node:fs/promises');
   const heldRoot = await heldRootOf(dir);
   const held: string[] = [];
   const walk = async (abs: string, rel: string): Promise<void> => {
-    const entries = await readdir(abs, { withFileTypes: true }).catch(() => []);
+    const entries = await readdir(abs, { withFileTypes: true }).catch((err) => {
+      if (err.code === 'ENOENT') return [];
+      throw err;
+    });
     for (const e of entries) {
       const r = rel ? `${rel}/${e.name}` : e.name;
       if (e.isDirectory()) await walk(path.join(abs, e.name), r);
@@ -1354,7 +1356,7 @@ export async function recoverHeld(dir: string): Promise<{ restored: string[]; tr
     }
   };
   await walk(heldRoot, '');
-  const trackedCollisions = await restoreHeld(dir, held);
+  const trackedCollisions = await restoreHeld(dir, held, check);
   const collided = new Set(trackedCollisions);
   return { restored: held.filter((p) => !collided.has(p)), trackedCollisions };
 }

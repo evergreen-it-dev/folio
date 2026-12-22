@@ -42,7 +42,7 @@ function nfsFindings(m: MountEntry): MountFinding[] {
   const opts = new Set(m.options);
   const findings: MountFinding[] = [];
   const reject = (problem: string) => findings.push({ mountpoint: m.mountpoint, fstype: m.fstype, problem, severity: 'reject' });
-  if (opts.has('soft')) reject('mounted "soft" (a hard mount is required)');
+  if (opts.has('soft') || opts.has('softerr')) reject('mounted soft or softerr (a hard mount is required)');
   // Linux nfs_show_options prints actimeo=0 as the four ac*=0 options.
   const noAttrCache = opts.has('actimeo=0') || opts.has('noac') || ['acregmin=0', 'acregmax=0', 'acdirmin=0', 'acdirmax=0'].every((o) => opts.has(o));
   if (!noAttrCache) reject('attribute caching is on (requires actimeo=0, noac, or acregmin=0,acregmax=0,acdirmin=0,acdirmax=0)');

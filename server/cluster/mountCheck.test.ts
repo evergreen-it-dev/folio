@@ -43,6 +43,7 @@ describe('inspectMountForPath', () => {
     ['noac', 'rw,hard,noac', 0],
     ['the four ac*=0', NFS_OK, 0],
     ['three of the four ac*=0', 'rw,hard,acregmin=0,acregmax=0,acdirmin=0', 1],
+    ['softerr', 'rw,softerr,actimeo=0', 1],
     ['soft', 'rw,soft,actimeo=0', 1],
     ['default caching', 'rw,hard', 1],
     ['lookupcache=pos without zero caching', 'rw,hard,lookupcache=pos', 2],

@@ -73,6 +73,19 @@ describe('recoverSpaceGit (AC7)', () => {
     await git(dir, 'commit', '-q', '-m', 'after recovery');
   });
 
+  it('leaves the new owner’s lock untouched if fenced during discovery', async () => {
+    const dir = await space();
+    await git(dir, 'init', '-q');
+    const lock = path.join(dir, '.git/index.lock');
+    await fs.writeFile(lock, 'new owner');
+    let checks = 0;
+    await expect(recoverSpaceGit(path.basename(dir), {
+      podId: 'old', term: 1n, generation: 1, signal: new AbortController().signal,
+      isStillAcquiring: () => ++checks === 1,
+    })).rejects.toBeInstanceOf(AcquisitionAborted);
+    expect(await fs.readFile(lock, 'utf8')).toBe('new owner');
+  });
+
   it('initializes a space directory that has no repository', async () => {
     const dir = await space();
     await fs.writeFile(path.join(dir, 'docs', 'x.md'), 'x\n');
@@ -91,6 +104,9 @@ describe('sweeper (AC7)', () => {
       return row!.id;
     };
     await query(`INSERT INTO cluster_pods (id, code_version, migration_count, max_migration, lease_until) VALUES ('dead', '0.4.14', 78, '078', now() - interval '1 minute'), ('live', '0.4.14', 78, '078', now() + interval '1 minute'), ('me', '0.4.14', 78, '078', now() + interval '1 minute')`);
+    await query(`INSERT INTO cluster_pods (id, code_version, migration_count, max_migration, lease_until, draining)
+      VALUES ('outdated', '0.4.13', 78, '078', now() + interval '1 minute', true)`);
+    const outdatedRun = await run('outdated');
     const deadRun = await run('dead');
     const liveRun = await run('live');
     const legacyRun = await run(null);
@@ -98,12 +114,13 @@ describe('sweeper (AC7)', () => {
     await fs.writeFile(path.join(dir, 'docs', 'keep.md'), 'keep');
 
     const r = await runSweeperOnce(getPool(), 'me');
-    expect(r).toEqual({ pods: 1, runs: 2 });
+    expect(r).toEqual({ pods: 1, runs: 3 });
     const status = async (id: string) => (await query<{ status: string; error: string | null }>('SELECT status, error FROM ai_runs WHERE id = $1', [id]))[0];
+    expect((await status(outdatedRun))?.status).toBe('error');
     expect(await status(deadRun)).toEqual({ status: 'error', error: 'pod lease expired' });
     expect(await status(legacyRun)).toEqual({ status: 'error', error: 'pod lease expired' });
     expect((await status(liveRun))?.status).toBe('running');
-    expect((await query<{ id: string }>('SELECT id FROM cluster_pods ORDER BY id')).map((p) => p.id)).toEqual(['live', 'me']);
+    expect((await query<{ id: string }>('SELECT id FROM cluster_pods ORDER BY id')).map((p) => p.id)).toEqual(['live', 'me', 'outdated']);
     expect(await fs.readFile(path.join(dir, 'docs', 'keep.md'), 'utf8')).toBe('keep');
   });
 

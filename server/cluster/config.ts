@@ -47,6 +47,7 @@ export function parseClusterConfig(env: NodeJS.ProcessEnv = process.env): Cluste
   const modeRaw = (env.FOLIO_CLUSTER_MODE ?? '').trim().toLowerCase() || 'off';
   if (modeRaw !== 'off' && modeRaw !== 'hot-standby') throw new Error(`FOLIO_CLUSTER_MODE must be "off" or "hot-standby", got "${env.FOLIO_CLUSTER_MODE}"`);
   const mode: ClusterMode = modeRaw;
+  if (mode === 'off') env = {};
   const leaseTtlMs = intSetting(env, 'FOLIO_CLUSTER_LEASE_TTL_MS', 10_000, 3_000, 120_000);
   const renewIntervalMs = intSetting(env, 'FOLIO_CLUSTER_RENEW_INTERVAL_MS', 3_000, 500, Math.floor(leaseTtlMs / 2));
   const leaseMarginMs = intSetting(env, 'FOLIO_CLUSTER_LEASE_MARGIN_MS', 1_500, 250, leaseTtlMs - renewIntervalMs - 250);

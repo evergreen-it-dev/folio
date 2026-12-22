@@ -12,6 +12,10 @@ describe('parseClusterConfig', () => {
     expect(c.codeVersion).toMatch(/^\d+\.\d+\.\d+/);
   });
 
+  it('ignores unused cluster settings in single-instance mode', () => {
+    expect(parseClusterConfig({ FOLIO_CLUSTER_MODE: 'off', FOLIO_CLUSTER_LEASE_TTL_MS: 'oops', FOLIO_CLUSTER_MOUNT_CHECK: 'invalid' })).toEqual(parseClusterConfig({}));
+  });
+
   it('AC2: mode is case-insensitive and anything else fails fast', () => {
     expect(parseClusterConfig({ FOLIO_CLUSTER_MODE: 'Hot-Standby', FOLIO_SECRET: SECRET }).mode).toBe('hot-standby');
     expect(() => parseClusterConfig({ FOLIO_CLUSTER_MODE: 'active-active' })).toThrow(/FOLIO_CLUSTER_MODE/);

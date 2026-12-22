@@ -1537,6 +1537,13 @@ describe('LIVE table editing over real websockets (spec §6.2 / §17.6)', () => 
         ws.on('open', () => resolve(101));
       });
       expect(status).toBe(401);
+
+      // During handover, an already connected writer must no longer change a flushed room.
+      collab.stopRoomInput();
+      await collab.flushAll();
+      current.doc.transact(() => collab.tableRoots(current.doc).rows.get(0).set('owner', 'after-drain'), 'local');
+      await new Promise((r) => setTimeout(r, 200));
+      expect(collab.tableDocFromYDoc(stale.doc).rows[0]?.values.owner).toBe('current-wrote');
     } finally {
       recorded.mockRestore();
       for (const p of providers) p.destroy();

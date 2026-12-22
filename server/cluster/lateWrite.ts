@@ -112,7 +112,8 @@ function lost(reason: string): never {
 const LIVE_SQL = (pod: string, term: string) => `SELECT 1 FROM cluster_instance_lease WHERE id = 1 AND holder_pod_id = ${pod} AND term = ${term} AND lease_until > now()`;
 
 interface InflightInput extends RepoLoc {
-  op: 'write' | 'unlink' | 'rename_from';
+  op: 'write' | 'unlink' | 'rename_from' | 'swap';
+  source?: RepoLoc;
   sha: string;
 }
 
@@ -120,11 +121,13 @@ interface InflightInput extends RepoLoc {
 async function insertInflight(rows: readonly InflightInput[], lease: HeldLease): Promise<Map<string, number> | null> {
   if (rows.length === 0) return new Map();
   const res = await query<{ id: string; space_slug: string; rel_path: string; op: string }>(
-    `INSERT INTO page_inflight_writes (space_slug, rel_path, op, file_sha256, pod_id, lease_term)
-     SELECT s, r, o, h, $5, $6 FROM unnest($1::text[], $2::text[], $3::text[], $4::text[]) AS t(s, r, o, h)
+    `INSERT INTO page_inflight_writes (space_slug, rel_path, op, file_sha256, pod_id, lease_term, source_space, source_path)
+     SELECT s, r, o, h, $5, $6, ss, sp
+       FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $7::text[], $8::text[]) AS t(s, r, o, h, ss, sp)
       WHERE EXISTS (${LIVE_SQL('$5', '$6')})
      RETURNING id, space_slug, rel_path, op`,
-    [rows.map((r) => r.spaceSlug), rows.map((r) => r.relPath), rows.map((r) => r.op), rows.map((r) => r.sha), lease.podId, lease.term.toString()],
+    [rows.map((r) => r.spaceSlug), rows.map((r) => r.relPath), rows.map((r) => r.op), rows.map((r) => r.sha), lease.podId, lease.term.toString(),
+      rows.map((r) => r.source?.spaceSlug ?? null), rows.map((r) => r.source?.relPath ?? null)],
   );
   if (res.length === 0) return null;
   return new Map(res.map((r) => [`${r.space_slug}\0${r.rel_path}\0${r.op}`, Number(r.id)]));
@@ -368,7 +371,10 @@ async function ensureBaselineFromDisk(loc: RepoLoc, abs: string, disk: Buffer, d
   // Never promote a stale late write that landed between repairInner and a subsequent disk read: re-repair instead.
   const staleMatch = await queryOne<{ id: string }>(
     `SELECT id FROM page_inflight_writes
-      WHERE space_slug = $1 AND rel_path = $2 AND op = 'write' AND file_sha256 = $3 AND lease_term < $4 AND repaired_at IS NULL
+      WHERE space_slug = $1 AND rel_path = $2 AND op = 'write' AND lease_term < $4 AND repaired_at IS NULL
+        AND (file_sha256 = $3 OR EXISTS (
+          SELECT 1 FROM cluster_accepted_hashes a WHERE a.space_slug = source_space AND a.rel_path = source_path
+            AND a.lease_term > page_inflight_writes.lease_term AND a.file_sha256 = $3))
       LIMIT 1`,
     [loc.spaceSlug, loc.relPath, diskSha, lease.term.toString()],
   );
@@ -496,7 +502,7 @@ export async function renameRepoPath(fromAbs: string, toAbs: string): Promise<vo
     const rows: InflightInput[] = [];
     for (const m of liveMoves) {
       if (m.from) rows.push({ ...m.from, op: 'rename_from', sha: '' });
-      if (m.to) rows.push({ ...m.to, op: 'write', sha: sha256Hex(bytesOf.get(m.src)!) });
+      if (m.to) rows.push({ ...m.to, source: m.from ?? undefined, op: 'write', sha: sha256Hex(bytesOf.get(m.src)!) });
     }
     const ids = await insertInflight(rows, lease);
     if (!ids) lost('lease lost before repo rename');
@@ -592,13 +598,22 @@ export async function replaceRepoDir(stagingAbs: string, targetAbs: string, oldA
     for (const f of newFiles) baselineLocs.set(keyOf(f.loc), f.loc);
     for (const l of baselineLocs.values()) await repairAndBaseline(l, absOf(l), lease);
     const rows: InflightInput[] = [...oldLeaves.map((l) => ({ ...l, op: 'unlink' as const, sha: '' })), ...newFiles.map((f) => ({ ...f.loc, op: 'write' as const, sha: sha256Hex(f.bytes) }))];
+    const target = resolveRepoRelPath(targetAbs);
+    if (target && oldLeaves.length) {
+      const backup = path.basename(oldAbs);
+      if (!isAtomicTempName(backup) || path.dirname(oldAbs) !== path.dirname(targetAbs)) throw new Error('invalid swap backup');
+      rows.push({ ...target, op: 'swap', sha: '', source: { spaceSlug: target.spaceSlug, relPath: backup } });
+    }
     const ids = await insertInflight(rows, lease);
     if (!ids) lost('lease lost before repo directory swap');
     const idList = [...ids.values()];
     try {
       await swap();
     } catch (err) {
-      await deleteInflightIfLive(idList, lease).catch(() => undefined);
+      // A failed rollback leaves the backup as the only intact tree.
+      if (!(await fs.stat(oldAbs).then(() => true, (e) => !isEnoent(e)))) {
+        await deleteInflightIfLive(idList, lease).catch(() => undefined);
+      }
       throw err;
     }
     const gens = new Map<string, GenerationInput>();
@@ -644,11 +659,13 @@ interface GenMeta {
 }
 
 /** The bytes a stale write destroyed: the generation's content, else (over 4 MiB) the file at git HEAD. */
-async function restoreBytes(loc: RepoLoc): Promise<Buffer | null> {
+async function restoreBytes(loc: RepoLoc, expectedHash: string): Promise<Buffer | null> {
   const row = await queryOne<{ content: Buffer | null }>('SELECT content FROM page_file_generations WHERE space_slug = $1 AND rel_path = $2', [loc.spaceSlug, loc.relPath]);
-  if (row?.content) return row.content;
+  if (row?.content) return sha256Hex(row.content) === expectedHash ? row.content : null;
   try {
-    return await runGitBytes(path.join(REPOS_DIR, loc.spaceSlug), ['show', `HEAD:${loc.relPath}`]);
+    // HEAD may predate an accepted but uncommitted generation.
+    const bytes = await runGitBytes(path.join(REPOS_DIR, loc.spaceSlug), ['show', `HEAD:${loc.relPath}`]);
+    return sha256Hex(bytes) === expectedHash ? bytes : null;
   } catch {
     return null;
   }
@@ -674,7 +691,11 @@ async function repairInner(loc: RepoLoc, abs: string, lease: HeldLease): Promise
   const gen = meta && meta.file_sha256 !== null ? meta : null;
   // Steady state: no write of an older term is pending for this file, nothing can be stale (one indexed lookup).
   if (!meta?.has_stale) return { repaired: false, gen };
-  const disk = await readIfExists(abs);
+  let disk = await readIfExists(abs);
+  if (disk === null) {
+    await restoreParkedBundles(lease.term, loc);
+    disk = await readIfExists(abs);
+  }
 
   if (disk === null) {
     if (!gen || gen.is_tombstone) return { repaired: false, gen, disk: null };
@@ -685,7 +706,7 @@ async function repairInner(loc: RepoLoc, abs: string, lease: HeldLease): Promise
       [loc.spaceSlug, loc.relPath, cur],
     );
     if (!row) return { repaired: false, gen, disk: null };
-    const bytes = await restoreBytes(loc);
+    const bytes = await restoreBytes(loc, gen.file_sha256);
     const base = { spaceSlug: loc.spaceSlug, relPath: loc.relPath, stalePodId: row.pod_id, staleTerm: row.lease_term, currentTerm: cur, diskSha: '' };
     if (bytes) {
       await fs.mkdir(path.dirname(abs), { recursive: true });
@@ -693,6 +714,7 @@ async function repairInner(loc: RepoLoc, abs: string, lease: HeldLease): Promise
       record({ ...base, action: 'restored' });
     } else {
       record({ ...base, action: 'unrecoverable' });
+      throw pageSaving();
     }
     await query('UPDATE page_inflight_writes SET repaired_at = now() WHERE id = $1', [row.id]);
     return {
@@ -709,7 +731,10 @@ async function repairInner(loc: RepoLoc, abs: string, lease: HeldLease): Promise
   if (gen && !gen.is_tombstone && gen.file_sha256 === diskSha) return { repaired: false, gen, disk };
   const row = await queryOne<{ id: string; pod_id: string; lease_term: string }>(
     `SELECT id, pod_id, lease_term FROM page_inflight_writes
-      WHERE space_slug = $1 AND rel_path = $2 AND op = 'write' AND file_sha256 = $3 AND lease_term < $4 AND repaired_at IS NULL
+      WHERE space_slug = $1 AND rel_path = $2 AND op = 'write' AND lease_term < $4 AND repaired_at IS NULL
+        AND (file_sha256 = $3 OR EXISTS (
+          SELECT 1 FROM cluster_accepted_hashes a WHERE a.space_slug = source_space AND a.rel_path = source_path
+            AND a.lease_term > page_inflight_writes.lease_term AND a.file_sha256 = $3))
       ORDER BY lease_term DESC, id DESC LIMIT 1`,
     [loc.spaceSlug, loc.relPath, diskSha, cur],
   );
@@ -728,20 +753,21 @@ async function repairInner(loc: RepoLoc, abs: string, lease: HeldLease): Promise
     nextGen = { file_sha256: '', lease_term: cur, last_inflight_id: String(id), is_tombstone: true, has_content: false };
     finalDisk = null;
   } else {
-    const bytes = await restoreBytes(loc);
+    const bytes = await restoreBytes(loc, gen.file_sha256);
     if (bytes) {
       await trackedWriteInner(loc, abs, bytes, () => rawWriteFileAtomic(abs, bytes), { exclusive: false, skipBaseline: true }, lease);
       action = 'restored';
       nextGen = { file_sha256: sha256Hex(bytes), lease_term: cur, last_inflight_id: '0', is_tombstone: false, has_content: bytes.byteLength <= MAX_LOSSLESS_GENERATION_BYTES };
       finalDisk = bytes;
     } else {
-      action = 'unrecoverable';
+      record({ ...base, action: 'unrecoverable' });
+      throw pageSaving();
     }
   }
   record({ ...base, action });
   // Marked, not deleted: the pre-push audit still needs it until a verified push.
   await query('UPDATE page_inflight_writes SET repaired_at = now() WHERE id = $1', [row.id]);
-  return { repaired: action !== 'unrecoverable', stalePodId: row.pod_id, staleTerm: BigInt(row.lease_term), currentTerm: lease.term, gen: nextGen, disk: finalDisk };
+  return { repaired: true, stalePodId: row.pod_id, staleTerm: BigInt(row.lease_term), currentTerm: lease.term, gen: nextGen, disk: finalDisk };
 }
 
 /** Detects and repairs a stale write of an older term on this one file (spec §8.2). A no-op outside cluster mode. */
@@ -772,13 +798,20 @@ export async function repairStaleLateWritesForSpace(space: string): Promise<numb
 }
 
 export async function readRepoBytes(abs: string): Promise<Buffer> {
-  await repairIfStaleLateWrite(abs);
-  return fs.readFile(abs);
+  const loc = cluster.isClusterMode() ? resolveRepoRelPath(abs) : null;
+  if (!loc) return fs.readFile(abs);
+  const lease = requireLease();
+  return withLateWritePathLock([loc], async () => {
+    // A stalled writer on another pod can still rename after inspection.
+    // Use exactly the bytes we checked, including a verified absence.
+    const { disk } = await repairInner(loc, abs, lease);
+    if (disk === null) throw Object.assign(new Error('file not found'), { code: 'ENOENT', path: abs });
+    return disk ?? fs.readFile(abs);
+  });
 }
 
 export async function readRepoTextFile(abs: string): Promise<string> {
-  await repairIfStaleLateWrite(abs);
-  return fs.readFile(abs, 'utf8');
+  return (await readRepoBytes(abs)).toString('utf8');
 }
 
 /**
@@ -786,9 +819,8 @@ export async function readRepoTextFile(abs: string): Promise<string> {
  * PostgreSQL errors (e.g. 57P01) and lease errors (pageSaving 503) always propagate so RMW callers never clobber data.
  */
 export async function readRepoTextFileOptional(abs: string): Promise<string | undefined> {
-  await repairIfStaleLateWrite(abs);
   try {
-    return await fs.readFile(abs, 'utf8');
+    return await readRepoTextFile(abs);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException | null)?.code;
     if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR') return undefined;
@@ -810,9 +842,8 @@ export async function recordExternalFileGeneration(abs: string, opts: { repairFi
   const lease = requireLease();
   const repairFirst = opts.repairFirst ?? true;
   await withLateWritePathLock([loc], async () => {
-    if (repairFirst) await repairInner(loc, abs, lease);
-    // Read under the lock: nothing tracked can change the file between this read and the generation commit.
-    const disk = await readIfExists(abs);
+    const inspected = repairFirst ? (await repairInner(loc, abs, lease)).disk : undefined;
+    const disk = inspected === undefined ? await readIfExists(abs) : inspected;
     const item: GenerationInput = disk
       ? { ...loc, sha: sha256Hex(disk), content: disk.byteLength <= MAX_LOSSLESS_GENERATION_BYTES ? disk : null, tombstone: false, inflightId: null }
       : { ...loc, sha: '', content: null, tombstone: true, inflightId: null };
@@ -823,8 +854,32 @@ export async function recordExternalFileGeneration(abs: string, opts: { repairFi
 /** recordExternalFileGeneration for repo-root-relative paths of one space (a merge's or reset's changed files). */
 export async function recordExternalPaths(space: string, relPaths: readonly string[]): Promise<void> {
   if (!cluster.isClusterMode()) return;
-  // Remote merge/reset just wrote legitimate bytes (possibly reverting to an old hash): record without repairing.
-  for (const rel of relPaths) await recordExternalFileGeneration(absOf({ spaceSlug: space, relPath: rel }), { repairFirst: false });
+  if (!relPaths.length) return;
+  const dir = path.join(REPOS_DIR, space);
+  const head = (await runGit(dir, ['rev-parse', '--verify', 'HEAD'])).trim();
+  const lease = requireLease();
+  // The working tree can already contain a late write. Trust the immutable merge/reset result.
+  const tree = await runGit(dir, ['ls-tree', '-r', '-z', head]);
+  const blobs = new Map<string, string>();
+  for (const entry of tree.split('\0')) {
+    const tab = entry.indexOf('\t');
+    if (tab < 0) continue;
+    const [mode, type, oid] = entry.slice(0, tab).split(' ');
+    if (type === 'blob' && mode !== '120000') blobs.set(entry.slice(tab + 1), oid);
+  }
+  for (const relPath of relPaths) {
+    const loc = { spaceSlug: space, relPath };
+    const abs = absOf(loc);
+    if (!resolveRepoRelPath(abs)) continue;
+    await withLateWritePathLock([loc], async () => {
+      const oid = blobs.get(relPath);
+      const bytes = oid ? await runGitBytes(dir, ['cat-file', 'blob', oid]) : null;
+      const item = { ...loc, sha: bytes ? sha256Hex(bytes) : '', tombstone: !bytes, inflightId: null,
+        content: bytes && bytes.length <= MAX_LOSSLESS_GENERATION_BYTES ? bytes : null };
+      if (!(await commitGenerations([item], [], lease))) lost('lease lost while recording a Git change');
+      await repairInner(loc, abs, lease);
+    });
+  }
 }
 
 // --- acquisition reconciliation (spec §6.2 step 5) ---------------------------
@@ -834,8 +889,36 @@ interface InflightRow {
   space_slug: string;
   rel_path: string;
   op: string;
+  source_space: string | null;
+  source_path: string | null;
   file_sha256: string;
   lease_term: bigint;
+}
+
+async function restoreParkedBundles(myTerm: bigint, loc?: RepoLoc): Promise<void> {
+  // Restore the parked tree before interpreting missing leaves as completed deletions.
+  const swaps = await query<{ id: string; space_slug: string; rel_path: string; source_path: string }>(
+    `SELECT id, space_slug, rel_path, source_path FROM page_inflight_writes
+      WHERE op = 'swap' AND lease_term < $1 AND ($2::text IS NULL OR (space_slug = $2 AND starts_with($3, rel_path || '/')))
+      ORDER BY id DESC`,
+    [myTerm.toString(), loc?.spaceSlug ?? null, loc?.relPath ?? null],
+  );
+  for (const row of swaps) {
+    const lease = requireLease();
+    const target = absOf({ spaceSlug: row.space_slug, relPath: row.rel_path });
+    if (!isAtomicTempName(row.source_path) || path.basename(row.source_path) !== row.source_path) throw new Error('invalid swap backup');
+    const backup = path.join(path.dirname(target), row.source_path);
+    const exists = async (file: string) => fs.lstat(file).then(() => true, (err) => {
+      if (!isEnoent(err)) throw err;
+      return false;
+    });
+    if (!(await exists(backup))) continue; // The first rename may still be stalled.
+    if (!(await exists(target))) {
+      if (requireLease().term !== myTerm) throw pageSaving();
+      await fs.rename(backup, target);
+    }
+    await deleteInflightIfLive([Number(row.id)], lease);
+  }
 }
 
 function tupleLess(a: [bigint, number], b: [bigint, number]): boolean {
@@ -848,9 +931,10 @@ function tupleLess(a: [bigint, number], b: [bigint, number]): boolean {
  * other row stays, so a write still stalled somewhere is caught whenever it lands.
  */
 export async function reconcileInflightWritesOnAcquire(myTerm: bigint): Promise<{ deleted: number; adopted: number; kept: number }> {
-  const raw = await query<{ id: string; space_slug: string; rel_path: string; op: string; file_sha256: string; lease_term: string }>(
-    `SELECT id, space_slug, rel_path, op, file_sha256, lease_term FROM page_inflight_writes
-      WHERE repaired_at IS NULL AND lease_term < $1
+  await restoreParkedBundles(myTerm);
+  const raw = await query<{ id: string; space_slug: string; rel_path: string; op: string; source_space: string | null; source_path: string | null; file_sha256: string; lease_term: string }>(
+    `SELECT id, space_slug, rel_path, op, source_space, source_path, file_sha256, lease_term FROM page_inflight_writes
+      WHERE op <> 'swap' AND repaired_at IS NULL AND lease_term < $1
       ORDER BY space_slug, rel_path, lease_term, id`,
     [myTerm.toString()],
   );
@@ -882,6 +966,11 @@ export async function reconcileInflightWritesOnAcquire(myTerm: bigint): Promise<
         const disk = await readIfExists(absOf(loc));
         const diskSha = disk ? sha256Hex(disk) : null;
         adoptedRow = [...remaining].reverse().find((r) => (r.op === 'write' ? diskSha === r.file_sha256 : disk === null));
+        // Equal bytes at both paths do not prove the rename has run.
+        if (adoptedRow?.source_space && adoptedRow.source_path) {
+          const src = absOf({ spaceSlug: adoptedRow.source_space, relPath: adoptedRow.source_path });
+          if ((await readIfExists(src)) !== null) adoptedRow = undefined;
+        }
         if (adoptedRow) {
           const item: GenerationInput =
             adoptedRow.op === 'write'
@@ -919,11 +1008,22 @@ async function anyOlderRows(space: string, term: bigint): Promise<boolean> {
 /** (path -> hashes) whose presence in a commit means a stale write reached git: written by an older term, never re-accepted later. */
 async function staleBlobSet(space: string, term: bigint): Promise<StaleSet> {
   const rows = await query<{ rel_path: string; file_sha256: string }>(
-    `SELECT DISTINCT w.rel_path, w.file_sha256 FROM page_inflight_writes w
-      WHERE w.space_slug = $1 AND w.op = 'write' AND w.lease_term < $2
-        AND NOT EXISTS (SELECT 1 FROM cluster_accepted_hashes a
-                         WHERE a.space_slug = w.space_slug AND a.rel_path = w.rel_path
-                           AND a.file_sha256 = w.file_sha256 AND a.lease_term > w.lease_term)`,
+    `WITH candidates AS (
+       SELECT w.rel_path, w.file_sha256, w.lease_term FROM page_inflight_writes w
+        WHERE w.space_slug = $1 AND w.op = 'write' AND w.lease_term < $2
+       UNION
+       SELECT w.rel_path, a.file_sha256, w.lease_term FROM page_inflight_writes w
+         JOIN cluster_accepted_hashes a ON a.space_slug = w.source_space AND a.rel_path = w.source_path AND a.lease_term > w.lease_term
+        WHERE w.space_slug = $1 AND w.op = 'write' AND w.lease_term < $2
+     )
+     SELECT w.rel_path, w.file_sha256 FROM candidates w
+      WHERE NOT EXISTS (SELECT 1 FROM cluster_accepted_hashes a
+                         WHERE a.space_slug = $1 AND a.rel_path = w.rel_path
+                           AND a.file_sha256 = w.file_sha256 AND a.lease_term > w.lease_term)
+     UNION
+     SELECT w.rel_path, '' FROM page_inflight_writes w
+       JOIN page_file_generations g USING (space_slug, rel_path)
+      WHERE w.space_slug = $1 AND w.op IN ('unlink', 'rename_from') AND w.lease_term < $2 AND NOT g.is_tombstone`,
     [space, term.toString()],
   );
   const set: StaleSet = new Map();
@@ -950,7 +1050,7 @@ async function commitContaminated(dir: string, sha: string, stale: StaleSet): Pr
     const hashes = stale.get(p);
     if (!hashes) continue;
     const h = await blobSha(dir, sha, p);
-    if (h && hashes.has(h)) return true;
+    if (hashes.has(h ?? '')) return true;
   }
   return false;
 }
@@ -961,7 +1061,7 @@ async function historyContaminated(dir: string, stale: StaleSet): Promise<boolea
     const shas = (await runGit(dir, ['rev-list', 'HEAD', '--', p]).catch(() => '')).split('\n').filter(Boolean);
     for (const sha of shas) {
       const h = await blobSha(dir, sha, p);
-      if (h && hashes.has(h)) return true;
+      if (hashes.has(h ?? '')) return true;
     }
   }
   return false;
@@ -989,6 +1089,8 @@ async function markVerified(space: string, sha: string): Promise<void> {
 
 const PRUNE_ACCEPTED_SQL = `DELETE FROM cluster_accepted_hashes a
   WHERE a.space_slug = $1
+    AND NOT EXISTS (SELECT 1 FROM page_inflight_writes w
+                     WHERE w.source_space = a.space_slug AND w.source_path = a.rel_path AND w.lease_term < a.lease_term)
     AND NOT EXISTS (SELECT 1 FROM page_inflight_writes w
                      WHERE w.space_slug = a.space_slug AND w.rel_path = a.rel_path
                        AND w.file_sha256 = a.file_sha256 AND w.lease_term < a.lease_term)`;
@@ -1052,7 +1154,7 @@ export interface PushGate {
 }
 
 async function outgoing(dir: string, remoteRef: string | null): Promise<string[]> {
-  const out = await runGit(dir, ['rev-list', remoteRef ? `${remoteRef}..HEAD` : 'HEAD']).catch(() => '');
+  const out = await runGit(dir, ['rev-list', remoteRef ? `${remoteRef}..HEAD` : 'HEAD']);
   return out.split('\n').filter(Boolean);
 }
 

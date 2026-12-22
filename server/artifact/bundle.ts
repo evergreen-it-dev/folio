@@ -128,7 +128,7 @@ export async function readManifestText(dirAbs: string): Promise<string | null> {
   }
   if (!st.isFile() || st.size > 256 * 1024) return null;
   try {
-    return await fs.readFile(abs, 'utf8');
+    return await readRepoTextFile(abs);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException | null)?.code;
     if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR') return null;
