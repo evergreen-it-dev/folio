@@ -84,7 +84,7 @@ export function hashText(text: string): string {
 export async function currentText(pageId: string): Promise<string> {
   // A room still closing has not written its last text to the file yet: read after it has.
   await collab.roomSettled(pageId);
-  return collab.isDocLive(pageId) ? (collab.getLiveText(pageId) ?? (await storage.readFreshDocBody(pageId))) : await storage.readFreshDocBody(pageId);
+  return collab.getLiveText(pageId) ?? (await storage.readFreshDocBody(pageId));
 }
 
 // ---------------------------------------------------------------------------

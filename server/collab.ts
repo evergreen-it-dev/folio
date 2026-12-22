@@ -742,10 +742,18 @@ export async function withSpaceSavesPaused<T>(space: string, fn: () => Promise<T
   }
 }
 
+/** Rooms that roomSettled sees opening one after the other before it gives up. */
+const SETTLE_ATTEMPTS = 5;
+
 /** Waits for a room of `id` that is opening (seed in flight) or closing (final save running), so a direct file write is not overwritten by it. */
 export async function roomSettled(id: string): Promise<void> {
-  await seedingPromises.get(id)?.catch(() => undefined);
-  await requireClosingRoomSaved(id);
+  for (let attempt = 0; attempt < SETTLE_ATTEMPTS; attempt++) {
+    await seedingPromises.get(id)?.catch(() => undefined);
+    await requireClosingRoomSaved(id);
+    // While the closing room was saved, the next one may have begun to open.
+    if (!seedingPromises.has(id)) return;
+  }
+  throw pageSaving();
 }
 
 /**
@@ -4115,8 +4123,9 @@ export function isDocLive(id: string): boolean {
   return docs.has(id);
 }
 
+/** The text of the open room of `id`; undefined when none is open, and while one is still loading: its text is empty until then. */
 export function getLiveText(id: string): string | undefined {
-  return docs.get(id)?.getText('content').toString();
+  return seedingPromises.has(id) ? undefined : docs.get(id)?.getText('content').toString();
 }
 
 /** A comment anchor on a stretch of a doc's text: base64 of two Y.encodeRelativePosition, plus the text itself (shared/comments.ts). */
@@ -4205,6 +4214,8 @@ export async function applyMarkdownUpdate(id: string, rawMarkdown: string, overr
   const markdown = normalizeEol(rawMarkdown);
   const doc = docs.get(id);
   if (!doc) return;
+  // Opened since the caller looked and still empty: whatever was written now would stand next to the text it loads.
+  if (seedingPromises.has(id)) throw pageSaving();
   const ytext = doc.getText('content');
   // Early refusal, before anything is persisted (icon/cover below). Re-checked right before the replacement.
   if (baseRevision !== undefined && bodyRevision(ytext.toString()) !== baseRevision) throw new RevisionConflictError(bodyRevision(ytext.toString()));

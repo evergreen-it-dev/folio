@@ -82,9 +82,5 @@ export function findSkill(all: TeamSkill[], ref: string): SkillLookup {
 
 /** The page text as read_page gives it: the live document when someone is editing, else the file. */
 export async function readSkillText(skill: TeamSkill): Promise<string> {
-  if (collab.isDocLive(skill.id)) {
-    const live = collab.getLiveText(skill.id);
-    if (live !== undefined && live !== null) return live;
-  }
-  return storage.readFreshDocBody(skill.id);
+  return collab.getLiveText(skill.id) ?? storage.readFreshDocBody(skill.id);
 }

@@ -39,7 +39,7 @@ export async function findWritingRulesEntry(space: string): Promise<PageIndexEnt
 
 /** Current text of a document: what is on screen when someone is editing it live, else the file. */
 export async function docMarkdown(entry: PageIndexEntry): Promise<string> {
-  return collab.isDocLive(entry.id) ? (collab.getLiveText(entry.id) ?? entry.body ?? '') : storage.readFreshDocBody(entry.id);
+  return collab.getLiveText(entry.id) ?? storage.readFreshDocBody(entry.id);
 }
 
 /**
