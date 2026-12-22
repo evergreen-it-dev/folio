@@ -18,6 +18,7 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 - **Artifacts can work on live Folio data, with the reader's consent.** An artifact published with `capabilities: ["folio"]` gets `window.folio`. `page(docId)`, `table(tableId)` and `comments(pageId)` read a document, a table or a page's comments after the reader allows that source; the permission lasts until the reader leaves the page. `setCell`, `commentCell`, `reply` and `append` change data only after a confirmation that shows the change (text up to 500 characters). The reader's own access rights apply, and share links and public sites get no data. Any artifact can also call `window.folio.ask(message)` on a click to open a new Folio AI chat with that message (up to 900 characters) after the reader confirms it. Video: [Claude, Cursor and Codex artifacts in one shared Folio space](https://youtu.be/rcAbTJWn2Js).
 - **Artifacts from Codex, Gemini and Google One are labelled as such**, next to Claude and Cursor. MCP `publish_artifact` takes the origins `codex`, `gemini` and `google-one`, and the import dialog has a **Source** field.
 - The Codex plugin includes [folio-artifacts](skills/folio-artifacts/SKILL.md) for building and publishing interactive HTML pages through MCP.
+- **Agents can read a part of a page.** `read_page` takes `heading` (one section with its subsections) or `startLine`/`endLine`. The answer says which part it is and carries the revision of the whole page.
 
 ### Changed
 

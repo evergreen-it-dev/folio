@@ -294,6 +294,20 @@ page, and an optional `columns` for `kind: "table"`, where `markdown` is
 ignored. It cannot create a whiteboard: use `create_board`. To change the text
 of an existing page, use `update_page` over MCP or `PUT /api/pages/:id`.
 
+**Reading a part of a page.** `get_page_metadata` gives a document's outline:
+each heading with its anchor `slug` and `line`. `read_page(id, heading)` returns
+that section with its subsections. `heading` is the exact text of the heading or
+its anchor and must match exactly one heading; `#notes-2` names an anchor, and
+`## Notes` a level and a text, when a bare name matches several. A similar name is
+only suggested in the error, never used.
+`read_page(id, startLine?, endLine?)` returns those lines, both included. Lines
+are counted from 1 in the page's text, front matter left out, in both tools. The
+answer's `markdown` is the part, `range` says which one (`startLine`, `endLine`,
+`totalLines`, `heading`), and `bodyRevision` is the revision of the whole page. An unknown or shared heading is an error that lists
+the anchors to choose from. `get_page_metadata` reads the index, which follows a
+page somebody is typing in with a short delay; `read_page` always cuts the
+current text. Documents only.
+
 **Replacing a page safely.** `update_page` and `PUT /api/pages/:id {markdown}`
 replace the whole body; they do not merge with what someone is typing in the
 page. `read_page` (and `GET /api/pages/:id`) returns `bodyRevision`, an opaque
