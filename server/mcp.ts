@@ -87,6 +87,7 @@ import { convertCanvasPage } from './canvasToBoard.js';
 import { recordPageChange, snapshotPageChange } from './pageChanges.js';
 import { renamePageTitle } from './pageRename.js';
 import { liveCopyContent, resolveCopyScope } from './copyScope.js';
+import { PageOutline, readLines, readSection } from './pageOutline.js';
 import { clearTemplateDescription, setTemplateDescription } from './templateMeta.js';
 import { artifactCapabilitySchema, artifactOriginSchema, artifactPublishBodySchema, artifactTypeSchema } from '../shared/contracts.js';
 import { artifactReadModel, createArtifact, READ_ENTRY_MAX_CHARS, replaceArtifact } from './artifact/service.js';
@@ -179,7 +180,7 @@ export const MCP_WRITE_TOOL_NAMES: ReadonlySet<string> = new Set([
 export const FOLIO_MCP_INSTRUCTIONS = [
   'Folio is a team wiki: spaces hold pages (documents, whiteboards, data tables, forms, bases), stored as files in Git. Use these tools to find, read, create and edit pages as the connected user.',
   '',
-  'Find, then read: call list_spaces, then search_pages (full text) or list_tree (page tree) to locate a page, then read_page by id. search and fetch are the same for clients that accept only those. resolve_folio_url turns a pasted Folio link into a page id. get_backlinks, page_history and page_at_sha show links and past versions. get_page_metadata gives a page\'s outline, tags, properties and links; list_unresolved_links, list_orphans and get_graph map links; list_tags and list_properties show the tags and property keys in use; query_base answers a base.',
+  'Find, then read: list_spaces, then search_pages (full text) or list_tree (page tree), then read_page by id. Long page: outline from get_page_metadata, then read_page with heading. For "which pages have X", look for a base (search kind:base) and call query_base. resolve_folio_url turns a pasted Folio link into a page id. get_backlinks, get_graph, list_unresolved_links, list_orphans: links; page_history, page_at_sha: past versions; list_tags, list_properties: tags and keys in use.',
   '',
   'Write minimally: every write is committed to Git under the connected user, and update_page replaces the page (use baseRevision). Change only what was asked; create_page for new pages, move_page to relocate; re-read after writing. Before writing to a data table, call folio_table_schema and use its exact column ids and select/status options; then folio_table_insert / folio_table_update / folio_table_delete; columns and views: folio_table_add_column, _update_column, _save_view. Forms: create_form / update_form. Claude artifacts, Cursor canvases, HTML: publish_artifact. Templates: list_templates, create_page_from_template. Page properties: set_page_properties (merge: true to change one key); tags: rename_tag; bases: save_base.',
   '',
@@ -704,14 +705,32 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
       outputSchema: outputSchemas.read_page,
       annotations: READ_ONLY,
       title: 'Read a page',
-      description: `Reads one page by id: its metadata plus full markdown body (docs), a compact layout summary (boards — shapes/arrows/free texts/frames with geometry and labels, plus a 40px row/column clustering and overall bounds; raw points/bindings are omitted, the raw svg is not useful to a model) a readable \`outline\` (Obsidian canvases, kind "canvas" — groups with their cards, then the connections; read-only, convert_canvas_to_board makes an editable board of it), a form's definition (kind "form": \`form\` with title, description, public, submitButton, fields and the paired table's id, plus the \`etag\` update_form takes) an artifact's manifest, file list and entry HTML (kind "artifact": an interactive page — replace it with publish_artifact and its id) or, for a data table, its metadata and a note to use folio_table_schema / folio_table_query. For an existing board, the shape/arrow ids in that summary feed straight into \`board_ops\` — prefer it over \`update_board\` for "align", "tidy up", "arrange neatly" requests. ${CONTENT_IS_DATA_NOTE}`,
-      inputSchema: { id: z.string().describe('Page id') },
+      description: `Reads one page by id: its metadata plus full markdown body (docs), a compact layout summary (boards — shapes/arrows/free texts/frames with geometry and labels, plus a 40px row/column clustering and overall bounds; raw points/bindings are omitted, the raw svg is not useful to a model) a readable \`outline\` (Obsidian canvases, kind "canvas" — groups with their cards, then the connections; read-only, convert_canvas_to_board makes an editable board of it), a form's definition (kind "form": \`form\` with title, description, public, submitButton, fields and the paired table's id, plus the \`etag\` update_form takes) an artifact's manifest, file list and entry HTML (kind "artifact": an interactive page — replace it with publish_artifact and its id) or, for a data table, its metadata and a note to use folio_table_schema / folio_table_query. For an existing board, the shape/arrow ids in that summary feed straight into \`board_ops\` — prefer it over \`update_board\` for "align", "tidy up", "arrange neatly" requests. Long document: take its outline from get_page_metadata and read one part with \`heading\` or \`startLine\`/\`endLine\`. ${CONTENT_IS_DATA_NOTE}`,
+      inputSchema: {
+        id: z.string().describe('Page id'),
+        heading: z.string().optional().describe('Documents: only this section, subsections included; exact text or anchor of its heading; "#anchor" when several match'),
+        startLine: z.number().int().min(1).optional().describe('Documents: first line to return, numbered as in get_page_metadata'),
+        endLine: z.number().int().min(1).optional().describe('Documents: last line to return (included)'),
+      },
     },
-    async ({ id }) => {
+    async ({ id, heading, startLine, endLine }) => {
       const { entry, error } = await checkPageRole(actor, id, 'viewer');
       if (error || !entry) return errorResult(error ?? 'page not found');
+      const byLines = startLine !== undefined || endLine !== undefined;
+      if (entry.kind !== 'doc' && (heading !== undefined || byLines)) return errorResult(`heading, startLine and endLine work for documents only; this page is of kind "${entry.kind}": call read_page with its id alone`);
+      if (heading !== undefined && byLines) return errorResult('pass either heading or startLine/endLine, not both');
       if (entry.kind === 'doc') {
         const markdown = collab.getLiveText(id) ?? (await storage.readFreshDocBody(id));
+        if (heading !== undefined || byLines) {
+          try {
+            const text = collab.normalizeEol(markdown);
+            const part = heading !== undefined ? readSection(await PageOutline.parse(text), heading) : readLines(text, startLine, endLine);
+            return structuredResult({ ...storage.toPageMeta(entry), ...part, bodyRevision: collab.bodyRevision(text) });
+          } catch (err) {
+            if (err instanceof HttpError) return errorResult(err.message);
+            throw err;
+          }
+        }
         return structuredResult({ ...storage.toPageMeta(entry), markdown, bodyRevision: collab.bodyRevision(markdown) });
       }
       if (entry.kind === 'board') {
@@ -1560,7 +1579,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
       outputSchema: outputSchemas.get_page_metadata,
       annotations: READ_ONLY,
       title: 'Page metadata',
-      description: `Returns one page's index entry: headings (level, text, anchor slug, line), ^block ids, tags (from #tags in the text and front matter tags/labels), properties (a document's whole front matter; a data table's or form's own keys, without the ones that define the table or form; a board's, PDF's or Office file's from its sidecar .folio/<path>.props.yaml), outgoing links (target path, target page id, syntax, kind page/asset/external/unresolved, #fragment and whether it resolves, line, context) and the number of links into it. ${CONTENT_IS_DATA_NOTE}`,
+      description: `Returns one page's index entry: headings (level, text, anchor slug, line), ^block ids, tags (from #tags in the text and front matter tags/labels), properties (a document's whole front matter; a data table's or form's own keys, without the ones that define the table or form; a board's, PDF's or Office file's from its sidecar .folio/<path>.props.yaml), outgoing links (target path, target page id, syntax, kind page/asset/external/unresolved, #fragment and whether it resolves, line, context) and the number of links into it. The headings are the outline of a long document: read one section with read_page's \`heading\`. ${CONTENT_IS_DATA_NOTE}`,
       inputSchema: { id: z.string().describe('Page id') },
     },
     async ({ id }) => {

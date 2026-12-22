@@ -182,6 +182,16 @@ export async function parsePageMetaAsync(body: string, frontmatter?: Record<stri
   return metaFromTree(body, frontmatter, await parseMarkdownAstAsync(body));
 }
 
+/** A heading as the index stores it, with the text its anchor is made from (createSlugDeduper, over the page's headings in order). */
+export function headingEntry(node: Heading): Omit<ParsedHeading, 'slug' | 'position'> & { anchor: string } {
+  return {
+    level: node.depth as ParsedHeading['level'],
+    text: phrasingToPlainText(node.children),
+    anchor: headingAnchorSource(node),
+    line: node.position?.start.line ?? 0,
+  };
+}
+
 function metaFromTree(body: string, frontmatter: Record<string, unknown> | null | undefined, tree: Root): ParsedPageMeta {
   const lines = body.split('\n').map((l) => l.replace(/\r$/, ''));
   const lineAt = lineLocator(body);
@@ -283,14 +293,8 @@ function metaFromTree(body: string, frontmatter: Record<string, unknown> | null 
       case 'definition':
         return;
       case 'heading': {
-        const h = node as Heading;
-        headings.push({
-          level: h.depth as ParsedHeading['level'],
-          text: phrasingToPlainText(h.children),
-          slug: dedupe(headingAnchorSource(h)),
-          line: h.position?.start.line ?? 0,
-          position: headings.length,
-        });
+        const { level, text, anchor, line } = headingEntry(node);
+        headings.push({ level, text, slug: dedupe(anchor), line, position: headings.length });
         break;
       }
       case 'paragraph':

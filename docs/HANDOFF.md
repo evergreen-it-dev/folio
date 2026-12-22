@@ -1031,6 +1031,11 @@ PostgreSQL, not in Git.
   breaks. stdout carries only the protocol; logs go to stderr and never
   contain the token. It needs no web build: `npm ci` and
   `node --import tsx server/mcpStdio.ts`.
+- **Parts of a page**: `server/pageOutline.ts` cuts a document into sections with
+  the index's own heading rules (`headingEntry` in `indexV2/parse.ts`), from the
+  text at hand, never from the index. `read_page` (`heading`, `startLine`) uses
+  it. `parsePiece` in `server/markdownAst.ts` remembers texts that took over
+  100 ms to parse; go through it, not `parseMarkdownAst`, for whole pages.
 - **Markdown links**: `/share/<token>.md` returns a page, or a page with its
   subtree, as one Markdown document.
 - **The built-in assistant** runs on the server as a job, survives a closed

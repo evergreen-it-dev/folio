@@ -167,8 +167,17 @@ export const outputSchemas = {
   list_tree: { tree: z.array(treeNodeOutput).describe('Top-level pages of the space; each carries its children') },
   read_page: {
     ...pageMetaOutput.shape,
-    markdown: z.string().optional().describe('Document body as Markdown (doc pages)'),
-    bodyRevision: z.string().optional().describe('Doc pages: opaque revision of `markdown`. Pass it to update_page as baseRevision to refuse the write if the page changed since this read'),
+    markdown: z.string().optional().describe('Document body as Markdown (doc pages); only the part asked for with heading or startLine/endLine'),
+    range: z
+      .looseObject({
+        startLine: z.number().describe('First line returned (1-based, as in get_page_metadata)'),
+        endLine: z.number().describe('Last line returned'),
+        totalLines: z.number().describe('Lines of the whole body'),
+        heading: z.looseObject({ level: z.number(), text: z.string(), slug: z.string() }).optional().describe('The heading of the section'),
+      })
+      .optional()
+      .describe('Which part of the document `markdown` is; absent when it is the whole body'),
+    bodyRevision: z.string().optional().describe('Doc pages: opaque revision of the WHOLE body. Pass it to update_page as baseRevision to refuse the write if the page changed since this read'),
     svg: z.string().optional().describe('Raw SVG source (board pages when no layout summary applies)'),
     scene: z.record(z.string(), z.unknown()).nullable().optional().describe('Board layout summary: shapes, arrows, texts, frames, layout rows/cols, bounds; null when the board has no readable scene'),
     note: z.string().optional().describe('Why the content is not returned (PDF/Office file, unreadable board)'),

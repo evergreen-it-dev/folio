@@ -8,6 +8,7 @@
  * index does not see — inside a fenced, indented or inline code span — is also
  * never rewritten.
  */
+import { createHash } from 'node:crypto';
 import type { Nodes, Root } from 'mdast';
 import remarkGfm from 'remark-gfm';
 import remarkParse from 'remark-parse';
@@ -135,6 +136,65 @@ function countLines(body: string, from: number, to: number): number {
   return n;
 }
 
+/** A parse that took this long is remembered. */
+const COSTLY_MS = 100;
+/** What is remembered in all: about 60 MB, or one tree larger than that. The text a tree holds counts as nodes of the same size. */
+const COSTLY_NODES_MAX = 200_000;
+const COSTLY_TEXTS_MAX = 1_000;
+/** By the hash of the text, the least recently used first: its tree, or why there is none. */
+const costly = new Map<string, { tree?: Root; nodes: number; error?: unknown }>();
+let costlyNodes = 0;
+
+function countNodes(node: Nodes): number {
+  let n = 1;
+  if ('children' in node) for (const child of node.children) n += countNodes(child);
+  return n;
+}
+
+function copyNode<T extends Nodes>(node: T): T {
+  const copy = { ...node };
+  if (node.position) copy.position = { start: { ...node.position.start }, end: { ...node.position.end } };
+  if ('children' in node) {
+    const children: Nodes[] = [];
+    for (const child of node.children) children.push(copyNode(child));
+    (copy as { children: Nodes[] }).children = children;
+  }
+  return copy;
+}
+
+/**
+ * parseMarkdownAst, but a text that is costly to parse is parsed once, whoever asks for it and however often. Some
+ * constructs take seconds in one piece (40,000 characters of `*a_ `, a wide table, deep nesting); the save and each
+ * read of a section of such a page would hold up everything else for that long again.
+ */
+function parsePiece(text: string): Root {
+  const bytes = Buffer.from(text, 'utf16le');
+  const key = createHash('sha256').update(bytes).digest('base64');
+  let known = costly.get(key);
+  if (!known) {
+    const started = performance.now();
+    known = { nodes: 0 };
+    try {
+      // From the bytes: a part of a string keeps all of it, here the whole page, in memory.
+      known.tree = parseMarkdownAst(bytes.toString('utf16le'));
+    } catch (error) {
+      known.error = error; // Nested deeper than the parser's recursion goes.
+    }
+    if (known.tree && performance.now() - started < COSTLY_MS) return known.tree;
+    if (known.tree) known.nodes = countNodes(known.tree) + Math.ceil(text.length / 150);
+    costlyNodes += known.nodes;
+  }
+  costly.delete(key);
+  costly.set(key, known);
+  for (const [oldest, { nodes }] of costly) {
+    if (oldest === key || (costlyNodes <= COSTLY_NODES_MAX && costly.size <= COSTLY_TEXTS_MAX)) break;
+    costly.delete(oldest);
+    costlyNodes -= nodes;
+  }
+  if (!known.tree) throw known.error;
+  return copyNode(known.tree);
+}
+
 function* chunkTrees(body: string): Generator<Root, void, unknown> {
   const chunks = parseChunks(body);
   const defs = chunks.length > 1 ? definitionLines(body) : '';
@@ -142,7 +202,7 @@ function* chunkTrees(body: string): Generator<Root, void, unknown> {
   let lineAt = 0;
   for (const [start, end] of chunks) {
     const text = body.slice(start, end);
-    const tree = processor.parse(defs ? `${text}\n\n${defs}\n` : text) as Root;
+    const tree = parsePiece(defs ? `${text}\n\n${defs}\n` : text);
     // The definitions appended for the chunk are not the chunk's: drop them (they start past its end).
     if (defs) tree.children = tree.children.filter((c) => (c.position?.start.offset ?? 0) < text.length);
     line += countLines(body, lineAt, start);
@@ -161,7 +221,7 @@ function mergeTrees(body: string, trees: Root[]): Root {
 
 /** parseMarkdownAst for what the index reads, linear in the size of the body (see above); small bodies are parsed whole. */
 export function parseMarkdownAstChunked(body: string): Root {
-  if (body.length <= PARSE_CHUNK_THRESHOLD) return parseMarkdownAst(body);
+  if (body.length <= PARSE_CHUNK_THRESHOLD) return parsePiece(body);
   return mergeTrees(body, [...chunkTrees(body)]);
 }
 
@@ -185,7 +245,7 @@ export function timeSlicer(budgetMs = 25): () => Promise<void> {
 
 /** parseMarkdownAstChunked that yields to the event loop between chunks — for the scan and the save path. */
 export async function parseMarkdownAstAsync(body: string): Promise<Root> {
-  if (body.length <= PARSE_CHUNK_THRESHOLD) return parseMarkdownAst(body);
+  if (body.length <= PARSE_CHUNK_THRESHOLD) return parsePiece(body);
   const trees: Root[] = [];
   for (const tree of chunkTrees(body)) {
     trees.push(tree);
