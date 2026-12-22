@@ -9,7 +9,7 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
-import { stat, readFile, writeFile, rm } from 'node:fs/promises';
+import { lstat, stat, readFile, writeFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 
 /**
@@ -55,16 +55,20 @@ async function execGit(
   args: string[],
   env?: NodeJS.ProcessEnv,
   timeoutMs: number = GIT_TIMEOUT_MS,
+  signal?: AbortSignal,
 ): Promise<{ stdout: string; stderr: string }> {
+  signal?.throwIfAborted();
   try {
     const { stdout, stderr } = await execFileAsync('git', args, {
       cwd,
       timeout: timeoutMs,
+      signal,
       maxBuffer: MAX_BUFFER,
       env: { ...process.env, ...env },
     });
     return { stdout, stderr };
   } catch (err) {
+    signal?.throwIfAborted();
     const e = err as { stdout?: string; stderr?: string; message: string };
     throw new GitError(args, e.stderr?.trim() ? e.stderr : e.message);
   }
@@ -95,13 +99,124 @@ export async function initWithCommit(dir: string, message: string): Promise<void
   await commitAll(dir, message, FOLIO_COMMITTER);
 }
 
+/** How long one git call of a folder's first commit may take: `git add` reads every file of a folder nobody measured, attachments included. */
+const FIRST_COMMIT_TIMEOUT_MS = 600_000;
+/** In the git dir from `git init` until the first commit: a repository Folio created and has not finished, as opposed to one the owner created. */
+const FIRST_COMMIT_MARKER = 'folio-first-commit';
+
+export interface EnsureRepositoryResult {
+  created: boolean;
+  /** Folders with a `.git` of their own, left out of the outer repository. */
+  nested: string[];
+}
+
+/**
+ * Gives a folder without a repository one, holding its files as they are in a
+ * first commit. The caller holds the space's lock. Left alone: a folder with
+ * any `.git` entry (a FILE in a worktree or submodule, a dangling link), and a
+ * folder whose files an enclosing repository tracks. An enclosing repository
+ * that does not know the files (a checkout ignoring its `data/`) does not count,
+ * see isGitRepo.
+ *
+ * A call that is killed or fails half-way leaves the marker behind, and the
+ * next call finishes the job. Only "no such file" means "no repository": a
+ * volume that cannot be read right now throws.
+ */
+export async function ensureRepository(dir: string, message: string, signal?: AbortSignal): Promise<EnsureRepositoryResult> {
+  signal?.throwIfAborted();
+  const untouched: EnsureRepositoryResult = { created: false, nested: [] };
+  const gitDir = path.join(dir, '.git');
+  const marker = path.join(gitDir, FIRST_COMMIT_MARKER);
+  if (await entryExists(gitDir)) {
+    if (!(await entryExists(marker))) return untouched;
+    // Committed since (the process died before the marker went, or an edit was saved): nothing left to do.
+    if (await execGit(dir, ['rev-parse', 'HEAD'], undefined, undefined, signal).then(Boolean, () => false)) {
+      signal?.throwIfAborted();
+      await rm(marker, { force: true });
+      return untouched;
+    }
+    // Left by the git that was killed; no other one runs under the space's lock.
+    signal?.throwIfAborted();
+    await rm(path.join(gitDir, 'index.lock'), { force: true });
+  } else {
+    const enclosing = await execGit(dir, ['ls-files', '--', '.'], undefined, undefined, signal).catch(() => null); // fails outside any repository
+    if (enclosing?.stdout) return untouched;
+    await execGit(dir, ['init', '-b', 'main'], undefined, undefined, signal);
+    signal?.throwIfAborted();
+    await writeFile(marker, '', { signal });
+  }
+  const opts = { timeoutMs: FIRST_COMMIT_TIMEOUT_MS, signal };
+  const { nested } = await stageAll(dir, opts);
+  if (nested.length) {
+    // eslint-disable-next-line no-console
+    console.warn(`[git] ${dir}: skipping nested repositories and their files: ${JSON.stringify(nested)}`);
+  }
+  await commitStaged(dir, message, FOLIO_COMMITTER, opts);
+  signal?.throwIfAborted();
+  await rm(marker, { force: true });
+  return { created: true, nested };
+}
+
+/** ENOTDIR counts as missing too: the marker's path when `.git` is a file. */
+async function entryExists(abs: string): Promise<boolean> {
+  return lstat(abs).then(
+    () => true,
+    (err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return false;
+      throw err;
+    },
+  );
+}
+
+/**
+ * An untracked repository appears as a directory in this otherwise file-only list.
+ * Leave it to its owner: adding it fails without a HEAD, and walking into it would
+ * bypass its local excludes. Recheck at staging in case a folder moved or appeared.
+ * Registered submodules are tracked, so they do not appear here.
+ *
+ * Once files of the folder are tracked (it became a repository later), git lists its
+ * new files one by one instead, so the folders above every listed file are looked at too.
+ */
+async function nestedRepositories(dir: string, opts: StageOptions = {}): Promise<string[]> {
+  const { stdout } = await execGit(dir, ['ls-files', '--others', '--exclude-standard', '-z'], undefined, opts.timeoutMs, opts.signal);
+  const nested = new Set<string>();
+  const seen = new Set<string>();
+  for (const listed of stdout.split('\0')) {
+    if (listed.endsWith('/')) nested.add(listed.slice(0, -1));
+    for (let folder = path.posix.dirname(listed); folder !== '.' && !seen.has(folder); folder = path.posix.dirname(folder)) {
+      seen.add(folder);
+      if (await entryExists(path.join(dir, folder, '.git'))) nested.add(folder);
+    }
+  }
+  return [...nested];
+}
+
+interface StageOptions {
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+async function stageAll(dir: string, opts: StageOptions = {}) {
+  const set = await prepareStage(dir, opts.signal);
+  const nested = await nestedRepositories(dir, opts);
+  const skip = nested.map((p) => `:(exclude,literal)${p}`);
+  // What is already tracked in there keeps its history; only the new files are left out.
+  if (nested.length) await execGit(dir, ['add', '-u', '--', '.'], undefined, opts.timeoutMs, opts.signal);
+  await execGit(dir, ['add', '-A', '--', '.', ATOMIC_TEMP_PATHSPEC, ...skip], undefined, opts.timeoutMs, opts.signal);
+  return { set, nested };
+}
+
 /** Stages everything and commits if there are changes. Returns whether a commit was made. Committer is always Folio's fixed identity; `author` (a real person, or Folio itself for system commits) is passed via --author, never written to config. */
-export async function commitAll(dir: string, message: string, author: GitIdentity): Promise<boolean> {
-  await prepareStage(dir);
-  await execGit(dir, ['add', '-A', '--', '.', ATOMIC_TEMP_PATHSPEC]);
-  const { stdout } = await execGit(dir, ['status', '--porcelain', '--untracked-files=no']);
+export async function commitAll(dir: string, message: string, author: GitIdentity, opts: StageOptions = {}): Promise<boolean> {
+  await stageAll(dir, opts);
+  return commitStaged(dir, message, author, opts);
+}
+
+async function commitStaged(dir: string, message: string, author: GitIdentity, opts: StageOptions): Promise<boolean> {
+  const run = (args: string[]) => execGit(dir, args, undefined, opts.timeoutMs, opts.signal);
+  const { stdout } = await run(['status', '--porcelain', '--untracked-files=no']);
   if (!stdout.trim()) return false;
-  await execGit(dir, [
+  await run([
     '-c',
     `user.name=${FOLIO_COMMITTER.name}`,
     '-c',
@@ -132,9 +247,13 @@ export async function commitAll(dir: string, message: string, author: GitIdentit
  */
 export async function commitPaths(dir: string, relPaths: readonly string[], message: string, author: GitIdentity): Promise<boolean> {
   const restricted = await restrictedFor(dir);
-  const unique = [...new Set(relPaths.map((p) => p.replace(/^\/+/, '')).filter(Boolean))].filter((p) => !restricted || !isRestrictedPath(restricted, p));
-  if (unique.length === 0) return false;
+  const nested = await nestedRepositories(dir);
   const literal = (p: string): string => `:(literal)${p}`;
+  const allowed = [...new Set(relPaths.map((p) => p.replace(/^\/+/, '')).filter(Boolean))].filter((p) => !restricted || !isRestrictedPath(restricted, p));
+  const inside = allowed.filter((p) => nested.some((folder) => p === folder || p.startsWith(`${folder}/`)));
+  const tracked = new Set(inside.length ? (await execGit(dir, ['ls-files', '-z', '--', ...inside.map(literal)])).stdout.split('\0') : []);
+  const unique = allowed.filter((p) => !inside.includes(p) || tracked.has(p));
+  if (unique.length === 0) return false;
   const present: string[] = [];
   const missing: string[] = [];
   for (const rel of unique) {
@@ -656,8 +775,7 @@ async function mergeOnce(dir: string, branch: string, env: NodeJS.ProcessEnv, re
 
 /** Commits whatever is currently on disk (including unresolved conflict markers) as-is — used right after a conflicted merge. */
 export async function commitConflictState(dir: string): Promise<void> {
-  await prepareStage(dir);
-  await execGit(dir, ['add', '-A', '--', '.', ATOMIC_TEMP_PATHSPEC]);
+  await stageAll(dir);
   await execGit(dir, ['-c', `user.name=${FOLIO_COMMITTER.name}`, '-c', `user.email=${FOLIO_COMMITTER.email}`, 'commit', '-m', 'merge with conflicts']);
 }
 
@@ -692,8 +810,8 @@ export async function filesChangedBetween(dir: string, from: string, to: string,
   return stdout.split('\0').filter(Boolean);
 }
 
-export async function hasRemote(dir: string): Promise<boolean> {
-  const { stdout } = await execGit(dir, ['remote']);
+export async function hasRemote(dir: string, signal?: AbortSignal): Promise<boolean> {
+  const { stdout } = await execGit(dir, ['remote'], undefined, undefined, signal);
   return stdout.split('\n').some((l) => l.trim() === 'origin');
 }
 
@@ -945,8 +1063,7 @@ export async function resetToRemote(
 
   await execGit(dir, ['fetch', 'origin'], env);
 
-  const restricted = await prepareStage(dir);
-  await execGit(dir, ['add', '-A', '--', '.', ATOMIC_TEMP_PATHSPEC]);
+  const { set: restricted } = await stageAll(dir);
   const { stdout: statusOut } = await execGit(dir, ['status', '--porcelain', '--untracked-files=no']);
   if (statusOut.trim()) {
     await execGit(dir, [
@@ -1144,11 +1261,11 @@ function isEmptySet(set: RestrictedSet): boolean {
 }
 
 /** The set to enforce for `dir`, or null: not a space repository, or no remote (nothing can leave it). */
-async function restrictedFor(dir: string): Promise<RestrictedSet | null> {
+async function restrictedFor(dir: string, signal?: AbortSignal): Promise<RestrictedSet | null> {
   const { restrictedSetForDir } = await import('./gitRestricted.js');
   const set = await restrictedSetForDir(dir);
   if (!set) return null;
-  return (await hasRemote(dir)) ? set : null;
+  return (await hasRemote(dir, signal)) ? set : null;
 }
 
 const EXCLUDE_BEGIN = '# >>> folio restricted pages (managed, do not edit)';
@@ -1161,8 +1278,8 @@ function ignoreLine(p: string, dirOnly: boolean): string {
 }
 
 /** Rewrites the Folio-managed block of `.git/info/exclude` (other lines stay) so `git add -A`, `clean -fd` and merges treat the restricted paths as ignored files. */
-async function writeExcludeBlock(dir: string, set: RestrictedSet | null): Promise<void> {
-  const { stdout } = await execGit(dir, ['rev-parse', '--git-path', 'info/exclude']);
+async function writeExcludeBlock(dir: string, set: RestrictedSet | null, signal?: AbortSignal): Promise<void> {
+  const { stdout } = await execGit(dir, ['rev-parse', '--git-path', 'info/exclude'], undefined, undefined, signal);
   const file = path.resolve(dir, stdout.trim());
   const current = await readFile(file, 'utf8').catch(() => '');
   const begin = current.indexOf(EXCLUDE_BEGIN);
@@ -1175,19 +1292,22 @@ async function writeExcludeBlock(dir: string, set: RestrictedSet | null): Promis
   }
   if (next === current) return;
   const { mkdir } = await import('node:fs/promises');
+  signal?.throwIfAborted();
   await mkdir(path.dirname(file), { recursive: true });
   const tmp = `${file}.${randomUUID()}.tmp`;
-  await writeFile(tmp, next);
+  signal?.throwIfAborted();
+  await writeFile(tmp, next, { signal });
   const { rename } = await import('node:fs/promises');
+  signal?.throwIfAborted();
   await rename(tmp, file);
 }
 
 const UNTRACK_BATCH = 100;
 
-async function untrackRestricted(dir: string, set: RestrictedSet): Promise<void> {
+async function untrackRestricted(dir: string, set: RestrictedSet, signal?: AbortSignal): Promise<void> {
   const specs = [...set.files, ...[...set.prefixes].map((p) => p.replace(/\/$/, ''))].map((p) => `:(literal)${p}`);
   for (let i = 0; i < specs.length; i += UNTRACK_BATCH) {
-    await execGit(dir, ['rm', '-r', '-q', '-f', '--cached', '--ignore-unmatch', '--', ...specs.slice(i, i + UNTRACK_BATCH)]);
+    await execGit(dir, ['rm', '-r', '-q', '-f', '--cached', '--ignore-unmatch', '--', ...specs.slice(i, i + UNTRACK_BATCH)], undefined, undefined, signal);
   }
 }
 
@@ -1196,10 +1316,10 @@ async function untrackRestricted(dir: string, set: RestrictedSet): Promise<void>
  * working-tree files stay), so the commit that follows records their deletion and nothing of theirs is staged.
  * Returns the set that applies (null: none).
  */
-export async function prepareStage(dir: string): Promise<RestrictedSet | null> {
-  const set = await restrictedFor(dir);
-  await writeExcludeBlock(dir, set);
-  if (set && !isEmptySet(set)) await untrackRestricted(dir, set);
+export async function prepareStage(dir: string, signal?: AbortSignal): Promise<RestrictedSet | null> {
+  const set = await restrictedFor(dir, signal);
+  await writeExcludeBlock(dir, set, signal);
+  if (set && !isEmptySet(set)) await untrackRestricted(dir, set, signal);
   return set;
 }
 
@@ -1259,8 +1379,7 @@ async function ensureNothingRestrictedLeaves(dir: string, branch: string): Promi
  * tip is kept in `refs/folio/pre-connect` (local, never pushed). Returns the number of restricted paths left out.
  */
 export async function commitFilteredRoot(dir: string, message: string, author: GitIdentity): Promise<{ previousTip: string | null; restricted: number }> {
-  const set = await prepareStage(dir);
-  await execGit(dir, ['add', '-A', '--', '.', ATOMIC_TEMP_PATHSPEC]);
+  const { set } = await stageAll(dir);
   const previousTip = await execGit(dir, ['rev-parse', '--verify', '-q', 'HEAD']).then(
     (r) => r.stdout.trim(),
     () => null,

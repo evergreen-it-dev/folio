@@ -555,6 +555,20 @@ Data tables, forms, file uploads and templates need a connection.
   on by hand, in that dialog and later in the space menu ("Indexing & files…");
   a space bound to a sub-folder is always light. Existing spaces that carry ids
   in their files are not changed.
+- **A folder dropped into `data/repos` becomes a space at the next start**, a
+  vault with a light footprint. Folio leaves an existing `.git` alone and creates
+  a repository for a local folder that has none. **Add a `.gitignore` before the
+  first start.** The first commit includes every file Git does not ignore, even
+  `.env` and plugin settings that the page scan skips. A remote connected later
+  receives those tracked files. Adding ignore rules later leaves them tracked.
+  Folio logs and skips nested repositories. Their files and edits stay out of
+  the outer repository's history. If a folder becomes a repository later, the
+  files already tracked in it stay tracked and new ones are left out.
+  The folder must belong to the user Folio runs as (root in the Docker image),
+  or Git refuses it: a mounted or copied folder keeps its owner from the host.
+  The log names the folder. Change the owner (`chown -R`) and restart.
+  The space has no members until an instance administrator adds them under
+  Administration → Access → Spaces.
 - **What the scan skips is set per space.** `.obsidian/`, `.trash/` and `.git/`
   (like every other dotfile or dot-folder; `.agent` at the root is the one
   exception) and the `assets` folder are always skipped. A space administrator

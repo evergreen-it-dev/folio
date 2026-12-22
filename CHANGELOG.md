@@ -31,6 +31,7 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 - Spanish, Brazilian Portuguese, French, Japanese and Korean no longer show English in the "Connect a git repository" confirmation, the ZIP export hint and three access and audit log entries added in 0.4.14 (reported in #94).
 - Pinned table headers stay visible while the page scrolls in both Reading and Live edit. Hover over the pin or focus it with the keyboard for an explanation.
 - Reading hides table settings immediately after a paragraph or list, including on existing pages.
+- **A folder without a Git repository dropped into `data/repos`** (an Obsidian vault, say) gets one at startup, with a first commit of its files as they are. Until now its edits were never committed and page history failed. Spaces registered that way by an older version are repaired; a space with a remote is left alone. Repositories nested inside the folder are logged and skipped, so their files stay local. The first commit holds every file Git does not ignore, so add a `.gitignore` before the start. In cluster mode, a folder Git cannot read no longer stops a pod from taking over.
 - Selecting part of a TODO label keeps the label intact and the surrounding text in place.
 
 - Changes that take the space lock (page moves, trash restores and purges, tag renames and others) are serialized in the server process even without Redis. Before, they ran unlocked when Redis was absent or unreachable; now a caller that waits too long gets `503` and its change is not applied.

@@ -1217,6 +1217,12 @@ PostgreSQL, not in Git.
   only the paths they touched (a scoped scan); a full `scanSpace` remains the
   fallback and the boot/Git path. Folder-prefix lookups use byte-order range
   indexes (migration 050, `COLLATE "C"`), never `left(path, n) = ...`.
+- A local space whose folder has no Git repository gets one in the boot scan
+  (`git.ensureRepository`, under the space lock, not the boot lock), also a space
+  registered that way by an older version; never a space with a remote. The marker
+  `.git/folio-first-commit` stands for an unfinished first commit. Nested
+  repositories are logged and left out, there and in every later `git add -A`
+  (`stageAll`): walking into one would bypass its own ignore rules.
 - A share payload carries `ownAccess` only for a signed-in reader whose own
   role on that page is viewer or higher; a guest or an outsider must never learn
   the page's space or id from it.

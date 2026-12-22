@@ -869,7 +869,7 @@ async function peekTitleFromRoot(dir: string): Promise<string | null> {
   return null;
 }
 
-/** For every non-empty dir under data/repos not yet in the `spaces` registry, insert a row (rootPath '', no remote -> status 'local'). Visibility stays membership-based — an auto-registered space is invisible to non-admins until someone adds members, by design. Returns the dirs that are spaces afterwards; `onlySlugs` narrows the dirs considered (tests). */
+/** For every non-empty dir under data/repos not yet in the `spaces` registry, insert a row (rootPath '', no remote -> status 'local'). Visibility stays membership-based — an auto-registered space is invisible to non-admins until someone adds members, by design. The repository of a dir without one is created before the space's first scan, outside the boot lock (ensureSpaceRepository). Returns the dirs that are spaces afterwards; `onlySlugs` narrows the dirs considered (tests). */
 export async function registerReposOnBoot(onlySlugs?: readonly string[]): Promise<string[]> {
   await fs.mkdir(REPOS_DIR, { recursive: true });
   const dirs = await listDirs(REPOS_DIR);
@@ -911,9 +911,44 @@ export async function registerReposOnBoot(onlySlugs?: readonly string[]): Promis
     );
     registered.push(slug);
     // eslint-disable-next-line no-console
-    console.log(`[boot] registered pre-existing repo as space "${slug}"${vault ? ' (Obsidian vault: light footprint)' : ''}`);
+    console.log(
+      `[boot] registered pre-existing folder as space "${slug}"${vault ? ' (Obsidian vault: light footprint)' : ''}; it has no members yet, so nobody sees it: an instance administrator adds them under Administration > Access > Spaces`,
+    );
   }
   return registered;
+}
+
+export async function canInitializeSpaceRepository(slug: string): Promise<boolean> {
+  const row = await queryOne<{ repo_url: string | null }>('SELECT repo_url FROM spaces WHERE slug = $1', [slug]);
+  return !!row && !row.repo_url;
+}
+
+/**
+ * A folder dropped into data/repos has no `.git`: without one no edit is ever committed and page history fails. It
+ * gets one here, with a first commit of the files as they are. Also for a space an older version registered that way,
+ * which is why this runs at every boot and not only at registration. Not for a space with a remote: a new history would
+ * have nothing in common with the remote's, and its sync already reports the missing repository.
+ *
+ * Runs from the boot scan, not under the boot lock: committing a large folder can take longer than another process waits
+ * for that lock. The caller holds the space's lock. A failure is logged, never thrown: the pages are indexed either way,
+ * and the next boot tries again.
+ */
+async function ensureSpaceRepository(slug: string, signal?: AbortSignal): Promise<void> {
+  try {
+    if (!(await canInitializeSpaceRepository(slug))) return;
+    const { created } = await git.ensureRepository(repoDir(slug), 'init: import existing folder', signal);
+    if (!created) return;
+    // eslint-disable-next-line no-console
+    console.log(`[boot] space "${slug}" had no git repository: created one with its files as the first commit`);
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.error(`[boot] space "${slug}" has no usable git repository, its edits are not committed until a start succeeds in creating one:`, err);
+    // Usual with Docker: a mounted or copied folder keeps its owner from the host, the server runs as another user.
+    if (err instanceof git.GitError && err.stderr.includes('dubious ownership')) {
+      // eslint-disable-next-line no-console
+      console.error(`[boot] space "${slug}": git refuses a folder owned by another user. Give ${repoDir(slug)} to the user Folio runs as (chown -R) and restart.`);
+    }
+  }
 }
 
 async function refreshRootPathCache(): Promise<void> {
@@ -2376,6 +2411,8 @@ export async function prepareSpacesRegistry(): Promise<string[]> {
  */
 export async function scanSpaceForBoot(slug: string, opts: { signal?: AbortSignal } = {}): Promise<ScanStats> {
   return withSpaceLock(slug, async () => {
+    // Before the scan: the first commit holds the files as they were found, ids the scan stamps go into the next one.
+    await ensureSpaceRepository(slug, opts.signal);
     const stats = await withSpaceWrite(slug, () => scanSpaceImpl(slug, undefined, undefined, undefined, opts.signal));
     await commitStampedIds(slug, stats);
     return stats;
