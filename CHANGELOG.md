@@ -29,6 +29,7 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 - CSV and TSV import through the API ticks a checkbox for `TRUE`, `Yes` and the same words in the interface languages. Before, only `[x]` counted, and every other value was imported as unchecked (reported in #96).
 - Spanish, Brazilian Portuguese, French, Japanese and Korean no longer show English in the "Connect a git repository" confirmation, the ZIP export hint and three access and audit log entries added in 0.4.14 (reported in #94).
+- A table filter "is me" on a person column shows the rows of the signed-in person. In the browser it never knew who was reading and always showed an empty table; Markdown and YAML exports compared the email address instead of the username.
 - Pinned table headers stay visible while the page scrolls in both Reading and Live edit. Hover over the pin or focus it with the keyboard for an explanation.
 - Reading hides table settings immediately after a paragraph or list, including on existing pages.
 - Selecting part of a TODO label keeps the label intact and the surrounding text in place.

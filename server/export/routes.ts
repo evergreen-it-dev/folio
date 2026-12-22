@@ -128,7 +128,7 @@ async function buildExport(
     flatten: boolParam(request, 'flatten', true),
     shareToken,
     tableViewId: queryString(request.query, 'view') || undefined,
-    currentUser: request.authUser?.email,
+    currentUser: request.authUser?.username ?? undefined,
   });
   return { entry, assembled };
 }
@@ -203,7 +203,7 @@ export function registerExportRoutes(app: FastifyInstance): void {
       baseUrl: requestBaseUrl(request),
       flatten: boolParam(request, 'flatten', true),
       tableViewId: queryString(request.query, 'view') || undefined,
-      currentUser: request.authUser?.email,
+      currentUser: request.authUser?.username ?? undefined,
     });
 
     reply.header('Content-Type', 'application/yaml; charset=utf-8');

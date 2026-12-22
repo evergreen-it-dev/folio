@@ -29,6 +29,7 @@ import { SharedPageView } from '../share/SharedPageView';
  */
 
 const patched: unknown[] = [];
+let signedInAs: string | null = null;
 let docForCollab: TableDoc = makeMockTableDoc();
 
 vi.mock('../../tables/collab', () => ({
@@ -66,10 +67,15 @@ vi.mock('../../diagrams', () => ({
   BoardEditor: () => <div data-testid="board-editor" />,
 }));
 
+// Comments on cells need a live session once somebody is signed in; they have their own tests.
+vi.mock('../comments/useTableComments', () => ({
+  useTableComments: () => ({ comments: undefined, button: null, link: null, panel: null }),
+}));
+
 vi.mock('../auth/AuthProvider', () => ({
   useSpaceRole: () => 'editor',
-  // Comments on cells ask who is signed in; nobody is, so the surface stays off.
-  useAuthOptional: () => null,
+  // Nobody is signed in unless a test says so.
+  useAuthOptional: () => (signedInAs ? { user: { id: 'u1', username: signedInAs } } : null),
 }));
 
 const TABLE_META = {
@@ -116,6 +122,7 @@ beforeEach(async () => {
   await i18next.changeLanguage('en');
   docForCollab = makeMockTableDoc();
   patched.length = 0;
+  signedInAs = null;
   window.localStorage.clear();
 });
 
@@ -141,6 +148,19 @@ describe('PageContent — kind === "table"', () => {
     // a role-only check would pass whether or not it was there.
     expect(screen.queryByRole('navigation', { name: 'Outline' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Show outline' })).toBeNull();
+  });
+
+  it('a view filtered by "is me" shows the rows of the signed-in person', async () => {
+    signedInAs = 'dm';
+    const rule = { column: 'owner', operator: 'is_me' as const };
+    docForCollab = { ...docForCollab, views: [{ ...docForCollab.views[0]!, filter: { op: 'and', rules: [rule] } }] };
+    const mine = docForCollab.rows.filter((row) => (row.values.owner as string[]).includes('@dm')).map((row) => row.id);
+    expect(mine.length).toBeGreaterThan(0);
+    stubFetch([{ match: /\/api\/pages\/p1$/, body: { ...TABLE_META } }, { match: /\/mentionable$/, body: { users: [] } }]);
+    renderPage();
+
+    await waitFor(() => expect(screen.getByTestId('grid')).toBeTruthy());
+    expect(screen.getAllByTestId('grid-row').map((row) => row.dataset.rowId)).toEqual(mine);
   });
 
   it('runs CONTROLLED off the CRDT: an edit becomes a patch, and does NOT mutate local state', async () => {

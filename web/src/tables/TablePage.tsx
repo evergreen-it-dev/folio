@@ -109,6 +109,7 @@ export function TablePage({
   highlightRowId,
   onPatch,
   mentionable,
+  currentUser,
   rowLinkFor,
   onActiveViewChange,
   comments,
@@ -217,10 +218,10 @@ export function TablePage({
   const rows = useMemo(() => {
     if (!view) return doc.rows;
     // filter → search → sort, matching the server's own order.
-    const filtered = ignoreFilters ? doc.rows : applyFilters(doc.rows, doc.columns, view.filter);
+    const filtered = ignoreFilters ? doc.rows : applyFilters(doc.rows, doc.columns, view.filter, { currentUser });
     const searched = applySearch(filtered, doc.columns, search);
     return applySort(searched, doc.columns, view.sort);
-  }, [doc.rows, doc.columns, view, search, ignoreFilters]);
+  }, [doc.rows, doc.columns, view, search, ignoreFilters, currentUser]);
 
   // ------------------------------------------------------------ selection
 
@@ -473,7 +474,7 @@ export function TablePage({
       if (undo) undo.runIsolated(apply);
       else apply();
 
-      const filtered = view && !ignoreFilters ? applyFilters([newRow], doc.columns, view.filter) : [newRow];
+      const filtered = view && !ignoreFilters ? applyFilters([newRow], doc.columns, view.filter, { currentUser }) : [newRow];
       const hiddenByFilter = applySearch(filtered, doc.columns, search).length === 0;
       if (hiddenByFilter) {
         onToast?.(t('kanban.createdHidden'), 'info', {
@@ -488,7 +489,7 @@ export function TablePage({
       }
       return { rowId: newRow.id, hiddenByFilter };
     },
-    [dispatch, doc, ignoreFilters, onToast, search, t, undo, view],
+    [currentUser, dispatch, doc, ignoreFilters, onToast, search, t, undo, view],
   );
 
   /**

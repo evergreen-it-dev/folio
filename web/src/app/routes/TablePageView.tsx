@@ -7,6 +7,7 @@ import { TablePage } from '../../tables';
 import type { TableRole } from '../../tables';
 import { useTableCollab, useTableDoc, useTablePatchSink, useTableUndo } from '../../tables/collab';
 import { api } from '../api';
+import { useAuthOptional } from '../auth/AuthProvider';
 import { canEditContent } from '../auth/roles';
 import { useTableComments } from '../comments/useTableComments';
 import { usePagePresence, usePublishPagePresence } from '../presence';
@@ -90,6 +91,7 @@ export interface TablePageViewProps {
  */
 export function TablePageView({ pageId, role, space, collabParams, onViewState }: TablePageViewProps) {
   const { t } = useTranslation('app');
+  const currentUser = useAuthOptional()?.user.username ?? undefined;
   const location = useLocation();
   const [searchParams] = useSearchParams();
   // R23 tail: the grid's active view, reported by TablePage (tables zone).
@@ -190,6 +192,7 @@ export function TablePageView({ pageId, role, space, collabParams, onViewState }
           highlightRowId={rowMissing ? undefined : highlightRowId}
           onPatch={onPatch}
           mentionable={mentionable}
+          currentUser={currentUser}
           rowLinkFor={rowLinkFor}
           onActiveViewChange={setActiveViewId}
           comments={tableComments.comments}
