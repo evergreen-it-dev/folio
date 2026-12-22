@@ -76,9 +76,10 @@ afterEach(async () => {
 });
 
 describe('startCodexLogin', () => {
-  it('returns the URL and code, passes the CLI nothing of the server\'s environment, and keeps one login per user', async () => {
-    process.env.FOLIO_SECRET = 'folio-secret-for-test';
-    process.env.DATABASE_URL = 'postgres://secret';
+  it('returns the URL and code, keeps server secrets out of the CLI environment, and keeps one login per user', async () => {
+    vi.stubEnv('FOLIO_SECRET', 'folio-secret-for-test');
+    vi.stubEnv('DATABASE_URL', 'postgres://secret');
+    vi.stubEnv('LANG', 'C.UTF-8');
     try {
       const { spawnFn, children, calls } = fakeSpawn((child) => child.stdout.write(BANNER));
       const save = vi.fn();
@@ -86,9 +87,16 @@ describe('startCodexLogin', () => {
       expect(state).toMatchObject({ status: 'pending', verificationUrl: 'https://auth.openai.com/codex/device', userCode: 'AB12-CD345' });
       expect(Date.parse(state.expiresAt!)).toBeGreaterThan(Date.now());
       expect(calls[0]!.args).toEqual(['-c', 'cli_auth_credentials_store="file"', 'login', '--device-auth']);
-      expect(Object.keys(calls[0]!.env).sort()).toEqual(['CODEX_HOME', 'HOME', 'PATH', 'TMPDIR'].filter((key) => key in calls[0]!.env).sort());
-      expect(JSON.stringify(calls[0]!.env)).not.toMatch(/folio-secret-for-test|postgres/);
-      expect(calls[0]!.env.HOME).toBe(calls[0]!.env.CODEX_HOME);
+      const env = calls[0]!.env;
+      const optional = [
+        'LANG', 'LC_ALL', 'TZ', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
+        'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'ALL_PROXY',
+        'https_proxy', 'http_proxy', 'no_proxy', 'all_proxy',
+      ].filter(key => process.env[key]);
+      expect(Object.keys(env).sort()).toEqual(['CODEX_HOME', 'HOME', 'PATH', 'TMPDIR', ...optional].sort());
+      expect(env.LANG).toBe('C.UTF-8');
+      expect(JSON.stringify(env)).not.toMatch(/folio-secret-for-test|postgres:\/\/secret/);
+      expect(env.HOME).toBe(env.CODEX_HOME);
 
       // The same pending login again: no second process.
       expect(await startCodexLogin('u1', { save, spawnFn, binary: '/fake/codex', base })).toEqual(state);
@@ -96,8 +104,7 @@ describe('startCodexLogin', () => {
       expect(getCodexLoginState('u1')).toEqual(state);
       expect(getCodexLoginState('u2')).toEqual({ status: 'idle' });
     } finally {
-      delete process.env.FOLIO_SECRET;
-      delete process.env.DATABASE_URL;
+      vi.unstubAllEnvs();
     }
   });
 
