@@ -6,6 +6,7 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ### Added
 
+- The README in German (`README.de.md`): a shorter version of the English README, linked from the top of it.
 - Choose one to five levels of child pages directly in a page tree block. The tree updates immediately, and Source still opens the Markdown.
 - Type `@` in a page to search all available space members, including people without usernames. Picking someone without a username inserts their full name. The picker shows the number of matches.
 
