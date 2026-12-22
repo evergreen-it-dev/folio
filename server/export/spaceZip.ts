@@ -8,6 +8,7 @@ import { HttpError } from '../errors.js';
 import * as pageAccess from '../pageAccess.js';
 import { SIDECAR_DIR, sidecarRelPath } from '../propsSidecar.js';
 import * as storage from '../storage.js';
+import { readRepoBytes } from '../cluster/lateWrite.js';
 
 export interface SpaceZip {
   archive: Buffer;
@@ -82,7 +83,7 @@ export async function buildSpaceZip(space: string, viewer: User): Promise<SpaceZ
             throw err;
           }
         }
-        zip.file(rel, await fs.readFile(abs), { date: stat.mtime });
+        zip.file(rel, await readRepoBytes(abs), { date: stat.mtime });
         files += 1;
       }
     }

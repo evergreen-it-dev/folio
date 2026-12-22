@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { pageSaving } from './errors.js';
+import * as cluster from './cluster/index.js';
 
 // A write admitted before a pause may finish its own nested work (e.g. a
 // create followed by a scan). Tasks inherited from a finished write cannot.
@@ -14,6 +15,8 @@ function nested(space: string): boolean {
 
 export function requireWritableSpace(space: string): void {
   if (paused.has(space) && !nested(space)) throw pageSaving();
+  // Cluster mode: refuse space writes while this pod does not currently hold the instance lease.
+  if (cluster.isClusterMode() && !cluster.getHeldLease()) throw pageSaving();
 }
 
 export async function withSpaceWrite<T>(space: string, fn: () => Promise<T>): Promise<T> {

@@ -91,7 +91,7 @@ function errorStatus(error: unknown, replyStatus: number): number {
 /** Errors that mean "the client went away", not "the server broke". */
 const IGNORED_ERRORS = [/aborted/i, /ECONNRESET/, /EPIPE/, /socket hang up/i];
 
-const IGNORED_TRANSACTIONS = [/\/api\/health\b/, /^(GET|HEAD) \/(assets|a|files)\//, /^GET \/(favicon|robots|og\/)/];
+const IGNORED_TRANSACTIONS = [/\/api\/health\b/, /\/(healthz|readyz)\b/, /^(GET|HEAD) \/(assets|a|files)\//, /^GET \/(favicon|robots|og\/)/];
 
 let enabled = false;
 

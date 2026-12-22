@@ -40,7 +40,7 @@ import type {
   AssistantRunStep,
   User,
 } from '../../shared/contracts.js';
-import { conflict } from '../errors.js';
+import { conflict, pageSaving } from '../errors.js';
 import type { PoolClient } from 'pg';
 import { getPool, query, queryOne, withTransaction } from '../db/pool.js';
 import * as assistantStore from './store.js';
@@ -54,6 +54,7 @@ import { createGenerationProgress, realToolName, type GenerationProgress, type G
 import { createApprovalStore, type ApprovalStore, type DecideResult } from './runtime/guard/approvals.js';
 import { createRunTiming, type RunTiming, type RunTimingSnapshot } from './runTiming.js';
 import { reconcileFinalText, withParagraphGap } from './runText.js';
+import * as cluster from '../cluster/index.js';
 
 /** After a distributive Omit — plain `Omit<Union, K>` collapses a discriminated union to its common-key intersection, silently dropping the per-variant fields (`message`, `text`, `code`, …). This distributes over each member first. */
 type DistributiveOmit<T, K extends keyof T> = T extends unknown ? Omit<T, K> : never;
@@ -96,6 +97,23 @@ interface RunState {
   approvals: ApprovalStore;
   /** A tool call (or another non-text event) happened since the last text: the next text chunk starts a new paragraph. */
   textGap: boolean;
+  /** Cluster mode: the pod that owns the ai_runs row (every write is guarded by it); null in single-instance mode. */
+  podId: string | null;
+  /** runsFenceGeneration when the run started: a fence since then makes every later write of this run a no-op. */
+  fenceGen: number;
+  fenced: boolean;
+}
+
+/** Bumped by fenceAllRuns (cluster fence / step-down). */
+let runsFenceGeneration = 0;
+
+function isFenced(run: RunState): boolean {
+  return run.fenced || run.fenceGen !== runsFenceGeneration;
+}
+
+/** The pod that owns new runs: its id in cluster mode, null otherwise. */
+function currentPodId(): string | null {
+  return cluster.isClusterMode() ? (cluster.getHeldLease()?.podId ?? cluster.clusterRuntime()?.podId ?? null) : null;
 }
 
 /** Live runs — kept 15 min after a terminal state (for late subscribers/replay), then only `ai_runs` in the DB has the history. */
@@ -183,31 +201,36 @@ async function dbInsertRun(client: PoolClient, row: {
   space: string | null;
   pageId: string | null;
   userMessageId: string;
+  podId: string | null;
 }): Promise<void> {
   await client.query(
-    `INSERT INTO ai_runs (id, conversation_id, user_id, run_mode, status, space, page_id, user_message_id)
-     VALUES ($1, $2, $3, $4, 'running', $5, $6, $7)`,
-    [row.id, row.conversationId, row.userId, row.runMode, row.space, row.pageId, row.userMessageId],
+    `INSERT INTO ai_runs (id, conversation_id, user_id, run_mode, status, space, page_id, user_message_id, pod_id)
+     VALUES ($1, $2, $3, $4, 'running', $5, $6, $7, $8)`,
+    [row.id, row.conversationId, row.userId, row.runMode, row.space, row.pageId, row.userMessageId, row.podId],
   );
 }
 
-async function dbPersistProgress(runId: string, progress: { text: string; stepStatus: string | null; stepLabel: string | null }): Promise<void> {
+async function dbPersistProgress(run: RunState, progress: { text: string; stepStatus: string | null; stepLabel: string | null }): Promise<void> {
+  if (isFenced(run)) return;
   await query(
-    `UPDATE ai_runs SET text = $2, step_status = $3, step_label = $4, updated_at = now() WHERE id = $1`,
-    [runId, progress.text, progress.stepStatus, progress.stepLabel],
+    `UPDATE ai_runs SET text = $2, step_status = $3, step_label = $4, updated_at = now() WHERE id = $1 AND pod_id IS NOT DISTINCT FROM $5`,
+    [run.id, progress.text, progress.stepStatus, progress.stepLabel, run.podId],
   );
 }
 
 type Runner = { query: (text: string, params?: unknown[]) => Promise<{ rowCount: number | null }> };
+/** Who may still write the row: its pod (null in single-instance mode). */
+type RunOwner = { id: string; podId: string | null };
 const poolRunner: Runner = { query: (text, params) => getPool().query(text, params) };
 
 type FinalWrite = { status: 'done' | 'error' | 'cancelled'; text: string; messageId: string | null; error: string | null; timing: RunTimingSnapshot | null };
 
 /** The terminal write is conditional on `running`; returns how many rows it changed (0: the row was already settled, by this run's own earlier commit or by someone else). */
-async function dbFinishRun(client: Runner, runId: string, final: FinalWrite): Promise<number> {
+async function dbFinishRun(client: Runner, owner: RunOwner, final: FinalWrite): Promise<number> {
   const res = await client.query(
-    `UPDATE ai_runs SET status = $2, text = $3, message_id = $4, error = $5, timing = $6::jsonb, finished_at = now(), updated_at = now() WHERE id = $1 AND status = 'running'`,
-    [runId, final.status, final.text, final.messageId, final.error, final.timing ? JSON.stringify(final.timing) : null],
+    `UPDATE ai_runs SET status = $2, text = $3, message_id = $4, error = $5, timing = $6::jsonb, finished_at = now(), updated_at = now()
+      WHERE id = $1 AND status = 'running' AND pod_id IS NOT DISTINCT FROM $7`,
+    [owner.id, final.status, final.text, final.messageId, final.error, final.timing ? JSON.stringify(final.timing) : null, owner.podId],
   );
   return res.rowCount ?? 0;
 }
@@ -225,9 +248,9 @@ class RunSettledElsewhere extends Error {
 const RELEASED_MESSAGE = 'the run was released before it finished';
 
 /** The finishing write of a run: `final` plus the row check. Inside a transaction, a row that is no longer `running` aborts it. */
-async function finishInTransaction(client: PoolClient, runId: string, final: FinalWrite): Promise<void> {
-  if ((await dbFinishRun(client, runId, final)) > 0) return;
-  const row = await client.query<{ status: string; message_id: string | null }>('SELECT status, message_id FROM ai_runs WHERE id = $1', [runId]);
+async function finishInTransaction(client: PoolClient, owner: RunOwner, final: FinalWrite): Promise<void> {
+  if ((await dbFinishRun(client, owner, final)) > 0) return;
+  const row = await client.query<{ status: string; message_id: string | null }>('SELECT status, message_id FROM ai_runs WHERE id = $1', [owner.id]);
   throw new RunSettledElsewhere(row.rows[0]?.status ?? 'missing', row.rows[0]?.message_id ?? null);
 }
 
@@ -238,7 +261,7 @@ function isPermanentDbError(err: unknown): boolean {
 }
 
 /** Terminal writes that kept failing: retried on the maintenance timer until they land, they hit a permanent error, or MAX_PENDING_ATTEMPTS pass (the stale sweep releases the row anyway). */
-const pendingFinals = new Map<string, { final: FinalWrite; attempts: number }>();
+const pendingFinals = new Map<string, { final: FinalWrite; attempts: number; podId: string | null; fenceGen: number }>();
 const MAX_PENDING_ATTEMPTS = 40;
 /** How long the inline first try of an error write may hold back the client's event. */
 const INLINE_WRITE_TIMEOUT_MS = 2_500;
@@ -246,7 +269,7 @@ let maintenanceTimer: NodeJS.Timeout | undefined;
 
 /** One process-wide timer (started by the first run): retries pending terminal writes and releases abandoned rows. */
 function ensureMaintenanceTimer(): void {
-  if (maintenanceTimer) return;
+  if (maintenanceTimer || maintenanceStopped) return;
   maintenanceTimer = setInterval(() => {
     void flushPendingFinals();
     void sweepStaleRuns();
@@ -254,10 +277,30 @@ function ensureMaintenanceTimer(): void {
   maintenanceTimer.unref?.();
 }
 
+/** Set by a cluster step-down or fence: no maintenance until the next acquisition starts it again. */
+let maintenanceStopped = false;
+
+/** Cluster acquisition: (re)starts the maintenance timer. Idempotent. */
+export function startMaintenanceTimer(): void {
+  maintenanceStopped = false;
+  ensureMaintenanceTimer();
+}
+
+/** Cluster step-down / fence. Idempotent. */
+export function stopMaintenanceTimer(): void {
+  maintenanceStopped = true;
+  if (maintenanceTimer) clearInterval(maintenanceTimer);
+  maintenanceTimer = undefined;
+}
+
 async function flushPendingFinals(): Promise<void> {
   for (const [runId, entry] of [...pendingFinals]) {
+    if (entry.fenceGen !== runsFenceGeneration) {
+      pendingFinals.delete(runId);
+      continue;
+    }
     try {
-      await dbFinishRun(poolRunner, runId, entry.final);
+      await dbFinishRun(poolRunner, { id: runId, podId: entry.podId }, entry.final);
       pendingFinals.delete(runId);
     } catch (err) {
       entry.attempts += 1;
@@ -273,13 +316,22 @@ async function flushPendingFinals(): Promise<void> {
 
 /** Marks `running` rows with a stale heartbeat as errors, except runs this process is really running. Covers a crashed process, whoever it was. */
 async function sweepStaleRuns(): Promise<number> {
+  if (cluster.isClusterMode() && !cluster.getHeldLease()) return 0;
   try {
     const live = [...runsById.values()].filter((r) => r.status === 'running').map((r) => r.id);
-    const rows = await query<{ id: string }>(
-      `UPDATE ai_runs SET status = 'error', error = $3, finished_at = now(), updated_at = now()
-        WHERE status = 'running' AND heartbeat_at < now() - make_interval(secs => $1) AND id <> ALL($2::uuid[]) RETURNING id`,
-      [STALE_RUN_HEARTBEAT_MS / 1000, live, ABANDONED_MESSAGE],
-    );
+    const podId = currentPodId();
+    const rows = cluster.isClusterMode()
+      ? await query<{ id: string }>(
+          `UPDATE ai_runs SET status = 'error', error = $3, finished_at = now(), updated_at = now()
+            WHERE status = 'running' AND pod_id IS NOT DISTINCT FROM $4
+              AND heartbeat_at < now() - make_interval(secs => $1) AND id <> ALL($2::uuid[]) RETURNING id`,
+          [STALE_RUN_HEARTBEAT_MS / 1000, live, ABANDONED_MESSAGE, podId],
+        )
+      : await query<{ id: string }>(
+          `UPDATE ai_runs SET status = 'error', error = $3, finished_at = now(), updated_at = now()
+            WHERE status = 'running' AND heartbeat_at < now() - make_interval(secs => $1) AND id <> ALL($2::uuid[]) RETURNING id`,
+          [STALE_RUN_HEARTBEAT_MS / 1000, live, ABANDONED_MESSAGE],
+        );
     if (rows.length > 0) console.warn(`assistant runs: released ${rows.length} abandoned run(s): ${rows.map((r) => r.id).join(', ')}`);
     return rows.length;
   } catch (err) {
@@ -309,7 +361,8 @@ async function withFinalRetry<T>(write: () => Promise<T>): Promise<T> {
  * When it fails or times out, retries with backoff and then the pending set run in the background; a permanent error is only logged.
  */
 async function persistErrorFinal(run: RunState, final: FinalWrite): Promise<void> {
-  const attempt = dbFinishRun(poolRunner, run.id, final).then(() => null);
+  if (isFenced(run)) return;
+  const attempt = dbFinishRun(poolRunner, run, final).then(() => null);
   let timer: NodeJS.Timeout | undefined;
   const timedOut = new Promise<Error>((resolve) => {
     timer = setTimeout(() => resolve(new Error('the terminal write timed out')), INLINE_WRITE_TIMEOUT_MS);
@@ -327,12 +380,13 @@ async function persistErrorFinal(run: RunState, final: FinalWrite): Promise<void
     return;
   }
   console.warn(`assistant run ${run.id}: failed to persist terminal error:`, failure instanceof Error ? failure.message : failure);
-  void withFinalRetry(() => dbFinishRun(poolRunner, run.id, final)).catch((err) => {
+  void withFinalRetry(() => (isFenced(run) ? Promise.resolve(0) : dbFinishRun(poolRunner, run, final))).catch((err) => {
     if (isPermanentDbError(err)) {
       console.error(`assistant run ${run.id}: terminal write rejected, not retried:`, err instanceof Error ? err.message : err);
       return;
     }
-    pendingFinals.set(run.id, { final, attempts: 0 });
+    if (isFenced(run)) return;
+    pendingFinals.set(run.id, { final, attempts: 0, podId: run.podId, fenceGen: run.fenceGen });
     ensureMaintenanceTimer();
   });
 }
@@ -444,20 +498,30 @@ const RUN_IN_PROGRESS_MESSAGE = 'This assistant conversation is already processi
  * or this process already knows the run is over (its final write is still pending). True when the start may be tried again.
  */
 async function releaseStaleRun(conversationId: string): Promise<boolean> {
+  if (cluster.isClusterMode() && !cluster.getHeldLease()) return false;
+  const podId = currentPodId();
   const row = await queryOne<{ id: string }>(`SELECT id FROM ai_runs WHERE conversation_id = $1 AND status = 'running'`, [conversationId]);
   if (!row) return true; // it finished between the violation and now: just try again
   const local = runsById.get(row.id);
   if (local && local.status === 'running') return false;
   const released = local
     ? await query<{ id: string }>(
-        `UPDATE ai_runs SET status = 'error', error = $2, finished_at = now(), updated_at = now() WHERE id = $1 AND status = 'running' RETURNING id`,
-        [row.id, local.error ?? RELEASED_MESSAGE],
+        `UPDATE ai_runs SET status = 'error', error = $2, finished_at = now(), updated_at = now()
+          WHERE id = $1 AND status = 'running' AND pod_id IS NOT DISTINCT FROM $3 RETURNING id`,
+        [row.id, local.error ?? RELEASED_MESSAGE, podId],
       )
-    : await query<{ id: string }>(
-        `UPDATE ai_runs SET status = 'error', error = $3, finished_at = now(), updated_at = now()
-          WHERE id = $1 AND status = 'running' AND heartbeat_at < now() - make_interval(secs => $2) RETURNING id`,
-        [row.id, STALE_RUN_HEARTBEAT_MS / 1000, ABANDONED_MESSAGE],
-      );
+    : cluster.isClusterMode()
+      ? await query<{ id: string }>(
+          `UPDATE ai_runs SET status = 'error', error = $3, finished_at = now(), updated_at = now()
+            WHERE id = $1 AND status = 'running' AND pod_id IS NOT DISTINCT FROM $4
+              AND heartbeat_at < now() - make_interval(secs => $2) RETURNING id`,
+          [row.id, STALE_RUN_HEARTBEAT_MS / 1000, ABANDONED_MESSAGE, podId],
+        )
+      : await query<{ id: string }>(
+          `UPDATE ai_runs SET status = 'error', error = $3, finished_at = now(), updated_at = now()
+            WHERE id = $1 AND status = 'running' AND heartbeat_at < now() - make_interval(secs => $2) RETURNING id`,
+          [row.id, STALE_RUN_HEARTBEAT_MS / 1000, ABANDONED_MESSAGE],
+        );
   if (released.length > 0) console.warn(`assistant runs: released abandoned run ${row.id} of conversation ${conversationId}`);
   return released.length > 0;
 }
@@ -468,17 +532,27 @@ function isActiveRunViolation(err: unknown): boolean {
 }
 
 export async function startRun(input: StartRunInput): Promise<{ runId: string; conversationId: string }> {
+  const startFenceGen = runsFenceGeneration;
+  const startLease = cluster.isClusterMode() ? cluster.getHeldLease() : null;
+  if (cluster.isClusterMode() && !startLease) throw pageSaving();
+  const checkStartNotFenced = () => {
+    if (!cluster.acceptsTraffic() || startFenceGen !== runsFenceGeneration) throw pageSaving();
+    if (cluster.isClusterMode() && cluster.getHeldLease()?.generation !== startLease?.generation) throw pageSaving();
+  };
   await authorizeAssistantNavigation(input.user, input);
+  checkStartNotFenced();
   if (input.publicSpace && input.runMode !== 'ask') throw conflict('a public-site assistant run is Ask-only');
   const conversationId = input.conversation.id;
   if (activeByConversation.has(conversationId)) throw conflict(RUN_IN_PROGRESS_MESSAGE);
 
   const runId = randomUUID();
+  const podId = startLease ? startLease.podId : currentPodId();
   // Reserve the slot synchronously (before the first await) so two concurrent
   // POSTs for the same conversation can't both pass the check above.
   activeByConversation.set(conversationId, runId);
   try {
     for (let attempt = 0; ; attempt++) {
+      checkStartNotFenced();
       try {
         // The user's message and the run row are one unit: either both exist or neither. The unique index
         // (migration 073) is the real "one active run per conversation" guard; the in-memory check above is a fast path.
@@ -492,7 +566,9 @@ export async function startRun(input: StartRunInput): Promise<{ runId: string; c
             space: input.space ?? null,
             pageId: input.pageId ?? null,
             userMessageId: userMessage.id,
+            podId,
           });
+          checkStartNotFenced();
         });
         break;
       } catch (err) {
@@ -502,8 +578,9 @@ export async function startRun(input: StartRunInput): Promise<{ runId: string; c
         throw conflict(RUN_IN_PROGRESS_MESSAGE);
       }
     }
+    checkStartNotFenced();
   } catch (err) {
-    activeByConversation.delete(conversationId);
+    if (activeByConversation.get(conversationId) === runId) activeByConversation.delete(conversationId);
     throw err;
   }
 
@@ -552,6 +629,9 @@ export async function startRun(input: StartRunInput): Promise<{ runId: string; c
       onResolved: (resolved) => emit(run, { type: 'approval_resolved', ...resolved }),
     }),
     textGap: false,
+    podId,
+    fenceGen: startFenceGen,
+    fenced: false,
   };
   runsById.set(runId, run);
   run.pingTimer = setInterval(() => pingAll(run), PING_INTERVAL_MS);
@@ -559,7 +639,8 @@ export async function startRun(input: StartRunInput): Promise<{ runId: string; c
   ensureMaintenanceTimer();
   run.heartbeatTimer = setInterval(() => {
     if (run.status !== 'running') return;
-    void query(`UPDATE ai_runs SET heartbeat_at = now() WHERE id = $1 AND status = 'running'`, [run.id]).catch((err) => {
+    if (isFenced(run)) return;
+    void query(`UPDATE ai_runs SET heartbeat_at = now() WHERE id = $1 AND status = 'running' AND pod_id IS NOT DISTINCT FROM $2`, [run.id, run.podId]).catch((err) => {
       console.warn(`assistant run ${run.id}: heartbeat failed:`, err instanceof Error ? err.message : err);
     });
   }, HEARTBEAT_INTERVAL_MS);
@@ -644,7 +725,7 @@ function maybePersist(run: RunState): void {
   const now = Date.now();
   if (now - run.lastPersist < PERSIST_THROTTLE_MS) return;
   run.lastPersist = now;
-  void dbPersistProgress(run.id, { text: run.text, stepStatus: run.step?.status ?? null, stepLabel: run.step?.label ?? null }).catch((err) => {
+  void dbPersistProgress(run, { text: run.text, stepStatus: run.step?.status ?? null, stepLabel: run.step?.label ?? null }).catch((err) => {
     console.warn(`assistant run ${run.id}: progress persist failed:`, err instanceof Error ? err.message : err);
   });
 }
@@ -765,6 +846,7 @@ function withoutSecret(err: unknown, secret: string): unknown {
 }
 
 async function finishDone(run: RunState, replyText: string): Promise<void> {
+  if (isFenced(run)) return settle(run);
   // Any text still sitting in the batcher's buffer becomes its own `delta`
   // event now, ahead of `complete` — a live subscriber's streamText should
   // already equal the final text by the time `complete` arrives, not jump.
@@ -773,22 +855,25 @@ async function finishDone(run: RunState, replyText: string): Promise<void> {
   replyText = reconcileFinalText(run.text, replyText);
   const timing = snapshotTiming(run);
   // The answer and the terminal state of the run are one unit: a crash cannot leave a `done` run without its answer, or an answer with a run still `running`.
-  let saved: assistantStore.AssistantMessageRow;
+  let saved: assistantStore.AssistantMessageRow | null;
   try {
-    saved = await withFinalRetry(() =>
-      withTransaction(async (client) => {
+    saved = await withFinalRetry(() => {
+      if (isFenced(run)) return Promise.resolve(null);
+      return withTransaction(async (client) => {
         const message = await assistantStore.insertMessage(run.conversationId, 'assistant', replyText, client);
-        await finishInTransaction(client, run.id, { status: 'done', text: replyText, messageId: message.id, error: null, timing });
+        await finishInTransaction(client, run, { status: 'done', text: replyText, messageId: message.id, error: null, timing });
         return message;
-      }),
-    );
+      });
+    });
   } catch (err) {
+    if (isFenced(run)) return settle(run);
     // The row is `done` with a message: an earlier try of this very write committed although its client saw an error. Take that answer, never a second one.
     const stored = err instanceof RunSettledElsewhere && err.status === 'done' && err.messageId ? await assistantStore.findMessageById(err.messageId) : null;
     if (!stored) throw err instanceof RunSettledElsewhere ? new Error(RELEASED_MESSAGE) : err;
     saved = stored;
     replyText = stored.content;
   }
+  if (!saved || isFenced(run)) return settle(run);
   run.status = 'done';
   run.text = replyText;
   run.messageId = saved.id;
@@ -800,22 +885,26 @@ async function finishDone(run: RunState, replyText: string): Promise<void> {
 }
 
 async function finishCancelled(run: RunState): Promise<void> {
+  if (isFenced(run)) return settle(run);
   run.deltaBatcher.flush();
   const timing = snapshotTiming(run);
   let messageId: string | null;
   try {
-    messageId = await withFinalRetry(() =>
-      withTransaction(async (client) => {
+    messageId = await withFinalRetry(() => {
+      if (isFenced(run)) return Promise.resolve(null);
+      return withTransaction(async (client) => {
         const saved = run.text.trim() ? await assistantStore.insertMessage(run.conversationId, 'assistant', run.text, client) : null;
-        await finishInTransaction(client, run.id, { status: 'cancelled', text: run.text, messageId: saved?.id ?? null, error: null, timing });
+        await finishInTransaction(client, run, { status: 'cancelled', text: run.text, messageId: saved?.id ?? null, error: null, timing });
         return saved?.id ?? null;
-      }),
-    );
+      });
+    });
   } catch (err) {
+    if (isFenced(run)) return settle(run);
     // An earlier try of this write committed although its client saw an error: keep that outcome.
     if (err instanceof RunSettledElsewhere && err.status === 'cancelled') messageId = err.messageId;
     else throw err instanceof RunSettledElsewhere ? new Error(RELEASED_MESSAGE) : err;
   }
+  if (isFenced(run)) return settle(run);
   run.messageId = messageId;
   run.status = 'cancelled';
   run.finishedAt = new Date().toISOString();
@@ -826,6 +915,7 @@ async function finishCancelled(run: RunState): Promise<void> {
 }
 
 async function finishError(run: RunState, err: unknown): Promise<void> {
+  if (isFenced(run)) return settle(run);
   run.deltaBatcher.flush();
   const message = err instanceof Error ? err.message : String(err);
   const timing = snapshotTiming(run);
@@ -841,6 +931,8 @@ async function finishError(run: RunState, err: unknown): Promise<void> {
 }
 
 function settle(run: RunState): void {
+  if (settled.has(run)) return;
+  settled.add(run);
   // Whatever ended the run (done, error, timeout, stop), a request still waiting for the user is denied and can no longer be answered.
   run.approvals.close();
   if (run.pingTimer) clearInterval(run.pingTimer);
@@ -851,6 +943,8 @@ function settle(run: RunState): void {
   const evictTimer = setTimeout(() => runsById.delete(run.id), RETAIN_MS);
   evictTimer.unref?.();
 }
+
+const settled = new WeakSet<RunState>();
 
 /** `runId` ownership + status, without the replay side effects of `subscribe` — routes.ts uses this to decide between the live path and the DB fallback, and to 404 a run that belongs to someone else before hijacking the response. */
 export function peek(runId: string): { userId: string; conversationId: string; status: AssistantRunStatus } | null {
@@ -889,7 +983,7 @@ export async function stop(runId: string, userId: string): Promise<boolean> {
     // Terminal in memory, but its row may still say `running` (the final write failed): write the state now instead of leaving the conversation blocked.
     const final: FinalWrite = pendingFinals.get(run.id)?.final ?? { status: run.status as FinalWrite['status'], text: run.text, messageId: run.messageId, error: run.error, timing: null };
     try {
-      await dbFinishRun(poolRunner, run.id, final);
+      await dbFinishRun(poolRunner, run, final);
       pendingFinals.delete(run.id);
     } catch (err) {
       console.warn(`assistant run ${run.id}: stop could not write the terminal state:`, err instanceof Error ? err.message : err);
@@ -939,12 +1033,37 @@ export async function markRunsInterrupted(timeoutMs = 3_000): Promise<number> {
   const ids = [...live.filter((r) => r.status === 'running').map((r) => r.id), ...pendingFinals.keys()];
   if (ids.length > 0) {
     const write = query<{ id: string }>(
-      `UPDATE ai_runs SET status = 'error', error = 'server restarted', finished_at = now(), updated_at = now() WHERE id = ANY($1::uuid[]) AND status = 'running' RETURNING id`,
-      [ids],
+      `UPDATE ai_runs SET status = 'error', error = 'server restarted', finished_at = now(), updated_at = now()
+        WHERE id = ANY($1::uuid[]) AND status = 'running' AND pod_id IS NOT DISTINCT FROM $2 RETURNING id`,
+      [ids, currentPodId()],
     ).then((rows) => rows.length);
     await Promise.race([write, sleepUnref(left()).then(() => 0)]).catch(() => 0);
   }
   return live.length;
+}
+
+/**
+ * Cluster fence: every live run stops here and now and never writes its row again (the new leader's sweeper marks it).
+ * The maps are emptied, so a conversation is not stuck behind a run of a former term if this pod leads again.
+ */
+export function fenceAllRuns(): void {
+  runsFenceGeneration++;
+  stopMaintenanceTimer();
+  pendingFinals.clear();
+  for (const run of runsById.values()) {
+    if (run.status !== 'running') continue;
+    run.fenced = true;
+    emit(run, { type: 'stopped', conversationId: run.conversationId });
+    run.subscribers.clear();
+    if (run.pingTimer) clearInterval(run.pingTimer);
+    if (run.heartbeatTimer) clearInterval(run.heartbeatTimer);
+    run.approvals.close();
+    run.deltaBatcher.dispose();
+    abortRun(run);
+    settle(run);
+  }
+  activeByConversation.clear();
+  runsById.clear();
 }
 
 function abortRun(run: RunState): void {

@@ -71,6 +71,7 @@ import * as pageAccess from './pageAccess.js';
 import { getPublicSpace, publicReadablePageIds } from './publicSites.js';
 import { serveHeadersForPath } from './safeServe.js';
 import * as storage from './storage.js';
+import { readRepoTextFile } from './cluster/lateWrite.js';
 import type { PageIndexEntry } from './storage.js';
 import { queryString } from './validate.js';
 import { setSentryUser } from './sentry.js';
@@ -221,7 +222,7 @@ async function pageReferences(page: PageSource): Promise<Set<string>> {
     if (cached?.key === key) {
       refs = cached.refs;
     } else {
-      const text = await fs.readFile(page.absPath, 'utf8').catch(() => '');
+      const text = await readRepoTextFile(page.absPath).catch(() => '');
       refs = page.kind === 'canvas' ? canvasReferencedFiles(text, page.relPath, page.space) : referencedFiles(text, page.relPath, page.space);
       referenceCache.delete(page.id);
       referenceCache.set(page.id, { key, refs });
@@ -365,7 +366,7 @@ export async function unindexedRestrictedId(space: string, relPath: string): Pro
   if (!stat?.isFile() || stat.size > 4 * 1024 * 1024) return undefined;
   let id: unknown;
   try {
-    id = matter(await fs.readFile(abs, 'utf8'), {}).data.id;
+    id = matter(await readRepoTextFile(abs), {}).data.id;
   } catch {
     return undefined;
   }

@@ -74,6 +74,24 @@ export function newListenClient(): Client {
   return new Client({ connectionString, options: connectionOptions(), keepAlive: true, keepAliveInitialDelayMillis: 30_000, connectionTimeoutMillis: 10_000 });
 }
 
+/**
+ * The cluster lease connection (server/cluster/coordinator.ts): outside the pool so a saturated pool or a slow scan can
+ * never starve lease renewal, with short timeouts so a hung socket fails fast while the monotonic watchdog keeps counting.
+ */
+export function newClusterLeaseClient(): Client {
+  loadEnv();
+  const connectionString = process.env.DATABASE_URL;
+  if (!connectionString) throw new Error('DATABASE_URL is not set (check .env)');
+  return new Client({
+    connectionString,
+    options: connectionOptions(),
+    statement_timeout: 2_000,
+    query_timeout: 2_500,
+    connectionTimeoutMillis: 2_000,
+    keepAlive: true,
+  });
+}
+
 export async function query<T extends object = Record<string, unknown>>(text: string, params?: unknown[]): Promise<T[]> {
   const res = await getPool().query(text, params);
   return res.rows as T[];

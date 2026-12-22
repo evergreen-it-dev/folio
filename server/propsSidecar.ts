@@ -26,6 +26,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { PageKind } from '../shared/contracts.js';
 import { readFrontmatterBlock, writeFrontmatterKeys, type FrontmatterKeyEdit } from './frontmatter.js';
+import { writeFileAtomic } from './atomicWrite.js';
+import { readRepoTextFile, removeRepoPath, repairIfStaleLateWrite } from './cluster/lateWrite.js';
 
 export const SIDECAR_DIR = '.folio';
 export const SIDECAR_SUFFIX = '.props.yaml';
@@ -86,13 +88,24 @@ export async function readSidecarText(contentRoot: string, pageRelPath: string):
   if (unsafeRel(pageRelPath)) return null;
   const rel = sidecarRelPath(pageRelPath);
   if (!(await dirsAreSafe(contentRoot, path.posix.dirname(rel)))) return null;
+  const abs = absOf(contentRoot, rel);
+  // Repair stale late-writes (including a stale unlink or oversized write) before lstat, and let DB/lease errors propagate.
+  await repairIfStaleLateWrite(abs);
+  let st;
   try {
-    const abs = absOf(contentRoot, rel);
-    const st = await fs.lstat(abs);
-    if (!st.isFile() || st.size > SIDECAR_MAX_BYTES) return null;
-    return await fs.readFile(abs, 'utf8');
-  } catch {
-    return null;
+    st = await fs.lstat(abs);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+    throw err;
+  }
+  if (!st.isFile() || st.size > SIDECAR_MAX_BYTES) return null;
+  try {
+    return await readRepoTextFile(abs);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR') return null;
+    throw err;
   }
 }
 
@@ -163,17 +176,14 @@ export async function putSidecarText(contentRoot: string, pageRelPath: string, t
   const abs = absOf(contentRoot, rel);
   if (text === null || text === '') {
     const st = await fs.lstat(abs).catch(() => null);
-    if (st && (st.isFile() || st.isSymbolicLink())) await fs.rm(abs, { force: true });
+    if (st && (st.isFile() || st.isSymbolicLink())) await removeRepoPath(abs);
     await pruneEmptyDirs(contentRoot, path.posix.dirname(rel));
     return rel;
   }
   await ensureSidecarDirs(contentRoot, path.posix.dirname(rel));
   const st = await fs.lstat(abs).catch(() => null);
-  if (st?.isSymbolicLink()) await fs.rm(abs, { force: true });
-  // The `.<name>.….tmp` shape git.ts keeps out of every `git add -A` (ATOMIC_TEMP_PATHSPEC), like storage.writeFileAtomic.
-  const tmp = path.join(path.dirname(abs), `.${path.basename(abs)}.${process.pid}.${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}.tmp`);
-  await fs.writeFile(tmp, text, 'utf8');
-  await fs.rename(tmp, abs);
+  if (st?.isSymbolicLink()) await removeRepoPath(abs);
+  await writeFileAtomic(abs, text);
   return rel;
 }
 
@@ -194,9 +204,14 @@ export async function listSidecars(contentRoot: string): Promise<Map<string, str
       const pageRel = pageRelOfSidecar(rel);
       if (!pageRel) continue;
       const abs = path.join(absDir, dirent.name);
+      // Repair before lstat and let DB/lease errors propagate; isolate per-file FS read errors so one unreadable sidecar never drops the rest.
+      await repairIfStaleLateWrite(abs);
       const st = await fs.lstat(abs).catch(() => null);
-      if (!st || st.size > SIDECAR_MAX_BYTES) continue;
-      const text = await fs.readFile(abs, 'utf8').catch(() => null);
+      if (!st || !st.isFile() || st.size > SIDECAR_MAX_BYTES) continue;
+      const text = await readRepoTextFile(abs).catch((err) => {
+        if (['ENOENT', 'EISDIR', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO'].includes(err?.code)) return null;
+        throw err;
+      });
       if (text !== null) out.set(pageRel, text);
     }
   }

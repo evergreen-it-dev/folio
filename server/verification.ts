@@ -233,8 +233,11 @@ export async function runReviewReminders(now: Date = new Date()): Promise<Remind
 
 const FIRST_RUN_DELAY_MS = 2 * 60 * 1000;
 
-/** Starts the daily reminder job (the pattern of collab.ts's backup pruning; one process, so no duplicates). The first pass waits for the boot scan. */
+let reminderTimers: { first: NodeJS.Timeout; daily: NodeJS.Timeout } | undefined;
+
+/** Starts the daily reminder job (the pattern of collab.ts's backup pruning; one process, so no duplicates). The first pass waits for the boot scan. Idempotent. */
 export function startReviewReminders(): void {
+  if (reminderTimers) return;
   const tick = (): void => {
     void runReviewReminders()
       .then((run) => {
@@ -248,8 +251,15 @@ export function startReviewReminders(): void {
         console.error('[verification] review reminders failed:', err);
       });
   };
-  setTimeout(tick, FIRST_RUN_DELAY_MS).unref();
-  setInterval(tick, DAY_MS).unref();
+  reminderTimers = { first: setTimeout(tick, FIRST_RUN_DELAY_MS).unref(), daily: setInterval(tick, DAY_MS).unref() };
+}
+
+/** Cluster fence / step-down: a pod that no longer leads sends no reminders. Idempotent. */
+export function stopReviewReminders(): void {
+  if (!reminderTimers) return;
+  clearTimeout(reminderTimers.first);
+  clearInterval(reminderTimers.daily);
+  reminderTimers = undefined;
 }
 
 /** For tests and tools: how many review_due rows a page has had in the last `days`. */

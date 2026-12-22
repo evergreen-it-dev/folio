@@ -56,6 +56,29 @@ function tempPathFor(dir: string, base: string): string {
  * and not `.md`, so no scan indexes it, and is removed if anything fails.
  */
 export async function writeFileAtomic(abs: string, content: string | Buffer): Promise<void> {
+  if (repoWriteHook?.tracks(abs)) {
+    const bytes = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
+    return repoWriteHook.write(abs, bytes, () => rawWriteFileAtomic(abs, bytes), { exclusive: false });
+  }
+  return rawWriteFileAtomic(abs, content);
+}
+
+/**
+ * Cluster mode (server/cluster/lateWrite.ts) routes every write under data/repos through a lease-fenced protocol. A hook,
+ * not an import: this module stays dependency-free (assets.ts uses it and never touches space repos).
+ */
+export interface RepoWriteHook {
+  tracks(abs: string): boolean;
+  /** Fences, records, runs `perform` (the actual disk mutation), then commits the file's generation. */
+  write(abs: string, bytes: Buffer, perform: () => Promise<void>, opts: { exclusive: boolean }): Promise<void>;
+}
+let repoWriteHook: RepoWriteHook | null = null;
+export function registerRepoWriteHook(hook: RepoWriteHook | null): void {
+  repoWriteHook = hook;
+}
+
+/** writeFileAtomic without the cluster hook: for the hook itself. */
+export async function rawWriteFileAtomic(abs: string, content: string | Buffer): Promise<void> {
   const tmp = tempPathFor(path.dirname(abs), path.basename(abs));
   try {
     // The replaced file keeps its mode: a doc committed as 100755 used to come
@@ -89,9 +112,10 @@ export async function writeFileAtomicExclusive(dir: string, stem: string, ext: s
     for (let n = 1; ; n++) {
       const name = n === 1 ? `${baseStem}${ext}` : `${baseStem}-${n}${ext}`;
       const absPath = path.join(dir, name);
+      const publish = (op: () => Promise<void>) => (repoWriteHook?.tracks(absPath) ? repoWriteHook.write(absPath, content, op, { exclusive: true }) : op());
       if (linksWork) {
         try {
-          await fs.link(tmp, absPath);
+          await publish(() => fs.link(tmp, absPath));
           return { name, absPath };
         } catch (err) {
           const code = (err as NodeJS.ErrnoException).code;
@@ -117,7 +141,7 @@ export async function writeFileAtomicExclusive(dir: string, stem: string, ext: s
         } catch (err) {
           if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
         }
-        await fs.rename(tmp, absPath);
+        await publish(() => fs.rename(tmp, absPath));
         return { name, absPath };
       } finally {
         await fs.rmdir(claim).catch(() => undefined);

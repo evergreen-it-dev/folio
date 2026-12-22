@@ -35,6 +35,7 @@ import { getPool, query, queryOne, withTransaction } from './db/pool.js';
 import { restrictionChainSql } from './access/roleSql.js';
 import { withSpaceWrite } from './spaceWrites.js';
 import { isAtomicTempName, removeOrphanTempFile, writeFileAtomic, writeFileAtomicExclusive } from './atomicWrite.js';
+import * as lateWrite from './cluster/lateWrite.js';
 import { withSpaceLock } from './db/redis.js';
 import * as links from './links.js';
 import * as pageIndex from './indexV2/store.js';
@@ -70,7 +71,8 @@ const matter = (typeof matterNS === 'function' ? matterNS : (matterNS as unknown
 
 const SERVER_DIR = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(SERVER_DIR, '..');
-export const REPOS_DIR = path.join(APP_ROOT, 'data', 'repos');
+import { REPOS_DIR } from './reposDir.js';
+export { REPOS_DIR };
 const LEGACY_SPACES_DIR = path.join(APP_ROOT, 'data', 'spaces');
 const TEMPLATES_DIR_NAME = '_templates';
 
@@ -129,6 +131,18 @@ function rememberSpaceCaches(space: string, rootPath: string, lightFootprint: bo
   rootPathCache.set(space, rootPath);
   if (lightFootprint) lightFootprintCache.add(space);
   else lightFootprintCache.delete(space);
+}
+
+/**
+ * Cluster fence and acquisition (server/cluster): every per-space cache a former term may have filled. The next
+ * prepareSpacesRegistry refills the root paths. Public-site caches are dropped by the caller (publicSites.ts).
+ */
+export function clearSpaceCaches(): void {
+  rootPathCache.clear();
+  lightFootprintCache.clear();
+  pageIdClaims.clear();
+  derivedIdCache.clear();
+  indexOnlyOrphanClaims.clear();
 }
 
 function forgetSpaceCaches(space: string): void {
@@ -413,7 +427,7 @@ function sameDocText(a: string, b: string): boolean {
  * into its SOURCE file's block); by default it is the file at `abs` itself.
  */
 async function persistDocFrontmatter(abs: string, data: FolioFrontmatter, body: string, base?: { raw: string | undefined }): Promise<void> {
-  const baseRaw = base ? base.raw : await fs.readFile(abs, 'utf8').catch(() => undefined);
+  const baseRaw = base ? base.raw : await lateWrite.readRepoTextFileOptional(abs);
   await writeFileAtomic(abs, mergeFrontmatter(baseRaw, data, body));
 }
 
@@ -1405,7 +1419,7 @@ export async function readCanvasRaw(id: string): Promise<{ text: string } | { er
   if (size > CANVAS_MAX_BYTES) {
     return { error: `The canvas file is too large to show (${Math.round(size / 1024 / 1024)} MB; the limit is ${CANVAS_MAX_BYTES / 1024 / 1024} MB).` };
   }
-  return { text: await fs.readFile(entry.absPath, 'utf8') };
+  return { text: await lateWrite.readRepoTextFile(entry.absPath) };
 }
 
 /**
@@ -1435,7 +1449,7 @@ export async function reindexSidecarProperties(entry: PageIndexEntry, data: Reco
 export async function rewriteCanvasFile(id: string, transform: (raw: string) => string): Promise<boolean> {
   const entry = await requireEntry(id);
   if (entry.kind !== 'canvas') throw badRequest('page is not a canvas');
-  const raw = await fs.readFile(entry.absPath, 'utf8').catch(() => null);
+  const raw = await lateWrite.readRepoTextFile(entry.absPath).catch(() => null);
   if (raw === null || raw.length > CANVAS_MAX_BYTES) return false;
   const next = transform(raw);
   if (next === raw) return false;
@@ -1866,8 +1880,11 @@ export function scanMergedSpace(space: string): Promise<ScanStats> {
 }
 
 /** The scan itself; with a `scope` it only visits those paths (see scanPaths) and skips every whole-space step: the stale-row cleanup, the files-index mirror, the sidecar comparison. */
-async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress) => void, restoredAccess?: RestoredAccess, scope?: ScanScope): Promise<ScanStats> {
+async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress) => void, restoredAccess?: RestoredAccess, scope?: ScanScope, signal?: AbortSignal): Promise<ScanStats> {
   const startedAt = Date.now();
+  // Cluster mode: a write a former leader left stalled is repaired BEFORE the (mtime, size) fast path could skip it.
+  await lateWrite.repairStaleLateWritesForSpace(space);
+  let visited = 0;
   const appliedRules = new Set<PageAccessRule>();
   const root = spaceDir(space);
   indexOnlyOrphanClaims.delete(space);
@@ -1972,6 +1989,8 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
       return;
     }
 
+    // A step-down or fence during acquisition stops a long scan within 50 files.
+    if (++visited % 50 === 0) signal?.throwIfAborted();
     const reportProcessed = () => {
       processedFiles++;
       onProgress?.({ processedFiles, totalFiles });
@@ -2055,6 +2074,8 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
         }
         await upsertPagesIndexRow(entry, indexedStat.mtime, indexedStat.size, give);
         if (give) appliedRules.add(give);
+        // Adopt legitimate external edits / trash restores into page_file_generations (cluster mode only; no-op in off mode).
+        if (!mark.rewritten) await lateWrite.recordExternalFileGeneration(abs).catch(() => undefined);
       }
     } catch (err) {
       failedFiles++;
@@ -2228,6 +2249,12 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
   // Paths whose page went away (or moved: its row now carries the new path): links that meant them are re-resolved.
   // (A scoped scan has not seen the rest of the space, so it removes nothing.)
   const removedPaths = scope ? [] : existingRows.map((r) => r.path).filter((p) => !stillPresent.has(p));
+  if (!scope && removedPaths.length > 0) {
+    // External deletions (including trash moves outside the protocol): record tombstones in cluster mode.
+    for (const rel of removedPaths) {
+      await lateWrite.recordExternalFileGeneration(path.join(root, ...rel.split('/'))).catch(() => undefined);
+    }
+  }
   if (scope) {
     // nothing to clean up
   } else if (stillPresent.size > 0) {
@@ -2347,9 +2374,9 @@ export async function prepareSpacesRegistry(): Promise<string[]> {
  * with a page write or a git sync on the same space exactly like performSync's
  * own scan does.
  */
-export async function scanSpaceForBoot(slug: string): Promise<ScanStats> {
+export async function scanSpaceForBoot(slug: string, opts: { signal?: AbortSignal } = {}): Promise<ScanStats> {
   return withSpaceLock(slug, async () => {
-    const stats = await scanSpace(slug);
+    const stats = await withSpaceWrite(slug, () => scanSpaceImpl(slug, undefined, undefined, undefined, opts.signal));
     await commitStampedIds(slug, stats);
     return stats;
   });
@@ -2364,7 +2391,8 @@ export async function scanSpaceForBoot(slug: string): Promise<ScanStats> {
 async function commitStampedIds(space: string, stats: Pick<ScanStats, 'idsStamped'>): Promise<void> {
   if (stats.idsStamped <= 0) return;
   try {
-    await git.commitAll(repoDir(space), `folio: stamp page ids (${stats.idsStamped} pages)`, { name: 'Folio', email: 'folio@instance' });
+    const dir = repoDir(space);
+    await lateWrite.commitAllVerified(space, dir, () => git.commitAll(dir, `folio: stamp page ids (${stats.idsStamped} pages)`, { name: 'Folio', email: 'folio@instance' }));
   } catch (err) {
     // eslint-disable-next-line no-console
     console.error(`[scan] ${space}: could not commit the stamped page ids:`, err);
@@ -3150,7 +3178,7 @@ export async function createPage(body: CreatePageBody, initial?: CreatePageIniti
         ],
         rows: [],
       };
-      await fs.writeFile(path.join(spaceDir(body.space), relPath), serializeTableFile(doc), 'utf8');
+      await writeFileAtomic(path.join(spaceDir(body.space), relPath), serializeTableFile(doc));
     } else if (body.kind === 'form') {
       // Round FORMS: "+ → Form" creates the form AND its paired data table
       // in one shot (spec: "1:1 pair") — two direct-file writes, same
@@ -3195,7 +3223,7 @@ export async function createPage(body: CreatePageBody, initial?: CreatePageIniti
         ],
         rows: [],
       };
-      await fs.writeFile(path.join(spaceDir(body.space), tableRelPath), serializeTableFile(tableDoc), 'utf8');
+      await writeFileAtomic(path.join(spaceDir(body.space), tableRelPath), serializeTableFile(tableDoc));
       writtenFiles.push(tableRelPath);
 
       const formDoc: FormDoc = {
@@ -3206,7 +3234,7 @@ export async function createPage(body: CreatePageBody, initial?: CreatePageIniti
         fields: deriveFieldsFromColumns(starterColumns),
         body: '',
       };
-      await fs.writeFile(path.join(spaceDir(body.space), relPath), serializeFormFile(formDoc), 'utf8');
+      await writeFileAtomic(path.join(spaceDir(body.space), relPath), serializeFormFile(formDoc));
     } else if (body.kind === 'base') {
       // Obsidian Bases: the file is Obsidian's YAML and carries no id — the id rides a claim, the path's own
       // deterministic id unless the client minted one (as a light-footprint doc's does). The starter is one
@@ -3218,7 +3246,7 @@ export async function createPage(body: CreatePageBody, initial?: CreatePageIniti
       const starter =
         (parentPath ? `filters:\n  and:\n    - file.inFolder(${JSON.stringify(parentPath)})\n` : '') +
         'views:\n  - type: table\n    name: Table\n    order:\n      - file.name\n      - file.folder\n      - file.tags\n      - file.mtime\n    sort:\n      - property: file.mtime\n        direction: DESC\n';
-      await fs.writeFile(abs, initial?.baseSource ?? starter, 'utf8');
+      await writeFileAtomic(abs, initial?.baseSource ?? starter);
     } else {
       const docExt = await defaultDocExt(body.space, parentPath);
       if (initial?.exactName && fileStem) {
@@ -3270,7 +3298,7 @@ export async function uploadFilePage(space: string, parentPathRaw: string, origi
     const relPath = await uniqueRelPath(space, parentPath, stem, ext);
     const destAbs = path.join(spaceDir(space), relPath);
 
-    await fs.writeFile(destAbs, bytes);
+    await writeFileAtomic(destAbs, bytes);
 
     await scanPaths(space, { files: [relPath] });
     let entryId = await getEntryIdByExactPath(space, relPath);
@@ -3287,7 +3315,7 @@ export async function uploadFilePage(space: string, parentPathRaw: string, origi
 export async function readBaseRaw(id: string): Promise<{ entry: PageIndexEntry; text: string }> {
   const entry = await requireEntry(id);
   if (entry.kind !== 'base') throw badRequest('page is not a base');
-  const text = await fs.readFile(entry.absPath, 'utf8').catch((err: NodeJS.ErrnoException) => {
+  const text = await lateWrite.readRepoTextFile(entry.absPath).catch((err: NodeJS.ErrnoException) => {
     if (err.code === 'ENOENT') throw notFound('page');
     throw err;
   });
@@ -3306,7 +3334,7 @@ export async function writeBaseRaw(id: string, transform: (current: string, entr
   if (first.kind !== 'base') throw badRequest('page is not a base');
   return withSpaceLock(first.space, async () => {
     const entry = await requireEntry(id);
-    const current = await fs.readFile(entry.absPath, 'utf8');
+    const current = await lateWrite.readRepoTextFile(entry.absPath);
     const next = await transform(current, entry);
     if (next === null || next === current) return { entry, text: current, written: false };
     await writeFileAtomic(entry.absPath, next);
@@ -3361,7 +3389,7 @@ export async function changeFilePageExtension(id: string, newExt: string): Promi
     // Captured before the rename and the rescan, same reason as renamePageSlug.
     const backlinks = await links.getBacklinks(id);
     claimBinaryId(destAbs, id);
-    await fs.rename(entry.absPath, destAbs);
+    await lateWrite.renameRepoPath(entry.absPath, destAbs);
     await followSidecars(entry.space, [[entry.relPath, newRelPath, false]]);
     await scanSpace(entry.space);
     return { meta: toPageMeta(await requireEntry(id)), moved: [{ id, oldRelPath: entry.relPath, newRelPath, backlinks }] };
@@ -3528,7 +3556,7 @@ async function writeFolioMeta(file: string, name: string): Promise<void> {
   const trimmedName = name.trim();
   if (!trimmedName) return;
   let existing: Record<string, unknown> = {};
-  const raw = await fs.readFile(file, 'utf8').catch(() => undefined);
+  const raw = await lateWrite.readRepoTextFileOptional(file);
   if (raw !== undefined) {
     let value: unknown;
     try {
@@ -3546,7 +3574,7 @@ async function writeFolioMeta(file: string, name: string): Promise<void> {
   const body = `${JSON.stringify({ ...existing, v: 1, name: trimmedName }, null, 2)}\n`;
   if (body === raw) return;
   await fs.mkdir(path.dirname(file), { recursive: true });
-  await fs.writeFile(file, body, 'utf8');
+  await writeFileAtomic(file, body);
 }
 
 /**
@@ -3849,10 +3877,17 @@ export async function connectSpaceToRepo(
       // GHSA-f4q8 B: what is pushed is ONE fresh root commit of the working tree WITHOUT the restricted pages (their
       // files, folders, sidecars and attachments only they use): the history behind it, which holds every past
       // version of those pages, never leaves the server (the old tip is kept in refs/folio/pre-connect, local only).
-      const root = await git.commitFilteredRoot(dir, `docs(${space}): connect to remote`, { name: 'Folio', email: 'folio@instance' });
-      previousTip = root.previousTip;
-      restrictedPages = root.restricted;
+      await lateWrite.commitAllVerified(space, dir, async () => {
+        const next = await git.commitFilteredRoot(dir, `docs(${space}): connect to remote`, { name: 'Folio', email: 'folio@instance' });
+        // Capture the first non-null tip in case commitAllVerified rebuilds the root commit or throws before returning.
+        if (previousTip === null && next.previousTip !== null) previousTip = next.previousTip;
+        restrictedPages = next.restricted;
+        return true;
+      });
+      const pushGate = await lateWrite.beforePush(space, dir, branch, () => git.commitAll(dir, `docs(${space}): repair before connect push`, { name: 'Folio', email: 'folio@instance' }));
+      if (pushGate && !pushGate.ok) throw new Error('repository history contains an unverified stale write; push aborted');
       await git.push(dir, branch, askpassScript, undefined, token);
+      await lateWrite.afterPush(space, pushGate);
     } catch (err) {
       await git.revertFilteredRoot(dir, previousTip).catch(() => {});
       await git.removeRemote(dir, 'origin').catch(() => {});
@@ -3945,7 +3980,7 @@ export async function patchEntryContent(entry: PageIndexEntry, newBody: string):
  */
 async function readFrontmatterData(abs: string): Promise<Record<string, unknown>> {
   try {
-    return matter(await fs.readFile(abs, 'utf8')).data as Record<string, unknown>;
+    return matter(await lateWrite.readRepoTextFile(abs)).data as Record<string, unknown>;
   } catch {
     return {};
   }
@@ -4055,7 +4090,7 @@ export async function rewriteDocFrontmatter(
 ): Promise<{ entry: PageIndexEntry; written: boolean }> {
   return withDirectPageWrite(id, async (entry) => {
     if (entry.kind !== 'doc') throw badRequest('page is not a document');
-    const raw = await fs.readFile(entry.absPath, 'utf8');
+    const raw = await lateWrite.readRepoTextFile(entry.absPath);
     const next = await rewrite(raw, entry);
     if (next === null || next === raw) return { entry, written: false };
     await writeFileAtomic(entry.absPath, next);
@@ -4093,7 +4128,7 @@ export async function rewriteTableFormFrontmatter(
 ): Promise<{ entry: PageIndexEntry; written: boolean }> {
   return withDirectPageWrite(id, async (entry) => {
     if (entry.kind !== 'table' && entry.kind !== 'form') throw badRequest('page is not a data table or a form');
-    const raw = await fs.readFile(entry.absPath, 'utf8');
+    const raw = await lateWrite.readRepoTextFile(entry.absPath);
     const next = await rewrite(raw, entry);
     if (next === null || next === raw) return { entry, written: false };
     await writeFileAtomic(entry.absPath, next);
@@ -4135,11 +4170,11 @@ async function writeLockedDocBody(
   if (entry.kind !== 'doc') throw badRequest('page is not a document');
   const icon = resolveIconCoverOverride(overrideIcon, entry.icon);
   const cover = resolveIconCoverOverride(overrideCover, entry.cover);
-  // A missing file is a page moved or deleted since the row was read — never re-created here (see requireFileAtIndexedPath). Any other read error keeps the old fallback.
-  const raw = await fs.readFile(entry.absPath, 'utf8').catch((err: NodeJS.ErrnoException) => {
+  // A missing file is a page moved or deleted since the row was read — never re-created here (see requireFileAtIndexedPath).
+  // Database or lease errors from readRepoTextFile MUST propagate instead of returning undefined and dropping foreign frontmatter keys.
+  const raw = await lateWrite.readRepoTextFile(entry.absPath).catch((err: NodeJS.ErrnoException) => {
     if (err.code === 'ENOENT') throw conflict('the page was moved or deleted meanwhile, reload and try again');
-    if (validate) throw err;
-    return undefined;
+    throw err;
   });
   // A hint is a path from when the room was opened: the file there may be another page's by now (a rename, a move).
   if (entry === entryHint && raw !== undefined) {
@@ -4190,7 +4225,7 @@ export async function setDocMetadata(entry: PageIndexEntry, patch: { order?: num
     const cover = resolveIconCoverOverride(patch.cover, fresh.cover);
     if (order === fresh.explicitOrder && icon === fresh.icon && cover === fresh.cover) return;
     await requireFileAtIndexedPath(fresh.absPath);
-    const raw = await fs.readFile(fresh.absPath, 'utf8');
+    const raw = await lateWrite.readRepoTextFile(fresh.absPath);
     const { body } = splitLeadingFrontmatter(raw);
     await persistDocFrontmatter(fresh.absPath, { id: docFileId(fresh.space, fresh.id), order, status: fresh.explicitStatus, icon, cover }, body, { raw });
     await query('UPDATE pages_index SET sort_order = COALESCE($2, sort_order), icon = $3, cover = $4 WHERE id = $1',
@@ -4267,7 +4302,7 @@ export async function setPageDecoration(
     const order = patch.order ?? fresh.explicitOrder;
     const icon = resolveIconCoverOverride(patch.icon, fresh.icon);
     if (order === fresh.explicitOrder && icon === fresh.icon) return;
-    const raw = await fs.readFile(fresh.absPath, 'utf8');
+    const raw = await lateWrite.readRepoTextFile(fresh.absPath);
     let next: string;
     if (kind === 'board') {
       const header = splitBoardHeader(raw);
@@ -4362,7 +4397,7 @@ async function writeLockedBoardSvg(entry: PageIndexEntry, svg: string, force: bo
   const { id } = entry;
   if (entry.kind !== 'board') throw badRequest('page is not a board');
 
-  const current = await fs.readFile(entry.absPath, 'utf8');
+  const current = await lateWrite.readRepoTextFile(entry.absPath);
   const currentElements = excalidrawLiveElementCount(current);
   const nextElements = excalidrawLiveElementCount(svg);
   if (
@@ -4400,7 +4435,7 @@ export async function readFreshDocBody(id: string): Promise<string> {
   const entry = await requireEntry(id);
   if (entry.kind !== 'doc') throw badRequest('page is not a document');
   // The index row can outlive the file for a moment (a concurrent move/delete): that is a missing page, not a server fault.
-  const raw = await fs.readFile(entry.absPath, 'utf8').catch((err: NodeJS.ErrnoException) => {
+  const raw = await lateWrite.readRepoTextFile(entry.absPath).catch((err: NodeJS.ErrnoException) => {
     if (err.code === 'ENOENT') throw notFound('page');
     throw err;
   });
@@ -4410,7 +4445,7 @@ export async function readFreshDocBody(id: string): Promise<string> {
 export async function readBoardSvg(id: string): Promise<string> {
   const entry = await requireEntry(id);
   if (entry.kind !== 'board') throw badRequest('page is not a board');
-  return fs.readFile(entry.absPath, 'utf8');
+  return lateWrite.readRepoTextFile(entry.absPath);
 }
 
 /**
@@ -4429,7 +4464,7 @@ export function composeTableFile(doc: TableDoc, entry: Pick<PageIndexEntry, 'exp
 export async function readFreshTableDoc(id: string): Promise<TableDoc> {
   const entry = await requireEntry(id);
   if (entry.kind !== 'table') throw badRequest('page is not a data table');
-  const raw = await fs.readFile(entry.absPath, 'utf8');
+  const raw = await lateWrite.readRepoTextFile(entry.absPath);
   return parseStoredTable(raw);
 }
 
@@ -4456,7 +4491,7 @@ export async function writeTableDoc(id: string, doc: TableDoc): Promise<PageMeta
   return withDocFileLock(id, async () => {
     const entry = await requireEntry(id);
     if (entry.kind !== 'table') throw badRequest('page is not a data table');
-    const prev = await fs.readFile(entry.absPath, 'utf8');
+    const prev = await lateWrite.readRepoTextFile(entry.absPath);
     return writeLockedTable(entry, doc, prev);
   });
 }
@@ -4467,7 +4502,7 @@ export async function writeTableDoc(id: string, doc: TableDoc): Promise<PageMeta
 export async function modifyClosedTable(id: string, change: (current: TableDoc) => TableDoc): Promise<{ doc: TableDoc; meta: PageMeta }> {
   return withDirectBodyWrite(id, async (entry) => {
     if (entry.kind !== 'table') throw badRequest('page is not a data table');
-    const raw = await fs.readFile(entry.absPath, 'utf8');
+    const raw = await lateWrite.readRepoTextFile(entry.absPath);
     const doc = change(parseStoredTable(raw));
     return { doc, meta: await writeLockedTable(entry, doc, raw) };
   });
@@ -4506,7 +4541,7 @@ export async function renameDocDirect(id: string, title: string, opts?: { refuse
     if (entry.kind !== 'doc') throw badRequest('page is not a document');
     if (opts?.refuseSpaceRoot && entry.isIndex && entry.dirPath === '') throw badRequest('cannot rename the space root');
     await requireFileAtIndexedPath(entry.absPath);
-    const raw = await fs.readFile(entry.absPath, 'utf8');
+    const raw = await lateWrite.readRepoTextFile(entry.absPath);
     const updated = replaceFirstH1(splitLeadingFrontmatter(raw).body, title);
     await persistDocFrontmatter(entry.absPath, { id: docFileId(entry.space, entry.id), order: entry.explicitOrder, status: entry.explicitStatus, icon: entry.icon, cover: entry.cover }, updated, { raw });
     if (entry.isIndex && entry.dirPath === '') await noteSpaceNameChange(entry.space, extractH1(updated) ?? title);
@@ -4530,7 +4565,7 @@ export async function setBoardTitle(id: string, title: string): Promise<PageMeta
   return withDirectPageWrite(id, async (entry) => {
     if (entry.kind !== 'board') throw badRequest('page is not a board');
     const clean = title.trim();
-    const raw = await fs.readFile(entry.absPath, 'utf8');
+    const raw = await lateWrite.readRepoTextFile(entry.absPath);
     const { icon } = splitBoardHeader(raw);
     await writeFileAtomic(entry.absPath, withBoardHeader(raw, entry.id, entry.explicitOrder, clean, icon));
     const updatedAt = new Date().toISOString();
@@ -4577,14 +4612,14 @@ export async function renameTableFile(id: string, title: string): Promise<PageMe
 export async function readFreshFormRaw(id: string): Promise<string> {
   const entry = await requireEntry(id);
   if (entry.kind !== 'form') throw badRequest('page is not a form');
-  return fs.readFile(entry.absPath, 'utf8');
+  return lateWrite.readRepoTextFile(entry.absPath);
 }
 
 /** Reads and PARSES a form page's current file. Throws (not a FormParseError return) — same "every caller needs a real doc" reasoning as readFreshTableDoc. */
 export async function readFreshFormDoc(id: string): Promise<FormDoc> {
   const entry = await requireEntry(id);
   if (entry.kind !== 'form') throw badRequest('page is not a form');
-  const raw = await fs.readFile(entry.absPath, 'utf8');
+  const raw = await lateWrite.readRepoTextFile(entry.absPath);
   const parsed = parseFormFile(raw);
   if (isFormParseError(parsed)) throw badRequest(`form file is invalid: ${parsed.message}`);
   return parsed;
@@ -4611,7 +4646,7 @@ export async function writeFormDoc(
 async function modifyForm(id: string, change: (current: FormDoc) => FormDoc, beforeWrite?: (raw: string) => void): Promise<PageMeta> {
   return withDirectPageWrite(id, async (entry) => {
     if (entry.kind !== 'form') throw badRequest('page is not a form');
-    const prev = await fs.readFile(entry.absPath, 'utf8');
+    const prev = await lateWrite.readRepoTextFile(entry.absPath);
     beforeWrite?.(prev);
     const current = parseFormFile(prev);
     if (isFormParseError(current)) throw badRequest(`form file is invalid: ${current.message}`);
@@ -4650,7 +4685,7 @@ async function modifyForm(id: string, change: (current: FormDoc) => FormDoc, bef
 export async function healFormTablePath(id: string, freshTableRelPath: string): Promise<void> {
   await withDirectPageWrite(id, async (entry) => {
     if (entry.kind !== 'form') return;
-    const prev = await fs.readFile(entry.absPath, 'utf8');
+    const prev = await lateWrite.readRepoTextFile(entry.absPath);
     const current = parseFormFile(prev);
     if (isFormParseError(current) || current.table === freshTableRelPath) return;
     const next: FormDoc = { ...current, table: freshTableRelPath };
@@ -4694,7 +4729,7 @@ export async function createFormFromTable(tableId: string): Promise<PageMeta> {
     fields: deriveFieldsFromColumns(table.columns),
     body: '',
   };
-  await fs.writeFile(path.join(spaceDir(tableEntry.space), relPath), serializeFormFile(doc), 'utf8');
+  await writeFileAtomic(path.join(spaceDir(tableEntry.space), relPath), serializeFormFile(doc));
   await scanSpace(tableEntry.space);
   const entry = await getEntry(id);
   if (!entry) throw new Error('internal: form created but not indexed');
@@ -4784,17 +4819,17 @@ export async function movePageTracked(id: string, toParentPathRaw: string): Prom
     await claimIdsForMove(space, srcAbs, destAbs);
     if (childDirSrcAbs && childDirDestAbs) await claimIdsForMove(space, childDirSrcAbs, childDirDestAbs);
     // The index row can outlive the file (a delete or move that has not been rescanned yet): a conflict, not a server fault.
-    await fs.rename(srcAbs, destAbs).catch((err: NodeJS.ErrnoException) => {
+    await lateWrite.renameRepoPath(srcAbs, destAbs).catch((err: NodeJS.ErrnoException) => {
       if (err.code === 'ENOENT') throw conflict('the page was moved or deleted meanwhile, reload and try again');
       throw err;
     });
     if (childDirSrcAbs && childDirDestAbs) {
       try {
-        await fs.rename(childDirSrcAbs, childDirDestAbs);
+        await lateWrite.renameRepoPath(childDirSrcAbs, childDirDestAbs);
       } catch (err) {
         // Two renames are not atomic — restore the file before rethrowing so
         // a partial move never lands on disk.
-        await fs.rename(destAbs, srcAbs);
+        await lateWrite.renameRepoPath(destAbs, srcAbs);
         throw err;
       }
     }
@@ -4894,10 +4929,9 @@ async function rewritePageFileId(space: string, abs: string, kind: PageKind, new
     const icon = validStringField(parsedFm.data.icon);
     const parsedTable = parseTableFile(raw);
     if (isTableParseError(parsedTable)) throw badRequest(`cannot copy an invalid data table: ${parsedTable.message}`);
-    await fs.writeFile(
+    await writeFileAtomic(
       abs,
       withTablePageFields(serializeTableFile({ ...parsedTable, meta: { ...parsedTable.meta, id: newId } }), order, icon, raw),
-      'utf8',
     );
   } else if (kind === 'form') {
     // Round FORMS: re-stamp the id only, same shape as 'table' above — the
@@ -4912,10 +4946,9 @@ async function rewritePageFileId(space: string, abs: string, kind: PageKind, new
     const icon = validStringField(parsedFm.data.icon);
     const parsedForm = parseFormFile(raw);
     if (isFormParseError(parsedForm)) throw badRequest(`cannot copy an invalid form: ${parsedForm.message}`);
-    await fs.writeFile(
+    await writeFileAtomic(
       abs,
       withTablePageFields(serializeFormFile({ ...parsedForm, meta: { ...parsedForm.meta, id: newId } }), order, icon, raw),
-      'utf8',
     );
   } else if (kind === 'pdf' || kind === 'office' || kind === 'canvas' || kind === 'base' || kind === 'artifact') {
     // Never rewritten (see "Binary page files"; a canvas is never written either; an artifact bundle carries no id):
@@ -5087,7 +5120,7 @@ async function copySubtreeAssigningFreshIds(
   rootFileAbsInSrc?: string,
   rootOverrideContent?: string,
 ): Promise<CopiedSubtree> {
-  await fs.cp(srcDirAbs, destDirAbs, { recursive: true, filter: keep });
+  await lateWrite.copyRepoPath(srcDirAbs, destDirAbs, { filter: keep });
   const rootRel = rootFileAbsInSrc ? path.relative(srcDirAbs, rootFileAbsInSrc) : undefined;
   let rootId = '';
   const copied: CopiedSubtree['copied'] = [];
@@ -5227,7 +5260,7 @@ async function copyPageInternal(
     if (source.kind === 'doc') {
       const body = liveContent ?? (await readFreshDocBody(id));
       // Merged into the SOURCE file's block, so another tool's keys travel with the copy.
-      const sourceRaw = await fs.readFile(source.absPath, 'utf8').catch(() => undefined);
+      const sourceRaw = await lateWrite.readRepoTextFileOptional(source.absPath);
       const light = isLightFootprintSpace(toSpace);
       if (light) claimPageId(destAbs, copiedId);
       await persistDocFrontmatter(
@@ -5237,35 +5270,33 @@ async function copyPageInternal(
         { raw: sourceRaw },
       );
     } else if (source.kind === 'table') {
-      const raw = liveContent ?? (await fs.readFile(source.absPath, 'utf8'));
+      const raw = liveContent ?? (await lateWrite.readRepoTextFile(source.absPath));
       const parsed = parseTableFile(raw);
       if (isTableParseError(parsed)) throw badRequest(`cannot copy an invalid data table: ${parsed.message}`);
-      await fs.writeFile(
+      await writeFileAtomic(
         destAbs,
         withTablePageFields(serializeTableFile({ ...parsed, meta: { ...parsed.meta, id: copiedId } }), undefined, source.icon, raw),
-        'utf8',
       );
     } else if (source.kind === 'form') {
       // Same "id re-stamped, `table:` reference left as-is" trade-off as the
       // subtree sweep's own 'form' branch (rewritePageFileId) — see its comment.
-      const raw = liveContent ?? (await fs.readFile(source.absPath, 'utf8'));
+      const raw = liveContent ?? (await lateWrite.readRepoTextFile(source.absPath));
       const parsed = parseFormFile(raw);
       if (isFormParseError(parsed)) throw badRequest(`cannot copy an invalid form: ${parsed.message}`);
-      await fs.writeFile(
+      await writeFileAtomic(
         destAbs,
         withTablePageFields(serializeFormFile({ ...parsed, meta: { ...parsed.meta, id: copiedId } }), undefined, source.icon, raw),
-        'utf8',
       );
     } else if (source.kind === 'pdf' || source.kind === 'office' || source.kind === 'canvas' || source.kind === 'base') {
       // Bytes copied as they are (see "Binary page files"; a canvas is never written either); the fresh id rides a claim the scan below picks up.
       claimPageId(destAbs, copiedId);
-      await fs.copyFile(source.absPath, destAbs);
+      await lateWrite.copyRepoPath(source.absPath, destAbs);
     } else if (source.kind === 'artifact') {
       // The whole bundle folder, as it is (no symlinks, no dot entries); the id rides a claim like a pdf's.
       claimPageId(destAbs, copiedId);
-      await fs.cp(source.absPath, destAbs, { recursive: true, filter: bundleCopyFilter(source.absPath) });
+      await lateWrite.copyRepoPath(source.absPath, destAbs, { filter: bundleCopyFilter(source.absPath) });
     } else {
-      const raw = await fs.readFile(source.absPath, 'utf8');
+      const raw = await lateWrite.readRepoTextFile(source.absPath);
       await writeFileAtomic(destAbs, withBoardHeader(raw, copiedId, undefined, source.title, source.icon));
     }
 
@@ -5573,17 +5604,17 @@ export async function renamePageSlug(id: string, rawSlug: string): Promise<SlugR
     await fs.mkdir(path.dirname(destAbs), { recursive: true });
     await claimIdsForMove(space, srcAbs, destAbs);
     if (childDirSrcAbs && childDirDestAbs) await claimIdsForMove(space, childDirSrcAbs, childDirDestAbs);
-    await fs.rename(srcAbs, destAbs).catch((err: NodeJS.ErrnoException) => {
+    await lateWrite.renameRepoPath(srcAbs, destAbs).catch((err: NodeJS.ErrnoException) => {
       if (err.code === 'ENOENT') throw conflict('the page was moved or deleted meanwhile, reload and try again');
       throw err;
     });
     if (childDirSrcAbs && childDirDestAbs) {
       try {
-        await fs.rename(childDirSrcAbs, childDirDestAbs);
+        await lateWrite.renameRepoPath(childDirSrcAbs, childDirDestAbs);
       } catch (err) {
         // Two renames are not atomic — restore the file before rethrowing so
         // a partial rename never lands on disk.
-        await fs.rename(destAbs, srcAbs);
+        await lateWrite.renameRepoPath(destAbs, srcAbs);
         throw err;
       }
     }
@@ -6054,17 +6085,17 @@ export async function deletePage(id: string, deletedBy: string | null, assertMay
     const moved: Array<[from: string, to: string]> = [];
     try {
       await fs.mkdir(path.dirname(destAbs), { recursive: true });
-      await fs.rename(srcAbs, destAbs);
+      await lateWrite.renameRepoPath(srcAbs, destAbs);
       moved.push([srcAbs, destAbs]);
       if (childDirSrcAbs && childDirDestAbs) {
-        await fs.rename(childDirSrcAbs, childDirDestAbs);
+        await lateWrite.renameRepoPath(childDirSrcAbs, childDirDestAbs);
         moved.push([childDirSrcAbs, childDirDestAbs]);
       }
     } catch (err) {
       // Two renames are not atomic: put back what moved; the row goes only when nothing it owns is left in the trash.
       for (const [from, to] of moved.reverse()) {
         try {
-          await fs.rename(to, from);
+          await lateWrite.renameRepoPath(to, from);
         } catch (backErr) {
           // eslint-disable-next-line no-console
           console.error(`[trash] could not move ${to} back to ${from}; keeping trash row ${trashId}:`, backErr);
@@ -6129,7 +6160,7 @@ export async function deleteSpace(space: string, deletedBy: string | null = null
       client = await getPool().connect();
       client.on('error', onLost);
       await fs.mkdir(path.dirname(destAbs), { recursive: true });
-      await fs.rename(repoAbs, destAbs);
+      await lateWrite.renameRepoPath(repoAbs, destAbs);
     } catch (err) {
       if (client) freeClient(client, lost);
       await dropTrashRow(trashId, record.trashPath);
@@ -6141,7 +6172,7 @@ export async function deleteSpace(space: string, deletedBy: string | null = null
       const err = lost;
       freeClient(client, err);
       try {
-        await fs.rename(destAbs, repoAbs);
+        await lateWrite.renameRepoPath(destAbs, repoAbs);
       } catch (backErr) {
         // eslint-disable-next-line no-console
         console.error(`[trash] could not move ${destAbs} back to ${repoAbs} after losing the database connection; keeping trash row ${trashId}:`, backErr);
@@ -6192,7 +6223,7 @@ export async function deleteSpace(space: string, deletedBy: string | null = null
         throw err;
       } else {
         try {
-          await fs.rename(destAbs, repoAbs);
+          await lateWrite.renameRepoPath(destAbs, repoAbs);
         } catch (backErr) {
           // eslint-disable-next-line no-console
           console.error(`[trash] could not move ${destAbs} back to ${repoAbs} after a failed space deletion; keeping trash row ${trashId}:`, backErr);

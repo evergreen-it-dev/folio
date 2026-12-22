@@ -30,7 +30,7 @@ const trashSettingsBodySchema = z.object({
   retentionDays: z.number().int().min(1).max(3650).nullable(),
 });
 
-export function registerTrashRoutes(app: FastifyInstance): void {
+export function registerTrashRoutes(app: FastifyInstance, opts: { skipBootBackfill?: boolean } = {}): void {
   app.get('/api/trash', async (request) => {
     const limitRaw = queryString(request.query, 'limit');
     const offsetRaw = queryString(request.query, 'offset');
@@ -83,6 +83,7 @@ export function registerTrashRoutes(app: FastifyInstance): void {
     return emptyTrash(request.authUser!, request.tokenScopes !== undefined, queryString(request.query, 'space') || undefined);
   });
 
+  if (opts.skipBootBackfill) return;
   void backfillTrashFromDisk().catch((err) => {
     // eslint-disable-next-line no-console
     console.error('[trash] boot backfill failed:', err);

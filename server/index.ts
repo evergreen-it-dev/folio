@@ -14,6 +14,7 @@ import { SERVER_PORT } from '../shared/contracts.js';
 import { loadEnv } from './env.js';
 import { HttpError, httpErrorReply } from './errors.js';
 import * as storage from './storage.js';
+import { clearSpaceAppearanceCache } from './spaceAppearance.js';
 import * as collab from './collab.js';
 import { instanceNewPageMode } from './newPageMode.js';
 import { registerPublicShareRoutes, registerPublicInviteRoutes } from './routes.js';
@@ -67,8 +68,29 @@ import { runBootScan } from './bootScan.js';
 import { demoMaxUploadBytes, isDemoMode } from './demo.js';
 import { parseTrustProxy } from './trustProxy.js';
 import { flushSentry } from './sentry.js';
+import * as cluster from './cluster/index.js';
+import { parseClusterConfig } from './cluster/config.js';
+import { checkMountOptions } from './cluster/mountCheck.js';
+import { checkSecretFingerprint, ClusterCoordinator, runClusterBootMigrations, type CoordinatorHooks, type DrainContext } from './cluster/coordinator.js';
+import { acquireAllSpaces } from './cluster/recovery.js';
+import { activeRequestCount, registerProbesAndGate, type Readiness } from './cluster/httpGate.js';
+import { discardPendingRetries, flushPendingRetries, installRepoWriteHook } from './cluster/lateWrite.js';
+import { compareSchemaFloor, readAppliedFloor, type ClusterVersion } from './cluster/version.js';
+import { getLocalSchemaVersion } from '../db/migrate.js';
+import { newClusterLeaseClient } from './db/pool.js';
+import { REPOS_DIR } from './reposDir.js';
+import { closeAllWarmSlots } from './assistant/warmSlots.js';
+import { fenceCodexRuns } from './assistant/codexHome.js';
+import { stopReviewReminders } from './verification.js';
+import { invalidatePublicSiteCache } from './publicSites.js';
+import * as gitSync from './gitSync.js';
 
 loadEnv();
+
+// FOLIO_CLUSTER_MODE and friends (server/cluster/config.ts): a bad value stops the process here, before anything starts.
+const clusterConfig = parseClusterConfig();
+cluster.configureCluster(clusterConfig);
+let coordinator: ClusterCoordinator | null = null;
 
 const fastifyCors = fastifyCorsModule.default;
 const fastifyMultipart = fastifyMultipartModule.default;
@@ -160,42 +182,38 @@ app.setNotFoundHandler(async (request, reply) => {
   reply.type('text/html').send(html);
 });
 
-async function main(): Promise<void> {
-  // PostgreSQL is the core database (DEV-PLAN round 4): fail fast with a clear hint rather
-  // than limping along and failing confusingly on the first request.
-  await ensurePgReachable().catch((err: Error) => {
-    throw new Error(`${err.message}\n(server refusing to start — Folio's storage layer requires PostgreSQL)`);
-  });
-  // Another process starting on the same database (rolling update, crash loop, replica) waits here for this one's
-  // migrations and registry, and the other way round (server/bootLock.ts). Only PostgreSQL, local files and local git
-  // run inside: no Redis, no routes, no askpass. Page indexing (runBootScan) runs after listen, outside the lock.
-  const spacesToIndex = await withBootLock(getPool(), async (signal, client) => {
-    await migrateOnClient(client, signal);
-    signal.throwIfAborted();
-    // A `running` ai_runs row with no in-memory RunState behind it (runs.ts) is
-    // a run this process died mid-turn — mark it `error` so it doesn't sit
-    // "running" forever after a restart (05.09.2026, continuous runs).
-    await assistantRuns.recoverAfterRestart();
-    signal.throwIfAborted();
-    // Single sign-on providers defined in the environment (FOLIO_OIDC_<SLUG>_*, FOLIO_SAML_<SLUG>_*, GOOGLE_*) -> auth_providers rows.
-    await syncEnvProviders().catch((err) => app.log.error({ err: err instanceof Error ? err.message : err }, 'sso: syncing providers from the environment failed'));
-    signal.throwIfAborted();
-    // Migrates any leftover data/spaces/<slug> into data/repos/<slug> (git-initializing it) and registers every
-    // data/repos dir not yet in the `spaces` table (round 3). The one-shot JSON import inserts space_members rows
-    // with a foreign key on spaces(slug), so the registry must exist by the time it runs.
-    //
-    // Incident 15.09: boot used to await the WHOLE scan (every space's pages) before app.listen, in one unguarded
-    // loop; a single space's scan that threw killed the process before it opened its port, on every restart. Now
-    // only the registry (fast, and what importJsonIfNeeded/periodic fetch/collab lookups need) runs before listen;
-    // page indexing runs after, per space and isolated — see server/bootScan.ts.
-    const slugs = await storage.prepareSpacesRegistry();
-    signal.throwIfAborted();
-    await importJsonIfNeeded();
-    return slugs;
-  });
-  // A Codex run directory left by a crash may still hold a user's auth.json: gone before anything can start.
-  await cleanupCodexRunRoot();
+let shuttingDown = false;
+let schemaOutdatedMode = false;
 
+/** PostgreSQL answers within 2 s. */
+async function pgReachable(): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), 2_000);
+  });
+  const ping = getPool()
+    .query('SELECT 1')
+    .then(() => true, () => false);
+  const ok = await Promise.race([ping, timeout]);
+  clearTimeout(timer);
+  return ok;
+}
+
+async function readiness(): Promise<Readiness> {
+  if (!cluster.isClusterMode()) {
+    if (shuttingDown) return { status: 503, body: { ok: false, mode: 'single', reason: 'shutting_down' } };
+    if (!(await pgReachable())) return { status: 503, body: { ok: false, mode: 'single', reason: 'database_unreachable' } };
+    return { status: 200, body: { ok: true, mode: 'single' } };
+  }
+  const c = coordinator;
+  if (!c) return { status: 503, body: { ok: false, mode: 'hot-standby', state: 'outdated', reason: 'schema_outdated' } };
+  if (!c.isServing()) return { status: 503, body: { ok: false, mode: 'hot-standby', podId: c.podId, state: c.state, reason: c.state === 'active' ? 'lease_deadline' : `state_${c.state}` } };
+  if (!(await pgReachable())) return { status: 503, body: { ok: false, mode: 'hot-standby', podId: c.podId, state: c.state, reason: 'database_unreachable' } };
+  return { status: 200, body: { ok: true, mode: 'hot-standby', podId: c.podId, term: String(c.term), role: 'active' } };
+}
+
+/** Every application route, the static SPA included. */
+async function registerAppRoutes(opts: { skipBootBackfill: boolean }): Promise<void> {
   // Redis is best-effort (transient-only: rate limiting, advisory locks) — instantiate it but
   // never block boot on it; server/db/redis.ts degrades every caller gracefully if it's down.
   getRedis();
@@ -208,8 +226,7 @@ async function main(): Promise<void> {
   // rather than only inside the protected scope below.
   await app.register(fastifyCookie);
 
-  // --- Public: health + the auth gate's own three routes ------------------
-  app.get('/api/health', async () => ({ ok: true }));
+  // --- Public: the auth gate's own three routes (health probes: registerProbes) ---
   registerPublicAuthRoutes(app);
   // Single sign-on (OpenID Connect, docs/AUTH.md): GET /api/auth/oidc/:slug/start|callback, the old
   // GET /api/auth/google/start|callback, POST /api/auth/sso/discover — same public trust boundary as login above.
@@ -319,7 +336,7 @@ async function main(): Promise<void> {
     // dedicated filesScope above and the public /a/ route above that, plus
     // their doc comments for why each had to leave this blanket-requireSession
     // scope specifically.
-    registerProtectedRoutes(protectedScope);
+    registerProtectedRoutes(protectedScope, opts);
   });
 
   // Production: the built SPA is served by this same process (Docker image has no
@@ -350,6 +367,58 @@ async function main(): Promise<void> {
     spaFallbackRoot = distRoot;
   }
 
+}
+
+async function listenAndAttach(): Promise<void> {
+  await app.listen({ port: PORT, host: process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1' });
+  const address = app.server.address();
+  if (address && typeof address === 'object') setCodexRunMcpPort(address.port);
+  collab.attachToServer(app.server);
+  // Round 31: a second 'upgrade' listener — the /events socket. Both return
+  // early for a path that is not theirs, so the order here does not matter (see notifications/socket.ts).
+  notificationSocket.attachToServer(app.server);
+}
+
+async function main(): Promise<void> {
+  registerProbesAndGate(app, readiness, () => (schemaOutdatedMode ? 'outdated' : cluster.clusterState()));
+  if (cluster.isClusterMode()) return mainCluster();
+  // PostgreSQL is the core database (DEV-PLAN round 4): fail fast with a clear hint rather
+  // than limping along and failing confusingly on the first request.
+  await ensurePgReachable().catch((err: Error) => {
+    throw new Error(`${err.message}\n(server refusing to start — Folio's storage layer requires PostgreSQL)`);
+  });
+  // Another process starting on the same database (rolling update, crash loop, replica) waits here for this one's
+  // migrations and registry, and the other way round (server/bootLock.ts). Only PostgreSQL, local files and local git
+  // run inside: no Redis, no routes, no askpass. Page indexing (runBootScan) runs after listen, outside the lock.
+  const spacesToIndex = await withBootLock(getPool(), async (signal, client) => {
+    await migrateOnClient(client, signal);
+    signal.throwIfAborted();
+    // A `running` ai_runs row with no in-memory RunState behind it (runs.ts) is
+    // a run this process died mid-turn — mark it `error` so it doesn't sit
+    // "running" forever after a restart (05.09.2026, continuous runs).
+    await assistantRuns.recoverAfterRestart();
+    signal.throwIfAborted();
+    // Single sign-on providers defined in the environment (FOLIO_OIDC_<SLUG>_*, FOLIO_SAML_<SLUG>_*, GOOGLE_*) -> auth_providers rows.
+    await syncEnvProviders().catch((err) => app.log.error({ err: err instanceof Error ? err.message : err }, 'sso: syncing providers from the environment failed'));
+    signal.throwIfAborted();
+    // Migrates any leftover data/spaces/<slug> into data/repos/<slug> (git-initializing it) and registers every
+    // data/repos dir not yet in the `spaces` table (round 3). The one-shot JSON import inserts space_members rows
+    // with a foreign key on spaces(slug), so the registry must exist by the time it runs.
+    //
+    // Incident 15.09: boot used to await the WHOLE scan (every space's pages) before app.listen, in one unguarded
+    // loop; a single space's scan that threw killed the process before it opened its port, on every restart. Now
+    // only the registry (fast, and what importJsonIfNeeded/periodic fetch/collab lookups need) runs before listen;
+    // page indexing runs after, per space and isolated — see server/bootScan.ts.
+    const slugs = await storage.prepareSpacesRegistry();
+    signal.throwIfAborted();
+    await importJsonIfNeeded();
+    return slugs;
+  });
+  // A Codex run directory left by a crash may still hold a user's auth.json: gone before anything can start.
+  await cleanupCodexRunRoot();
+
+  await registerAppRoutes({ skipBootBackfill: false });
+
   await ensureAskpassScript();
   await startPeriodicFetchForAllSpaces();
 
@@ -360,19 +429,166 @@ async function main(): Promise<void> {
   if (isDemoMode() && trustProxy === false) {
     app.log.warn('demo mode without TRUST_PROXY: behind a reverse proxy every visitor shares one IP, so the login rate limit (10/min) is shared by all. Set TRUST_PROXY=true.');
   }
-  await app.listen({ port: PORT, host: process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1' });
-  const address = app.server.address();
-  if (address && typeof address === 'object') setCodexRunMcpPort(address.port);
-  collab.attachToServer(app.server);
-  // Round 31: a second 'upgrade' listener — the /events socket. Both return
-  // early for a path that is not theirs, so the order here does not matter (see notifications/socket.ts).
-  notificationSocket.attachToServer(app.server);
+  await listenAndAttach();
   // The sidebar's live "tree changed" signal rides on that same socket — see server/treeSignal.ts.
   // Not awaited past its first attempt and never fatal: without it the sidebar still refetches on focus and by the poll.
   await startTreeSignal();
 
   // Deliberately not awaited: the server is up and serving while this catches up.
   void runBootScan(spacesToIndex);
+}
+
+// --- hot standby (issue #39, stage 2: server/cluster) ---------------------------
+
+function waitUntil(cond: () => boolean, budgetMs: number): Promise<void> {
+  return new Promise((resolve) => {
+    const deadline = performance.now() + budgetMs;
+    const poll = () => {
+      if (cond() || performance.now() >= deadline) resolve();
+      else setTimeout(poll, 50).unref();
+    };
+    poll();
+  });
+}
+
+/** Handover drain steps 2-7 (spec §7): everything is bounded by the drain deadline, the lease keeps renewing meanwhile. */
+async function drainForHandover(ctx: DrainContext): Promise<void> {
+  const check = () => {
+    if (!ctx.stillHolding()) throw new Error('lease lost during drain');
+  };
+  check();
+  const cfg = clusterConfig;
+  gitSync.setDraining(true);
+  stopAllPeriodicFetch();
+  stopReviewReminders();
+  collab.stopBackupPruning();
+  await coordinator?.registry.dispose('sweeper');
+  check();
+  assistantRuns.stopMaintenanceTimer();
+  await waitUntil(() => activeRequestCount() === 0, Math.min(5_000, Math.floor(cfg.handoverTimeoutMs * 0.2), ctx.remainingMs()));
+  check();
+  await assistantRuns.markRunsInterrupted(Math.min(3_000, ctx.remainingMs())).catch(() => 0);
+  check();
+  assistantRuns.fenceAllRuns();
+  collab.stopRoomInput();
+  if (ctx.stillHolding() && ctx.remainingMs() > 0) {
+    await collab.flushAll({ shutdown: true });
+    check();
+    await collab.settleForShutdown(Math.min(10_000, Math.floor(cfg.handoverTimeoutMs * 0.4), ctx.remainingMs()));
+    check();
+  }
+  // Sockets close either way: their clients reconnect to whoever leads next.
+  notificationSocket.closeAll(false);
+  collab.clearRoomsAfterFlush();
+  if (ctx.stillHolding() && ctx.remainingMs() > 0) {
+    await gitSync.flushAllPendingSyncs({ commitOnly: true, deadlineMs: performance.now() + ctx.remainingMs() });
+    check();
+  }
+  await flushPendingRetries(ctx.remainingMs());
+  check();
+  await closeAllWarmSlots().catch(() => undefined);
+  check();
+  shutdownCodexLogins();
+  await fenceCodexRuns(Math.min(3_000, ctx.remainingMs())).catch(() => undefined);
+  check();
+  await stopTreeSignal().catch(() => undefined);
+  check();
+  await stopGitTreeCache().catch(() => undefined);
+  check();
+  // Only effective if this pod ever leads again (a failed canary rolled back).
+  if (ctx.reason === 'version') gitSync.setDraining(false);
+}
+
+/** Fence steps (spec §5.3): synchronous stops first, then the async cleanups. Never a repo write, never ydoc_state. */
+async function fenceLocal(): Promise<void> {
+  stopAllPeriodicFetch();
+  gitSync.cancelAllQuietTimers();
+  stopReviewReminders();
+  collab.stopBackupPruning();
+  collab.fenceAllRooms();
+  notificationSocket.closeAll(true);
+  assistantRuns.fenceAllRuns();
+  shutdownCodexLogins();
+  discardPendingRetries();
+  storage.clearSpaceCaches();
+  clearSpaceAppearanceCache();
+  invalidatePublicSiteCache();
+  await Promise.all([closeAllWarmSlots(), fenceCodexRuns(2_000), stopTreeSignal(), stopGitTreeCache()].map((p) => p.catch(() => undefined)));
+}
+
+async function mainCluster(): Promise<void> {
+  const cfg = clusterConfig;
+  await checkMountOptions(REPOS_DIR, cfg.mountCheck);
+  await ensurePgReachable().catch((err: Error) => {
+    throw new Error(`${err.message}\n(server refusing to start: hot standby requires PostgreSQL)`);
+  });
+  installRepoWriteHook();
+  const me: ClusterVersion = { ...(await getLocalSchemaVersion()), codeVersion: cfg.codeVersion };
+  const pool = getPool();
+  const budgetMs = cfg.handoverTimeoutMs + cfg.leaseTtlMs + 5_000;
+
+  // The database already carries a migration this build does not know: probes only, for good.
+  if (compareSchemaFloor(me, await readAppliedFloor(pool)) < 0) return startSchemaOutdated();
+  await checkSecretFingerprint(pool, cfg.secretFingerprint!, null);
+
+  const runMigrations = () =>
+    runClusterBootMigrations({
+      pool,
+      me,
+      secretFingerprint: cfg.secretFingerprint,
+      selfPodId: () => coordinator?.podId ?? null,
+      syncEnvProviders: () => syncEnvProviders().catch((err) => app.log.error({ err: err instanceof Error ? err.message : err }, 'sso: syncing providers from the environment failed')),
+      budgetMs,
+    });
+  const hooks: CoordinatorHooks = {
+    acquire: (ctx) => cluster.withLeaseGeneration(ctx.generation, () =>
+      acquireAllSpaces(ctx, { registry: coordinator!.registry, sweepIntervalMs: Math.max(cfg.leaseTtlMs, 10_000) }).then(() => undefined)),
+    drain: (ctx) => cluster.withLeaseGeneration(cluster.getHeldLease()?.generation, () => drainForHandover(ctx)),
+    fenceLocal,
+    afterRelease: () => {
+      storage.clearSpaceCaches();
+      clearSpaceAppearanceCache();
+      invalidatePublicSiteCache();
+    },
+    runMigrations,
+    exitHard: () => process.exit(1),
+  };
+  const c = new ClusterCoordinator({ config: cfg, me, hooks, newClient: newClusterLeaseClient, migrationsApplied: false, log: (m) => app.log.info(m) });
+  coordinator = c;
+  cluster.setClusterRuntime(c);
+
+  // Never migrate under a live older leader; a newer pod already live means this one starts outdated.
+  let superseded = false;
+  if (await c.registerPod()) {
+    c.startLoops();
+    superseded = (await c.waitForOlderLeader(budgetMs)) === 'superseded';
+  }
+  if (!superseded) {
+    const result = await runMigrations();
+    if (result === 'hard_outdated') {
+      await c.kill();
+      coordinator = null;
+      cluster.setClusterRuntime(null);
+      return startSchemaOutdated();
+    }
+    c.migrationsApplied = result === 'applied';
+  }
+
+  await registerAppRoutes({ skipBootBackfill: true });
+  instanceNewPageMode();
+  collab.initCollab({ startPruning: false });
+  await listenAndAttach();
+  // First 077 -> 078 boot: cluster_pods did not exist before the migrations.
+  await c.registerPod();
+  app.log.info(`[cluster] pod ${c.podId} (${me.codeVersion}, ${me.maxMigration}) joining as ${c.migrationsApplied ? 'standby' : 'outdated'}`);
+  await c.start(c.migrationsApplied ? 'standby' : 'outdated');
+}
+
+/** A build older than the schema: probes only (/healthz 200, /readyz 503), every other request 503, no route, no socket. */
+async function startSchemaOutdated(): Promise<void> {
+  schemaOutdatedMode = true;
+  app.log.warn('[cluster] the database schema is newer than this build: serving probes only');
+  await app.listen({ port: PORT, host: process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1' });
 }
 
 // A rejection nobody handled used to end the process silently from Node's side
@@ -390,10 +606,23 @@ process.on('uncaughtException', (err) => {
   void flushSentry(2000).finally(() => process.exit(1));
 });
 
-let shuttingDown = false;
 async function shutdown(signal: string): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
+  if (cluster.isClusterMode()) {
+    app.log.info(`received ${signal}, handing over the cluster lease before shutdown`);
+    const c = coordinator;
+    if (c) {
+      await c.beginStepDown('sigterm');
+      // A version step-down that was already running ends 'outdated': stop that pod too.
+      if (c.state !== 'stopped') await c.beginStepDown('sigterm');
+    }
+    await app.close().catch(() => undefined);
+    await closePool().catch(() => {});
+    await closeRedis().catch(() => {});
+    await flushSentry(2000);
+    process.exit(0);
+  }
   app.log.info(`received ${signal}, flushing collab writes and pending git syncs before shutdown`);
   stopAllPeriodicFetch();
   // Release this process's live assistant runs first: a conversation must not stay blocked until a heartbeat goes stale.

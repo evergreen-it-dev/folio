@@ -28,6 +28,7 @@ import { withSpaceWrite } from '../spaceWrites.js';
 import fs from 'node:fs/promises';
 import { badRequest, notFound, pageSaving } from '../errors.js';
 import * as storage from '../storage.js';
+import { readRepoTextFileOptional } from '../cluster/lateWrite.js';
 import * as collab from '../collab.js';
 import { translitSlug } from '../translit.js';
 import {
@@ -293,7 +294,7 @@ export async function getTableSnapshot(pageId: string): Promise<TableSnapshot> {
  */
 export async function readTableMarkdown(pageId: string): Promise<string> {
   const [entry, doc] = await Promise.all([storage.requireEntry(pageId), loadDoc(pageId)]);
-  const prev = await fs.readFile(entry.absPath, 'utf8').catch(() => undefined);
+  const prev = await readRepoTextFileOptional(entry.absPath);
   return storage.composeTableFile(doc, entry, prev);
 }
 

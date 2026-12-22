@@ -78,6 +78,7 @@ import fs from 'node:fs/promises';
 import type { PageKind, PagePropertiesResponse, PropertyType, UpdatePagePropertiesBody, User } from '../shared/contracts.js';
 import { recordAudit } from './audit.js';
 import { query, queryOne } from './db/pool.js';
+import { readRepoTextFile } from './cluster/lateWrite.js';
 import { badRequest, HttpError } from './errors.js';
 import {
   folioCouldHaveWritten,
@@ -325,7 +326,7 @@ interface PropertiesSource {
 
 async function readSource(entry: PageIndexEntry): Promise<PropertiesSource> {
   const store = propertiesStoreOf(entry.kind);
-  if (store === 'frontmatter' || store === 'embedded') return { raw: await fs.readFile(entry.absPath, 'utf8').catch(() => undefined) };
+  if (store === 'frontmatter' || store === 'embedded') return { raw: await readRepoTextFile(entry.absPath).catch(() => undefined) };
   if (store === 'sidecar') return { sidecar: await readSidecarText(storage.getSpaceDir(entry.space), entry.relPath) };
   if (store === 'manifest') return { manifest: await readManifestText(entry.absPath) };
   return {};

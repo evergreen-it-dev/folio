@@ -11,7 +11,8 @@ Version: **0.4.14**.
 A team wiki whose content lives in Git. People write in the browser, together
 and in real time; AI agents read and write the same pages through MCP; a space
 can be published as a read-only website. One server process, PostgreSQL, Redis,
-and a directory of Git repositories.
+and a directory of Git repositories; optionally a hot standby, several processes
+of which one serves at a time (see "Hot standby").
 
 The Codex plugin bundles folio-wiki and folio-artifacts. Edit the canonical skills under skills/ and sync plugin copies before publishing.
 
@@ -604,6 +605,106 @@ the same files.
   (a one-time code) and the guest token of a public-site conversation
   (`server/logRedaction.ts`).
 
+### Hot standby (cluster mode)
+
+Off by default (`FOLIO_CLUSTER_MODE=off`): single-instance behaviour is exactly
+what it was, apart from the two probes `/healthz` and `/readyz`. With
+`FOLIO_CLUSTER_MODE=hot-standby` (#39, stage 2) several pods share one
+PostgreSQL and one POSIX `ReadWriteMany` volume holding `data/`; one of them,
+the leader, owns every space and serves all traffic, the others wait and take
+over on a crash, a `SIGTERM` or a rolling upgrade. Code: `server/cluster/`.
+
+| Setting | Default | Notes |
+|---|---|---|
+| `FOLIO_CLUSTER_MODE` | `off` | `off` or `hot-standby`; anything else stops the boot |
+| `FOLIO_CLUSTER_LEASE_TTL_MS` | `10000` | 3000..120000 |
+| `FOLIO_CLUSTER_RENEW_INTERVAL_MS` | `3000` | 500..TTL/2 |
+| `FOLIO_CLUSTER_LEASE_MARGIN_MS` | `1500` | 250..TTL - renew - 250; the pod fences itself this long before the lease ends |
+| `FOLIO_CLUSTER_HANDOVER_TIMEOUT_MS` | `25000` | bound of the graceful drain |
+| `FOLIO_CLUSTER_MOUNT_CHECK` | `enforce` | `enforce`, `warn`, `off` |
+| `FOLIO_CLUSTER_VERSION` | `package.json` version | override for upgrade tests |
+| `FOLIO_SECRET` | required | at least 32 bytes in cluster mode; all pods must share it (HKDF fingerprint in `cluster_meta`) |
+
+- **Lease.** One row, `cluster_instance_lease` (migration 078), names the
+  leader and a monotonic `term`. It is claimed and renewed on a dedicated
+  connection outside the pool (`newClusterLeaseClient`, 2 s timeouts), so a
+  saturated pool never starves it. A local deadline on `performance.now()`
+  (`sentAt + TTL - margin`) fences the pod even when that connection hangs.
+  States: `starting`, `standby`, `acquiring`, `active`, `draining`, `outdated`,
+  `fenced`. `isServing()` (HTTP and WebSocket gate) is true only when `active`;
+  `getHeldLease()` (internal writes) also in `acquiring` and `draining`.
+- **Fence** (`fencePod`): drops rooms (sockets detached first, so no save runs;
+  `ydoc_state` is never written or deleted), `/events` sockets, assistant runs
+  (their rows are guarded by `pod_id`), warm slots, Codex runs (the shutdown
+  signal is re-armable), timers and caches, then re-registers under a new pod
+  id once PostgreSQL answers. It never exits the process. A collab room's saves
+  are bound to the lease generation it opened under, so a save stuck across a
+  fence and a later re-election cannot write under the new term.
+- **Acquisition** (`server/cluster/recovery.ts`), before `/readyz` turns 200
+  and while the lease keeps renewing: sweeper (dead pods' runs and rows), the
+  startup steps that touch `data/` (Codex run root, askpass, space registry,
+  JSON import, trash backfill), reconciliation of the in-flight writes of
+  earlier terms, then per space: stale `.git` locks moved to
+  `<gitDir>/folio-stale-locks/`, an interrupted merge aborted,
+  `.git/folio-held` put back (`git.recoverHeld`), then the scan.
+- **Version gate.** Each pod registers its migration count, highest migration
+  and code version in `cluster_pods`. A live newer pod makes older ones step
+  down (`draining`, then `outdated`, `/readyz` 503) so migrations never run
+  under an older writer; the lease claim and `withBootLock` share the advisory
+  key `folio:boot`. If the newer pod dies before committing a migration, the
+  older ones go back to `standby` once its row expires. A migration this build
+  does not know in `schema_migrations` keeps it outdated for good; a pod that
+  boots in that state serves only the probes.
+- **Handover drain** (`SIGTERM` or step-down), bounded by the handover
+  timeout: stop timers, wait for admitted requests, interrupt assistant runs,
+  flush and close rooms, commit dirty spaces without pushing, release the
+  lease with `NOTIFY folio_cluster`. If acquisition cannot be interrupted in
+  time or the drain fails, the process exits without releasing and the lease
+  expires. Each lease transaction stays on one connection through commit.
+  HTTP requests keep their admission generation even if the pod is elected again.
+- **Late writes** (`server/cluster/lateWrite.ts`). A fenced leader stalled on a
+  hard NFS mount can finish a write long after it lost the lease. Every
+  mutation under `data/repos` (the `writeFileAtomic` hook and the
+  `renameRepoPath`, `copyRepoPath`, `removeRepoPath`, `replaceRepoDir`
+  wrappers) is recorded in `page_inflight_writes` under the live term before it
+  touches the disk, and cleared with the file's lossless generation
+  (`page_file_generations`, bytes up to 4 MiB) only while that term is live. A
+  row of an older term is a write that may still land: readers, closed-page
+  edits, room opens, the scan, every commit and every push repair the file from
+  its generation when they meet those bytes. `cluster_accepted_hashes` keeps a
+  deliberate revert to the same bytes from being taken for the stale write;
+  contaminated local commits are rebuilt (never amended) before a push.
+  Migration 079 records the source of each tracked rename and the parked
+  directory of a bundle swap. Recovery restores interrupted swaps before
+  interpreting missing files as deletions. Only the instance lease determines
+  who can take over, even if a pod heartbeat expires first.
+- **Probes.** `/healthz` (and `/api/health`) is always 200. `/readyz` is 200
+  only for the active leader with PostgreSQL reachable; everything else gets
+  `503` with `Retry-After: 2`, probes excepted.
+- **Mount options** are checked at boot: NFS/EFS needs `hard` and `actimeo=0`
+  (or `noac`, or the four `ac*=0`); `cifs`, `smb3`, `s3fs`, `gcsfuse`, `rclone`
+  are refused; CephFS and local filesystems pass.
+- **First activation** (from a build without migration 078) needs one full
+  stop: scale the old Deployment to 0 (or use `Recreate`), then start the
+  hot-standby pods. Older builds have no lease and no version gate.
+- **Kubernetes rollouts.** Standbys answer `/readyz` 503, so the Service routes
+  to the leader only. A 2-replica Deployment with `maxUnavailable: 1,
+  maxSurge: 1` completes **version upgrades** (the gate steps the old leader
+  down). A **same-version** restart (`rollout restart`, a ConfigMap or Secret
+  change) or a **rollback** stalls with `maxUnavailable: 1`: the one ready pod
+  is the leader and the new standbys never become ready. Use `strategy:
+  Recreate` or `maxUnavailable: 100%, maxSurge: 1`, with
+  `terminationGracePeriodSeconds >= ceil(handover timeout / 1000) + 15` (45 s
+  by default), or send `SIGTERM` to the leader.
+- **PostgreSQL failover.** A database failover longer than `TTL - margin`
+  fences the leader and runs a full handover, by design.
+- Failure tests: `server/cluster/failover.integration.test.ts` (two real
+  server processes, one PostgreSQL schema, a TCP proxy per pod for network
+  cuts) and `deploy/cluster-test/` (Docker Compose, real network disconnects,
+  usable against an NFS or CephFS volume for a soak).
+  `FOLIO_CLUSTER_TEST_STALL_WRITE=<marker>=<ms>` holds a write carrying the
+  marker between its record and its disk write; test use only.
+
 ### Offline
 
 The app shell and cold-start reader use the same saved theme and title bar colors. In system mode the browser selects a theme color with its media query.
@@ -1073,8 +1174,10 @@ PostgreSQL, not in Git.
   A graceful shutdown aborts this process's live runs (they finish as
   `cancelled` with their partial text) and marks what is left as `error`
   (`markRunsInterrupted`). Boot recovery (`recoverAfterRestart`) releases only
-  rows with a stale heartbeat, but still assumes one process otherwise: owner
-  filtering belongs to the multi-replica stages. The cost of not releasing
+  rows with a stale heartbeat, but still assumes one process otherwise. In
+  cluster mode every run carries its pod (`ai_runs.pod_id`), every write of the
+  row is guarded by it, and the leader's sweeper releases the runs of dead pods
+  (and pre-cluster runs); single-instance mode keeps the heartbeat rule. The cost of not releasing
   fresh rows at boot: after a hard crash (OOM, `kill -9`) a conversation whose
   run was live stays busy for up to 120 s; a graceful stop has no such delay. An
   owner id on the row would let boot release its own rows at once.
@@ -1091,7 +1194,20 @@ PostgreSQL, not in Git.
   `55P03`). `migrateOnClient` takes no lock itself: its callers (server
   boot, the `db/migrate.ts` script) hold the boot lock around it. New startup
   work that writes shared state goes inside the lock; anything slow or not
-  needed before listen stays outside it.
+  needed before listen stays outside it. In cluster mode the boot lock covers
+  PostgreSQL work only (migrations, the secret fingerprint, the SSO sync); every
+  step that touches `data/` runs on lease acquisition instead
+  (`server/cluster/recovery.ts`), and the lease claim takes the same advisory key.
+- Cluster mode: a file under `data/repos` changes only through
+  `writeFileAtomic` or the `lateWrite.ts` wrappers (`renameRepoPath`,
+  `copyRepoPath`, `removeRepoPath`, `replaceRepoDir`);
+  `server/cluster/repoWriteGuard.test.ts` fails on a new raw call. Readers of a
+  repo file a stale write could have replaced use `readRepoTextFile` /
+  `readRepoBytes`, and commits go through `lateWrite.commitAllVerified`.
+  Nothing a pod does without the lease touches `data/`, `ydoc_state` or an
+  `ai_runs` row of another pod; a standby only renews its own `cluster_pods`
+  row. The sweeper never deletes under `data/repos` and never time-prunes
+  `page_inflight_writes`.
 - A day page of the journal is `<folder>/YYYY-MM-DD.md`, titled with the ISO
   date, and a day has one page: the same date asked twice, or by two clients at
   once, returns the same id. Nothing may name a day page from a localized date.
@@ -1418,6 +1534,22 @@ Each of these was a real defect. They are here so that nobody pays twice.
   many pages each kind affects.
 
 ## Known gaps
+
+**Hot standby (#39 stage 2)**
+
+- Trash restores (`server/trash/service.ts`) still move files with raw
+  renames, pending Stage 1 item 8: a restored file is adopted by the next scan
+  rather than fenced by the lease.
+- Until Stage 1 item 4 (one git spawn helper with process groups), a fence
+  stops git timers and aborts a sync between phases, but a `git` child already
+  running is bounded only by its timeout.
+- One leader serves everything: no per-space ownership, no relay between pods
+  (stage 3), and the in-process limits (public-site downloads, Folio AI
+  questions, demo limits) stay per pod (stage 4).
+- For files larger than 4 MiB, recovery uses Git `HEAD` only when its bytes
+  match the recorded generation hash. If the accepted bytes are unavailable,
+  the guarded read fails with 503 and the repair stays pending. Restore the
+  matching bytes from backup before retrying.
 
 **Product**
 

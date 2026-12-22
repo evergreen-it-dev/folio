@@ -11,6 +11,7 @@ import { requireWritableSpace, withSpaceWrite } from '../spaceWrites.js';
 import { pageSaving } from '../errors.js';
 import { withLocalSpaceMutex } from '../spaceLock.js';
 import { loadEnv } from '../env.js';
+import { isClusterMode } from '../cluster/index.js';
 
 let client: Redis | undefined;
 let warnedUnavailable = false;
@@ -136,7 +137,9 @@ async function advisoryLock<T>(space: string, fn: () => Promise<T>, options: Spa
   const ttlMs = options.ttlMs ?? 10_000;
   const waitMs = options.waitMs ?? 5_000;
 
-  if (!isRedisReady()) return fn();
+  // Hot standby: the PostgreSQL instance lease already makes this pod the only writer; a killed leader's 10 s Redis
+  // key would otherwise block the takeover when the lease TTL is shorter. The local mutexes above still serialize.
+  if (isClusterMode() || !isRedisReady()) return fn();
 
   const redis = getRedis();
   const key = `folio:lock:space:${space}`;

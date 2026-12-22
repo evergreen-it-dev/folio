@@ -24,6 +24,7 @@ import { filesOfHiddenPagesOnly } from './fileAccess.js';
 import { recordAudit } from './audit.js';
 import * as storage from './storage.js';
 import type { RestrictedSet } from './git.js';
+import { renameRepoPath } from './cluster/lateWrite.js';
 
 type Kind = Parameters<typeof filesOfHiddenPagesOnly>[1][number]['kind'];
 
@@ -124,7 +125,7 @@ async function exists(abs: string): Promise<boolean> {
 async function moveIfExists(from: string, to: string): Promise<boolean> {
   if (!(await exists(from))) return false;
   await fs.mkdir(path.dirname(to), { recursive: true });
-  await fs.rename(from, to);
+  await renameRepoPath(from, to);
   return true;
 }
 
@@ -161,7 +162,7 @@ export async function settleCollisions(space: string, dir: string, heldRoot: str
       const newRel = `${newStem}${ext}`;
       const abs = (r: string): string => path.join(dir, rootPath, r);
       await fs.mkdir(path.dirname(abs(newRel)), { recursive: true });
-      await fs.rename(heldFile, abs(newRel));
+      await renameRepoPath(heldFile, abs(newRel));
       await moveIfExists(abs(stem), abs(newStem)); // the children
       await moveIfExists(abs(sidecarRelPath(rel)), abs(sidecarRelPath(newRel)));
       await moveIfExists(abs(`${SIDECAR_DIR}/${stem}`), abs(`${SIDECAR_DIR}/${newStem}`));
@@ -180,7 +181,7 @@ export async function settleCollisions(space: string, dir: string, heldRoot: str
       let candidate = `${stem} (restricted)${ext}`;
       for (let n = 2; await exists(path.join(dir, candidate)); n += 1) candidate = `${stem} (restricted ${n})${ext}`;
       await fs.mkdir(path.dirname(path.join(dir, candidate)), { recursive: true });
-      await fs.rename(heldFile, path.join(dir, candidate));
+      await renameRepoPath(heldFile, path.join(dir, candidate));
       moved.push({ from: repoRel, to: candidate });
       recordAudit(null, 'git.restricted_renamed', space, { from: repoRel, to: candidate });
     }
