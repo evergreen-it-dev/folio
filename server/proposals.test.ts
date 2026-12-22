@@ -505,6 +505,22 @@ describe('agent write mode and the review queue (real PG)', () => {
     expect(next.status).toBe('pending');
   }, 70_000);
 
+  it('queues a whole-page replacement behind a targeted edit already working on the draft', async () => {
+    const page = await storage.createPage({ space, parentPath: '', title: 'Draft', kind: 'doc' });
+    const target = { space, pageId: page.id, author: agentOwner, tokenId: 'draft', source: 'mcp' as const };
+    const first = await proposals.submitProposal({ ...target, markdown: 'First draft.' });
+    let replacement!: Promise<proposals.SubmitResult>;
+    const edited = await proposals.submitPageEdit(target, async (text) => {
+      replacement = proposals.submitProposal({ ...target, markdown: 'Second draft.' });
+      // Give the replacement time to land if it can bypass the running edit.
+      await Promise.race([replacement, new Promise((resolve) => setTimeout(resolve, 150))]);
+      return text + ' Addition.';
+    });
+    expect(edited?.markdown).toBe('First draft. Addition.');
+    expect((await replacement).proposalId).toBe(first.proposalId);
+    expect((await detail(first.proposalId)).markdown).toBe('Second draft.');
+  });
+
   it('creates the reviewed page with its final body and metadata without a second write', async () => {
     const sent = await proposals.submitProposal({
       space, title: 'Guide', markdown: '---\nicon: book\ncover: blue\n---\n# Manual\n\nReviewed.\n', author: agentOwner, tokenId: 'guide', source: 'mcp',
@@ -557,6 +573,7 @@ describe('agent write mode and the review queue (real PG)', () => {
     const sent = await proposals.submitProposal({ ...target, markdown: before + 'One.\n' });
     expect(proposals.hashText(before)).toBe(proposals.hashText(before.replace(/\n/g, '\r\n')));
     await storage.writeDocBody(page.id, '    ' + before);
+    await expect(proposals.submitPageEdit(target, async (text) => text + 'Two.\n')).rejects.toThrow('stale_proposal');
     const shown = await detail(sent.proposalId);
     expect(shown).toMatchObject({ status: 'stale', markdown: before + 'One.\n' });
     const blind = await decide('editor', shown.id, { decision: 'accept', proposalRevision: shown.proposalRevision });

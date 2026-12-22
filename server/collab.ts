@@ -1881,7 +1881,11 @@ function deepEquals(a: unknown, b: unknown): boolean {
  * collaborator's cursor inside it the way a whole-text replace would.
  */
 export function setYText(t: Y.Text, next: string): void {
-  const cur = t.toString();
+  replaceInYText(t, 0, t.toString(), next, SET_YTEXT_DIFF_CAP);
+}
+
+/** setYText for one stretch of `t`: `cur`, which starts at `at`, becomes `next`. `diffCap`: as in diffOps. */
+function replaceInYText(t: Y.Text, at: number, cur: string, next: string, diffCap: number): void {
   if (cur === next) return;
   const max = Math.min(cur.length, next.length);
   let prefix = 0;
@@ -1893,17 +1897,18 @@ export function setYText(t: Y.Text, next: string): void {
   if (suffix > 0 && isLowSurrogate(cur.charCodeAt(cur.length - suffix))) suffix--;
   const oldMid = cur.slice(prefix, cur.length - suffix);
   const newMid = next.slice(prefix, next.length - suffix);
-  const ops = oldMid && newMid ? diffOps(oldMid, newMid, SET_YTEXT_DIFF_CAP) : null;
+  const ops = oldMid && newMid ? diffOps(oldMid, newMid, diffCap) : null;
+  const start = at + prefix;
   if (!ops) {
-    if (oldMid) t.delete(prefix, oldMid.length);
-    if (newMid) t.insert(prefix, newMid);
+    if (oldMid) t.delete(start, oldMid.length);
+    if (newMid) t.insert(start, newMid);
     return;
   }
   // End to start, so earlier offsets stay valid while the text changes.
   for (let i = ops.length - 1; i >= 0; i--) {
     const op = ops[i];
-    if (op.del > 0) t.delete(prefix + op.pos, op.del);
-    if (op.ins) t.insert(prefix + op.pos, op.ins);
+    if (op.del > 0) t.delete(start + op.pos, op.del);
+    if (op.ins) t.insert(start + op.pos, op.ins);
   }
 }
 
@@ -4197,6 +4202,37 @@ export class RevisionConflictError extends HttpError {
   }
 }
 
+export { requireStorableText } from './storage.js';
+
+/** One replacement in a document's text: `remove`, which stands at offset `at`, becomes `insert`. */
+export interface BodySplice {
+  at: number;
+  remove: string;
+  insert: string;
+}
+
+/**
+ * A new body. With `splices`, the steps that lead to `text` (each offset is one in the text the step before it left):
+ * an open page is then changed exactly there, however far apart they are, and a cursor or a comment anchor between
+ * two of them stays where it was. Without them the difference to the current text is worked out (setYText).
+ */
+export interface BodyEdit {
+  text: string;
+  splices?: BodySplice[];
+}
+
+/**
+ * Makes the new body from the one that is current at the moment of writing. Runs in the same synchronous block as the
+ * change of an open page, or under the locks of a closed page's file, so it must not await. Throws to write nothing.
+ */
+export type BodyTransform = (current: string) => BodyEdit;
+
+/** A body before and after a write ("\n" line endings); equal when there was nothing to write. */
+export interface BodyChange {
+  before: string;
+  after: string;
+}
+
 /**
  * Routes a PUT's markdown through the live Y.Doc (full-text replace inside a
  * transaction) instead of writing the file directly. The doc's own 'update'
@@ -4208,41 +4244,51 @@ export class RevisionConflictError extends HttpError {
  * is refused (RevisionConflictError, nothing written) on a mismatch. The
  * comparison and the replacement share one synchronous block — no await
  * between them — so nobody can type in between; everything that awaits
- * (entry lookup, icon/cover persist) is done before it or after it.
+ * (entry lookup, icon/cover persist) is done before it or after it. A
+ * BodyTransform runs in that block too.
  */
-export async function applyMarkdownUpdate(id: string, rawMarkdown: string, overrideIcon?: string | null, overrideCover?: string | null, baseRevision?: string): Promise<void> {
-  const markdown = normalizeEol(rawMarkdown);
+export async function applyMarkdownUpdate(id: string, body: string | BodyTransform, overrideIcon?: string | null, overrideCover?: string | null, baseRevision?: string): Promise<BodyChange | undefined> {
   const doc = docs.get(id);
-  if (!doc) return;
+  if (!doc) return undefined;
   // Opened since the caller looked and still empty: whatever was written now would stand next to the text it loads.
   if (seedingPromises.has(id)) throw pageSaving();
   const ytext = doc.getText('content');
   // Early refusal, before anything is persisted (icon/cover below). Re-checked right before the replacement.
   if (baseRevision !== undefined && bodyRevision(ytext.toString()) !== baseRevision) throw new RevisionConflictError(bodyRevision(ytext.toString()));
   const entry = await storage.getEntry(id);
+  const requireKept = entry && (typeof body !== 'string' || storage.opensFrontMatter(body)) ? await storage.bodyKeptCheck(entry) : undefined;
 
   // Admit a combined edit before modifying the room. Otherwise a 503 for
   // the metadata could leave a rejected request's text in the live document.
-  const apply = async (): Promise<void> => {
+  const apply = async (): Promise<BodyChange> => {
     if (docs.get(id) !== doc) throw pageSaving();
     const before = ytext.toString();
     if (baseRevision !== undefined && bodyRevision(before) !== baseRevision) throw new RevisionConflictError(bodyRevision(before));
-    const changed = before !== markdown;
+    const { text: after, splices }: BodyEdit = typeof body === 'string' ? { text: normalizeEol(body) } : body(before);
+    const changed = before !== after;
+    if (changed) requireKept?.(after);
     if (changed) {
       // Preserve unchanged Yjs identities so undo still finds earlier typing.
-      doc.transact(() => setYText(ytext, markdown));
+      doc.transact(() => {
+        // A diff costs the square of its cap: many splices share what one may cost.
+        const diffCap = splices ? Math.floor(SET_YTEXT_DIFF_CAP / Math.sqrt(splices.length)) : 0;
+        if (splices) for (const { at, remove, insert } of splices) replaceInYText(ytext, at, remove, insert, diffCap);
+        else setYText(ytext, after);
+      });
     }
     if (changed) await backupRoomText(id, 'body replaced through the API', before);
-    if (entry) await storage.patchEntryContent(entry, markdown);
+    if (entry && (changed || typeof body === 'string')) await storage.patchEntryContent(entry, after);
+    return { before, after };
   };
   if (!entry || (overrideIcon === undefined && overrideCover === undefined)) return apply();
 
-  await withSpaceWrite(entry.space, async () => {
+  return withSpaceWrite(entry.space, async () => {
     // The room owns the body. Only the current file's text belongs in this metadata write.
     const saveMetadata = () => storage.setDocMetadata(entry, { icon: overrideIcon, cover: overrideCover });
     if (baseRevision === undefined) await saveMetadata();
-    await apply();
+    const change = await apply();
     if (baseRevision !== undefined) await saveMetadata();
+    return change;
   });
 }
 
@@ -4258,28 +4304,44 @@ export async function applyMarkdownUpdate(id: string, rawMarkdown: string, overr
  * pass `baseRevision` — the `bodyRevision` that read_page / GET returned; a
  * mismatch throws RevisionConflictError and writes nothing. Without it the
  * write is unconditional. Internal callers (tags, link rewrites, history
- * restore) leave it out on purpose.
+ * restore) leave it out on purpose. An edit of a part of the page goes through
+ * changeDocBody below with a BodyTransform.
  *
  * For a closed page the check runs under both locks. If a room opened while
  * this request waited, retry against that room instead of overwriting it.
  */
 export async function editDocBody(id: string, rawMarkdown: string, overrideIcon?: string | null, overrideCover?: string | null, baseRevision?: string): Promise<PageMeta> {
-  // Normalized for the file too: the next room opened on it is seeded from it.
-  const markdown = normalizeEol(rawMarkdown);
-  storage.requireStorableText(markdown);
+  return (await changeDocBody(id, rawMarkdown, overrideIcon, overrideCover, baseRevision)).meta;
+}
+
+/**
+ * editDocBody that also takes a BodyTransform — the new body is made from the
+ * text current at the moment of writing, so what somebody types meanwhile is
+ * kept even without `baseRevision` — and tells what the write changed. A
+ * transform that changes nothing writes nothing.
+ */
+export async function changeDocBody(id: string, body: string | BodyTransform, overrideIcon?: string | null, overrideCover?: string | null, baseRevision?: string): Promise<BodyChange & { meta: PageMeta }> {
+  if (typeof body === 'string') storage.requireStorableText(body);
   // A closing room is not live, but its final save would write its old text over this one.
   await roomSettled(id);
   if (isDocLive(id)) {
-    await applyMarkdownUpdate(id, markdown, overrideIcon, overrideCover, baseRevision);
-    return storage.toPageMeta(await storage.requireEntry(id));
+    const change = await applyMarkdownUpdate(id, body, overrideIcon, overrideCover, baseRevision);
+    if (!change) throw pageSaving();
+    return { ...change, meta: storage.toPageMeta(await storage.requireEntry(id)) };
   }
-  return storage.writeDocBody(id, markdown, overrideIcon, overrideCover, (body) => {
+  const { meta, before, after } = await storage.rewriteDocBody(id, (raw) => {
     if (isDocLive(id) || closingRooms.has(id)) throw pageSaving();
     if (baseRevision !== undefined) {
-      const current = bodyRevision(body);
+      const current = bodyRevision(raw);
       if (current !== baseRevision) throw new RevisionConflictError(current);
     }
-  });
+    // Normalized for the file too: the next room opened on it is seeded from it.
+    if (typeof body === 'string') return normalizeEol(body);
+    const current = normalizeEol(raw);
+    const { text } = body(current);
+    return text === current ? null : text;
+  }, overrideIcon, overrideCover);
+  return { meta, before: normalizeEol(before), after: normalizeEol(after) };
 }
 
 async function hasStoredDocument(id: string): Promise<boolean> {

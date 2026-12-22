@@ -218,7 +218,7 @@ async function runtimeContextMarkdown(context: AssistantWorkspaceContext): Promi
           : entry.relPath.replace(/\.(table\.md|excalidraw\.svg|mdx?)$/i, '');
         lines.push(
           '- The page that is open now (WORK WITHIN IT unless the user said otherwise):',
-          `  - id: \`${meta.id}\` — pass exactly this id to read_page / update_page`,
+          `  - id: \`${meta.id}\` — pass exactly this id to read_page / edit_page / update_page`,
           `  - title: ${meta.title}`,
           `  - path: \`${meta.path}\``,
           `  - kind: \`${meta.kind}\``,

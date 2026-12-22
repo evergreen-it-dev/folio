@@ -102,7 +102,7 @@ export function createDeltaBatcher(flush: (chunk: string) => void): DeltaBatcher
 }
 
 /** Tools whose arguments are the text of a page: while they are generated the status says "writing a page". */
-const PAGE_WRITING_TOOLS = ['create_page', 'update_page'];
+const PAGE_WRITING_TOOLS = ['create_page', 'update_page', 'edit_page'];
 
 /** How long without a run event before the status line starts counting seconds (the model can be silent for minutes while it writes a tool call). */
 export const STALE_AFTER_MS = 3_000;

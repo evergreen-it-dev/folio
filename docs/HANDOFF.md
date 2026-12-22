@@ -359,6 +359,12 @@ it are dropped until it reloads.
   also used for boards and the local asset store); the temporary files are
   excluded from every `git add -A` and orphans are removed by a scan. A live
   room never holds `\r`: CRLF and CR become LF wherever text enters a `Y.Text`.
+  `collab.changeDocBody` is the only write path for a body from REST or MCP. It
+  takes the new text or a synchronous transform of the current one. `edit_page`
+  works its edits out on a snapshot (`PageEditor`), and `writePageEdits` only moves
+  the finished splices onto the current text: never parse inside a `BodyTransform`,
+  it blocks the server. `getLiveText` is undefined while a room loads; fall back to
+  the file, never to an empty text.
   Before the server replaces all of a live room's text (a file changed while
   closed, a REST or MCP body write, "Take the version from Git") the old text
   goes to `page_text_backups` (migration 035, no foreign key on purpose, so a
@@ -995,7 +1001,7 @@ PostgreSQL, not in Git.
 
 ### Agents
 
-- **MCP** at `/mcp`, 58 tools, each with explicit `title` and
+- **MCP** at `/mcp`, 59 tools, each with explicit `title` and
   `readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`
   annotations, plus a short `instructions` text on `initialize`. `search` and `fetch` are read-only twins of `search_pages` and `read_page` with the same access rules; they exist because ChatGPT deep research and company knowledge only accept tools with exactly those names. Ready-made client setups live in `integrations/` (placeholders only), and `.claude-plugin/marketplace.json` makes the Claude Code plugin installable from this repository. It accepts a
   personal access token (`folio_pat_…`), a Folio OAuth access token
@@ -1033,9 +1039,13 @@ PostgreSQL, not in Git.
   `node --import tsx server/mcpStdio.ts`.
 - **Parts of a page**: `server/pageOutline.ts` cuts a document into sections with
   the index's own heading rules (`headingEntry` in `indexV2/parse.ts`), from the
-  text at hand, never from the index. `read_page` (`heading`, `startLine`) uses
-  it. `parsePiece` in `server/markdownAst.ts` remembers texts that took over
-  100 ms to parse; go through it, not `parseMarkdownAst`, for whole pages.
+  text at hand, never from the index. `read_page` (`heading`, `startLine`) and
+  `edit_page` (`server/pageEdits.ts`) use it. Whether an insert lands in an open
+  block or swallows a heading is asked of the parser, never of a regex. `parsePiece`
+  in `server/markdownAst.ts` remembers texts that took over 100 ms to parse; go
+  through it, not `parseMarkdownAst`, for whole pages. In review mode
+  `proposals.submitPageEdit` builds on the token's open proposal, so edits in a
+  row add up, and refuses with `stale_proposal` once the page has changed.
 - **Markdown links**: `/share/<token>.md` returns a page, or a page with its
   subtree, as one Markdown document.
 - **The built-in assistant** runs on the server as a job, survives a closed

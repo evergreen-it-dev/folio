@@ -69,7 +69,8 @@ says otherwise:
 
 - **read exactly that page** (`read_page` with its `id`), do not search at
   random;
-- **make edits in it** (`update_page` with its `id`); "rework the tables",
+- **make edits in it** (`edit_page` with its `id`; `update_page` only for a
+  rewrite of the whole page); "rework the tables",
   "fix", "add", "translate" — these are about the current page;
 - **create new pages, boards and tables as its children** — `parentPath`
   from `current-context.md`, in the same space;

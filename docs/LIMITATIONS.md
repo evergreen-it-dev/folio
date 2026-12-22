@@ -169,8 +169,10 @@ what is not there.
     an API token (exceptions in [MCP.md](MCP.md)); `git push` is not
     intercepted,
     and people editing in the browser do not go through the queue.
-    A later submission can replace a proposal under the same id. Both
-    decisions require the revision shown in the [review detail](MCP.md#review-decisions).
+    Each token has one open proposal per page: `update_page` replaces it,
+    `edit_page` adds to it only while the page is unchanged and is refused
+    after that. An agent cannot withdraw its proposal.
+    Both decisions require the revision shown in the [review detail](MCP.md#review-decisions).
     When the proposal changes, or the page changes during acceptance, the
     reviewer must check the differences again. Only line endings are ignored
     when comparing the page text. After an upgrade, an older open proposal
@@ -182,6 +184,18 @@ what is not there.
     text to a journal day twice.
 12b. **Notifications are in the bell only.** There is no email, and no
     notification for a person who cannot see the page.
+12c. **`edit_page` finds text, not meaning.** `oldText` must match the page's
+    Markdown exactly, spaces included; a near miss is named in the error, never
+    edited. Only `insert` knows about headings, lists and code fences: a
+    `replace` can still open a fence or move a section under another heading.
+    `insert` does not renumber a numbered list, place text under a heading
+    inside a quote or a list, or see a table row without its outer pipes as one.
+    One call takes up to 20 edits, 200,000 characters per text and 10,000
+    changed places. What somebody types elsewhere in the page during the call is
+    kept, and the result is the same as if the edit had come just before that
+    typing. If somebody keeps typing right where an edit applies, it
+    gives up after five tries and writes nothing. There is no edit by line number, and no REST
+    counterpart: `PUT /api/pages/:id` replaces the whole page.
 
 ## Import
 

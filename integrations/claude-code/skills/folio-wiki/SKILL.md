@@ -20,15 +20,16 @@ Write only when the user asked for a change in the current message. Reading is a
 
 Reading: `list_spaces`, `list_tree`, `search_pages`, `read_page`, `resolve_folio_url`, `get_backlinks`, `page_history`, `page_at_sha`, `folio_table_list`, `folio_table_schema`, `folio_table_query`, `get_page_metadata` (a page's outline, tags, properties, links), `list_tags` (the tag tree with page counts), `list_properties` (property keys in use, with type and sample values), `query_base` (the rows of a base), `list_templates` (a space's page templates). For an artifact, `read_page` returns its manifest, file list and entry HTML. `search` and `fetch` are read-only aliases made for ChatGPT's deep research. Prefer `search_pages` and `read_page` unless your client asks for `search` and `fetch`.
 
-Writing (needs a token with the `write` scope): `create_page`, `update_page`, `create_board`, `update_board`, `board_ops`, `convert_canvas_to_board`, `folio_table_create`, `folio_table_add_column`, `folio_table_update_column`, `folio_table_delete_column`, `folio_table_save_view`, `folio_table_delete_view`, `folio_table_insert`, `folio_table_update`, `folio_table_move_row`, `folio_table_delete`, `create_form`, `update_form`, `rename_tag`, `set_page_properties`, `save_base`, `publish_artifact`, `create_page_from_template` (a page copied from a template of `list_templates`), `save_page_as_template`, `create_template`.
+Writing (needs a token with the `write` scope): `create_page`, `edit_page`, `update_page`, `create_board`, `update_board`, `board_ops`, `convert_canvas_to_board`, `folio_table_create`, `folio_table_add_column`, `folio_table_update_column`, `folio_table_delete_column`, `folio_table_save_view`, `folio_table_delete_view`, `folio_table_insert`, `folio_table_update`, `folio_table_move_row`, `folio_table_delete`, `create_form`, `update_form`, `rename_tag`, `set_page_properties`, `save_base`, `publish_artifact`, `create_page_from_template` (a page copied from a template of `list_templates`), `save_page_as_template`, `create_template`.
 
 If a write tool is refused, the token is read-only. Say so. Do not look for a workaround.
 
 ## Pages
 
-- A page's title is the first `# H1` of its text. To rename a page, change that heading with `update_page`.
+- A page's title is the first `# H1` of its text. To rename a page, change that heading with `edit_page`.
 - `create_page` takes `markdown` for a document. If the text does not start with an H1, the server adds `# <title>` above it. Check the `title` in the reply.
 - A long document: take its outline from `get_page_metadata`, then read one section with `read_page(id, heading)`.
+- To change part of a document (a line, a table cell, one more list item, a section), use `edit_page`; it leaves the rest alone and keeps what others type meanwhile. `update_page` is for a rewrite. Both answer with `change`, the diff of what was really written: check it before you report success.
 - `update_page` works for documents only, not for tables or boards. It replaces the whole page. Pass the `bodyRevision` from `read_page` as `baseRevision`: if the page changed since you read it, the write is refused with `revision_conflict` (read again, reapply, retry). Without it, text typed into an open page after your read is replaced (kept in a backup).
 - Do not write front matter (`id`, `slug`, `order`, `icon`, `cover`) by hand. The server owns it.
 - Use plain Markdown that also reads well on GitHub: headings, lists, GFM tables, fenced code, `> [!NOTE]` alerts, Mermaid in fenced blocks. Avoid HTML: scripts, styles and iframes are stripped from pages, so interactive content belongs in an artifact (see below). Link other Folio pages with relative links taken from the tools' replies, not absolute URLs to the instance.

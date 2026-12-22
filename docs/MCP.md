@@ -134,7 +134,7 @@ Enable it by setting both `FOLIO_MCP_JWT_ISSUER` and `FOLIO_MCP_JWT_AUDIENCE` (s
 | Tags and properties | `list_tags`, `list_properties` |
 | Bases | `query_base` |
 | Tags, properties, bases (scope `write`) | `rename_tag`, `set_page_properties`, `save_base` |
-| Pages (scope `write`) | `create_page`, `update_page`, `move_page`, `rename_page`, `delete_page` |
+| Pages (scope `write`) | `create_page`, `edit_page`, `update_page`, `move_page`, `rename_page`, `delete_page` |
 | Spaces (scope `write`) | `create_space` |
 | Artifacts (scope `write`) | `publish_artifact` (read an artifact with `read_page`) |
 | Templates | `list_templates` |
@@ -150,9 +150,9 @@ Enable it by setting both `FOLIO_MCP_JWT_ISSUER` and `FOLIO_MCP_JWT_AUDIENCE` (s
 | Data tables (scope `write`) | `folio_table_insert`, `folio_table_update`, `folio_table_move_row`, `folio_table_delete`, `folio_table_add_column`, `folio_table_update_column`, `folio_table_delete_column`, `folio_table_save_view`, `folio_table_delete_view`, `folio_table_create` |
 | Forms (scope `write`) | `create_form`, `update_form` (read a form with `read_page`) |
 
-58 tools: 25 read-only, 33 that write.
+59 tools: 25 read-only, 34 that write.
 
-**Review mode.** If a space admin has set **AI agents** to **Send edits for review**, `update_page`, `create_page` and `PUT /api/pages/:id` with an API token return a proposal instead of changing the page (a `PUT` that sets `icon`, `cover` or `order`, or targets a page that is not a document, is refused); an editor or admin accepts it in the **On review** list. Only Markdown pages are covered: while the mode is on, the tools for boards, tables, forms, bases, properties, tags and artifacts are refused for that space. Other REST writes with an API token in that space are refused (403), except comments, an empty document from `POST /api/pages`, a page from a template, `make-template`, `POST /api/spaces/:space/sync`, and state kept beside the page (page and space timers, an artifact's saved state). `add_comment`, `reply_comment`, `resolve_comment` and `create_space` are not queued. `delete_page` and `rename_page` are refused in a review space. `git push` is not intercepted. `add_comment` also takes `elementId` (a whiteboard element) or `rowId` and `columnId` (a table cell). `read_page` and `fetch` return a `verification` block (owner, verified date, review date and state) for a page that has these properties.
+**Review mode.** If a space admin has set **AI agents** to **Send edits for review**, `edit_page`, `update_page`, `create_page` and `PUT /api/pages/:id` with an API token return a proposal instead of changing the page (a `PUT` that sets `icon`, `cover` or `order`, or targets a page that is not a document, is refused); an editor or admin accepts it in the **On review** list. Only Markdown pages are covered: while the mode is on, the tools for boards, tables, forms, bases, properties, tags and artifacts are refused for that space. Other REST writes with an API token in that space are refused (403), except comments, an empty document from `POST /api/pages`, a page from a template, `make-template`, `POST /api/spaces/:space/sync`, and state kept beside the page (page and space timers, an artifact's saved state). `add_comment`, `reply_comment`, `resolve_comment` and `create_space` are not queued. `delete_page` and `rename_page` are refused in a review space. `git push` is not intercepted. `add_comment` also takes `elementId` (a whiteboard element) or `rowId` and `columnId` (a table cell). `read_page` and `fetch` return a `verification` block (owner, verified date, review date and state) for a page that has these properties.
 
 **Team skills.** A skill is an ordinary document page tagged `skill`; its name is the page title and its short description the front matter `description`. `list_skills()` returns `{"skills": [{name, description, id, space, path, updatedAt}]}` for the skills you can open (up to 100); `get_skill(skill)` takes a name or a page id and returns the same fields plus `markdown`, the page text. The list is read from the page index on every call, so a page tagged in the browser is there on the next call. Both tools only read, follow the page access rules and are refused on public sites. A page whose title equals the name of a skill built into Folio's own assistant is not listed. The server also offers each skill as an MCP prompt (name: the title in lower case with dashes); it uses the same list, so prompts follow your rights too. Folio does not offer MCP resources. How a client shows prompts differs from client to client; the tools work everywhere. See [Team skills](TEAM-SKILLS.md).
 
@@ -309,7 +309,8 @@ The MCP `create_page` tool differs: it takes an optional `markdown` for a
 document (`kind` omitted or `"doc"`) and writes it right after creating the
 page, and an optional `columns` for `kind: "table"`, where `markdown` is
 ignored. It cannot create a whiteboard: use `create_board`. To change the text
-of an existing page, use `update_page` over MCP or `PUT /api/pages/:id`.
+of an existing page, use `edit_page` (a part of it) or `update_page` (all of it)
+over MCP, or `PUT /api/pages/:id`.
 
 **Reading a part of a page.** `get_page_metadata` gives a document's outline:
 each heading with its anchor `slug` and `line`. `read_page(id, heading)` returns
@@ -324,6 +325,64 @@ answer's `markdown` is the part, `range` says which one (`startLine`, `endLine`,
 the anchors to choose from. `get_page_metadata` reads the index, which follows a
 page somebody is typing in with a short delay; `read_page` always cuts the
 current text. Documents only.
+
+**Changing a part of a page.** `edit_page(id, edits, baseRevision?)` changes only
+what it names. `edits` (1 to 20) are applied in order, each to the text the one
+before it left, all or nothing. A field the tool does not know is an error, and
+only `insert` takes `heading`:
+
+- `{"op": "replace", "oldText", "newText", "replaceAll"?}`: `oldText`, copied
+  exactly from `read_page`, becomes `newText` (`""` deletes it). It must occur
+  once in the page; otherwise the error gives the number of places and their
+  lines. Add surrounding text, or set `replaceAll`. It may span lines: take whole
+  lines, and their line break too when you delete them. To add something between
+  two lines, replace both with both plus the addition. When exactly one place
+  differs only in blanks, line breaks, quotes, dashes or the form of accented
+  characters, the error quotes the text there as a JSON string for the next call.
+- `{"op": "insert", "text", "position": "start" | "end", "heading"?}`: adds `text`
+  to the section of `heading` (named as for `read_page`). `end` is the end of the
+  section's own text, before its first subheading; a text that starts with a
+  heading goes after the subsections instead, unless its heading is deeper than
+  they are. `start` is right below the heading. Without `heading` it is the page:
+  `start` is below the page's title. A text is refused when one of its headings
+  would take over the section or the text below it, when it leaves a code fence, a
+  comment or a raw HTML block such as `<script>` open above other text, or would
+  otherwise swallow the heading below it, and when it would land in one that the
+  page leaves open. The new text gets a blank line
+  around it. A list item next to a list of its kind becomes its next item, with
+  the list's own marker, and a table row at the end of a table its next row.
+
+```json
+{"id": "01J…", "edits": [
+  {"op": "insert", "heading": "tasks", "position": "end", "text": "- Check the backups"},
+  {"op": "replace", "oldText": "| web | 192.0.2.1 |", "newText": "| web | 192.0.2.7 |"}
+]}
+```
+
+What somebody types elsewhere in an open page while the edits are worked out and
+written is kept, with or without `baseRevision`. With it, any change since your
+read refuses the write, as for `update_page` below: pass it when you move text or
+name a numbered anchor such as `#notes-2`, which may mean another section by then.
+Edits that change nothing write nothing. One call changes at most 10,000 places.
+In review mode the proposal holds the whole resulting text, and further
+`edit_page` calls with the same token add to it while it is open and the page is
+unchanged. Once the page has changed, they are refused with `stale_proposal` and
+the proposal stays as it is: have it accepted or rejected, or send the page's
+whole new text with `update_page`, which replaces it.
+
+`edit_page`, `update_page` and `create_page` refuse a NUL character, as does every
+tool that takes a title. A page whose
+file has no front matter (a light-footprint space) cannot start with `---`: the
+file would be read as front matter from there on, so `edit_page` and
+`update_page` refuse it. Write a separator as `***`.
+
+**What a write changed.** `edit_page` and `update_page` answer with `change`:
+`added` and `removed` (lines) and `diff`, a unified diff of the page's text
+before and after, made by the server. Look at it before you report success: a
+line you did not mean to touch shows there. A long diff is cut and says how many
+changed lines are missing. `bodyRevision` in the answer is the revision after the
+write, ready for the next `baseRevision`. In review mode `change` compares the
+proposal with the page as it is.
 
 **Replacing a page safely.** `update_page` and `PUT /api/pages/:id {markdown}`
 replace the whole body; they do not merge with what someone is typing in the

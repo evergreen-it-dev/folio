@@ -60,7 +60,8 @@ audit of the current user of the session, without a separate token.
 |---|---|
 | `board_ops` | Align/distribute/move/automatically lay out the elements of an EXISTING board by their ids (from `read_page`), keeping labels and arrows — for "make it tidy", "align it" |
 | `create_page` | Create a page (`doc` by default, or `kind: 'table'` with a starting schema of columns) |
-| `update_page` | Replace the markdown body of a document (NOT for `board`/`table`) |
+| `edit_page` | Change part of a document: `edits` with `replace` (`oldText` → `newText`, exact and unique) and `insert` (at the start or end of a heading's section or of the page). The rest of the page stays as it is; `change` in the answer is the diff of what was written. The default for any change that is not a rewrite |
+| `update_page` | Replace the WHOLE markdown body of a document (NOT for `board`/`table`); `change` in the answer shows what that changed |
 | `move_page` | Move a page and its subpages into another folder of the same space |
 | `rename_page` | Rename a page by `title` or by `slug` (pass one, not both; refused on the space root and in review mode) |
 | `delete_page` | Move a page to the trash (`includeChildren: true` required when it has subpages; refused on the space root and in review mode). Ask first |
@@ -95,7 +96,7 @@ audit of the current user of the session, without a separate token.
 
 | Page kind | Create | Change |
 |---|---|---|
-| Document | `create_page` | `update_page`, `set_page_properties` |
+| Document | `create_page` | `edit_page` (a part), `update_page` (a rewrite), `set_page_properties` |
 | Board | `create_board`, `convert_canvas_to_board` | `update_board`, `board_ops` |
 | Data table | `folio_table_create` (or `create_page` `kind: 'table'`) | rows: `folio_table_insert`/`update`/`delete`; columns: `folio_table_add_column`/`update_column`/`delete_column`; views: `folio_table_save_view`/`delete_view` |
 | Form | `create_form` | `update_form`; its answers are rows of the paired table |
@@ -152,8 +153,9 @@ A template is a page under the space's `_templates/` folder; `list_tree` and
   if your `markdown` does not open with one, the server puts `# <title>`
   above it; if it does, that heading is kept and becomes the page title (the
   `title` argument then only names the file) — check `title` in the reply.
-  To change the text of an existing page, call `update_page`.
-- **`update_page` works for documents only.** For a table — only
+  To change the text of an existing page, call `edit_page`, or `update_page`
+  for a rewrite.
+- **`edit_page` and `update_page` work for documents only.** For a table — only
   `folio_table_*`; a board — `update_board`/`board_ops`; a form —
   `update_form`; a base — `save_base`; an artifact — `publish_artifact`
   with its `id`.
@@ -172,7 +174,7 @@ A template is a page under the space's `_templates/` folder; `list_tree` and
   deliberate safeguard against an unlimited group edit; `folio_table_update`
   without `rowId` and without `limit` with a filter returns an error.
 - To rename a page (any kind) or change its slug, call `rename_page` with
-  `title` or `slug` (not both); use `update_page` only to edit a document's
+  `title` or `slug` (not both); use `edit_page` only to edit a document's
   Markdown body (where the first H1 is the document title).
 - The frontmatter (`id`, `slug`, `order`, `icon`, `cover`, `labels`,
   `status`) is serialized by the server itself; the agent does not write it

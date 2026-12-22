@@ -177,7 +177,7 @@ export const outputSchemas = {
       })
       .optional()
       .describe('Which part of the document `markdown` is; absent when it is the whole body'),
-    bodyRevision: z.string().optional().describe('Doc pages: opaque revision of the WHOLE body. Pass it to update_page as baseRevision to refuse the write if the page changed since this read'),
+    bodyRevision: z.string().optional().describe('Doc pages: opaque revision of the WHOLE body. Pass it to update_page or edit_page as baseRevision to refuse the write if the page changed since this read'),
     svg: z.string().optional().describe('Raw SVG source (board pages when no layout summary applies)'),
     scene: z.record(z.string(), z.unknown()).nullable().optional().describe('Board layout summary: shapes, arrows, texts, frames, layout rows/cols, bounds; null when the board has no readable scene'),
     note: z.string().optional().describe('Why the content is not returned (PDF/Office file, unreadable board)'),
@@ -200,11 +200,20 @@ export const outputSchemas = {
     ...pageMetaOutput.shape,
     url: z.string().optional().describe('Link to the page in Folio; returned by the template tools'),
   },
-  /** update_page / create_page: the page, or in a review space (status 'proposed') the proposal that waits for an editor. */
+  /** update_page / edit_page / create_page: the page, or in a review space (status 'proposed') the proposal that waits for an editor. */
   page_or_proposal: {
     ...pageMetaOutput.partial().shape,
     proposalId: z.string().optional().describe('Review mode only: id of the proposal that was queued instead of writing the page'),
     message: z.string().optional().describe('Review mode only: what happened and what to do next'),
+    bodyRevision: z.string().optional().describe('update_page, edit_page: revision of the body after the write, for the next call\'s baseRevision'),
+    change: z
+      .looseObject({
+        added: z.number().describe('Lines added'),
+        removed: z.number().describe('Lines removed'),
+        diff: z.string().describe('Unified diff of the text before and after; says so when it was cut; "" when nothing changed'),
+      })
+      .optional()
+      .describe('update_page, edit_page: what the call really changed in the page (review mode: what the open proposal would change)'),
   },
   journal_day: {
     found: z.boolean().describe('true when the day page exists (it was found or has just been created)'),

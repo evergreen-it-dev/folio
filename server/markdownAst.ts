@@ -58,8 +58,8 @@ const DEFINITION_RE = /^ {0,3}\[(?:[^\]\\\n]|\\.)+\]:/;
 const DEFINITIONS_MAX_CHARS = 64_000;
 
 /** Where a big body is cut: [start, end) offsets covering it, in order; one piece when it is small or has no safe cut. */
-export function parseChunks(body: string, max = PARSE_CHUNK_CHARS): Array<[number, number]> {
-  if (body.length <= Math.max(max, PARSE_CHUNK_THRESHOLD)) return [[0, body.length]];
+export function parseChunks(body: string, max = PARSE_CHUNK_CHARS, whole = PARSE_CHUNK_THRESHOLD): Array<[number, number]> {
+  if (body.length <= Math.max(max, whole)) return [[0, body.length]];
   const out: Array<[number, number]> = [];
   let chunkStart = 0;
   let fence: { ch: string; len: number } | null = null;
@@ -164,8 +164,8 @@ function copyNode<T extends Nodes>(node: T): T {
 
 /**
  * parseMarkdownAst, but a text that is costly to parse is parsed once, whoever asks for it and however often. Some
- * constructs take seconds in one piece (40,000 characters of `*a_ `, a wide table, deep nesting); the save and each
- * read of a section of such a page would hold up everything else for that long again.
+ * constructs take seconds in one piece (40,000 characters of `*a_ `, a wide table, deep nesting); the save, each read of
+ * a section and each refused edit of such a page would hold up everything else for that long again.
  */
 function parsePiece(text: string): Root {
   const bytes = Buffer.from(text, 'utf16le');
@@ -195,8 +195,8 @@ function parsePiece(text: string): Root {
   return copyNode(known.tree);
 }
 
-function* chunkTrees(body: string): Generator<Root, void, unknown> {
-  const chunks = parseChunks(body);
+function* chunkTrees(body: string, whole?: number): Generator<Root, void, unknown> {
+  const chunks = parseChunks(body, PARSE_CHUNK_CHARS, whole);
   const defs = chunks.length > 1 ? definitionLines(body) : '';
   let line = 0;
   let lineAt = 0;
@@ -243,11 +243,11 @@ export function timeSlicer(budgetMs = 25): () => Promise<void> {
   };
 }
 
-/** parseMarkdownAstChunked that yields to the event loop between chunks — for the scan and the save path. */
-export async function parseMarkdownAstAsync(body: string): Promise<Root> {
-  if (body.length <= PARSE_CHUNK_THRESHOLD) return parsePiece(body);
+/** parseMarkdownAstChunked that yields to the event loop between chunks — for the scan and the save path. `whole`: up to this size the body is parsed in one piece. */
+export async function parseMarkdownAstAsync(body: string, whole = PARSE_CHUNK_THRESHOLD): Promise<Root> {
+  if (body.length <= whole) return parsePiece(body);
   const trees: Root[] = [];
-  for (const tree of chunkTrees(body)) {
+  for (const tree of chunkTrees(body, whole)) {
     trees.push(tree);
     await yieldToEventLoop();
   }

@@ -19,6 +19,7 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 - **Artifacts from Codex, Gemini and Google One are labelled as such**, next to Claude and Cursor. MCP `publish_artifact` takes the origins `codex`, `gemini` and `google-one`, and the import dialog has a **Source** field.
 - The Codex plugin includes [folio-artifacts](skills/folio-artifacts/SKILL.md) for building and publishing interactive HTML pages through MCP.
 - **Agents can read a part of a page.** `read_page` takes `heading` (one section with its subsections) or `startLine`/`endLine`. The answer says which part it is and carries the revision of the whole page.
+- **Agents can change a part of a page.** The new MCP tool `edit_page` replaces a passage or inserts text at the start or end of a section, without resending the page and without touching what others type meanwhile. It refuses unknown fields and inserts that would swallow a section or a heading below them, or land in an open code fence or raw HTML, and points at a passage that differs only in invisible ways. Long pages do not hold up the server while they are edited. In review mode it adds to the token's open proposal, but not to one made from an older text of the page. `edit_page` and `update_page` answer with a diff of what was really written.
 
 ### Changed
 

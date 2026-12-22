@@ -1,9 +1,9 @@
 /**
  * A small line diff: the "Changed in the repository" panel (the repository's version against the
- * editor's draft), the review queue and the compare view. Common head and tail are cut off first, the
- * middle goes through an LCS. A middle too large for that is searched for a FEW changes (two edits far
- * apart in a long page); when there are many, it is shown as "all removed, all added" rather than
- * freezing the page.
+ * editor's draft), the review queue, the compare view, and what the MCP write tools report as changed
+ * (server/changeSummary.ts). Common head and tail are cut off first, the middle goes through an LCS. A
+ * middle too large for that is searched for a FEW changes (two edits far apart in a long page); when
+ * there are many, it is shown as "all removed, all added" rather than freezing the page.
  */
 export type DiffLine = { kind: 'same' | 'del' | 'add'; text: string };
 export type DiffRow = DiffLine | { kind: 'skip'; count: number };
@@ -40,6 +40,11 @@ export function exceedsDiffLimit(theirs: string, mine: string): boolean {
 }
 
 export function diffLines(theirs: string, mine: string): DiffLine[] {
+  return compareLines(theirs, mine).lines;
+}
+
+/** diffLines, telling whether it degraded: `exceeded` is exceedsDiffLimit without doing the work twice. */
+export function compareLines(theirs: string, mine: string): { lines: DiffLine[]; exceeded: boolean } {
   const a = toLines(theirs);
   const b = toLines(mine);
   const { head, tail } = commonEdges(a, b);
@@ -48,7 +53,7 @@ export function diffLines(theirs: string, mine: string): DiffLine[] {
 
   const found = midA.length * midB.length > LCS_CELL_LIMIT ? sparseDiff(midA, midB) : lcsDiff(midA, midB);
   const middle = found ?? [...asLines('del', midA), ...asLines('add', midB)];
-  return [...asLines('same', a.slice(0, head)), ...middle, ...asLines('same', a.slice(a.length - tail))];
+  return { lines: [...asLines('same', a.slice(0, head)), ...middle, ...asLines('same', a.slice(a.length - tail))], exceeded: found === null };
 }
 
 function asLines(kind: DiffLine['kind'], lines: string[]): DiffLine[] {

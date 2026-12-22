@@ -51,7 +51,7 @@ import { CANVAS_MAX_BYTES, canvasSearchText, parseJsonCanvas } from '../shared/c
 import { inlineMarkdownToPlainText } from '../shared/inlineText.js';
 import { docExtOf, isMdxPath, isStrongIndexName, stripDocExt } from '../shared/mdx.js';
 import { computeVerification, hasVerificationProps, pickVerificationProps, VERIFICATION_KEYS, type VerificationProps } from '../shared/verification.js';
-import { carryFrontmatterKeys, mergeFrontmatter, writeFrontmatterKeys, type FolioFrontmatter, type FrontmatterKeyEdit } from './frontmatter.js';
+import { carryFrontmatterKeys, mergeFrontmatter, opensFrontMatter, writeFrontmatterKeys, type FolioFrontmatter, type FrontmatterKeyEdit } from './frontmatter.js';
 import * as propsSidecar from './propsSidecar.js';
 import { ownProperties, reservedKeysOf } from './reservedPropertyKeys.js';
 import * as spaceFiles from './spaceFiles.js';
@@ -448,6 +448,7 @@ async function requireFileAtIndexedPath(abs: string): Promise<void> {
   });
 }
 
+export { opensFrontMatter };
 export { isAtomicTempName, removeOrphanTempFile, writeFileAtomic } from './atomicWrite.js';
 
 /**
@@ -4033,10 +4034,22 @@ export function pendingBodyWrite(id: string): Promise<unknown> | undefined {
 
 export async function writeDocBody(
   id: string, markdown: string, overrideIcon?: string | null, overrideCover?: string | null,
-  validate?: (currentBody: string) => void,
 ): Promise<PageMeta> {
-  return withDirectBodyWrite(id, async (entry) =>
-    (await writeLockedDocBody(entry, markdown, overrideIcon, overrideCover, undefined, validate)).meta);
+  return withDirectBodyWrite(id, async (entry) => (await writeLockedDocBody(entry, markdown, overrideIcon, overrideCover)).meta);
+}
+
+/**
+ * writeDocBody whose new body is made from the one on disk NOW, under the same locks: `rewrite` gets it and returns the
+ * new one, or null to write nothing at all, icon and cover included (it may throw: nothing is written then either).
+ * Answers with the body of the file before and after.
+ */
+export async function rewriteDocBody(
+  id: string, rewrite: (currentBody: string) => string | null, overrideIcon?: string | null, overrideCover?: string | null,
+): Promise<{ meta: PageMeta; before: string; after: string }> {
+  return withDirectBodyWrite(id, async (entry) => {
+    const { meta, bodies } = await writeLockedDocBody(entry, rewrite, overrideIcon, overrideCover);
+    return { meta, ...bodies! };
+  });
 }
 
 async function withDirectBodyWrite<T>(id: string, fn: (entry: PageIndexEntry) => Promise<T>): Promise<T> {
@@ -4178,10 +4191,37 @@ export async function writeDocBodyIfChanged(
   });
 }
 
+/** Folio's front matter keys of a page, as its row has them. */
+const folioKeysOf = (entry: PageIndexEntry): FolioFrontmatter => ({ id: docFileId(entry.space, entry.id), order: entry.explicitOrder, status: entry.explicitStatus, icon: entry.icon, cover: entry.cover });
+
+/**
+ * Refuses a body that would not be read back from the file: where a file has no front matter (light-footprint spaces),
+ * a `---` at the start of the body makes it one, and the text up to the next `---`, or all of it, is gone from the page.
+ */
+function requireBodyKept(raw: string | undefined, keys: FolioFrontmatter, body: string): void {
+  if (!opensFrontMatter(body)) return;
+  let kept: string | undefined;
+  try {
+    kept = matter(mergeFrontmatter(raw, keys, body), {}).content;
+  } catch {
+    // Read as front matter, and not even valid.
+  }
+  if (kept === undefined || !sameDocText(kept, body)) {
+    throw badRequest('a text that starts with `---` would be read as the front matter of this page and disappear from its text; nothing was written. Write a separator as `***`, and set properties with set_page_properties');
+  }
+}
+
+/** requireBodyKept for the page of an open room, whose text is changed without its file at hand. */
+export async function bodyKeptCheck(entry: PageIndexEntry): Promise<(body: string) => void> {
+  const raw = await lateWrite.readRepoTextFileOptional(entry.absPath);
+  return (body) => requireBodyKept(raw, folioKeysOf(entry), body);
+}
+
+/** `bodies` (the file's body before and after) comes with a `body` that is made from the current one. */
 async function writeLockedDocBody(
-  entry: PageIndexEntry, markdown: string, overrideIcon?: string | null, overrideCover?: string | null,
-  entryHint?: PageIndexEntry, validate?: (currentBody: string) => void,
-): Promise<{ meta: PageMeta; written: boolean }> {
+  entry: PageIndexEntry, body: string | ((currentBody: string) => string | null), overrideIcon?: string | null, overrideCover?: string | null,
+  entryHint?: PageIndexEntry,
+): Promise<{ meta: PageMeta; written: boolean; bodies?: { before: string; after: string } }> {
   const { id } = entry;
   if (entry.kind !== 'doc') throw badRequest('page is not a document');
   const icon = resolveIconCoverOverride(overrideIcon, entry.icon);
@@ -4203,9 +4243,14 @@ async function writeLockedDocBody(
     }
     if (expectedId !== undefined && fileId !== expectedId) throw conflict('the file at the remembered path is not this page any more; not overwriting it');
   }
-  if (validate && raw !== undefined) validate(matter(raw).content);
-  const next = mergeFrontmatter(raw, { id: docFileId(entry.space, entry.id), order: entry.explicitOrder, status: entry.explicitStatus, icon, cover }, markdown);
-  if (raw !== undefined && sameDocText(next, raw)) return { meta: toPageMeta(entry), written: false };
+  const before = typeof body === 'string' ? undefined : matter(raw).content;
+  const unchanged = () => ({ meta: toPageMeta(entry), written: false, bodies: before === undefined ? undefined : { before, after: before } });
+  const markdown = typeof body === 'string' ? body : body(before!);
+  if (markdown === null) return unchanged();
+  const keys = { ...folioKeysOf(entry), icon, cover };
+  if (typeof body !== 'string') requireBodyKept(raw, keys, markdown);
+  const next = mergeFrontmatter(raw, keys, markdown);
+  if (raw !== undefined && sameDocText(next, raw)) return unchanged();
   await writeFileAtomic(entry.absPath, next);
   try {
     if (icon !== entry.icon || cover !== entry.cover) {
@@ -4213,7 +4258,8 @@ async function writeLockedDocBody(
       entry.icon = icon;
       entry.cover = cover;
     }
-    return { meta: await patchEntryContent(entry, markdown), written: true };
+    const meta = await patchEntryContent(entry, markdown);
+    return { meta, written: true, bodies: before === undefined ? undefined : { before, after: matter(next, {}).content } };
   } catch (err) {
     throw new FileWrittenError(err);
   }

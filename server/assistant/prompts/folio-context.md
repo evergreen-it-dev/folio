@@ -20,7 +20,7 @@ and, in effect, the "table of contents" of the section.
 
 Every page has:
 
-- `id` — a stable identifier; all tools (`read_page`, `update_page`, ...)
+- `id` — a stable identifier; all tools (`read_page`, `edit_page`, ...)
   address a page by it, not by the title or the path;
 - `space` — the slug of the space;
 - `path` — the path in the tree of the space;
@@ -69,7 +69,7 @@ Every page has:
 
 ## Git and the delayed commit
 
-- An ordinary write (through `update_page`, `folio_table_*`) changes the
+- An ordinary write (through `edit_page`, `update_page`, `folio_table_*`) changes the
   file at once, but the git commit is published about **90 seconds of
   silence later** in the space. So `page_history` right after an edit can
   look as if nothing changed — that is expected, not an error.
