@@ -42,7 +42,7 @@ const summary: PageProposalSummary = {
   decidedAt: null,
   resultPageId: null,
 };
-const detail: PageProposalDetail = { ...summary, markdown: '# Handbook\n\nlimit is 5\n', currentMarkdown: '# Handbook\n\nlimit is 3 (typed)\n', currentHash: 'hash-now' };
+const detail: PageProposalDetail = { ...summary, proposalRevision: 'first', markdown: '# Handbook\n\nlimit is 5\n', currentMarkdown: '# Handbook\n\nlimit is 3 (typed)\n', currentHash: 'hash-now' };
 
 function stub(handler: (url: string, init?: RequestInit) => unknown) {
   const fn = vi.fn((url: string, init?: RequestInit) => Promise.resolve({ ok: true, status: 200, statusText: '', json: () => Promise.resolve(handler(url, init)) }));
@@ -74,7 +74,30 @@ describe('ReviewDialog', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Accept the changes anyway' }));
     await waitFor(() => expect(fn.mock.calls.some(([url, init]) => String(url).endsWith('/api/proposals/p1/decision') && init?.method === 'POST')).toBe(true));
     const post = fn.mock.calls.find(([url]) => String(url).endsWith('/decision'))!;
-    expect(JSON.parse(String(post[1]?.body))).toEqual({ decision: 'accept', currentHash: 'hash-now' });
+    expect(JSON.parse(String(post[1]?.body))).toEqual({ decision: 'accept', proposalRevision: 'first', currentHash: 'hash-now' });
+  });
+
+  it('explains a replaced proposal, reloads the diff and waits for a new decision', async () => {
+    const posted: unknown[] = [];
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/decision')) {
+        posted.push(JSON.parse(String(init?.body)));
+        return Response.json({ code: 'proposal_changed' }, { status: 409 });
+      }
+      if (url.endsWith('/api/proposals/p1')) return Response.json(posted.length ? { ...detail, proposalRevision: 'second', markdown: 'Replacement.' } : detail);
+      return Response.json({ items: [summary], pendingCount: 1 });
+    });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ReviewDialog space="docs" onClose={() => {}} />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Reject' }));
+    expect((await screen.findByRole('alert')).textContent).toMatch(/proposal changed/i);
+    expect(await screen.findByText('+ Replacement.')).toBeTruthy();
+    expect(posted).toEqual([{ decision: 'reject', proposalRevision: 'first' }]);
+    fireEvent.click(screen.getByRole('button', { name: 'Accept the changes anyway' }));
+    await waitFor(() => expect(posted[1]).toMatchObject({ decision: 'accept', proposalRevision: 'second' }));
   });
 });
 

@@ -78,6 +78,11 @@ describe('journal (real PG)', () => {
   const list = (from: string, to: string, who: keyof typeof cookies = 'viewer', sp = space) => app.inject({ method: 'GET', url: `/api/spaces/${sp}/journal?from=${from}&to=${to}`, headers: cookies[who] });
   const bodyOf = (id: string) => storage.readFreshDocBody(id);
 
+  async function acceptProposal(id: string) {
+    const detail = await app.inject({ method: 'GET', url: `/api/proposals/${id}`, headers: cookies.admin });
+    return app.inject({ method: 'POST', url: `/api/proposals/${id}/decision`, headers: cookies.admin, payload: { decision: 'accept', proposalRevision: detail.json().proposalRevision } });
+  }
+
   async function withMcp<T>(user: User, tokenId: string, fn: (call: (name: string, args: Record<string, unknown>) => Promise<{ isError: boolean; text: string; structured?: Record<string, unknown> }>) => Promise<T>, scopes: ApiTokenScope[] = ['read', 'write']): Promise<T> {
     const server = buildFolioMcpServer({ user, scopes, tokenId });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -291,7 +296,7 @@ describe('journal (real PG)', () => {
       const human = (await openDay('2026-12-13', 'admin')).json() as JournalDayResponse;
       const [proposal] = await query<{ id: string }>("SELECT id FROM page_proposals WHERE space_slug = $1 AND title = $2 AND status = 'pending'", [space, '2026-12-13']);
       await app.inject({ method: 'PATCH', url: `/api/spaces/${space}/agent-settings`, headers: cookies.admin, payload: { agentWriteMode: 'review' } });
-      const decided = await app.inject({ method: 'POST', url: `/api/proposals/${proposal.id}/decision`, headers: cookies.admin, payload: { decision: 'accept' } });
+      const decided = await acceptProposal(proposal.id);
       expect(decided.statusCode).toBe(200);
       const rows = await query('SELECT path FROM pages_index WHERE space_slug = $1 AND path LIKE $2', [space, 'journal/2026-12-13%']);
       expect(rows).toHaveLength(1);
@@ -308,10 +313,33 @@ describe('journal (real PG)', () => {
        VALUES ($1, NULL, 'journal', '2026-12-14', 'new:journal/2026-12-14', NULL, $2, $3, 'tok-x', 'mcp') RETURNING id`,
       [space, '# 2026-12-14\n\n- agent standup note\n', editor.id],
     );
-    const decided = await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/decision`, headers: cookies.admin, payload: { decision: 'accept' } });
+    const decided = await acceptProposal(proposalId);
     expect(decided.statusCode).toBe(200);
     expect(await bodyOf(day.id)).toBe('# 2026-12-14\n\n- agent standup note\n');
     expect(await query('SELECT 1 FROM pages_index WHERE space_slug = $1 AND path LIKE $2', [space, 'journal/2026-12-14%'])).toHaveLength(1);
+  });
+
+  it('review: a day created between lookup and creation never produces a second file', async () => {
+    const date = '2026-12-11';
+    const [{ id }] = await query<{ id: string }>(
+      `INSERT INTO page_proposals (space_slug, parent_path, title, dedupe_key, markdown, author_id, token_id)
+       VALUES ($1, 'journal', $2, $3, $4, $5, 'tok-race') RETURNING id`,
+      [space, date, 'new:journal/' + date, '# ' + date + '\n\nReviewed.\n', editor.id],
+    );
+    const create = storage.createPage;
+    const spy = vi.spyOn(storage, 'createPage').mockImplementationOnce(async (...args) => {
+      await create({ space, parentPath: 'journal', title: date, kind: 'doc' }, { docBody: '# ' + date + '\n\nTyped.\n' });
+      return create(...args);
+    });
+    try {
+      expect((await acceptProposal(id)).statusCode).toBe(409);
+      const retry = await acceptProposal(id);
+      expect(retry.statusCode).toBe(200);
+      expect(await bodyOf(retry.json().resultPageId)).toBe('# ' + date + '\n\nTyped.\n\nReviewed.\n');
+      expect(await query('SELECT path FROM pages_index WHERE space_slug = $1 AND path LIKE $2', [space, 'journal/' + date + '%'])).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('turning the journal off keeps the pages and answers 400 again', async () => {

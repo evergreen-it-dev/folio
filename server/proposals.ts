@@ -15,8 +15,8 @@
  * The HTTP wrapper is server/proposalsRoutes.ts; the MCP tools call
  * submitProposal() from server/mcp.ts.
  */
-import { createHash } from 'node:crypto';
 import type { User } from '../shared/contracts.js';
+import { PROPOSAL_CHANGED_CODE, PROPOSAL_STALE_CODE, type DecideProposalBody } from '../shared/proposals.js';
 import type { PageProposalDetail, PageProposalSummary, ProposalKind, ProposalStatus, AgentWriteMode } from '../shared/proposals.js';
 import { recordAudit } from './audit.js';
 import { isAgentPath } from './agentPath.js';
@@ -75,9 +75,9 @@ export async function assertTokenMayWriteDirect(space: string, what: string): Pr
 // Hash of a page's text
 // ---------------------------------------------------------------------------
 
-/** Line endings and surrounding blank space do not change a text's meaning, so they do not make a proposal stale. */
+/** Use the same revision as the write. Markdown indentation and trailing spaces matter. */
 export function hashText(text: string): string {
-  return createHash('sha256').update(collab.normalizeEol(text).trim()).digest('hex');
+  return collab.bodyRevision(text);
 }
 
 /** What the page says right now: the live room when one is open, else the file. */
@@ -114,14 +114,22 @@ interface ProposalRow {
   decided_at: Date | null;
 }
 
-const SELECT = `SELECT p.*, a.name AS author_name, r.name AS reviewer_name
-                  FROM page_proposals p
-                  LEFT JOIN users a ON a.id = p.author_id
-                  LEFT JOIN users r ON r.id = p.reviewer_id`;
+// The detail and the decision use the same expression. Include the exact body,
+// target and base, even when two submissions have the same timestamp.
+const REVISION = `encode(sha256(convert_to(json_build_array(
+  p.id, p.space_slug, p.page_id, p.parent_path, p.title, p.base_hash, p.markdown, p.author_id, p.token_id, p.source
+)::text, 'UTF8')), 'hex')`;
 
-async function loadRow(id: string): Promise<ProposalRow | undefined> {
+const SELECT = 'SELECT p.*, a.name AS author_name, r.name AS reviewer_name';
+const FROM = `FROM page_proposals p
+             LEFT JOIN users a ON a.id = p.author_id
+             LEFT JOIN users r ON r.id = p.reviewer_id`;
+
+type ProposalDetailRow = ProposalRow & { proposal_revision: string };
+
+async function loadRow(id: string): Promise<ProposalDetailRow | undefined> {
   if (!/^[0-9a-f-]{36}$/i.test(id)) return undefined;
-  return queryOne<ProposalRow>(`${SELECT} WHERE p.id = $1`, [id]);
+  return queryOne<ProposalDetailRow>(`${SELECT}, ${REVISION} AS proposal_revision ${FROM} WHERE p.id = $1`, [id]);
 }
 
 export interface Submission {
@@ -154,9 +162,19 @@ function newPageKey(parentPath: string, title: string): string {
  * tells nobody again: reviewers were already told there is something to look at.
  */
 export async function submitProposal(input: Submission): Promise<SubmitResult> {
+  const key = input.pageId ?? newPageKey(input.parentPath ?? '', input.title ?? '');
+  return withProposalLock(key, () => submitLocked(input, key));
+}
+
+// One writer process serves the queue. Wait in memory, never on a pooled
+// connection: the page write itself needs the pool. Keep page file locks separate.
+function withProposalLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  return storage.withDocFileLock(`proposal:${key}`, fn);
+}
+
+async function submitLocked(input: Submission, dedupeKey: string): Promise<SubmitResult> {
   let title = input.title ?? '';
   let baseHash: string | null = null;
-  let dedupeKey: string;
   if (input.pageId) {
     const entry = await storage.requireEntry(input.pageId);
     if (entry.kind !== 'doc') throw badRequest('only document pages can be sent for review');
@@ -164,10 +182,8 @@ export async function submitProposal(input: Submission): Promise<SubmitResult> {
     const current = await currentText(entry.id);
     if (input.baseRevision !== undefined && collab.bodyRevision(current) !== input.baseRevision) throw new collab.RevisionConflictError(collab.bodyRevision(current));
     baseHash = hashText(current);
-    dedupeKey = entry.id;
   } else {
     if (!title.trim()) throw badRequest('title is required');
-    dedupeKey = newPageKey(input.parentPath ?? '', title);
   }
 
   const rows = await query<{ id: string; inserted: boolean }>(
@@ -256,18 +272,16 @@ async function mayReview(user: User, row: ProposalRow): Promise<boolean> {
   return true;
 }
 
-async function currentHashOf(row: ProposalRow): Promise<string | null | undefined> {
-  if (!row.page_id) return null;
-  const entry = await storage.getEntry(row.page_id);
-  if (!entry || entry.kind !== 'doc') return undefined;
-  return hashText(await currentText(entry.id));
+async function pageTextOf(row: ProposalRow): Promise<string | null> {
+  const entry = row.page_id ? await storage.getEntry(row.page_id) : undefined;
+  return entry?.kind === 'doc' ? currentText(entry.id) : null;
 }
 
-async function summarize(row: ProposalRow, known?: { hash: string | null | undefined }): Promise<PageProposalSummary> {
+async function summarize(row: ProposalRow, current?: string | null): Promise<PageProposalSummary> {
   let status: ProposalStatus = row.status;
   if (row.status === 'pending' && row.page_id) {
-    const hash = known ? known.hash : await currentHashOf(row);
-    if (hash === undefined || hash !== row.base_hash) status = 'stale';
+    const text = current === undefined ? await pageTextOf(row) : current;
+    if (text === null || hashText(text) !== row.base_hash) status = 'stale';
   }
   const entry = row.page_id ? await storage.getEntry(row.page_id) : undefined;
   return {
@@ -294,7 +308,7 @@ async function summarize(row: ProposalRow, known?: { hash: string | null | undef
 /** Open proposals (pending, stale) of a space the caller may review, newest first; or the decided ones. */
 export async function listProposals(user: User, space: string, which: 'open' | 'decided' = 'open'): Promise<PageProposalSummary[]> {
   const rows = await query<ProposalRow>(
-    `${SELECT} WHERE p.space_slug = $1 AND p.status ${which === 'open' ? "= 'pending'" : "<> 'pending'"} ORDER BY p.updated_at DESC LIMIT 200`,
+    `${SELECT} ${FROM} WHERE p.space_slug = $1 AND p.status ${which === 'open' ? "= 'pending'" : "<> 'pending'"} ORDER BY p.updated_at DESC LIMIT 200`,
     [space],
   );
   const out: PageProposalSummary[] = [];
@@ -304,7 +318,7 @@ export async function listProposals(user: User, space: string, which: 'open' | '
 
 export async function listPageProposals(user: User, entry: PageIndexEntry): Promise<PageProposalSummary[]> {
   if (!session.roleAtLeast(await session.effectivePageRole(user, entry), 'editor')) return [];
-  const rows = await query<ProposalRow>(`${SELECT} WHERE p.page_id = $1 AND p.status = 'pending' ORDER BY p.updated_at DESC`, [entry.id]);
+  const rows = await query<ProposalRow>(`${SELECT} ${FROM} WHERE p.page_id = $1 AND p.status = 'pending' ORDER BY p.updated_at DESC`, [entry.id]);
   const out: PageProposalSummary[] = [];
   for (const row of rows) if (await mayReview(user, row)) out.push(await summarize(row));
   return out;
@@ -313,56 +327,71 @@ export async function listPageProposals(user: User, entry: PageIndexEntry): Prom
 export async function getProposal(user: User, id: string): Promise<PageProposalDetail> {
   const row = await loadRow(id);
   if (!row || !(await mayReview(user, row))) throw notFound('proposal');
-  const hash = await currentHashOf(row);
-  const summary = await summarize(row, { hash });
-  const current = row.page_id && hash !== undefined ? await currentText(row.page_id) : null;
-  return { ...summary, markdown: row.markdown, currentMarkdown: current, currentHash: hash ?? null };
+  const current = await pageTextOf(row);
+  const summary = await summarize(row, current);
+  return { ...summary, proposalRevision: row.proposal_revision, markdown: row.markdown, currentMarkdown: current, currentHash: current === null ? null : collab.bodyRevision(current) };
 }
 
 // ---------------------------------------------------------------------------
 // Deciding
 // ---------------------------------------------------------------------------
 
-export interface Decision {
-  decision: 'accept' | 'reject';
-  comment?: string;
-  /** For a stale proposal: the currentHash of the detail the reviewer was shown. */
-  currentHash?: string;
+function changedProposal(): HttpError {
+  return new HttpError(409, 'The proposal changed. Reload it and review the new differences before deciding.', PROPOSAL_CHANGED_CODE);
 }
 
-export async function decideProposal(reviewer: User, id: string, decision: Decision): Promise<PageProposalDetail> {
-  const row = await loadRow(id);
-  if (!row || !(await mayReview(reviewer, row))) throw notFound('proposal');
-  if (row.status !== 'pending') throw conflict('this proposal has already been decided');
+function staleProposal(): HttpError {
+  return new HttpError(409, 'The page changed. Review the differences against the current text before accepting.', PROPOSAL_STALE_CODE);
+}
 
-  if (decision.decision === 'accept' && row.page_id) {
-    const hash = await currentHashOf(row);
-    if (hash === undefined) throw conflict('the page no longer exists; reject this proposal');
-    if (hash !== row.base_hash && decision.currentHash !== hash) {
-      // The page has changed since the proposal: it can be accepted only by someone who was shown the differences.
-      throw new HttpError(409, 'The page changed after this proposal was made: review the differences against the current text before accepting.', 'proposal_stale');
+export async function decideProposal(reviewer: User, id: string, decision: DecideProposalBody): Promise<PageProposalDetail> {
+  // The database cannot hold it, and by then the page would be written.
+  storage.requireStorableText(decision.comment ?? '');
+  const target = await loadRow(id);
+  if (!target) throw notFound('proposal');
+  const { row, resultPageId } = await withProposalLock(target.dedupe_key, async () => {
+    if (!(await mayReview(reviewer, target))) throw notFound('proposal');
+    const current = decision.decision === 'accept' && target.page_id ? await pageTextOf(target) : null;
+
+    // The slot and its target are fixed, but a submission may have replaced
+    // the text while we waited. Check the latest row before writing anything.
+    const row = await loadRow(id);
+    if (!row) throw notFound('proposal');
+    if (row.status !== 'pending') throw conflict('this proposal has already been decided');
+    if (row.proposal_revision !== decision.proposalRevision) throw changedProposal();
+
+    let resultPageId: string | null = null;
+    if (decision.decision === 'accept') {
+      let baseRevision: string | undefined;
+      if (row.page_id) {
+        if (current === null) throw conflict('the page no longer exists; reject this proposal');
+        baseRevision = collab.bodyRevision(current);
+        // Even a page that returned to its original text can differ from the displayed diff.
+        if ((decision.currentHash ?? row.base_hash) !== baseRevision) throw staleProposal();
+      }
+      try {
+        resultPageId = await applyAccepted(reviewer, row, baseRevision);
+      } catch (err) {
+        if (err instanceof collab.RevisionConflictError) throw staleProposal();
+        throw err;
+      }
     }
-  }
 
-  // Claim the row first: two reviewers pressing the button at once apply the text once.
-  const claimed = await queryOne<{ id: string }>(
-    `UPDATE page_proposals SET status = $2, reviewer_id = $3, review_comment = $4, decided_at = now(), updated_at = now()
-      WHERE id = $1 AND status = 'pending' RETURNING id`,
-    [id, decision.decision === 'accept' ? 'accepted' : 'rejected', reviewer.id, decision.comment?.trim() || null],
-  );
-  if (!claimed) throw conflict('this proposal has already been decided');
+    // Only publish the decision after the write succeeded. An interrupted
+    // update stays open against its old base and shows as stale.
+    const decided = await queryOne(
+      `UPDATE page_proposals p SET status = $2, reviewer_id = $3, review_comment = $4, result_page_id = $5, decided_at = now(), updated_at = now()
+        WHERE id = $1 AND status = 'pending' AND ${REVISION} = $6 RETURNING id`,
+      [id, decision.decision === 'accept' ? 'accepted' : 'rejected', reviewer.id, decision.comment?.trim() || null, resultPageId, decision.proposalRevision],
+    );
+    if (!decided) throw changedProposal();
+    return { row, resultPageId };
+  });
 
-  let resultPageId: string | null = null;
   if (decision.decision === 'accept') {
-    try {
-      resultPageId = await applyAccepted(reviewer, row);
-    } catch (err) {
-      await query("UPDATE page_proposals SET status = 'pending', reviewer_id = NULL, review_comment = NULL, decided_at = NULL WHERE id = $1", [id]);
-      throw err;
-    }
-    if (resultPageId) await query('UPDATE page_proposals SET result_page_id = $2 WHERE id = $1', [id, resultPageId]);
+    gitSync.recordEditor(row.space_slug, { name: reviewer.name, email: reviewer.email });
+    gitSync.noteActivity(row.space_slug);
   }
-
   recordAudit(reviewer.id, decision.decision === 'accept' ? 'proposal.accepted' : 'proposal.rejected', id, {
     space: row.space_slug,
     pageId: row.page_id ?? resultPageId,
@@ -379,41 +408,38 @@ export async function decideProposal(reviewer: User, id: string, decision: Decis
 }
 
 /** Writes the accepted text through the path every direct write takes. Returns the id of a page that was created. */
-async function applyAccepted(reviewer: User, row: ProposalRow): Promise<string | null> {
+async function applyAccepted(reviewer: User, row: ProposalRow, baseRevision: string | undefined): Promise<string | null> {
   const space = row.space_slug;
-  gitSync.recordEditor(space, { name: reviewer.name, email: reviewer.email });
   if (row.page_id) {
-    await collab.editDocBody(row.page_id, row.markdown);
-    gitSync.noteActivity(space);
+    await collab.editDocBody(row.page_id, row.markdown, undefined, undefined, baseRevision);
     recordAudit(reviewer.id, 'page.updated', row.page_id, { source: 'proposal', proposalId: row.id, authorId: row.author_id, tokenId: row.token_id });
     return null;
   }
   const title = row.title ?? '';
+  const { icon, cover, body } = storage.splitLeadingFrontmatter(row.markdown);
   // A journal day a person (or another agent) already made since the proposal was sent: the proposed text is added to that page, never a second `<date>-2.md`.
   const day = await journalDayAt(space, row.parent_path, title);
   if (day) {
-    const { icon, cover, body } = storage.splitLeadingFrontmatter(row.markdown);
     const added = body.replace(/^\s*#\s+[^\n]*\n?/, '').trim();
     if (added) {
-      await collab.roomSettled(day.id);
-      const current = await storage.readFreshDocBody(day.id);
-      await collab.editDocBody(day.id, `${current.trimEnd()}\n\n${added}\n`, icon, cover);
+      const current = await currentText(day.id);
+      await collab.editDocBody(day.id, `${current.trimEnd()}\n\n${added}\n`, icon, cover, collab.bodyRevision(current));
     }
-    gitSync.noteActivity(space);
     recordAudit(reviewer.id, 'page.updated', day.id, { source: 'proposal', proposalId: row.id, authorId: row.author_id, tokenId: row.token_id });
     return day.id;
   }
-  const meta = await storage.createPage({ space, parentPath: row.parent_path, title, kind: 'doc' });
-  if (row.markdown.trim()) {
-    const { icon, cover, body } = storage.splitLeadingFrontmatter(row.markdown);
-    await collab.editDocBody(meta.id, storage.ensureLeadingTitle(body, title), icon, cover);
-  }
-  gitSync.noteActivity(space);
+  // Publish the final document in one write. The submitted title still names
+  // the file when the reviewed body starts with a different heading.
+  const docBody = row.markdown.trim() ? collab.normalizeEol(storage.ensureLeadingTitle(body, title)) : undefined;
+  const meta = await storage.createPage(
+    { space, parentPath: row.parent_path, title, kind: 'doc', fileStem: day === null ? title : undefined },
+    { docBody, docIcon: icon, docCover: cover, keepRequestedTitle: true, exactName: day === null },
+  );
   recordAudit(reviewer.id, 'page.created', meta.id, { source: 'proposal', proposalId: row.id, authorId: row.author_id, tokenId: row.token_id });
   return meta.id;
 }
 
-async function tellAuthor(reviewer: User, row: ProposalRow, decision: Decision, pageId: string | null): Promise<void> {
+async function tellAuthor(reviewer: User, row: ProposalRow, decision: DecideProposalBody, pageId: string | null): Promise<void> {
   if (row.author_id === reviewer.id) return;
   const payload = {
     proposalId: row.id,

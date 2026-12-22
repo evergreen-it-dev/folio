@@ -7,16 +7,19 @@
  * open proposal without telling the reviewers twice.
  */
 import * as fs from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
 import * as fastifyCookieModule from '@fastify/cookie';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import * as Y from 'yjs';
 import type { ApiTokenScope, User } from '../shared/contracts.js';
 import type { PageProposalDetail, PageProposalSummary, ProposalListResponse } from '../shared/proposals.js';
 import * as authStore from './auth/store.js';
 import * as session from './auth/session.js';
+import * as collab from './collab.js';
 import * as pool from './db/pool.js';
 import { query } from './db/pool.js';
 import { deleteTestSpace, setUpTestSchema } from './db/testSchema.js';
@@ -26,6 +29,7 @@ import { buildFolioMcpServer, MCP_WRITE_TOOL_NAMES } from './mcp.js';
 import { REVIEW_DIRECT_TOOL_NAMES, REVIEW_QUEUED_TOOL_NAMES, REVIEW_REFUSED_TOOL_NAMES } from './mcpReviewGuard.js';
 import { listNotifications } from './notifications/routes.js';
 import * as pageAccess from './pageAccess.js';
+import * as proposals from './proposals.js';
 import { registerProposalRoutes } from './proposalsRoutes.js';
 import { registerRoutes } from './routes.js';
 import * as storage from './storage.js';
@@ -240,7 +244,7 @@ describe('agent write mode and the review queue (real PG)', () => {
     });
   });
 
-  it('a stale proposal cannot be accepted without the differences; reject needs nothing; accept records the reviewer in Git', async () => {
+  it('a stale proposal cannot be accepted without the differences; reject needs no page hash; accept records the reviewer in Git', async () => {
     // The page changed (the typed edit above) after the proposals were made.
     const [target] = (await openProposals()).filter((p) => p.tokenId === 'tok-a');
     expect(target.status).toBe('stale');
@@ -248,21 +252,21 @@ describe('agent write mode and the review queue (real PG)', () => {
     expect(shown.currentMarkdown).toContain('(typed)');
     expect(shown.currentHash).toEqual(expect.any(String));
 
-    const blind = await decide('editor', target.id, { decision: 'accept' });
+    const blind = await decide('editor', target.id, { decision: 'accept', proposalRevision: shown.proposalRevision });
     expect(blind.statusCode).toBe(409);
     expect((blind.json() as { code: string }).code).toBe('proposal_stale');
-    const wrong = await decide('editor', target.id, { decision: 'accept', currentHash: 'not-the-hash' });
+    const wrong = await decide('editor', target.id, { decision: 'accept', proposalRevision: shown.proposalRevision, currentHash: 'not-the-hash' });
     expect(wrong.statusCode).toBe(409);
     expect(await pageText()).toContain('(typed)');
 
-    const ok = await decide('editor', target.id, { decision: 'accept', currentHash: shown.currentHash });
+    const ok = await decide('editor', target.id, { decision: 'accept', proposalRevision: shown.proposalRevision, currentHash: shown.currentHash });
     expect(ok.statusCode).toBe(200);
     expect((ok.json() as PageProposalDetail).status).toBe('accepted');
     expect(await pageText()).toContain('limit is 6');
     expect(gitSync.authorFor(space)).toMatchObject({ name: 'Editor' });
 
     // Decided once.
-    expect((await decide('admin', target.id, { decision: 'accept' })).statusCode).toBe(409);
+    expect((await decide('admin', target.id, { decision: 'accept', proposalRevision: shown.proposalRevision })).statusCode).toBe(409);
 
     // The author hears about the decision.
     const told = await feed(agentOwner, 'proposal_decided');
@@ -271,7 +275,7 @@ describe('agent write mode and the review queue (real PG)', () => {
 
     // Reject: text untouched, the reason is kept.
     const other = (await openProposals()).find((p) => p.tokenId === 'tok-b')!;
-    const rejected = await decide('admin', other.id, { decision: 'reject', comment: 'not this wording' });
+    const rejected = await decide('admin', other.id, { decision: 'reject', proposalRevision: (await detail(other.id)).proposalRevision, comment: 'not this wording' });
     expect(rejected.statusCode).toBe(200);
     expect(rejected.json()).toMatchObject({ status: 'rejected', reviewComment: 'not this wording', reviewerName: 'Admin' });
     expect(await pageText()).toContain('limit is 6');
@@ -291,8 +295,9 @@ describe('agent write mode and the review queue (real PG)', () => {
     });
     const mine = (await openProposals()).find((p) => p.tokenId === 'tok-c')!;
     expect(mine.status).toBe('pending');
-    expect((await decide('viewer', mine.id, { decision: 'accept' })).statusCode).toBe(404);
-    expect((await decide('editor', mine.id, { decision: 'accept' })).statusCode).toBe(200);
+    const { proposalRevision } = await detail(mine.id);
+    expect((await decide('viewer', mine.id, { decision: 'accept', proposalRevision })).statusCode).toBe(404);
+    expect((await decide('editor', mine.id, { decision: 'accept', proposalRevision })).statusCode).toBe(200);
     expect(await pageText()).toContain('limit is 11');
   });
 
@@ -318,7 +323,7 @@ describe('agent write mode and the review queue (real PG)', () => {
     expect(shown).toMatchObject({ kind: 'create', pageId: null, title: 'Runbook', status: 'pending', currentMarkdown: null });
     expect(shown.markdown).toContain('then two');
 
-    const ok = await decide('admin', proposalId, { decision: 'accept' });
+    const ok = await decide('admin', proposalId, { decision: 'accept', proposalRevision: shown.proposalRevision });
     expect(ok.statusCode).toBe(200);
     const created = (ok.json() as PageProposalDetail).resultPageId!;
     expect(await pageText(created)).toContain('then two');
@@ -329,9 +334,234 @@ describe('agent write mode and the review queue (real PG)', () => {
     await withMcp(agentOwner, 'tok-new', async (call) => {
       second = String((await call('create_page', { space, parentPath: '', title: 'Never made', markdown: 'x' })).structured?.proposalId);
     });
-    expect((await decide('admin', second, { decision: 'reject', comment: 'no' })).statusCode).toBe(200);
+    expect((await decide('admin', second, { decision: 'reject', proposalRevision: (await detail(second)).proposalRevision, comment: 'no' })).statusCode).toBe(200);
     const told = (await feed(agentOwner, 'proposal_decided')).find((i) => i.payload?.proposalId === second);
     expect(told).toMatchObject({ pageId: null, payload: { decision: 'rejected', pageTitle: 'Never made' } });
+  });
+
+  it('refuses to accept a replacement under the same id until its new diff has been reviewed', async () => {
+    await setMode('review');
+    const page = await storage.createPage({ space, parentPath: '', title: 'Replaced', kind: 'doc' });
+    await withMcp(agentOwner, 'tok-replace', async (call) => {
+      const first = await call('update_page', { id: page.id, markdown: 'Reviewed.' });
+      const shown = await detail(String(first.structured?.proposalId));
+      const second = await call('update_page', { id: page.id, markdown: 'Unseen.' });
+      expect(second.structured?.proposalId).toBe(shown.id);
+      const result = await decide('editor', shown.id, { decision: 'accept', proposalRevision: shown.proposalRevision, currentHash: shown.currentHash });
+      expect(result.statusCode).toBe(409);
+      expect(result.json()).toMatchObject({ code: 'proposal_changed' });
+      expect(await pageText(page.id)).toBe('# Replaced');
+      const latest = await detail(shown.id);
+      expect(latest).toMatchObject({ status: 'pending', markdown: 'Unseen.' });
+      expect(latest.proposalRevision).not.toBe(shown.proposalRevision);
+      expect((await decide('editor', shown.id, { decision: 'accept', proposalRevision: latest.proposalRevision })).statusCode).toBe(200);
+      expect(await pageText(page.id)).toBe('Unseen.');
+    });
+  });
+
+  it('checks for a replacement after reading the page and before applying the decision', async () => {
+    await setMode('review');
+    const page = await storage.createPage({ space, parentPath: '', title: 'In flight', kind: 'doc' });
+    const first = await withMcp(agentOwner, 'tok-flight', (call) => call('update_page', { id: page.id, markdown: 'Reviewed.' }));
+    const shown = await detail(String(first.structured?.proposalId));
+    const read = storage.readFreshDocBody;
+    const spy = vi.spyOn(storage, 'readFreshDocBody').mockImplementationOnce(async (id) => {
+      // Only the text changes. A timestamp alone cannot identify the proposal.
+      await query('UPDATE page_proposals SET markdown = $2 WHERE id = $1', [shown.id, 'Replacement.']);
+      return read(id);
+    });
+    try {
+      const result = await decide('editor', shown.id, { decision: 'accept', proposalRevision: shown.proposalRevision });
+      expect(result.statusCode).toBe(409);
+      expect(result.json()).toMatchObject({ code: 'proposal_changed' });
+      expect(await detail(shown.id)).toMatchObject({ status: 'pending', markdown: 'Replacement.' });
+      expect(await pageText(page.id)).toBe('# In flight');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('refuses a decision from an older client without a proposal revision', async () => {
+    await setMode('review');
+    const first = await withMcp(agentOwner, 'tok-old', (call) => call('create_page', { space, parentPath: '', title: 'Older client', markdown: 'One.' }));
+    const id = String(first.structured?.proposalId);
+    const result = await decide('editor', id, { decision: 'accept' });
+    expect(result.statusCode).toBe(400);
+    expect(result.json().error).toMatch(/proposalRevision.*reload/i);
+    expect((await detail(id)).status).toBe('pending');
+  });
+
+  it('cannot reject a replacement for a proposed new page', async () => {
+    await setMode('review');
+    await withMcp(agentOwner, 'tok-reject', async (call) => {
+      const page = { space, parentPath: '', title: 'Proposed page' };
+      const first = await call('create_page', { ...page, markdown: 'One.' });
+      const shown = await detail(String(first.structured?.proposalId));
+      const second = await call('create_page', { ...page, markdown: 'Two.' });
+      expect(second.structured?.proposalId).toBe(shown.id);
+      const result = await decide('editor', shown.id, { decision: 'reject', proposalRevision: shown.proposalRevision });
+      expect(result.statusCode).toBe(409);
+      expect(result.json()).toMatchObject({ code: 'proposal_changed' });
+      expect(await detail(shown.id)).toMatchObject({ status: 'pending', markdown: 'Two.' });
+    });
+  });
+
+  it('keeps typing between the page check and the live write and leaves the proposal open', async () => {
+    await setMode('review');
+    const page = await storage.createPage({ space, parentPath: '', title: 'Live', kind: 'doc' });
+    const rooms = (createRequire(import.meta.url)('y-websocket/bin/utils') as { docs: Map<string, Y.Doc> }).docs;
+    const doc = new Y.Doc();
+    const text = doc.getText('content');
+    text.insert(0, '# Live\n\nOriginal.\n');
+    rooms.set(page.id, doc);
+    const edit = collab.editDocBody;
+    const spy = vi.spyOn(collab, 'editDocBody');
+    try {
+      const queued = await withMcp(agentOwner, 'tok-live', (call) => call('update_page', { id: page.id, markdown: '# Live\n\nProposed.\n' }));
+      const shown = await detail(String(queued.structured?.proposalId));
+      let visibleDuringWrite: unknown;
+      spy.mockImplementationOnce(async (...args) => {
+        visibleDuringWrite = await pool.queryOne('SELECT status FROM page_proposals WHERE id = $1', [shown.id]);
+        text.insert(text.length, 'Typed here.\n');
+        return edit(...args);
+      });
+      const result = await decide('editor', shown.id, { decision: 'accept', proposalRevision: shown.proposalRevision, currentHash: shown.currentHash });
+      expect(text.toString()).toBe('# Live\n\nOriginal.\nTyped here.\n');
+      expect(result.statusCode).toBe(409);
+      expect(result.json()).toMatchObject({ code: 'proposal_stale' });
+      // A crash before the write must not leave a committed decision behind.
+      expect(visibleDuringWrite).toEqual({ status: 'pending' });
+      expect(await detail(shown.id)).toMatchObject({ status: 'stale', decidedAt: null, reviewerName: null, currentMarkdown: text.toString() });
+    } finally {
+      spy.mockRestore();
+      rooms.delete(page.id);
+      doc.destroy();
+    }
+  });
+
+  // Hold real writes at the point where they need the pool again.
+  function pauseWrites() {
+    const edit = collab.editDocBody;
+    let release!: () => void;
+    const busy = new Promise<void>((resolve) => { release = resolve; });
+    const spy = vi.spyOn(collab, 'editDocBody').mockImplementation(async (...args) => {
+      await busy;
+      return edit(...args);
+    });
+    return { spy, release };
+  }
+
+  async function checkPool() {
+    const start = performance.now();
+    await query('SELECT 1');
+    expect(performance.now() - start).toBeLessThan(1_000);
+  }
+
+  it('keeps the pool available while more decisions than connections are writing', async () => {
+    const count = pool.getPool().options.max + 2;
+    const pending = [];
+    for (let n = 0; n < count; n++) {
+      const page = await storage.createPage({ space, parentPath: '', title: 'Concurrent ' + n, kind: 'doc' });
+      const sent = await proposals.submitProposal({ space, pageId: page.id, markdown: 'Accepted.', author: agentOwner, tokenId: 'batch', source: 'mcp' });
+      pending.push(await detail(sent.proposalId));
+    }
+    const { spy, release } = pauseWrites();
+    const decisions = Promise.all(pending.map((p) => decide('editor', p.id, { decision: 'accept', proposalRevision: p.proposalRevision })));
+    try {
+      await expect.poll(() => spy.mock.calls.length).toBeGreaterThanOrEqual(pool.getPool().options.max);
+      await checkPool();
+    } finally {
+      release();
+      await decisions;
+      spy.mockRestore();
+    }
+    expect((await decisions).map((r) => r.statusCode)).toEqual(Array(count).fill(200));
+    for (const p of pending) expect(await pageText(p.pageId!)).toBe('Accepted.');
+  }, 70_000);
+
+  it('keeps the pool available while submissions wait for a decision on the same proposal', async () => {
+    const page = await storage.createPage({ space, parentPath: '', title: 'Busy', kind: 'doc' });
+    const send = (markdown: string) => proposals.submitProposal({ space, pageId: page.id, markdown, author: agentOwner, tokenId: 'busy', source: 'mcp' });
+    const shown = await detail((await send('Reviewed.')).proposalId);
+    const { spy, release } = pauseWrites();
+    const decision = proposals.decideProposal(editor, shown.id, { decision: 'accept', proposalRevision: shown.proposalRevision });
+    const sends: Promise<proposals.SubmitResult>[] = [];
+    try {
+      await expect.poll(() => spy.mock.calls.length).toBe(1);
+      for (let i = 0; i < pool.getPool().options.max + 2; i++) sends.push(send('Next ' + i));
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      await checkPool();
+    } finally {
+      release();
+      await Promise.allSettled([decision, ...sends]);
+      spy.mockRestore();
+    }
+    expect((await decision).status).toBe('accepted');
+    const submitted = await Promise.all(sends);
+    expect(await pageText(page.id)).toBe('Reviewed.');
+    const [next] = await proposals.listPageProposals(editor, await storage.requireEntry(page.id));
+    expect(next.id).not.toBe(shown.id);
+    expect(submitted.every((s) => s.proposalId === next.id)).toBe(true);
+    expect(next.status).toBe('pending');
+  }, 70_000);
+
+  it('creates the reviewed page with its final body and metadata without a second write', async () => {
+    const sent = await proposals.submitProposal({
+      space, title: 'Guide', markdown: '---\nicon: book\ncover: blue\n---\n# Manual\n\nReviewed.\n', author: agentOwner, tokenId: 'guide', source: 'mcp',
+    });
+    const { proposalRevision } = await detail(sent.proposalId);
+    const spy = vi.spyOn(collab, 'editDocBody').mockRejectedValueOnce(new Error('second write failed'));
+    try {
+      const first = await decide('editor', sent.proposalId, { decision: 'accept', proposalRevision });
+      const retry = await decide('editor', sent.proposalId, { decision: 'accept', proposalRevision });
+      const pages = await query("SELECT path, title, icon, cover FROM pages_index WHERE space_slug = $1 AND path LIKE 'guide%'", [space]);
+      expect(pages).toEqual([{ path: 'guide.md', title: 'Manual', icon: 'book', cover: 'blue' }]);
+      expect([first.statusCode, retry.statusCode]).toEqual([200, 409]);
+      expect(await pageText(first.json().resultPageId)).toBe('# Manual\n\nReviewed.');
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('refuses a comment the database cannot hold before the page is written', async () => {
+    const { proposalId } = await proposals.submitProposal({ space, parentPath: '', title: 'Commented page', markdown: 'Reviewed text.', author: agentOwner, tokenId: 'tok-comment', source: 'mcp' });
+    const { proposalRevision } = await detail(proposalId);
+    const refused = await decide('editor', proposalId, { decision: 'accept', proposalRevision, comment: 'Checked\0OK' });
+    expect(refused.statusCode).toBe(400);
+    expect(JSON.stringify(await storage.getTree(space))).not.toContain('Commented page');
+    expect((await decide('editor', proposalId, { decision: 'accept', proposalRevision, comment: 'Checked' })).statusCode).toBe(200);
+  });
+
+  it('keeps the site title in the front matter of a reviewed MDX page', async () => {
+    const site = (await storage.createSpace('Review site ' + Date.now(), admin.id)).slug;
+    try {
+      await authStore.setMembership(site, editor.id, 'editor');
+      await storage.setSpaceRootPathCache(site, '', true);
+      const dir = path.join(storage.getSpaceDir(site), 'guides');
+      await fs.mkdir(dir);
+      await fs.writeFile(path.join(dir, 'index.mdx'), '# Guides\n');
+      const sent = await proposals.submitProposal({ space: site, parentPath: 'guides', title: 'Guide', markdown: '# Manual\n', author: editor, tokenId: 'site', source: 'mcp' });
+      const { proposalRevision } = await detail(sent.proposalId);
+      expect((await decide('editor', sent.proposalId, { decision: 'accept', proposalRevision })).statusCode).toBe(200);
+      expect(await fs.readFile(path.join(dir, 'guide.mdx'), 'utf8')).toBe('---\ntitle: "Guide"\n---\n# Manual\n');
+    } finally {
+      await deleteTestSpace(site);
+    }
+  });
+
+  it('treats Markdown indentation as a page change but ignores line ending differences', async () => {
+    const before = '# Handbook\n\nText.\n';
+    const page = await storage.createPage({ space, parentPath: '', title: 'Indent', kind: 'doc' }, { docBody: before });
+    const target = { space, pageId: page.id, author: agentOwner, tokenId: 'indent', source: 'mcp' as const };
+    const sent = await proposals.submitProposal({ ...target, markdown: before + 'One.\n' });
+    expect(proposals.hashText(before)).toBe(proposals.hashText(before.replace(/\n/g, '\r\n')));
+    await storage.writeDocBody(page.id, '    ' + before);
+    const shown = await detail(sent.proposalId);
+    expect(shown).toMatchObject({ status: 'stale', markdown: before + 'One.\n' });
+    const blind = await decide('editor', shown.id, { decision: 'accept', proposalRevision: shown.proposalRevision });
+    expect(blind.json()).toMatchObject({ code: 'proposal_stale' });
+    expect(await storage.readFreshDocBody(page.id)).toBe('    ' + before);
   });
 
   it('back to direct: agents write at once again, and the open queue stays reviewable', async () => {

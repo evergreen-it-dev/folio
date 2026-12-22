@@ -1150,7 +1150,7 @@ export const api = {
   /** GET /api/pages/:id/proposals — the open proposals of one page (empty below editor). */
   listPageProposals: (pageId: string) => request<PageProposalsResponse>(`/api/pages/${encodeURIComponent(pageId)}/proposals`),
   getProposal: (id: string) => request<PageProposalDetail>(`/api/proposals/${encodeURIComponent(id)}`),
-  /** POST /api/proposals/:id/decision — 409 with code `proposal_stale` when the page changed and `currentHash` is missing or old. */
+  /** POST /api/proposals/:id/decision — 409 proposal_changed for a replacement, proposal_stale for a changed page. */
   decideProposal: (id: string, body: DecideProposalBody) =>
     request<PageProposalDetail>(`/api/proposals/${encodeURIComponent(id)}/decision`, { method: 'POST', body: JSON.stringify(body) }),
 
