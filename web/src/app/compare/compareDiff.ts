@@ -1,4 +1,4 @@
-import { diffLines, exceedsDiffLimit } from '../settings/lineDiff';
+import { diffLines, exceedsDiffLimit } from '@shared/lineDiff';
 
 /**
  * Highlighting of a version column against the compare view's base (its leftmost column).

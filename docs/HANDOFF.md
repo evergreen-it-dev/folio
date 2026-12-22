@@ -229,7 +229,7 @@ Claude artifact, a Cursor canvas, any self-contained HTML. Code: `server/artifac
   version column is read-only (`VersionBody`): a document is rendered, a table or
   base shows its file text, a board or a file is a preview.
 - "Highlight changes" diffs each version column against the leftmost column,
-  block by block (`compareDiff.ts` over `settings/lineDiff.ts`); text that is new
+  block by block (`compareDiff.ts` over `shared/lineDiff.ts`); text that is new
   or changed is green, text that is gone is red and struck through, placed where
   it used to be. It is capped for very large pages and only marks version
   columns. "Compare side by side" is offered to viewers too, and not for a page that

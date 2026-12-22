@@ -15,7 +15,7 @@ import {
   withSiteField,
   withSiteSwitch,
 } from './appearanceLogic';
-import { collapseUnchanged, diffLines } from './lineDiff';
+import { collapseUnchanged, diffLines } from '@shared/lineDiff';
 
 const stored = (file: AppearanceFileState['file'], content: string, etag: string | null): AppearanceFileState => ({
   file,
