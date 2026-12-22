@@ -301,8 +301,9 @@ both at home.
   tags like `:status[Done]{color=green}`.
 - Paste from Excel and Google Docs keeps tables and formatting; copying out of
   Live edit keeps it too.
-- `[[` links a page, `@` mentions a person, `/` inserts anything.
-- `::pagetree` puts a live tree of child pages right into the text.
+- Pin a table header to keep it visible while reading or editing.
+- `[[` links a page, `@` finds people by name or username, and `/` opens the insert menu.
+- `::pagetree` shows child pages in the text. Choose one to five levels in the block.
 - Outline and notes panel, backlinks, page icons and covers, glossary terms
   with hover cards.
 - Custom templates: any page in `_templates/`, even with subpages, becomes a

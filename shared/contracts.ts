@@ -1528,7 +1528,7 @@ export const usernameSchema = z
   .transform(normalizeUsername)
   .pipe(z.string().min(2).max(32).regex(/^[a-z0-9][a-z0-9._-]*$/));
 
-/** GET /api/spaces/:space/mentionable — the members of the space (+ instance admins) that have a username. */
+/** GET /api/spaces/:space/mentionable — active people with access to this space. The username may be empty. */
 export interface MentionableUser {
   /** Present only on GET /api/spaces/:space/mentionable. */
   id?: string;

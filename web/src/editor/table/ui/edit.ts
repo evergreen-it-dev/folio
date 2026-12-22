@@ -99,7 +99,14 @@ export function applyEdit(
   if (!edited) return false;
   const next = serializeGfmTable(edited);
   if (next === source) return false;
-  const insert = quoteLines(next, range.prefix);
+  let insert = quoteLines(next, range.prefix);
+  // The first formatting change adds a [//] definition. A blank line keeps
+  // Markdown from treating it as part of the preceding paragraph.
+  if (!range.prefix && !table.attrs && edited.attrs && range.from > 0) {
+    const doc = host.docText();
+    const previous = doc.slice(doc.lastIndexOf('\n', range.from - 2) + 1, range.from - 1);
+    if (previous.trim()) insert = '\n' + insert;
+  }
 
   if (options.focus) {
     wrap.dataset.focusRow = String(options.focus.row);

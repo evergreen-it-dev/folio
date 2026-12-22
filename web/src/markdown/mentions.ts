@@ -1,24 +1,11 @@
 /**
  * `@mentions` — reading-mode pill (round 15).
  *
- * Storage is plain text: a mention in a markdown file is the literal string
- * `@username`, so the file stays readable git-native truth and nothing here
- * has to understand a macro dialect to read it. The pill is purely a view
- * detail and is drawn only for handles this space actually knows — an
- * unknown `@foo` is left as the ordinary text it is. Hovering the pill shows
- * the person's full name via the native `title` attribute — that IS this
- * surface's "hover preview", no separate tooltip component needed.
- *
- * Token-boundary rules (same handle shape as `usernameSchema` in
- * shared/contracts.ts: 2-32 chars, `[a-z0-9][a-z0-9._-]*`, matched
- * case-insensitively) live in `shared/mentions.ts`, shared with EDITOR's own
- * `editor/mentions.ts` without either zone importing the other — this module
- * has to run standalone wherever `<Markdown>` is mounted, including EDITOR's
- * detached-root hover-preview card and live html-widget (see mountReact in
- * editor/react-host.ts).
+ * Documents store @username or @Full Name. Reading and editing use
+ * the same directory matching rules.
  */
 import type { Element, ElementContent, Root } from 'hast';
-import { findMentionTokens } from '@shared/mentions';
+import { findDisplayMentions } from '@shared/mentions';
 
 // The token rules live in shared/mentions.ts (also used by the editor); re-exported for callers.
 export { MAX_HANDLE, MIN_HANDLE, findMentionTokens, type MentionToken } from '@shared/mentions';
@@ -35,7 +22,7 @@ export type MentionLookup = (handle: string) => string | undefined;
  * node untouched rather than replace it with an identical copy).
  */
 export function splitMentionText(text: string, lookup: MentionLookup): ElementContent[] | null {
-  const tokens = findMentionTokens(text);
+  const tokens = findDisplayMentions(text, lookup);
   if (tokens.length === 0) return null;
 
   const parts: ElementContent[] = [];

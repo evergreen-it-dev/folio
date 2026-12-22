@@ -50,3 +50,38 @@ export function findMentionTokens(text: string): MentionToken[] {
   }
   return tokens;
 }
+
+/** Store display names as plain text. A matching username takes precedence. */
+export function mentionDirectory(users: readonly { username: string; name: string }[]): Map<string, string> {
+  const names = new Map<string, string>();
+  for (const user of users) {
+    // Keep old mentions visible when someone adds a username.
+    if (user.name) names.set(user.name.toLowerCase(), user.name);
+  }
+  for (const user of users) {
+    if (user.username) names.set(user.username.toLowerCase(), user.name);
+  }
+  return names;
+}
+
+/** Match the longest known name after @, ending at a word boundary.
+ * Notifications and other callers without a directory still use
+ * the username parser. */
+export function findDisplayMentions(text: string, lookup: (key: string) => string | undefined): MentionToken[] {
+  const tokens: MentionToken[] = [];
+  for (let at = text.indexOf('@'); at >= 0; at = text.indexOf('@', at + 1)) {
+    if (at && BLOCKED_BEFORE.test(text[at - 1])) continue;
+    const start = at + 1;
+    const end = Math.min(text.length, start + 80);
+    let match: MentionToken | undefined;
+    for (let to = start + 1; to <= end; to++) {
+      if (/[@\r\n]/.test(text[to - 1])) break;
+      if (to < text.length && /[@\p{L}\p{M}\p{N}]/u.test(text[to])) continue;
+      if (/[._’'\-]/.test(text[to] ?? '') && /[\p{L}\p{N}]/u.test(text[to + 1] ?? '')) continue;
+      const handle = text.slice(start, to).toLowerCase();
+      if (typeof lookup(handle) === 'string') match = { from: at, to, handle };
+    }
+    if (match) tokens.push(match);
+  }
+  return tokens;
+}

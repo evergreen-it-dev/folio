@@ -65,10 +65,11 @@ describe('ensureMentionIndex / mentionName', () => {
     expect(mentionName('design', 'cat')).toBe('Cat Doe');
   });
 
-  it('filters out entries with no username (cannot ever be written as @…)', async () => {
+  it('keeps an entry with no username and resolves its full name', async () => {
     stubFetch({ ok: true, body: { users: [{ username: '', name: 'No Handle' }, { username: 'ann', name: 'Ann Lee' }] } });
     const users = await ensureMentionIndex('eng');
-    expect(users.map((u) => u.username)).toEqual(['ann']);
+    expect(users.map((u) => u.username)).toEqual(['', 'ann']);
+    expect(mentionName('eng', 'no handle')).toBe('No Handle');
   });
 
   it('degrades to an empty list on a non-ok response, without throwing', async () => {

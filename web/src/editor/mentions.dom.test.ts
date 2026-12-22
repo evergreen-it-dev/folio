@@ -66,6 +66,16 @@ describe('mentions view plugin', () => {
     expect(pills(view)).toEqual([{ text: '@ann', title: 'Ann Lee' }]);
   });
 
+  it('matches the longest full name, preserves old name mentions and protects word boundaries', async () => {
+    stubFetch([{ username: '', name: 'Oli' }, { username: 'olismith', name: 'Oli Smith' }, ...USERS]);
+    view = mount('To @Oli Smith, @oli! Hello@Oli @Oliana @ann@example.com @ann-other');
+    await settle();
+    expect(pills(view)).toEqual([
+      { text: '@Oli Smith', title: 'Oli Smith' },
+      { text: '@oli', title: 'Oli' },
+    ]);
+  });
+
   it('leaves unknown handles, code spans and addresses alone', async () => {
     stubFetch();
     view = mount('`@ann` and me@ann and @ghost, but @ann counts');

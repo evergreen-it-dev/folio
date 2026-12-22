@@ -11,10 +11,6 @@
 
 const PIN_KEY_PREFIX = 'folio:tablePin:';
 
-/** Height above which a table gets its own inner scroller. Mirrored by the CSS
- * `max-height: 70vh` in markdown.css / editor.css. */
-export const TABLE_MAX_HEIGHT_VH = 70;
-
 export function readUnpinnedTables(pageId: string): Set<number> {
   if (!pageId) return new Set();
   try {

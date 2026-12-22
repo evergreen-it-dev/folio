@@ -47,7 +47,7 @@ In the order it was built.
 | 10 | Languages | Interface in English and Ukrainian, switched on the fly |
 | 11 | Git providers | Saved credentials, repository and branch pickers, directory browser |
 | 12 | Confluence import | Pages and trees with images, converted to Markdown |
-| 13 | Page tree directive | `::pagetree` — a live tree of child pages inside a page |
+| 13 | Page tree directive | `::pagetree` shows child pages with an inline control for one to five levels |
 | 14 | Mobile | Layout for phones and tablets |
 | 15 | Mentions | `@username` stored as plain text, highlighted when the person exists |
 | 16 | Import quality | Collapsible sections, clean tables, cell colors, status labels carried over from Confluence |

@@ -6,6 +6,9 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ### Added
 
+- Choose one to five levels of child pages directly in a page tree block. The tree updates immediately, and Source still opens the Markdown.
+- Type `@` in a page to search all available space members, including people without usernames. Picking someone without a username inserts their full name. The picker shows the number of matches.
+
 - **Hot standby** (#39, stage 2). With `FOLIO_CLUSTER_MODE=hot-standby`, several Folio pods share one PostgreSQL database and one shared `data/` volume: one pod (the leader) owns every space and serves all traffic, the others answer `/readyz` with `503` and take over automatically when the leader crashes, receives `SIGTERM`, or is replaced by a newer version. The leader holds a lease in PostgreSQL on its own connection and stops serving by itself before the lease runs out, even if that connection hangs; a stopped leader flushes open pages, commits pending edits without pushing, and hands over. A newer version makes older pods step down before it migrates; if it dies before migrating, the older pods take over again. A write that a stopped leader leaves stalled on the volume is detected and repaired when it lands, before it can reach a reader, a scan, a commit or a push. Boot checks the volume's mount options (NFS needs `hard` and `actimeo=0`; SMB and object-store mounts are refused) and requires a `FOLIO_SECRET` of at least 32 bytes shared by all pods. Enabling it for the first time needs one full stop of the existing instance. New settings: `FOLIO_CLUSTER_LEASE_TTL_MS`, `FOLIO_CLUSTER_RENEW_INTERVAL_MS`, `FOLIO_CLUSTER_LEASE_MARGIN_MS`, `FOLIO_CLUSTER_HANDOVER_TIMEOUT_MS`, `FOLIO_CLUSTER_MOUNT_CHECK`, `FOLIO_CLUSTER_VERSION`. Kubernetes rollout notes are in `docs/HANDOFF.md`. Migrations 078 and 079 run on start; with the default `FOLIO_CLUSTER_MODE=off` nothing else changes.
 - A failed handover leaves the lease to expire. If a late write overwrites a file larger than 4 MiB, recovery checks the Git copy against the last accepted hash and reports 503 if no matching copy is available.
 - **`GET /healthz` and `GET /readyz`.** `/healthz` (like `/api/health`) always answers `200`. `/readyz` answers `200` when the server can serve and PostgreSQL responds within 2 s, `503` otherwise (and, in hot standby, on every pod but the leader).
@@ -18,9 +21,15 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ### Changed
 
+- The property name field now searches a scrollable list with the type and page count beside each name. You can still enter a new name.
+
 - **Startup takes a boot lock** (#39). Processes starting on the same database and schema (a rolling update, a restart loop, replicas) now take turns for migrations, space registration, the SSO environment sync and the one-shot JSON import, through a PostgreSQL advisory lock. A process that waits more than 120 s stops with a `boot lock timed out` error. `tsx db/migrate.ts` takes the same lock. Page indexing still runs after the server starts listening, outside the lock.
 
 ### Fixed
+
+- Pinned table headers stay visible while the page scrolls in both Reading and Live edit. Hover over the pin or focus it with the keyboard for an explanation.
+- Reading hides table settings immediately after a paragraph or list, including on existing pages.
+- Selecting part of a TODO label keeps the label intact and the surrounding text in place.
 
 - Changes that take the space lock (page moves, trash restores and purges, tag renames and others) are serialized in the server process even without Redis. Before, they ran unlocked when Redis was absent or unreachable; now a caller that waits too long gets `503` and its change is not applied.
 - **Uploads and whiteboards are written atomically** (#39). The local asset store, repository-mode image uploads, Git `take-git` conflict resolution, and every whiteboard write (create, copy, subtree copy, Confluence import) go through a temporary file and a rename, so a full disk or a crash leaves the previous file or none, never a truncated one. A truncated file left in the asset store by an earlier crash is replaced on the next upload of the same bytes instead of being kept. Two uploads of the same image name at the same time now get two files (`name.png`, `name-2.png`) instead of one overwriting the other.

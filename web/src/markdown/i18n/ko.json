@@ -34,8 +34,10 @@
   "table": {
     "switchToScroll": "원래 열 너비로 표시 (스크롤)",
     "switchToFit": "표를 컨테이너 너비에 맞추기",
-    "pinScroll": "표 머리글 고정",
-    "unpinScroll": "표 머리글 고정 해제"
+    "pinScroll": "머리글 고정",
+    "unpinScroll": "머리글 고정 해제",
+    "pinHint": "긴 표를 따로 스크롤해도 머리글이 계속 표시됩니다.",
+    "unpinHint": "머리글과 모든 행이 페이지와 함께 스크롤됩니다."
   },
   "backlinks": {
     "title": "백링크"

@@ -37,7 +37,7 @@
  * never shows a control for it — see that file's own comment.
  */
 
-import { TABLE_MAX_HEIGHT_VH } from './tablePin';
+import { attachTablePinHint, updateTablePinButton } from './tablePinHint';
 
 const SCROLL_KEY_PREFIX = 'folio:tableScroll:';
 
@@ -111,49 +111,24 @@ export function writeTableScrollOverrides(pageId: string, indices: ReadonlySet<n
   }
 }
 
-/** Labels for the pin button, resolved by the caller (see TableToggleLabels). */
-export interface TablePinLabels {
-  /** Shown while pinned — the click unpins. */
-  unpin: string;
-  /** Shown while unpinned — the click pins. */
-  pin: string;
-}
-
-/**
- * Marks each table taller than the inner-scroll cap as `--tall`, adds the pin
- * button to it (created here, not baked into the HTML, so the pipeline's
- * output stays as it was) and applies the reader's choice: `--unpinned` for
- * indices in `unpinned`. Pinned + tall = CSS gives the wrapper its own
- * vertical scroller with a sticky header; anything else scrolls with the page.
- *
- * Tallness is judged from the table element's own height, not the wrapper's,
- * because a pinned wrapper is already capped.
- */
-export function applyTablePinState(
-  container: HTMLElement,
-  unpinned: ReadonlySet<number>,
-  labels: TablePinLabels,
-): void {
-  const cap = (window.innerHeight * TABLE_MAX_HEIGHT_VH) / 100;
-  for (const wrap of Array.from(container.querySelectorAll<HTMLElement>('.folio-table-wrap'))) {
-    const table = wrap.querySelector<HTMLElement>(':scope > table');
-    const index = Number(wrap.querySelector<HTMLElement>('[data-table-toggle]')?.dataset.tableToggle);
-    if (!table || !Number.isInteger(index)) continue;
-    const tall = table.offsetHeight > cap;
-    wrap.classList.toggle('folio-table-wrap--tall', tall);
+/** Even short tables support pinning. CSS limits the scroll height. */
+export function applyTablePinState(container: HTMLElement, unpinned: ReadonlySet<number>): void {
+  for (const wrap of container.querySelectorAll<HTMLElement>('.folio-table-wrap')) {
+    if (wrap.querySelector(':scope > table.folio-layout-columns')) continue;
+    const index = Number(wrap.dataset.tableIndex ?? wrap.querySelector<HTMLElement>(':scope > [data-table-toggle]')?.dataset.tableToggle);
+    if (!Number.isInteger(index)) continue;
     const isUnpinned = unpinned.has(index);
     wrap.classList.toggle('folio-table-wrap--unpinned', isUnpinned);
-    let button = wrap.querySelector<HTMLButtonElement>('[data-table-pin]');
+    let button = wrap.querySelector<HTMLButtonElement>(':scope > [data-table-pin]');
     if (!button) {
       button = document.createElement('button');
       button.type = 'button';
       button.className = 'folio-table-pin';
       button.dataset.tablePin = String(index);
+      attachTablePinHint(button);
       wrap.appendChild(button);
     }
-    const label = isUnpinned ? labels.pin : labels.unpin;
-    button.setAttribute('aria-label', label);
-    button.setAttribute('aria-pressed', String(!isUnpinned));
-    button.title = label;
+    if (isUnpinned) button.style.removeProperty('translate');
+    updateTablePinButton(button, !isUnpinned);
   }
 }

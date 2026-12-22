@@ -1,14 +1,10 @@
 /**
- * CodeMirror draws the selection in a layer BEHIND the text, so an opaque
- * inline background — a highlight (`==x==`, `<mark>`), a comment's underline
- * tint — painted over it and a selected highlighted word looked unselected.
- * This marks every non-empty selection range with an innermost (lowest
- * precedence) span; CSS tints it only inside those backgrounds.
+ * CodeMirror draws selections behind opaque highlights, comments and TODOs.
+ * Nest the tint inside each mark at the highest precedence so a partial
+ * selection keeps one set of padding around the whole label.
  *
- * A block widget (a table grid, a diagram, an image…) inside a selection is
- * opaque too, and since a selection that merely crosses it no longer opens its
- * markdown (`revealsBlock`, live-decorations.ts) it needs a look of its own:
- * `data-selected` on the widget, tinted in editor.css.
+ * Tables and images use data-selected for their own highlight and keep
+ * their Markdown folded during selection.
  */
 import { Prec, type Extension } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view';
@@ -58,7 +54,7 @@ const blockTint = ViewPlugin.fromClass(
 
 export const selectionTint: Extension = [
   blockTint,
-  Prec.lowest(
+  Prec.highest(
     ViewPlugin.fromClass(
       class {
         decorations: DecorationSet;

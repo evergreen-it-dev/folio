@@ -13,6 +13,7 @@ import {
 import { t } from '../../i18n';
 import { createIcon, type IconName } from '../../icons';
 import { isTablePinned, toggleTablePinned } from '../../../markdown/tablePin';
+import { attachTablePinHint, updateTablePinButton } from '../../../markdown/tablePinHint';
 import { openMenu, type MenuHandle } from '../../popup-menu';
 import type { TableHost } from '../host';
 import { applyEdit, gridSize } from './edit';
@@ -127,22 +128,17 @@ export function syncPinned(host: TableHost, wrap: HTMLElement): void {
 function setPinned(wrap: HTMLElement, pinned: boolean): void {
   wrap.dataset.pinned = String(pinned);
   const button = wrap.querySelector<HTMLButtonElement>('.cm-md-table-pinbtn');
-  if (!button) return;
-  const label = pinned ? t('table.unpinScroll') : t('table.pinScroll');
-  button.setAttribute('aria-pressed', String(pinned));
-  button.setAttribute('aria-label', label);
-  button.title = label;
+  if (button) updateTablePinButton(button, pinned);
 }
 
 function pinButton(host: TableHost, wrap: HTMLElement): HTMLButtonElement {
-  const button = barButton('pin', t('table.pinScroll'), t('table.pinScroll'), () => {
+  const button = barButton('pin', '', '', () => {
     const key = pinKey(host, wrap);
     const pinned = key ? toggleTablePinned(key.pageId, key.index) : wrap.dataset.pinned !== 'true';
     setPinned(wrap, pinned);
   });
   button.classList.add('cm-md-table-pinbtn');
-  // Icon-only: the bar is already busy and the label lives in title/aria-label.
-  button.querySelector('span')?.remove();
+  attachTablePinHint(button);
   return button;
 }
 
@@ -196,7 +192,7 @@ function barButton(
   const button = document.createElement('button');
   button.type = 'button';
   button.className = 'cm-md-table-barbtn';
-  button.title = title;
+  if (title) button.title = title;
   button.appendChild(createIcon(icon));
   const text = document.createElement('span');
   text.textContent = label;

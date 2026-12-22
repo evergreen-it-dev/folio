@@ -57,6 +57,7 @@ import { clipboardGrid } from '../ui/clipboard-grid';
 import { isFieldComposing } from '../ui/cell-field';
 import { cellRange, readRange, selectedTable, writeAnchor, writeRange, paintSelection } from '../ui/selection';
 import { applyEdit, findCell, isOwnWrite } from '../ui/edit';
+import { trackTableHeaders } from '../../../markdown/stickyTableHeaders';
 import { observers } from '../ui/controls';
 import { render } from '../ui/render';
 import { beginEdit, rescueCellDraft, settleAfterUpdate } from '../ui/session';
@@ -270,6 +271,10 @@ const cellRangeEvents = ViewPlugin.define((view) => {
 });
 
 export const tableRangeClipboard: Extension = [
+  ViewPlugin.define((view) => {
+    const tracker = trackTableHeaders(view.contentDOM, '.cm-md-table-widget[data-pinned="true"] > .cm-md-table-scroll');
+    return { docViewUpdate: tracker.schedule, destroy: tracker.destroy };
+  }),
   cellRangeEvents,
   EditorView.domEventHandlers({
     copy: (event, view) => copyCellRange(event, cmTableHost(view), false),

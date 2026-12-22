@@ -34,8 +34,10 @@
   "table": {
     "switchToScroll": "Mostrar as larguras originais das colunas (rolagem)",
     "switchToFit": "Ajustar a tabela à largura do contêiner",
-    "pinScroll": "Fixar tabela (rolagem interna, cabeçalho fixo)",
-    "unpinScroll": "Desafixar tabela (rolagem apenas da página)"
+    "pinScroll": "Fixar cabeçalho",
+    "unpinScroll": "Desafixar cabeçalho",
+    "pinHint": "As tabelas longas terão rolagem própria e o cabeçalho ficará visível.",
+    "unpinHint": "O cabeçalho e todas as linhas rolarão com a página."
   },
   "backlinks": {
     "title": "Backlinks"

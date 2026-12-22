@@ -36,6 +36,7 @@ import {
   writeTableScrollOverrides,
   applyTablePinState,
 } from './tableFit';
+import { trackTableHeaders } from './stickyTableHeaders';
 import { readUnpinnedTables, writeUnpinnedTables } from './tablePin';
 import { ensureMentionIndex, mentionName, onMentionsLoaded } from './mentionIndex';
 import { onFolioLinkSettled } from './folioLinkIndex';
@@ -324,7 +325,7 @@ export function Markdown({ markdown, space, pagePath, pageId, shareLinksPageId, 
     // render, or a space with no mentionable users at all) — rehypeMentions
     // treats that as "leave every @handle as plain text", the same thing an
     // unknown handle already gets.
-    const mentionLookup = (handle: string) => mentionName(space, handle);
+    const mentionLookup = shareToken || publicSite ? undefined : (handle: string) => mentionName(space, handle);
     // window.location.origin — undefined only outside a browser (SSR/most
     // tests), where rehypeFolioPageLinks then only ever matches a
     // root-relative `/s/...` href, never an absolute one (see its own doc
@@ -522,10 +523,8 @@ export function Markdown({ markdown, space, pagePath, pageId, shareLinksPageId, 
       switchToFit: t('table.switchToFit'),
     });
     // Pin runs AFTER fit: fixed layout changes the table's height.
-    applyTablePinState(containerRef.current, unpinnedTables, {
-      unpin: t('table.unpinScroll'),
-      pin: t('table.pinScroll'),
-    });
+    applyTablePinState(containerRef.current, unpinnedTables);
+    return trackTableHeaders(containerRef.current, '.folio-table-wrap:not(.folio-table-wrap--unpinned)').destroy;
     // i18n.language is listed for the same reason `rendered`'s own memo
     // lists it (see that comment): the button's aria-label is resolved via
     // `t()` at the time this effect runs, not through a binding React would

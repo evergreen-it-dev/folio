@@ -263,6 +263,47 @@ describe('renderMarkdownToHtml: table display width', () => {
 });
 
 describe('renderMarkdownToHtml: metadata line', () => {
+  const table = '| A | B |\n| --- | --- |\n| x | y |';
+  const medium = '[//]: # (folio-table: display=medium)';
+  const first = '[//]: # (folio-table: display=full)\n\n' + table + '\n\n';
+
+  it.each([
+    ['paragraph', 'Text'],
+    ['formatting', '**Text**'],
+    ['line break', 'Start\nText  '],
+    ['list', '- Text'],
+    ['nested task', '- [ ] Task\n  - [ ] Text'],
+  ])('hides metadata immediately after a %s', (_, before) => {
+    const html = renderMarkdownToHtml(before + '\n' + medium + '\n\n' + table, opts);
+    expect(html).toContain('Text');
+    if (before.startsWith('Start')) expect(html).toMatch(/Start<br>\s*Text/);
+    expect(html).toContain('folio-table-display-medium');
+    expect(html).not.toContain('folio-table:');
+    expect(html).not.toMatch(/<br\s*\/?>\s*<\/(?:p|li)>/);
+  });
+
+  it('does not link the second table metadata to the first definition', () => {
+    const doc = first + '### Summary\n\n==TODO== Data\n' + medium + '\n\n' + table;
+    const html = renderMarkdownToHtml(doc, opts);
+    expect(html).toContain('TODO');
+    expect(html).toContain('Data</p>');
+    expect(html).not.toContain('folio-table:');
+    expect(html).not.toContain('>//</a>');
+    expect(html).toMatch(/folio-table-display-full[\s\S]+folio-table-display-medium/);
+  });
+
+  it('handles CRLF with no gap before the table header', () => {
+    const doc = ('Text\n' + medium + '\n' + table).replaceAll('\n', '\r\n');
+    const html = renderMarkdownToHtml(doc, opts);
+    expect(html).toContain('Text</p>');
+    expect(html).toContain('folio-table-display-medium');
+  });
+
+  it('preserves code examples and lines without a table', () => {
+    const doc = 'Example\n' + medium + '\n\nExplanation\n\n~~~md\n' + medium + '\n\n' + table + '\n~~~';
+    expect(count(renderMarkdownToHtml(doc, opts), /folio-table:/g)).toBe(2);
+  });
+
   it('never renders as content', () => {
     const html = renderMarkdownToHtml(FIXTURE, opts);
     expect(html).not.toContain('folio-table:');

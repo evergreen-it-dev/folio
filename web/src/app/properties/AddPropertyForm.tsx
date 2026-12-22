@@ -1,9 +1,10 @@
-import { useId, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown } from 'lucide-react';
 import type { PropertyType } from '@shared/contracts';
+import { PropertyKeyField } from './PropertyKeyField';
 import { api } from '../api';
 import { PROPERTY_TYPES, normalizeKeyInput } from './propertyValues';
 import '../i18n/register';
@@ -36,7 +37,6 @@ const FIELD =
  */
 export function AddPropertyForm({ space, existingKeys, canManageTypes, onAdd, onClose }: AddPropertyFormProps) {
   const { t } = useTranslation('app');
-  const listId = useId();
   const [rawKey, setRawKey] = useState('');
   const [chosenType, setChosenType] = useState<PropertyType>('text');
   const [saveType, setSaveType] = useState(false);
@@ -55,7 +55,9 @@ export function AddPropertyForm({ space, existingKeys, canManageTypes, onAdd, on
   const knownType = key ? (spaceType ?? known.get(key)?.inferred) : undefined;
   const type = knownType ?? chosenType;
   const duplicate = key !== null && existingKeys.includes(key);
-  const suggestions = (data?.known ?? []).filter((entry) => !existingKeys.includes(entry.key));
+  const suggestions = (data?.known ?? [])
+    .filter((entry) => !existingKeys.includes(entry.key))
+    .map((entry) => ({ ...entry, inferred: data?.types[entry.key] ?? entry.inferred }));
 
   function submit() {
     if (!key || duplicate) return;
@@ -63,6 +65,7 @@ export function AddPropertyForm({ space, existingKeys, canManageTypes, onAdd, on
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLElement>) {
+    if (event.nativeEvent.isComposing) return;
     if (event.key === 'Enter') {
       // A focused button keeps its own Enter (Cancel must not submit).
       if (event.target instanceof HTMLButtonElement) return;
@@ -76,25 +79,7 @@ export function AddPropertyForm({ space, existingKeys, canManageTypes, onAdd, on
 
   return (
     <div role="group" aria-label={t('properties.add')} className="mt-1 flex flex-wrap items-center gap-2 rounded-md bg-neutral-50 p-2 dark:bg-neutral-900/60" onKeyDown={handleKeyDown}>
-      <input
-        autoFocus
-        list={listId}
-        value={rawKey}
-        onChange={(e) => setRawKey(e.target.value)}
-        placeholder={t('properties.keyPlaceholder')}
-        aria-label={t('properties.keyLabel')}
-        aria-invalid={duplicate || undefined}
-        title={duplicate ? t('properties.duplicateKey') : undefined}
-        maxLength={100}
-        className={`${FIELD} w-44 min-w-0`}
-      />
-      <datalist id={listId}>
-        {suggestions.map((entry) => (
-          <option key={entry.key} value={entry.key}>
-            {t('properties.knownKey', { type: t(`properties.types.${entry.inferred}`), pages: entry.pages })}
-          </option>
-        ))}
-      </datalist>
+      <PropertyKeyField value={rawKey} onChange={setRawKey} duplicate={duplicate} suggestions={suggestions} />
       {/* The native arrow sits flush against the border in Safari; draw our own with room around it. */}
       <div className="relative">
         <select

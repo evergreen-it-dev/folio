@@ -34,8 +34,10 @@
   "table": {
     "switchToScroll": "Afficher les largeurs de colonnes d’origine (défilement)",
     "switchToFit": "Ajuster le tableau à la largeur du conteneur",
-    "pinScroll": "Épingler le tableau (défilement interne, en-tête fixe)",
-    "unpinScroll": "Désépingler le tableau (défilement de la page uniquement)"
+    "pinScroll": "Épingler l’en-tête",
+    "unpinScroll": "Détacher l’en-tête",
+    "pinHint": "Les longs tableaux défileront séparément et l’en-tête restera visible.",
+    "unpinHint": "L’en-tête et toutes les lignes défileront avec la page."
   },
   "backlinks": {
     "title": "Rétroliens"

@@ -70,8 +70,6 @@
     "columnWidth": "Largeur de la colonne {{n}} — faire glisser",
     "tableWidth": "Largeur du tableau — faire glisser le bord extérieur",
     "widthGroup": "Largeur du tableau",
-    "pinScroll": "Épingler le tableau (défilement interne, en-tête fixe)",
-    "unpinScroll": "Désépingler le tableau (défilement de la page uniquement)",
     "widthNarrow": "Tableau étroit",
     "widthMedium": "Tableau moyen",
     "widthFull": "Tableau pleine largeur",
@@ -398,10 +396,11 @@
     "editHint": "Vue de base — modifiez son YAML dans la source",
     "badge": "BASE"
   },
+  "mentionMatches": "Membres de l’espace ({{count}})",
   "pagetree": {
     "placeholder": "Arborescence de pages (profondeur {{depth}})",
     "badge": "ARBRE",
-    "editHint": "Arborescence de pages — à modifier dans la source"
+    "depth": "Niveaux"
   },
   "statusTag": {
     "edit": "Modifier le statut",

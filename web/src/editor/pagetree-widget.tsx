@@ -5,8 +5,10 @@
  * The tree itself is rendered by the shared component in `../markdown` (SHELL
  * owns it, and reading mode renders the same thing), which fetches
  * `GET /api/pages/:id/subtree?depth=N` on its own. This widget only maps the
- * directive to that component and reveals the source on interaction.
+ * directive to that component and offers an inline depth control.
  */
+import { PAGETREE_MIN_DEPTH, PAGETREE_MAX_DEPTH, parsePagetreeLine } from '@shared/pagetreeLine';
+import { createIcon } from './icons';
 import { MemoryRouter } from 'react-router';
 import { EditorView, WidgetType } from '@codemirror/view';
 import { revealSource } from './editor-services';
@@ -37,13 +39,51 @@ export class PagetreeWidget extends WidgetType {
     const wrap = document.createElement('div');
     wrap.className = 'cm-md-block cm-md-pagetree';
     wrap.contentEditable = 'false';
-    wrap.title = t('pagetree.editHint');
+    const controls = document.createElement('div');
+    controls.className = 'cm-md-pagetree__controls';
+    const title = document.createElement('strong');
+    title.append(createIcon('sitemap'), t('slash.pagetree.name'));
+    controls.append(title);
+
+    const label = document.createElement('label');
+    const select = document.createElement('select');
+    for (let depth = PAGETREE_MIN_DEPTH; depth <= PAGETREE_MAX_DEPTH; depth++) {
+      select.add(new Option(String(depth), String(depth)));
+    }
+    select.value = String(this.depth);
+    select.disabled = view.state.readOnly;
+    select.addEventListener('change', () => {
+      if (!wrap.isConnected || view.state.readOnly) return;
+      const depth = Number(select.value);
+      if (depth === this.depth || !select.value) return;
+      // Edits above the widget may have shifted its position.
+      const line = view.state.doc.lineAt(view.posAtDOM(wrap));
+      const start = line.text.indexOf('::pagetree');
+      if (start < 0 || !parsePagetreeLine(line.text.slice(start))) return;
+      const directive = line.text.slice(start).trimEnd();
+      const attr = /([{\s]depth\s*=\s*)(?:"[^"]*"|[^\s}]*)/;
+      const next = attr.test(directive)
+        ? directive.replace(attr, (_, prefix) => prefix + depth)
+        : directive.endsWith('}')
+          ? directive.slice(0, -1).trimEnd() + ' depth=' + depth + '}'
+          : directive + '{depth=' + depth + '}';
+      const from = line.from + start;
+      view.dispatch({ changes: { from, to: from + directive.length, insert: next }, userEvent: 'input' });
+      view.focus();
+    });
+    label.append(t('pagetree.depth'), select);
+    const source = document.createElement('button');
+    source.type = 'button';
+    source.append(createIcon('code'), t('table.source'));
+    source.addEventListener('click', () => revealSource(view, wrap));
+    controls.append(label, source);
+    wrap.appendChild(controls);
 
     const host = document.createElement('div');
     host.className = 'cm-md-pagetree__host';
     wrap.appendChild(host);
     // PageTree may use react-router hooks; this subtree lives outside the app's
-    // router, and clicks reveal the source, so the throwaway router is inert.
+    // router, so the preview needs its own router.
     mountReact(
       host,
       <MemoryRouter>
@@ -51,16 +91,9 @@ export class PagetreeWidget extends WidgetType {
       </MemoryRouter>,
     );
 
-    const badge = document.createElement('span');
-    badge.className = 'cm-md-pagetree__badge';
-    badge.textContent = t('pagetree.badge');
-    wrap.appendChild(badge);
-
     wrap.addEventListener('mousedown', (event) => {
-      if (event.button !== 0) return;
-      if ((event.target as HTMLElement).closest('a')) return; // let links work
+      if (event.button !== 0 || (event.target as HTMLElement).closest('a, button, select, label')) return;
       event.preventDefault();
-      revealSource(view, wrap);
     });
 
     return wrap;

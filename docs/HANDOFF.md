@@ -1258,7 +1258,14 @@ PostgreSQL, not in Git.
   Valid `$rank` keys are never compacted on room open or reconnect, and
   `$rank` never reaches row values, REST/MCP payloads or the file.
 - Whatever Folio writes into a Markdown table must remain a valid GFM table
-  that GitHub and GitLab render without debris.
+  that GitHub and GitLab render without debris. Separate new table metadata
+  from the preceding paragraph with a blank line. Reading also handles older
+  pages without that line.
+- Check pinned headers in Reading and Live edit by scrolling both the page
+  and the table. The original header must stay visible and editable until
+  the table leaves the viewport.
+- Page mentions match the longest known name in the space directory.
+  Comment notifications still resolve usernames only.
 - The tree signal carries no titles, paths or page ids, and goes only to
   sessions that can read the space. The tree itself is always fetched
   through the access checks.

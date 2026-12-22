@@ -27,6 +27,7 @@ const MAY_IMPORT: Record<string, string[]> = { model: [], ui: ['model'] };
 const UI_OK = [
   'web/src/markdown/tableSyntax.ts',
   'web/src/markdown/tablePin.ts',
+  'web/src/markdown/tablePinHint.ts',
   'web/src/editor/i18n/index.ts',
   'web/src/editor/icons.ts',
   'web/src/editor/popup-menu.ts',

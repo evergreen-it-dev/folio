@@ -70,8 +70,6 @@
     "columnWidth": "列{{n}}の幅 — ドラッグ",
     "tableWidth": "テーブルの幅 — 外側の端をドラッグ",
     "widthGroup": "テーブルの幅",
-    "pinScroll": "テーブルを固定（内部スクロール、ヘッダー固定）",
-    "unpinScroll": "テーブルの固定を解除（ページスクロールのみ）",
     "widthNarrow": "狭いテーブル",
     "widthMedium": "中幅のテーブル",
     "widthFull": "全幅テーブル",
@@ -398,10 +396,11 @@
     "editHint": "ベースビュー — YAMLはソースで編集",
     "badge": "BASE"
   },
+  "mentionMatches": "スペースのメンバー ({{count}})",
   "pagetree": {
     "placeholder": "ページツリー（深さ{{depth}}）",
     "badge": "TREE",
-    "editHint": "ページツリー — ソースで編集"
+    "depth": "階層数"
   },
   "statusTag": {
     "edit": "ステータスを編集",

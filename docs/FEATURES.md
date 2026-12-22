@@ -51,8 +51,12 @@ link, a bookmark, a reload, a duplicate or a copy still opens in Reading.
 numbered, checklist), a table, a code block, a **Mermaid diagram** (with a
 visual editor), an image, a link, a quote, **callouts** (`> [!NOTE]`, `tip`,
 `important`, `warning`), a collapsible details block, emoji, a divider, and
-`::pagetree` — a live tree of child pages right in the text. A Mermaid diagram
-can be zoomed, panned and opened in a full-screen viewer.
+`::pagetree` — a live tree of child pages right in the text. In Live edit,
+choose one to five levels directly in the tree block, even on an empty page.
+A Mermaid diagram can be zoomed, panned and opened in a full-screen viewer.
+
+**Table headers.** Use the pin below a Markdown table to keep its header in view
+as you scroll through the rows in Reading and Live edit.
 
 **Obsidian markup is read, not written.** A vault's notes look right in Folio:
 the files are never changed, Folio only draws what is already in the text, in
@@ -107,8 +111,14 @@ Docs or mail. Pasting such HTML into Folio turns it back into Markdown.
 
 Also in the editor: pasting from Excel and Google Docs keeps tables and
 formatting; `[[` picks a page (an ordinary relative link is written to disk,
-not a private dialect); `@` mentions a person; an outline panel on the right;
-a page cover and icon; image attachments.
+not a private dialect). Pages also support an outline, a cover, an icon and
+image attachments.
+
+**Page mentions.** Type `@` and search by name or username. The list includes
+space members without a username. Choosing a person writes `@username` or,
+if they have no username, `@` followed by their full name. These are plain
+text, so two people with the same full name and no username look identical.
+Comment notifications still use usernames.
 
 A link to a Folio page is shown in Reading mode as the **page title**, not as
 a URL.

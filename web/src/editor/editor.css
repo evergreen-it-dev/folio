@@ -1582,8 +1582,39 @@ html[data-theme='dark'] .folio-editor .cm-md-callout.cm-md-callout-c-red {
   cursor: pointer;
 }
 
+.folio-editor .cm-md-pagetree:has(.cm-md-pagetree__controls) { cursor: default; }
+.cm-md-pagetree__controls,
+.cm-md-pagetree__controls :is(strong, label, button) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.cm-md-pagetree__controls {
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  color: var(--folio-ed-muted);
+  font: 13px/1.4 var(--folio-ed-sans);
+}
+.cm-md-pagetree__controls strong {
+  margin-right: auto;
+  font-weight: 600;
+  color: var(--folio-ed-fg);
+}
+.cm-md-pagetree__controls svg { width: 14px; height: 14px; }
+.cm-md-pagetree__controls :is(select, button) {
+  padding: 3px 7px;
+  color: inherit;
+  background: var(--folio-ed-panel);
+  border: 1px solid var(--folio-ed-border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.cm-md-pagetree__controls select { color: var(--folio-ed-fg); }
+.cm-md-pagetree__controls :is(select, button):hover { border-color: var(--folio-ed-muted); }
+
 .folio-editor .cm-md-pagetree__host {
-  /* Links inside the tree stay clickable; the surrounding block reveals source. */
+  /* Links inside the tree stay clickable. */
   font-size: 0.95em;
 }
 
@@ -1699,10 +1730,12 @@ html[data-theme='dark'] .folio-editor .cm-md-callout.cm-md-callout-c-red {
   overflow-y: auto;
   max-height: 70vh;
 }
-.cm-md-table-widget[data-pinned='true'] .cm-md-grid thead th {
+.cm-md-table-widget[data-pinned='true'] .cm-md-grid > thead {
   position: sticky;
-  top: 0;
+  top: var(--folio-header-top, 0px);
   z-index: 3;
+}
+.cm-md-table-widget[data-pinned='true'] .cm-md-grid thead th {
   background-clip: padding-box;
   /* border-collapse borders do not travel with a sticky cell. */
   box-shadow: 0 1px 0 var(--folio-ed-border), 0 2px 4px -2px rgb(0 0 0 / 0.25);
@@ -2143,6 +2176,12 @@ ol.cm-md-cell-list > .cm-md-cell-line { list-style: decimal; }
 
 .cm-md-table-barbtn {
   flex: none;
+}
+
+@container (max-width: 520px) {
+  .cm-md-table-pinbtn span {
+    display: none;
+  }
 }
 
 @container (max-width: 340px) {
@@ -2644,6 +2683,13 @@ html[data-theme='dark'] .folio-tablemenu__item[data-tone='warning'] svg { color:
 .cm-tooltip.cm-tooltip-autocomplete.cm-folio-emoji > ul {
   min-width: min(15rem, var(--folio-ed-popmax));
   max-width: min(20rem, var(--folio-ed-popmax));
+}
+
+.cm-tooltip.cm-folio-mentions completion-section {
+  display: block;
+  padding: 4px 8px 6px;
+  color: var(--folio-ed-muted);
+  font-size: 12px;
 }
 
 /* The `@` palette: names and handles, so narrower than the page picker. */
@@ -4066,7 +4112,7 @@ body:has([data-app-modal]) :is(
 html:not([data-theme='light']) .folio-tablemenu__item[data-tone='caution'] svg { color: #ff7b72; }
 /* selection-tint.ts: the selection layer sits behind the text, so opaque inline backgrounds hid it. */
 /* Whichever way the spans nest (CodeMirror orders them by precedence), the selected part of a highlight takes the selection colour. */
-.folio-editor :is(.cm-md-mark, .cm-comment) .cm-sel-tint,
+.folio-editor :is(.cm-md-mark, .cm-comment, .folio-todo) .cm-sel-tint,
 .folio-editor .cm-sel-tint :is(.cm-md-mark, .cm-comment),
 .folio-editor .cm-sel-tint:is(.cm-md-mark, .cm-comment) {
   background: color-mix(in srgb, var(--folio-ed-selection) 85%, transparent);

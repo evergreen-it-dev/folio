@@ -1,11 +1,8 @@
 /**
  * `@mentions` — the `@` picker and the pill decoration.
  *
- * Storage is plain text (spec round 15): a mention in a markdown file is the
- * literal string `@username`, so the file stays readable git-native truth and
- * nothing has to understand a macro dialect to read it. The pill is purely a
- * view detail and appears only for handles this space actually knows — an
- * unknown `@foo` is left as the ordinary text it is.
+ * Documents store @username or @Full Name. Highlight only entries from
+ * the current space directory.
  *
  * The pure half (token boundaries, code-context filtering, ranking) is kept
  * free of CodeMirror's view layer so it can be unit-tested in plain node.
@@ -22,7 +19,8 @@ import {
 } from '@codemirror/view';
 import type { Tree } from '@lezer/common';
 import type { MentionableUser } from '@shared/contracts';
-import { BLOCKED_BEFORE, MAX_HANDLE, findMentionTokens } from '@shared/mentions';
+import { BLOCKED_BEFORE, findDisplayMentions } from '@shared/mentions';
+import { t } from './i18n';
 import { fuzzyScore } from './fuzzy';
 import type { IconName } from './icons';
 import type { DocText, Span } from './live-decorations';
@@ -33,7 +31,7 @@ import { ensureMentionIndex, mentionIndex, mentionName, onMentionsLoaded } from 
 export { MAX_HANDLE, MIN_HANDLE, findMentionTokens, type MentionToken } from '@shared/mentions';
 
 /** What the author may have typed after `@` while the palette is open. */
-const QUERY_CHARS = /^[A-Za-z0-9._-]*$/;
+const QUERY_CHARS = /^[\p{L}\p{M}\p{N}._'’ʼ-]+(?: [\p{L}\p{M}\p{N}._'’ʼ-]+)* ?$/u;
 
 /* ------------------------------------------------------------ decorating -- */
 
@@ -102,7 +100,7 @@ export function computeMentionSpecs({ doc, tree, ranges, lookup }: MentionScan):
     const last = doc.lineAt(range.to).number;
     for (let n = first; n <= last; n++) {
       const line = doc.line(n);
-      for (const token of findMentionTokens(line.text)) {
+      for (const token of findDisplayMentions(line.text, lookup)) {
         const from = line.from + token.from;
         const to = line.from + token.to;
         if (seen.has(from)) continue;
@@ -130,7 +128,7 @@ export interface RankedMention extends MentionableUser {
 export function rankMentions(
   query: string,
   users: readonly MentionableUser[],
-  limit = 20,
+  limit = users.length,
 ): RankedMention[] {
   const ranked: RankedMention[] = [];
   for (const user of users) {
@@ -163,14 +161,13 @@ export function findMentionQuery(before: string): MentionQuery | null {
   if (at < 0) return null;
   if (at > 0 && BLOCKED_BEFORE.test(before[at - 1])) return null;
   const query = before.slice(at + 1);
-  if (query.length > MAX_HANDLE) return null;
-  if (!QUERY_CHARS.test(query)) return null;
+  if (query.length > 80 || (query && !QUERY_CHARS.test(query))) return null;
   return { at, query };
 }
 
 /** What a pick writes: plain text, never a hidden syntax. */
-export function mentionText(user: Pick<MentionableUser, 'username'>): string {
-  return `@${user.username}`;
+export function mentionText(user: Pick<MentionableUser, 'username'> & { name?: string }): string {
+  return `@${user.username || user.name}`;
 }
 
 interface MentionCompletion extends Completion {
@@ -198,11 +195,19 @@ export async function mentionCompletions(
   if (users.length === 0) users = await ensureMentionIndex(space);
   if (context.aborted || users.length === 0) return null;
 
-  const options: MentionCompletion[] = rankMentions(found.query, users).map((user) => ({
-    label: user.username,
+  // Match a multi-word query as a single name fragment.
+  const query = found.query.toLowerCase();
+  const candidates = query.includes(' ')
+    ? users.filter(user => user.name.toLowerCase().includes(query))
+    : users;
+  const ranked = rankMentions(found.query, candidates);
+  const section = t('mentionMatches', { count: ranked.length });
+  const options: MentionCompletion[] = ranked.map((user) => ({
+    section,
+    label: user.username || user.name,
     displayLabel: user.name || mentionText(user),
     apply: mentionText(user),
-    folio: { icon: 'user', description: mentionText(user) },
+    folio: { icon: 'user', description: user.username ? mentionText(user) : undefined },
   }));
   if (options.length === 0) return null;
 
@@ -222,8 +227,8 @@ export async function mentionCompletions(
 export const mentionsLoadedEffect = StateEffect.define<string>();
 
 function buildMentionDecorations(view: EditorView): DecorationSet {
-  const { space } = view.state.facet(pageContextFacet);
-  if (!space) return Decoration.none;
+  const { space, shareToken } = view.state.facet(pageContextFacet);
+  if (!space || shareToken) return Decoration.none;
 
   const specs = computeMentionSpecs({
     doc: view.state.doc,

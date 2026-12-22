@@ -20,7 +20,7 @@ import { rehypeFolioPageLinks } from './rehypeFolioLinks';
 import type { FolioPageLinksOptions } from './rehypeFolioLinks';
 import { createTableIndexCursor, rehypeWrapTables } from './tables';
 import type { TableIndexCursor } from './tables';
-import { rehypeCellLists, rehypeTableExtensions } from './tableExtensions';
+import { rehypeCellLists, rehypeTableExtensions, remarkTableMetadata } from './tableExtensions';
 import { rehypeFlagStrayTables } from './strayTable';
 import { rehypeAssignHeadingIds } from './headingIds';
 import type { HeadingIdCursor } from './headingIds';
@@ -181,6 +181,7 @@ export function renderMarkdownToHtml(
     // so reading shows the same thing the person saw while writing.
     .use(remarkOfm, { mode: 'reading', calloutLabel: calloutDisplayName })
     .use(remarkBreaks)
+    .use(remarkTableMetadata)
     .use(remarkGlossaryTerms)
     .use(remarkDirective)
     .use(remarkStatus)

@@ -7,6 +7,7 @@
  * answer from memory. A failed request is retried later rather than cached as
  * "nobody", so a hiccup does not silently kill every pill on the page.
  */
+import { mentionDirectory } from '@shared/mentions';
 import type { MentionableUser } from '@shared/contracts';
 
 /** How long a failed load blocks the next attempt, so a 500 cannot become a loop. */
@@ -50,10 +51,10 @@ async function load(space: string): Promise<MentionableUser[]> {
     credentials: 'same-origin',
   });
   if (!response.ok) throw new Error(`mentionable request failed with ${response.status}`);
-  // The endpoint answers `{ users: [...] }`; anything without a handle cannot
-  // be written as `@…` and would only pad the palette.
   const data = (await response.json()) as { users?: MentionableUser[] };
-  return (data.users ?? []).filter((user) => typeof user?.username === 'string' && user.username);
+  return (data.users ?? [])
+    .filter(user => typeof user?.name === 'string' && (user.name.trim() || user.username))
+    .map(user => ({ ...user, username: user.username || '', name: user.name.trim() }));
 }
 
 /**
@@ -72,7 +73,7 @@ export function ensureMentionIndex(
   slot.pending = load(space)
     .then((users) => {
       slot.users = users;
-      slot.names = new Map(users.map((user) => [user.username.toLowerCase(), user.name]));
+      slot.names = mentionDirectory(users);
       slot.loaded = true;
       slot.failedAt = 0;
       for (const listener of listeners) listener(space);

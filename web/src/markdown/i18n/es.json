@@ -34,8 +34,10 @@
   "table": {
     "switchToScroll": "Mostrar el ancho original de las columnas (desplazamiento)",
     "switchToFit": "Ajustar la tabla al ancho del contenedor",
-    "pinScroll": "Fijar tabla (desplazamiento interno, encabezado fijo)",
-    "unpinScroll": "Desfijar tabla (solo desplazamiento de la página)"
+    "pinScroll": "Fijar encabezado",
+    "unpinScroll": "Desfijar encabezado",
+    "pinHint": "Las tablas largas se desplazarán por separado y el encabezado seguirá visible.",
+    "unpinHint": "El encabezado y todas las filas se desplazarán con la página."
   },
   "backlinks": {
     "title": "Enlaces entrantes"

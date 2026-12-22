@@ -70,8 +70,6 @@
     "columnWidth": "열 {{n}} 너비 — 끌어서 조절",
     "tableWidth": "표 너비 — 바깥쪽 가장자리를 끌어서 조절",
     "widthGroup": "표 너비",
-    "pinScroll": "표 머리글 고정",
-    "unpinScroll": "표 머리글 고정 해제",
     "widthNarrow": "좁은 표",
     "widthMedium": "중간 너비 표",
     "widthFull": "전체 너비 표",
@@ -398,10 +396,11 @@
     "editHint": "베이스 보기 — 소스에서 YAML을 편집해 주세요",
     "badge": "베이스"
   },
+  "mentionMatches": "공간 구성원 ({{count}})",
   "pagetree": {
     "placeholder": "페이지 트리 (깊이 {{depth}})",
     "badge": "트리",
-    "editHint": "페이지 트리 — 소스에서 편집하세요"
+    "depth": "단계 수"
   },
   "statusTag": {
     "edit": "상태 편집",

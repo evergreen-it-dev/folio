@@ -378,6 +378,7 @@ describe('renderMarkdownToHtml: fit/scroll toggle', () => {
       '[//]: # (folio-table: w=1:30%,2:30%)\n\n| a | b |\n| - | - |\n| x | y |\n\ntext\n\n| C | D |\n| --- | --- |\n| 3 | 4 |',
       opts,
     );
+    expect(html).toContain('data-table-index="0"');
     expect(html).not.toContain('data-table-toggle="0"');
     expect(html).toContain('data-table-toggle="1"');
   });

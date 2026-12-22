@@ -16,6 +16,7 @@ import { commentHighlights, commentsBridge, setCommentMarks, type CommentsBridge
 import { cellCommentRanges } from './table-cell-highlights';
 import { emojiFavouritesFacet } from '../emoji-complete';
 import { t } from '../i18n';
+import { t as markdownT } from '../../markdown/i18n/register';
 import { HEADER_ROW, parseGfmTable, serializeGfmTable } from './model/gfm-table';
 import { TableWidget } from './cm/table-widget';
 import { runCellCommand, runCellFormat } from '../cell-command';
@@ -1080,7 +1081,7 @@ describe('rendering', () => {
     expect(labels).toEqual([
       'Add…',
       'Table width: Narrow table',
-      'Unpin table (page scroll only)',
+      'Unpin header',
       'Show markdown source',
     ]);
     const popups = [...h.dom.querySelectorAll('[aria-haspopup]')];
@@ -2136,12 +2137,13 @@ describe('cell paste: a URL over selected text', () => {
 describe('table pin (inner scroll + sticky header)', () => {
   beforeEach(() => localStorage.clear());
 
-  it('starts pinned, with an icon-only pin button in the bar', () => {
+  it('starts pinned and explains how to restore page scrolling', () => {
     const { dom } = mount();
     expect(dom.dataset.pinned).toBe('true');
     const button = dom.querySelector<HTMLButtonElement>('.cm-md-table-pinbtn')!;
     expect(button.getAttribute('aria-pressed')).toBe('true');
-    expect(button.querySelector('span')).toBeNull();
+    expect(button.textContent).toBe(markdownT('table.unpinScroll'));
+    expect(button.getAttribute('aria-description')).toBe(markdownT('table.unpinHint'));
   });
 
   it('clicking the pin button unpins and a second click pins again', () => {
@@ -2150,6 +2152,8 @@ describe('table pin (inner scroll + sticky header)', () => {
     button.click();
     expect(dom.dataset.pinned).toBe('false');
     expect(button.getAttribute('aria-pressed')).toBe('false');
+    expect(button.textContent).toBe(markdownT('table.pinScroll'));
+    expect(button.getAttribute('aria-description')).toBe(markdownT('table.pinHint'));
     button.click();
     expect(dom.dataset.pinned).toBe('true');
   });

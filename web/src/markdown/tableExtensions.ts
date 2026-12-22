@@ -27,6 +27,7 @@
  * does not pass `style`, and it is right not to.
  */
 import { visit } from 'unist-util-visit';
+import type { Root as MarkdownRoot } from 'mdast';
 import type { Element, ElementContent, Root, Text } from 'hast';
 import {
   bgClass,
@@ -75,6 +76,47 @@ interface TableSource {
   dropped: number[];
 }
 
+/** One-based source line of the metadata above a table. */
+function metadataLine(lines: string[], startLine: number): number | null {
+  let index = startLine - 2;
+  if (lines[index]?.trim() === '') index--;
+  return index >= 0 && isTableAttrLine(lines[index]) ? index + 1 : null;
+}
+
+/**
+ * A [//] link definition cannot interrupt a paragraph. Without a blank line
+ * Markdown treats it as text or as a link to a previous definition.
+ * Trim only the paragraph tail associated with an actual table. Keep the
+ * original document intact for rehypeTableExtensions.
+ */
+export function remarkTableMetadata() {
+  return (tree: MarkdownRoot, file: SourceFile) => {
+    const source = file.value;
+    if (typeof source !== 'string' || !source.includes('folio-table:')) return;
+    const lines = source.split(/\r?\n/);
+    const metadata = new Set<number>();
+    visit(tree, 'table', (table) => {
+      if (!table.position) return;
+      const line = metadataLine(lines, table.position.start.line);
+      if (line !== null) metadata.add(line);
+    });
+    if (!metadata.size) return;
+
+    visit(tree, 'paragraph', (paragraph) => {
+      const pos = paragraph.position;
+      if (!pos || !metadata.has(pos.end.line) || pos.start.line === pos.end.line) return;
+      // After remarkBreaks, both hard and soft breaks are break nodes.
+      // Drop the break and all fragments of the last line together.
+      const { children } = paragraph;
+      for (let i = children.length - 1; i >= 0; i--) {
+        if (children[i].type !== 'break') continue;
+        children.splice(i);
+        break;
+      }
+    });
+  };
+}
+
 /**
  * Re-read one table from the markdown source. `startLine`/`endLine` are 1-based
  * and inclusive, exactly as hast positions report them.
@@ -93,15 +135,10 @@ function readTableSource(lines: string[], startLine: number, endLine: number): T
     };
   };
 
-  // The metadata line lives above the table (see tableSyntax.ts). One blank
-  // line between the two is the form we write; none is tolerated on read.
-  for (let at = startLine - 2; at >= 0 && at >= startLine - 3; at--) {
-    const line = lines[at];
-    if (line === undefined) break;
-    if (line.trim() === '') continue;
-    const parsed = parseTableAttrLine(line);
+  const line = metadataLine(lines, startLine);
+  if (line !== null) {
+    const parsed = parseTableAttrLine(lines[line - 1]);
     if (parsed) merge(parsed);
-    break;
   }
 
   const header = splitPipeRow(block[0]);
@@ -165,7 +202,7 @@ export function rehypeTableExtensions() {
   return (tree: Root, file: SourceFile) => {
     const source = typeof file?.value === 'string' ? file.value : '';
     if (!source) return;
-    const lines = source.split('\n');
+    const lines = source.split(/\r?\n/);
 
     visit(tree, 'element', (node) => {
       if (node.tagName !== 'table') return;

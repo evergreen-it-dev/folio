@@ -347,20 +347,22 @@ html[data-theme='dark'] .folio-markdown .md-alert[data-callout-color='red'] { --
   margin: 1.25em 0;
 }
 
-/* Pinned tall table (the default; tableFit.ts adds --tall, the reader's
-   unpin adds --unpinned): one inner scroller on both axes, sticky header. */
-.folio-markdown .folio-table-wrap--tall:not(.folio-table-wrap--unpinned) {
+/* The height limit adjusts as images load and the viewport changes. */
+.folio-markdown .folio-table-wrap:not(.folio-table-wrap--unpinned):has(> .folio-table-pin) {
   overflow-y: auto;
   max-height: 70vh;
 }
-.folio-markdown .folio-table-wrap--tall:not(.folio-table-wrap--unpinned) > table thead th {
+.folio-markdown .folio-table-wrap:not(.folio-table-wrap--unpinned) > table > thead {
   position: sticky;
-  top: 0;
+  top: var(--folio-header-top, 0px);
   z-index: 2;
+}
+.folio-markdown .folio-table-wrap:not(.folio-table-wrap--unpinned) > table > thead th {
   box-shadow: 0 1px 0 var(--md-border), 0 2px 4px -2px rgb(0 0 0 / 0.25);
 }
 @media print {
   .folio-markdown .folio-table-wrap { overflow: visible; max-height: none !important; }
+  .folio-markdown .folio-table-wrap > table thead,
   .folio-markdown .folio-table-wrap > table thead th { position: static !important; box-shadow: none !important; }
   .folio-markdown .folio-table-pin { display: none !important; }
 }
@@ -507,7 +509,7 @@ html[data-theme='dark'] .folio-markdown .md-alert[data-callout-color='red'] { --
   content: '\21f2'; /* ⇲ scroll (reader's override): invites "fit to the container" */
 }
 
-/* Pin button (injected by tableFit.ts for tall tables only), left of the
+/* Pin button (injected by tableFit.ts), left of the
    fit/scroll toggle. */
 .folio-markdown .folio-table-pin {
   all: unset;
@@ -531,10 +533,10 @@ html[data-theme='dark'] .folio-markdown .md-alert[data-callout-color='red'] { --
   transition: opacity 0.12s ease;
   z-index: 3;
 }
-.folio-markdown .folio-table-wrap--tall .folio-table-pin { display: inline-flex; }
-.folio-markdown .folio-table-wrap--tall:hover .folio-table-pin,
+.folio-markdown .folio-table-wrap:has(> table:not(.folio-layout-columns) > thead) > .folio-table-pin { display: inline-flex; }
+.folio-markdown .folio-table-wrap:hover .folio-table-pin,
 .folio-markdown .folio-table-pin:focus-visible,
-.folio-markdown .folio-table-wrap--tall.folio-table-wrap--unpinned .folio-table-pin { opacity: 1; }
+.folio-markdown .folio-table-wrap--unpinned .folio-table-pin { opacity: 1; }
 .folio-markdown .folio-table-pin:focus-visible { outline: 2px solid var(--md-link); outline-offset: 1px; }
 .folio-markdown .folio-table-pin::before { content: '\1F4CC'; font-size: 0.9em; }
 .folio-markdown .folio-table-wrap--unpinned .folio-table-pin::before { opacity: 0.45; }

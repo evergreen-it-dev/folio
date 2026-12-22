@@ -87,6 +87,8 @@ export function rehypeWrapTables(cursor: TableIndexCursor = createTableIndexCurs
         properties: { className: ['folio-table-wrap'] },
         children,
       };
+      // Explicitly sized tables have no fit button but share the pin index.
+      if (children.length === 1) wrapper.properties.dataTableIndex = String(tableIndex);
       parent.children[index] = wrapper;
       // Skip back into the (unchanged) table node's own children and resume
       // the walk right after the wrapper so it isn't visited a second time.

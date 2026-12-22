@@ -70,8 +70,6 @@
     "columnWidth": "Largura da coluna {{n}} — arraste",
     "tableWidth": "Largura da tabela — arraste a borda externa",
     "widthGroup": "Largura da tabela",
-    "pinScroll": "Fixar tabela (rolagem interna, cabeçalho fixo)",
-    "unpinScroll": "Desafixar tabela (rolagem apenas da página)",
     "widthNarrow": "Tabela estreita",
     "widthMedium": "Tabela média",
     "widthFull": "Tabela em largura total",
@@ -386,10 +384,11 @@
     "editHint": "Visualização de base — edite o YAML no código-fonte",
     "badge": "BASE"
   },
+  "mentionMatches": "Membros do espaço ({{count}})",
   "pagetree": {
     "placeholder": "Árvore de páginas (profundidade {{depth}})",
     "badge": "ÁRVORE",
-    "editHint": "Árvore de páginas — edite no código-fonte"
+    "depth": "Níveis"
   },
   "statusTag": {
     "edit": "Editar status",

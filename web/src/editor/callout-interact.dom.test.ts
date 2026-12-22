@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { forceParsing } from '@codemirror/language';
 import { EditorSelection, EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -22,6 +23,7 @@ function mount(doc: string, live = true): EditorView {
     parent: document.body,
   });
   views.push(view);
+  forceParsing(view, view.state.doc.length, 1000);
   return view;
 }
 

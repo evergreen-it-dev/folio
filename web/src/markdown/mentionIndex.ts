@@ -22,6 +22,7 @@
  * "nobody", so one hiccup can't blank every pill on the page for the rest of
  * the session.
  */
+import { mentionDirectory } from '@shared/mentions';
 import type { MentionableUser } from '@shared/contracts';
 
 export const MENTION_RETRY_MS = 30_000;
@@ -61,10 +62,10 @@ async function load(space: string): Promise<MentionableUser[]> {
     credentials: 'same-origin',
   });
   if (!response.ok) throw new Error(`mentionable request failed with ${response.status}`);
-  // The endpoint answers `{ users: [...] }`; anything without a handle cannot
-  // be written as `@…` and would only ever fail every lookup.
   const data = (await response.json()) as { users?: MentionableUser[] };
-  return (data.users ?? []).filter((user) => typeof user?.username === 'string' && user.username);
+  return (data.users ?? [])
+    .filter(user => typeof user?.name === 'string' && (user.name.trim() || user.username))
+    .map(user => ({ ...user, username: user.username || '', name: user.name.trim() }));
 }
 
 /**
@@ -85,7 +86,7 @@ export function ensureMentionIndex(
   slot.pending = load(space)
     .then((users) => {
       slot.users = users;
-      slot.names = new Map(users.map((user) => [user.username.toLowerCase(), user.name]));
+      slot.names = mentionDirectory(users);
       slot.loaded = true;
       slot.failedAt = 0;
       for (const listener of listeners) listener(space);

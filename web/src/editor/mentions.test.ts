@@ -172,12 +172,13 @@ describe('findMentionQuery', () => {
     expect(findMentionQuery('foo@')).toBeNull();
   });
 
-  it('closes once the token ends', () => {
-    expect(findMentionQuery('@ann bob')).toBeNull();
+  it('accepts a name with spaces and closes on punctuation', () => {
+    expect(findMentionQuery('@Ella S')).toEqual({ at: 0, query: 'Ella S' });
+    expect(findMentionQuery('@ann, bob')).toBeNull();
   });
 
   it('gives up on a query no handle could ever match', () => {
-    expect(findMentionQuery(`@${'x'.repeat(40)}`)).toBeNull();
+    expect(findMentionQuery(`@${'x'.repeat(81)}`)).toBeNull();
   });
 });
 
@@ -249,6 +250,15 @@ afterEach(() => {
 });
 
 describe('mentionCompletions', () => {
+  it('offers more than 20 members, searches by full name and inserts it if the handle is empty', async () => {
+    const people = Array.from({length: 70}, (_, i) => ({username: 'user' + i, name: 'User ' + i}));
+    stubFetch({users: [...people, {username: '', name: 'D’Arcy Lee'}, {username: '', name: 'Ella Smith'}]});
+    expect((await mentionCompletions(contextAt('@')))?.options).toHaveLength(72);
+    const result = await mentionCompletions(contextAt('Hi @d’arcy le'));
+    expect(result?.options.map(o => o.apply)).toEqual(['@D’Arcy Lee']);
+    expect(mentionName('eng', 'ella smith')).toBe('Ella Smith');
+  });
+
   it('offers the space members and writes a plain handle', async () => {
     const calls = stubFetch();
     const result = await mentionCompletions(contextAt('ping @a'));

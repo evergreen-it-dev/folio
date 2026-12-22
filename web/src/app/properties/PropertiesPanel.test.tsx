@@ -103,6 +103,28 @@ describe('PropertiesPanel', () => {
     expect(localStorage.getItem('folio:properties-open:demo')).toBe('true');
   });
 
+  it('lets the author pick a filtered name without submitting or closing the form', async () => {
+    const calls = stubNetwork(BASE);
+    renderPanel();
+    await openPanel();
+    await userEvent.click(screen.getByRole('button', { name: 'Add property' }));
+    const name = screen.getByRole('combobox', { name: 'Property name' }) as HTMLInputElement;
+    expect(screen.queryByRole('listbox')).toBeNull();
+    await userEvent.type(name, 'UTH');
+    const option = await screen.findByRole('option', { name: /author, Text/ });
+    await userEvent.keyboard('{ArrowDown}');
+    expect(name.getAttribute('aria-activedescendant')).toBe(option.id);
+    await userEvent.keyboard('{Enter}');
+    expect(name.value).toBe('author');
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(calls.some(call => call.method === 'PUT')).toBe(false);
+    await userEvent.click(name);
+    expect(screen.getByRole('listbox')).toBeTruthy();
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(document.activeElement).toBe(name);
+  });
+
   it('renders an editor per type and sends the WHOLE editable map in one PUT, with the etag', async () => {
     const calls = stubNetwork(BASE);
     renderPanel();

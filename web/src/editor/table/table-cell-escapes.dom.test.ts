@@ -4,6 +4,7 @@
  * `\*e` is a literal asterisk, and a keystroke elsewhere in the cell must not
  * turn it into `*e` (which the next render reads as formatting).
  */
+import { forceParsing } from '@codemirror/language';
 import { EditorSelection, EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -110,6 +111,7 @@ describe.each([
       parent: document.body,
     });
     views.push(view);
+    forceParsing(view, view.state.doc.length, 1000);
     expect(cells(row(view))[col]).toBe(before);
     view.dom.querySelector(`[data-row="0"][data-col="${col}"]`)!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
     const field = view.dom.querySelector<HTMLTextAreaElement>('.cm-md-cellinput')!;
@@ -137,6 +139,7 @@ describe.each([
       parent: document.body,
     });
     views.push(view);
+    forceParsing(view, view.state.doc.length, 1000);
     view.dom.querySelector('[data-row="0"][data-col="3"]')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
     const field = view.dom.querySelector<HTMLTextAreaElement>('.cm-md-cellinput')!;
     field.value = 'p \\| q';

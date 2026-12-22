@@ -70,8 +70,6 @@
     "columnWidth": "Ancho de la columna {{n}}: arrastra",
     "tableWidth": "Ancho de la tabla: arrastra el borde exterior",
     "widthGroup": "Ancho de la tabla",
-    "pinScroll": "Fijar tabla (desplazamiento interno, encabezado fijo)",
-    "unpinScroll": "Desfijar tabla (solo desplazamiento de la página)",
     "widthNarrow": "Tabla estrecha",
     "widthMedium": "Tabla mediana",
     "widthFull": "Tabla de ancho completo",
@@ -386,10 +384,11 @@
     "editHint": "Vista de base: edita su YAML en el código",
     "badge": "BASE"
   },
+  "mentionMatches": "Miembros del espacio ({{count}})",
   "pagetree": {
     "placeholder": "Árbol de páginas (profundidad {{depth}})",
     "badge": "ÁRBOL",
-    "editHint": "Árbol de páginas: edítalo en el código"
+    "depth": "Niveles"
   },
   "statusTag": {
     "edit": "Editar estado",

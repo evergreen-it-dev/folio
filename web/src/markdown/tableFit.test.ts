@@ -7,6 +7,7 @@ import {
   readTableScrollOverrides,
   writeTableScrollOverrides,
 } from './tableFit';
+import { t } from './i18n/register';
 import { isTablePinned, readUnpinnedTables, toggleTablePinned } from './tablePin';
 
 const LABELS = { switchToScroll: 'switch to scroll', switchToFit: 'switch to fit' };
@@ -132,38 +133,37 @@ describe('readTableScrollOverrides / writeTableScrollOverrides', () => {
 });
 
 describe('applyTablePinState', () => {
-  const PINS = { unpin: 'unpin', pin: 'pin' };
-
-  function tallTable(height: number) {
-    const built = buildWrap(0);
-    const table = built.wrap.querySelector('table')!;
-    Object.defineProperty(table, 'offsetHeight', { configurable: true, get: () => height });
-    return built;
-  }
-
-  it('marks a table taller than 70vh as --tall and adds a pinned pin button', () => {
-    const { container, wrap } = tallTable(window.innerHeight);
-    applyTablePinState(container, new Set(), PINS);
-    expect(wrap.classList.contains('folio-table-wrap--tall')).toBe(true);
+  it('adds a pinned button independently of the current table height', () => {
+    const { container, wrap } = buildWrap(0);
+    applyTablePinState(container, new Set());
     expect(wrap.classList.contains('folio-table-wrap--unpinned')).toBe(false);
     const pin = wrap.querySelector<HTMLButtonElement>('[data-table-pin="0"]')!;
     expect(pin.getAttribute('aria-pressed')).toBe('true');
-    expect(pin.getAttribute('aria-label')).toBe('unpin');
+    expect(pin.getAttribute('aria-label')).toBe(t('table.unpinScroll'));
   });
 
-  it('leaves a short table without --tall', () => {
-    const { container, wrap } = tallTable(50);
-    applyTablePinState(container, new Set(), PINS);
-    expect(wrap.classList.contains('folio-table-wrap--tall')).toBe(false);
+  it('skips a layout whose hidden header is only Markdown scaffolding', () => {
+    const { container, wrap } = buildWrap(0);
+    wrap.querySelector('table')!.classList.add('folio-layout-columns');
+    applyTablePinState(container, new Set());
+    expect(wrap.querySelector('[data-table-pin]')).toBeNull();
+  });
+
+  it('uses the stored table index when explicit column widths omit the fit button', () => {
+    const { container, wrap, button } = buildWrap(2);
+    button.remove();
+    wrap.dataset.tableIndex = '2';
+    applyTablePinState(container, new Set([2]));
+    expect(wrap.querySelector('[data-table-pin="2"]')?.getAttribute('aria-pressed')).toBe('false');
   });
 
   it('applies --unpinned for a listed index, reuses the button and flips the label', () => {
-    const { container, wrap } = tallTable(window.innerHeight);
-    applyTablePinState(container, new Set(), PINS);
-    applyTablePinState(container, new Set([0]), PINS);
+    const { container, wrap } = buildWrap(0);
+    applyTablePinState(container, new Set());
+    applyTablePinState(container, new Set([0]));
     expect(wrap.classList.contains('folio-table-wrap--unpinned')).toBe(true);
     expect(wrap.querySelectorAll('[data-table-pin]').length).toBe(1);
-    expect(wrap.querySelector('[data-table-pin]')!.getAttribute('aria-label')).toBe('pin');
+    expect(wrap.querySelector('[data-table-pin]')!.getAttribute('aria-label')).toBe(t('table.pinScroll'));
   });
 });
 

@@ -107,6 +107,7 @@ export const folioSanitizeSchema: Schema = {
       'ariaLevel',
     ],
     a: [...defaultA, 'target', 'rel', 'dataFolioLink', 'dataFolioFile', 'dataFolioNav'],
+    div: [...(defaultAttributes.div ?? []), 'dataTableIndex'],
     button: ['type', 'ariaLabel', 'dataCollapseToggle', 'dataTableToggle'],
   },
 };

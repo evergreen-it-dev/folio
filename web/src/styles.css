@@ -137,3 +137,25 @@ html:not([data-folio-report='on']) .HelpDialog__btn[href*='github.com/excalidraw
     display: none;
   }
 }
+
+.folio-table-pin-hint {
+  position: fixed;
+  inset: 0 auto auto 0;
+  z-index: 1200;
+  pointer-events: none;
+  width: max-content;
+  max-width: min(18rem, 100vw - 16px);
+  padding: 8px 12px;
+  border-radius: 7px;
+  background: #262626;
+  color: #fff;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 18%);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.folio-table-pin-hint strong {
+  display: block;
+  margin-bottom: 2px;
+  font-weight: 600;
+}
