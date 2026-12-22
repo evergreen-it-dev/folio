@@ -9,7 +9,7 @@ Folio is a team wiki backed by Git. People edit pages in the browser. You read a
 
 ## Order of work
 
-1. **Find.** Use `search_pages` (it searches every space you can see when `space` is omitted) or `list_tree` for one space. Never invent a page id. If the user gave a Folio link, call `resolve_folio_url` first. A link like `/s/<space>` without `/p/` is the space's home page, not the whole space.
+1. **Find.** Use `search_pages` (it searches every space you can see when `space` is omitted) or `list_tree` for one space (a large one: `depth: 1` and `compact: true` first, then the `path` of a folder). Never invent a page id. If the user gave a Folio link, call `resolve_folio_url` first. A link like `/s/<space>` without `/p/` is the space's home page, not the whole space.
 2. **Read.** `read_page` before any edit. For a data table, `folio_table_schema` first, then `folio_table_query`.
 3. **Change as little as possible.** Edit the part that needs changing instead of rewriting the page, unless a rewrite was asked for.
 4. **Re-read** what you changed, then tell the user. Finish with a link to each page you created or changed: `[title](/s/<space>/p/<id>)`, with `space` and `id` taken from the tool's reply.

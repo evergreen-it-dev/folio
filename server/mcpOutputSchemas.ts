@@ -111,9 +111,14 @@ const rowOutput = z.looseObject({
   values: z.record(z.string(), cellValueOutput).describe('Cell values keyed by column id'),
 });
 
-type TreeNodeOutput = z.infer<typeof pageMetaOutput> & { children: TreeNodeOutput[] };
+/** A `compact` answer leaves these fields out. */
+const treeNodeMeta = pageMetaOutput.partial({ space: true, order: true, status: true, updatedAt: true });
+type TreeNodeOutput = z.infer<typeof treeNodeMeta> & { children: TreeNodeOutput[]; pagesBelow?: number };
 const treeNodeOutput: z.ZodType<TreeNodeOutput> = z.lazy(() =>
-  pageMetaOutput.extend({ children: z.array(treeNodeOutput).describe('Child pages') }),
+  treeNodeMeta.extend({
+    children: z.array(treeNodeOutput).describe('Child pages'),
+    pagesBelow: z.number().optional().describe('Present when `depth` cut the children of this node: how many pages the caller can see below it. Call list_tree with its path for them'),
+  }),
 );
 
 export interface TagNodeOutput {
@@ -164,7 +169,7 @@ export const outputSchemas = {
     childrenCount: z.number().describe('Number of subpages moved to the trash along with the page (0 for a single page)'),
     trashItemId: z.string().describe('Id of the trash record created for this deletion'),
   },
-  list_tree: { tree: z.array(treeNodeOutput).describe('Top-level pages of the space; each carries its children') },
+  list_tree: { tree: z.array(treeNodeOutput).describe('One node, the root of the space or the folder or page at `path`; it carries its children') },
   read_page: {
     ...pageMetaOutput.shape,
     markdown: z.string().optional().describe('Document body as Markdown (doc pages)'),

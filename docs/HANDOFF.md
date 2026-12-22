@@ -1033,6 +1033,8 @@ PostgreSQL, not in Git.
   `node --import tsx server/mcpStdio.ts`.
 - **Markdown links**: `/share/<token>.md` returns a page, or a page with its
   subtree, as one Markdown document.
+- **`list_tree`** resolves `path` and counts `pagesBelow` on the tree already filtered
+  by `listablePageIds`; otherwise a count reveals hidden pages.
 - **The built-in assistant** runs on the server as a job, survives a closed
   browser, and uses the MCP tool implementations in-process. In Ask mode the
   write tools are refused by the server. The Cursor agent is given **no

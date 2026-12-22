@@ -2662,11 +2662,14 @@ export async function spacesWithWritingRules(spaces: readonly string[]): Promise
  * own. A same-named page claims the directory as its child container, so the
  * sidebar never renders X.md beside a misleading folder X.
  * `_templates/` is excluded (round 5 — reachable via listTemplates instead).
+ * `from` (a folder or page path, normalized here) returns only the node there,
+ * with everything below it; [] when `allowedPageIds` holds nothing at it, so a
+ * folder of hidden pages and one that does not exist are the same answer.
  */
-export async function getTree(space: string, allowedPageIds?: ReadonlySet<string>): Promise<TreeNode[]> {
+export async function getTree(space: string, allowedPageIds?: ReadonlySet<string>, from = ''): Promise<TreeNode[]> {
   if (!(await spaceExists(space))) throw notFound('space');
   const entries = (await listEntryMetadata(space)).filter((e) => !isUnderTemplates(e.relPath) && (!allowedPageIds || allowedPageIds.has(e.id)));
-  return buildTreeFromEntries(space, entries);
+  return buildTreeFromEntries(space, entries, normalizeDirParam(from));
 }
 
 /**
@@ -2682,7 +2685,7 @@ export async function getTemplatesTree(space: string, allowedPageIds?: ReadonlyS
   return root.children.find((n) => n.path === TEMPLATES_DIR_NAME)?.children ?? [];
 }
 
-function buildTreeFromEntries(space: string, entries: PageIndexEntry[]): TreeNode[] {
+function buildTreeFromEntries(space: string, entries: PageIndexEntry[], from = ''): TreeNode[] {
 
   const selfForDir = new Map<string, PageIndexEntry>();
   for (const e of entries) if (e.isIndex) selfForDir.set(e.dirPath, e);
@@ -2770,7 +2773,23 @@ function buildTreeFromEntries(space: string, entries: PageIndexEntry[]): TreeNod
     };
   }
 
-  return [buildDirNode('')];
+  /** The node at `rel`: a directory, the page that stands for one, or a leaf page. */
+  function nodeAt(rel: string): TreeNode | undefined {
+    if (neededDirs.has(rel)) return buildDirNode(rel);
+    const page = entries.find((e) => e.relPath === rel);
+    if (!page) return undefined;
+    if (selfForDir.get(page.dirPath) === page) return buildDirNode(page.dirPath);
+    for (const [dirPath, self] of claimedSelfForDir) if (self === page) return buildDirNode(dirPath);
+    return { ...toPageMeta(page), children: [] };
+  }
+  let start = nodeAt(from);
+  if (!start) {
+    // Another letter case or Unicode form of a path is accepted when only one path fits.
+    const fold = (p: string) => p.normalize('NFC').toLowerCase();
+    const similar = [...neededDirs, ...entries.map((e) => e.relPath)].filter((p) => fold(p) === fold(from));
+    if (similar.length === 1) start = nodeAt(similar[0]);
+  }
+  return start ? [start] : [];
 }
 
 // ---------------------------------------------------------------------------
