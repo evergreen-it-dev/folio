@@ -184,10 +184,10 @@ export async function newDayMarkdown(user: User, space: string, settings: Journa
   return withDateTitle(substituteTemplate(raw, { date, author: user.name, title: date }), date);
 }
 
-/** The existing day page named by a (parent folder, title) pair, when that pair is a day of the space's journal: where a review proposal for a day lands. */
-export async function journalDayAt(space: string, parentPath: string, title: string): Promise<JournalDay | null> {
+/** A review target outside the journal is undefined. A missing day is null and must be created with its exact name. */
+export async function journalDayAt(space: string, parentPath: string, title: string): Promise<JournalDay | null | undefined> {
   const settings = await getJournal(space);
-  if (!settings || storage.normalizeDirParam(parentPath) !== settings.folder || !isJournalDate(title)) return null;
+  if (!settings || storage.normalizeDirParam(parentPath) !== settings.folder || !isJournalDate(title)) return undefined;
   return findDay(space, settings.folder, title);
 }
 

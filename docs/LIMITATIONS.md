@@ -169,6 +169,17 @@ what is not there.
     an API token (exceptions in [MCP.md](MCP.md)); `git push` is not
     intercepted,
     and people editing in the browser do not go through the queue.
+    A later submission can replace a proposal under the same id. Both
+    decisions require the revision shown in the [review detail](MCP.md#review-decisions).
+    When the proposal changes, or the page changes during acceptance, the
+    reviewer must check the differences again. Only line endings are ignored
+    when comparing the page text. After an upgrade, an older open proposal
+    may appear stale even on an unchanged page because the old comparison
+    ignored leading and trailing whitespace. Review the current diff before accepting.
+    If acceptance fails after the file was written but before the decision
+    was saved, the proposal stays open. Check the page before retrying.
+    Accepting a creation again can make a second page or append the same
+    text to a journal day twice.
 12b. **Notifications are in the bell only.** There is no email, and no
     notification for a person who cannot see the page.
 

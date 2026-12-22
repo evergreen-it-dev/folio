@@ -320,6 +320,11 @@ export function extractH1(body: string): string | null {
   return idx === -1 ? null : inlineMarkdownToPlainText(H1_RE.exec(lines[idx])![1].trim());
 }
 
+/** PostgreSQL holds no NUL character. Refused before the write: the file would take it, and the update of the index after it fail. */
+export function requireStorableText(text: string | undefined, what: 'text' | 'title' | 'name' = 'text'): void {
+  if (text?.includes('\0')) throw badRequest(`the ${what} holds a NUL character, which a page cannot store`);
+}
+
 /** A title as one heading line: a line break would turn the rest of it into body content. */
 function singleLine(title: string): string {
   return title.replace(/[\r\n]+/g, ' ');
@@ -3051,15 +3056,19 @@ export function normalizeFileStem(raw: string): string {
 }
 
 /**
- * Initial content for `createPage` — what the CLIENT already wrote into its
- * local Y.Doc while offline (see `decodeClientState` in collab.ts, the only
- * producer). Only `kind: 'doc'` reads `docBody` and only `kind: 'board'` reads
+ * Initial content for `createPage`, e.g. an offline edit or a reviewed page.
+ * Only `kind: 'doc'` reads `docBody` and only `kind: 'board'` reads
  * `boardSvg`; both are ignored for every other kind, and both are optional so
  * a blank page still gets the ordinary starter file.
  */
 export interface CreatePageInitial {
   /** The markdown BODY (no frontmatter) — becomes the file body instead of `# <title>`. */
   docBody?: string;
+  /** Use the requested title for the file name and MDX front matter even when the body has its own H1. */
+  keepRequestedTitle?: boolean;
+  /** Presentation fields parsed from the submitted Markdown, never its id or order. */
+  docIcon?: string;
+  docCover?: string;
   /** A rendered `.excalidraw.svg` with the scene embedded — replaces the blank 1x1 starter. */
   boardSvg?: string;
   /** kind 'base': the `.base` YAML (already validated by the caller) instead of the starter view. */
@@ -3109,7 +3118,7 @@ export async function createPage(body: CreatePageBody, initial?: CreatePageIniti
   // Whitespace-only content counts as "nothing supplied": the starter (`# <title>`)
   // keeps the page findable by name, where an empty file would be titled by its slug.
   const docBody = body.kind === 'doc' && initial?.docBody?.trim() ? initial.docBody : undefined;
-  if (docBody !== undefined) title = extractH1(docBody) ?? title;
+  if (docBody !== undefined && !initial?.keepRequestedTitle) title = extractH1(docBody) ?? title;
   const boardSvg = body.kind === 'board' && initial?.boardSvg ? initial.boardSvg : undefined;
   const fileStem = assertCreatableBody(body);
   if (!(await spaceExists(body.space))) throw notFound('space');
@@ -3257,6 +3266,7 @@ export async function createPage(body: CreatePageBody, initial?: CreatePageIniti
       relPath = await uniqueRelPath(body.space, parentPath, fileStem ?? translitSlug(title), docExt);
       const abs = path.join(spaceDir(body.space), relPath);
       await idAtPath(relPath);
+      const fields = { icon: initial?.docIcon, cover: initial?.docCover };
       if (isLightFootprintSpace(body.space)) {
         // No Folio front matter at all: the id rides a claim into the scan below — the
         // path's own deterministic id unless the client minted one (offline create).
@@ -3265,10 +3275,11 @@ export async function createPage(body: CreatePageBody, initial?: CreatePageIniti
         // A new `.mdx` page in a docs folder of a site generator gets what that generator asks of every page: a
         // `title` in the front matter (Nimbus and Starlight refuse to build a page without one, and say "do not
         // repeat the title in the body"). A `.md` page keeps its `# Title`.
-        if (isMdxPath(relPath) && docBody === undefined) await persistDocFrontmatter(abs, {}, '', { raw: `---\ntitle: ${JSON.stringify(title)}\n---\n` });
-        else await persistDocFrontmatter(abs, {}, docBody ?? `# ${title}\n`);
+        if (isMdxPath(relPath) && (docBody === undefined || initial?.keepRequestedTitle)) {
+          await persistDocFrontmatter(abs, fields, docBody ?? '', { raw: `---\ntitle: ${JSON.stringify(title)}\n---\n` });
+        } else await persistDocFrontmatter(abs, fields, docBody ?? `# ${title}\n`);
       } else {
-        await persistDocFrontmatter(abs, { id }, docBody ?? `# ${title}\n`);
+        await persistDocFrontmatter(abs, { id, ...fields }, docBody ?? `# ${title}\n`);
       }
     }
     await scanPathsOrAll(body.space, { files: [relPath, ...writtenFiles] }, id);

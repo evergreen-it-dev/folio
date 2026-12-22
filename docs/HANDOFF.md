@@ -1089,6 +1089,12 @@ PostgreSQL, not in Git.
   found". Accepted: the mode is read when the request arrives, so a
   Confluence import job already running, or a trash restore or purge already
   past its check, still writes after the space is switched to review.
+- **Review decisions** (`server/proposals.ts`): a decision needs the detail's
+  `proposalRevision`. Submissions and decisions of one page share an in-process
+  lock (`withProposalLock`); never hold a pooled connection across the page write,
+  waiting decisions would drain the pool the write needs. The decision row is saved
+  after the write, so a failed write leaves the proposal open. A crash between the
+  two does too, and accepting a new page again then makes a second one.
 - **Whose key pays** (`server/assistant/sharedKeys.ts`, migration 037). A run
   uses the first key that exists: the person's own (while personal keys are
   allowed), then the key of the space the question is asked in, then the key of

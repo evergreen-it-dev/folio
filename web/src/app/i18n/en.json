@@ -1930,6 +1930,7 @@
     "meta": "Proposed by {{name}} via {{source}}, {{date}}",
     "staleNotice": "The page has changed since this edit was proposed. The differences below are against the text the page has now. Accepting replaces the page text with the proposed one.",
     "staleAgain": "The page changed again while you were looking. The differences were reloaded; check them and accept once more.",
+    "proposalChanged": "The proposal changed. Review the updated differences before deciding.",
     "createNotice": "This page does not exist yet. It will be created in {{path}}.",
     "commentLabel": "Comment for the author (optional)",
     "accept": "Accept",

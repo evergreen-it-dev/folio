@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import type { PageProposalSummary } from '@shared/proposals';
-import { PROPOSAL_STALE_CODE } from '@shared/proposals';
+import { PROPOSAL_CHANGED_CODE, PROPOSAL_STALE_CODE, type DecideProposalBody, type PageProposalSummary } from '@shared/proposals';
 import { api, ApiError } from '../api';
 import { useApiErrorText } from '../errorText';
 import { formatDateTime } from '../formatDate';
@@ -22,12 +21,18 @@ function sourceLabel(t: (key: string) => string, p: PageProposalSummary): string
   return t(`review.source.${p.source}`);
 }
 
+function conflictMessage(err: unknown) {
+  if (!(err instanceof ApiError)) return;
+  const code = (err.body as { code?: string } | undefined)?.code;
+  if (code === PROPOSAL_CHANGED_CODE) return 'review.proposalChanged';
+  if (code === PROPOSAL_STALE_CODE) return 'review.staleAgain';
+}
+
 /**
  * "On review": the open proposals of a space on the left, the selected one on the right as a
  * line diff against the text the page has RIGHT NOW. Accept / Reject are for editors and admins
- * (the list itself is empty for anyone else). A stale proposal says so; accepting it sends the hash
- * of the text this diff was drawn against — the server refuses a stale accept without it, so the
- * button cannot be pressed "blind" even from a script.
+ * (the list itself is empty for anyone else). Both decisions name the proposal on screen.
+ * Accept also sends the hash of the page text this diff was drawn against.
  */
 export function ReviewDialog({ space, proposalId, onClose }: ReviewDialogProps) {
   const { t, i18n } = useTranslation('app');
@@ -45,19 +50,16 @@ export function ReviewDialog({ space, proposalId, onClose }: ReviewDialogProps) 
     queryKey: ['proposal', activeId],
     queryFn: () => api.getProposal(activeId!),
     enabled: activeId !== undefined,
+    // Keep the diff the reviewer read when they switch back to this tab.
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     retry: false,
   });
   const proposal = detail.data;
   const stale = proposal?.status === 'stale';
 
   const decide = useMutation({
-    mutationFn: (decision: 'accept' | 'reject') =>
-      api.decideProposal(activeId!, {
-        decision,
-        ...(comment.trim() ? { comment: comment.trim() } : {}),
-        // What the diff on screen was drawn against; the server demands it for a stale proposal.
-        ...(decision === 'accept' && proposal?.currentHash ? { currentHash: proposal.currentHash } : {}),
-      }),
+    mutationFn: ({ id, body }: { id: string; body: DecideProposalBody }) => api.decideProposal(id, body),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['proposals'] });
       void queryClient.invalidateQueries({ queryKey: ['proposal'] });
@@ -65,14 +67,29 @@ export function ReviewDialog({ space, proposalId, onClose }: ReviewDialogProps) 
       void queryClient.invalidateQueries({ queryKey: ['tree', space] });
       void queryClient.invalidateQueries({ queryKey: ['resolve'] });
     },
-    onError: (err) => {
-      // The page moved again while the diff was open: reload the detail so the NEW differences are what the reviewer sees.
-      if (err instanceof ApiError && (err.body as { code?: string } | undefined)?.code === PROPOSAL_STALE_CODE) {
-        void queryClient.invalidateQueries({ queryKey: ['proposal'] });
+    onError: (err, { id }) => {
+      if (conflictMessage(err)) {
+        void queryClient.invalidateQueries({ queryKey: ['proposal', id] });
         void queryClient.invalidateQueries({ queryKey: ['proposals'] });
       }
     },
   });
+
+  function submit(decision: DecideProposalBody['decision']) {
+    if (!proposal) return;
+    setSelected(proposal.id);
+    decide.mutate({
+      id: proposal.id,
+      body: {
+        decision,
+        proposalRevision: proposal.proposalRevision,
+        ...(comment.trim() ? { comment: comment.trim() } : {}),
+        ...(decision === 'accept' && proposal.currentHash ? { currentHash: proposal.currentHash } : {}),
+      },
+    });
+  }
+  const conflict = conflictMessage(decide.error);
+  const disabled = decide.isPending || detail.isFetching || detail.isError;
 
   return (
     <Modal title={t('review.title')} size="xl" onClose={decide.isPending ? () => {} : onClose}>
@@ -132,27 +149,25 @@ export function ReviewDialog({ space, proposalId, onClose }: ReviewDialogProps) 
                   className="rounded-md border border-neutral-300 bg-transparent px-2 py-1.5 text-sm dark:border-neutral-700"
                 />
               </label>
-              {decide.isError && (
+              {decide.isError && decide.variables.id === proposal.id && (
                 <p role="alert" className="text-xs text-red-600 dark:text-red-400">
-                  {decide.error instanceof ApiError && (decide.error.body as { code?: string } | undefined)?.code === PROPOSAL_STALE_CODE
-                    ? t('review.staleAgain')
-                    : errorText(decide.error, 'review.decideFailed')}
+                  {conflict ? t(conflict) : errorText(decide.error, 'review.decideFailed')}
                 </p>
               )}
-              {decide.isSuccess && <p role="status" className="text-xs text-green-700 dark:text-green-400">{t('review.decided')}</p>}
+              {decide.isSuccess && decide.variables.id === proposal.id && <p role="status" className="text-xs text-green-700 dark:text-green-400">{t('review.decided')}</p>}
               <div className="flex flex-wrap justify-end gap-2">
                 <button
                   type="button"
-                  disabled={decide.isPending}
-                  onClick={() => decide.mutate('reject')}
+                  disabled={disabled}
+                  onClick={() => submit('reject')}
                   className="rounded-md border border-neutral-300 px-3 py-1.5 text-sm hover:bg-neutral-100 disabled:opacity-50 dark:border-neutral-700 dark:hover:bg-neutral-800"
                 >
                   {t('review.reject')}
                 </button>
                 <button
                   type="button"
-                  disabled={decide.isPending || detail.isFetching}
-                  onClick={() => decide.mutate('accept')}
+                  disabled={disabled}
+                  onClick={() => submit('accept')}
                   className="rounded-md bg-neutral-900 px-3 py-1.5 text-sm text-white disabled:opacity-50 dark:bg-white dark:text-neutral-900"
                 >
                   {stale ? t('review.acceptStale') : t('review.accept')}

@@ -52,6 +52,8 @@ export interface PageProposalSummary {
 }
 
 export interface PageProposalDetail extends PageProposalSummary {
+  /** Identifies this proposal's contents. A replacement keeps the id but changes this revision. */
+  proposalRevision: string;
   /** The proposed body text. */
   markdown: string;
   /** The page text right now; null for a page that does not exist yet. */
@@ -78,6 +80,8 @@ export interface PageProposalsResponse {
  */
 export const decideProposalBodySchema = z.object({
   decision: z.enum(['accept', 'reject']),
+  /** Both decisions apply only to the proposal shown in the detail. */
+  proposalRevision: z.string({ error: 'Reload the proposal and review it before deciding.' }).min(1).max(128),
   comment: z.string().trim().max(2_000).optional(),
   /** Required to accept a stale proposal: the currentHash of the detail the reviewer looked at. */
   currentHash: z.string().max(128).optional(),
@@ -92,3 +96,4 @@ export interface ProposedResult {
 }
 
 export const PROPOSAL_STALE_CODE = 'proposal_stale';
+export const PROPOSAL_CHANGED_CODE = 'proposal_changed';

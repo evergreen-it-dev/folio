@@ -238,6 +238,9 @@ Operator names are case-insensitive, and an unknown `something:else` is an ordin
 | search | `GET /api/search?q=…&space=&limit=&offset=` (the syntax above; `limit` 1–100, default 50) |
 | saved searches | `GET /api/me/saved-searches` → `{ searches }`; `POST` `{name, query, space?}` → `201` (up to 50 per person, then `409`); `DELETE /api/me/saved-searches/:id` → `204`. Cookie or token: any token reads, scope `write` saves and deletes |
 | a page | `GET/PUT/DELETE /api/pages/:id` |
+| proposals awaiting review | `GET /api/spaces/:space/proposals` or `GET /api/pages/:id/proposals` → `{ items }` |
+| review a proposal | `GET /api/proposals/:id` → the proposal with `markdown`, `proposalRevision`, `currentMarkdown` and `currentHash` (the last two are null for a new page) |
+| decide a proposal | `POST /api/proposals/:id/decision` (reviewer, cookie session only) → the decided proposal. See [Review decisions](#review-decisions). |
 | create a page | `POST /api/pages` |
 | child pages | `GET /api/pages/:id/subtree?depth=N` |
 | pages of a tag | `GET /api/spaces/:space/tags/:tag/pages?limit=&offset=` → `{ tag, pages: [{ id, path, title, updatedAt, sources }], total }` — the tag is URL-encoded (`a%2Fb`); lists the tag and its children (`a` includes `a/b`), only pages you can open |
@@ -253,6 +256,20 @@ Operator names are case-insensitive, and an unknown `something:else` is an ordin
 | tables | `GET/POST/PATCH/DELETE /api/tables/:pageId{,/rows,/rows/:rowId,/rows/bulk,/columns,/views}` |
 | assets | `POST /api/spaces/:space/assets` (multipart) |
 | synchronize with the remote | `POST /api/spaces/:space/sync` |
+
+### Review decisions
+
+An editor or admin reviews the differences between `currentMarkdown` and
+`markdown`, then sends `{ decision: "accept" | "reject", proposalRevision, currentHash?, comment? }`.
+Use the `proposalRevision` from that detail for either decision, including for
+a new page. A client that omits it gets `400`. To accept an edit, also send the
+displayed page's `currentHash`. It is required when the proposal is stale.
+
+A second submission can replace a pending proposal under the same id.
+Deciding the old version returns `409 proposal_changed`. If the page changed
+before the write, acceptance returns `409 proposal_stale`. In either case
+the proposal stays open. Fetch the detail again and review the new differences
+before deciding.
 
 ## Page access
 

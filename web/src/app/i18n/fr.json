@@ -1941,6 +1941,7 @@
     "meta": "Proposé par {{name}} via {{source}}, {{date}}",
     "staleNotice": "La page a changé depuis la proposition de cette modification. Les différences ci-dessous sont calculées par rapport au texte actuel de la page. L’accepter remplace le texte de la page par le texte proposé.",
     "staleAgain": "La page a de nouveau changé pendant que vous la consultiez. Les différences ont été rechargées ; vérifiez-les et acceptez à nouveau.",
+    "proposalChanged": "La proposition a changé. Vérifiez les nouvelles différences avant de prendre une décision.",
     "createNotice": "Cette page n’existe pas encore. Elle sera créée dans {{path}}.",
     "commentLabel": "Commentaire pour l’auteur (facultatif)",
     "accept": "Accepter",
