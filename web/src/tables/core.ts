@@ -2,7 +2,7 @@ import { tableFilterOperatorSchema } from '@shared/contracts';
 import type { TableCellValue, TableColumn, TableRow, TableView } from '@shared/contracts';
 import { applyFilters as applyFiltersCore } from '@shared/tables/query';
 import { decodeCell, encodeCell } from '@shared/tables/values';
-import { YES_WORDS } from '@shared/tables/booleanWords';
+import { isCheckedText } from '@shared/tables/booleanWords';
 import { COLUMN_ID_TRANSLIT } from './translit';
 
 /**
@@ -200,9 +200,7 @@ export function joinLabels(values: string[]): string {
 export function parseCellText(column: TableColumn, raw: string): TableCellValue {
   const text = raw.trim();
   if (column.type === 'number') return decodeCell(column, text.replace(',', '.'));
-  if (column.type === 'checkbox') {
-    return ['[x]', 'x', 'true', '1', ...YES_WORDS].includes(text.toLowerCase());
-  }
+  if (column.type === 'checkbox') return isCheckedText(text);
   return decodeCell(column, text);
 }
 

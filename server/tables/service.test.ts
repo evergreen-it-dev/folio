@@ -463,6 +463,19 @@ describe('server/tables/service.ts (real fs + real PG)', () => {
       }
     });
 
+    it('importTable(csv) ticks the checkboxes of a spreadsheet export (TRUE, Yes)', async () => {
+      const DONE: TableColumn = { id: 'done', name: 'Done', type: 'checkbox' };
+      const PAID: TableColumn = { id: 'paid', name: 'Paid', type: 'checkbox' };
+      const { spaceSlug, pageId } = await makeTable('CSV Import Checkbox', [DONE, PAID]);
+      try {
+        await service.importTable(pageId, { format: 'csv', data: 'Done,Paid\nTRUE,Yes\nFALSE,No\n', mode: 'append' });
+        const doc = await storage.readFreshTableDoc(pageId);
+        expect(doc.rows.map((row) => row.values)).toEqual([{ done: true, paid: true }, { done: false, paid: false }]);
+      } finally {
+        await deleteTestSpace(spaceSlug);
+      }
+    });
+
     it('inferImportColumns proposes types from a pasted grid without writing anything (spec §10.1)', async () => {
       const { spaceSlug, pageId } = await makeTable('Infer Preview');
       try {
