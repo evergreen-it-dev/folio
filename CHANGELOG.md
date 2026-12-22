@@ -33,6 +33,7 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 - Reading hides table settings immediately after a paragraph or list, including on existing pages.
 - Selecting part of a TODO label keeps the label intact and the surrounding text in place.
 
+- A title, a space name or a page text with a NUL character is refused with a clear message. Before, a page, table, form or artifact could be left behind without a working index entry.
 - Changes that take the space lock (page moves, trash restores and purges, tag renames and others) are serialized in the server process even without Redis. Before, they ran unlocked when Redis was absent or unreachable; now a caller that waits too long gets `503` and its change is not applied.
 - **Uploads and whiteboards are written atomically** (#39). The local asset store, repository-mode image uploads, Git `take-git` conflict resolution, and every whiteboard write (create, copy, subtree copy, Confluence import) go through a temporary file and a rename, so a full disk or a crash leaves the previous file or none, never a truncated one. A truncated file left in the asset store by an earlier crash is replaced on the next upload of the same bytes instead of being kept. Two uploads of the same image name at the same time now get two files (`name.png`, `name-2.png`) instead of one overwriting the other.
 
