@@ -711,7 +711,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
       const { entry, error } = await checkPageRole(actor, id, 'viewer');
       if (error || !entry) return errorResult(error ?? 'page not found');
       if (entry.kind === 'doc') {
-        const markdown = collab.isDocLive(id) ? (collab.getLiveText(id) ?? entry.body ?? '') : await storage.readFreshDocBody(id);
+        const markdown = collab.getLiveText(id) ?? (await storage.readFreshDocBody(id));
         return structuredResult({ ...storage.toPageMeta(entry), markdown, bodyRevision: collab.bodyRevision(markdown) });
       }
       if (entry.kind === 'board') {
@@ -973,7 +973,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
       if (error || !entry) return errorResult(error ?? 'page not found');
       let text: string;
       if (entry.kind === 'doc') {
-        text = collab.isDocLive(id) ? (collab.getLiveText(id) ?? entry.body ?? '') : await storage.readFreshDocBody(id);
+        text = collab.getLiveText(id) ?? (await storage.readFreshDocBody(id));
       } else if (entry.kind === 'table') {
         const result = await tableService.queryRows(id, { limit: FETCH_TABLE_ROW_LIMIT, ctx: { currentUser: actor.user.username ?? undefined } });
         text = `${rowsToMarkdown(result.columns, result.rows)}\n\n(${result.rows.length} of ${result.total} row(s) shown)`;
