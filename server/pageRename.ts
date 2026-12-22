@@ -23,6 +23,7 @@ export async function renamePageTitle(
   actor: User,
   opts: RenamePageTitleOptions = {},
 ): Promise<PageMeta> {
+  storage.requireStorableText(title, 'title');
   const { id } = entry;
   const author = { name: actor.name, email: actor.email };
   if (opts.refuseSpaceRoot && entry.isIndex && entry.dirPath === '') {

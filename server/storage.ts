@@ -3094,6 +3094,7 @@ function baseFileStem(title: string): string {
  */
 export function assertCreatableBody(body: Pick<CreatePageBody, 'kind' | 'fileStem' | 'title' | 'parentPath'>): string | undefined {
   if (!singleLine(body.title).trim()) throw badRequest('title is required');
+  requireStorableText(body.title, 'title');
   // A pdf/office page only ever comes from an upload (POST /api/spaces/:space/pdf)
   // or a scan finding one already in the repo — never from this generic
   // "blank starter page" endpoint, which has no file bytes to create it with.
@@ -3121,6 +3122,7 @@ export async function createPage(body: CreatePageBody, initial?: CreatePageIniti
   if (docBody !== undefined && !initial?.keepRequestedTitle) title = extractH1(docBody) ?? title;
   const boardSvg = body.kind === 'board' && initial?.boardSvg ? initial.boardSvg : undefined;
   const fileStem = assertCreatableBody(body);
+  requireStorableText(docBody);
   if (!(await spaceExists(body.space))) throw notFound('space');
 
   return withSpaceLock(body.space, async () => {
@@ -3610,6 +3612,7 @@ export async function noteSpaceNameChange(space: string, name: string): Promise<
 export async function renameSpace(space: string, name: string): Promise<SpaceInfo> {
   const trimmed = name.trim();
   if (!trimmed) throw badRequest('space name is required');
+  requireStorableText(trimmed, 'name');
   if (!(await spaceExists(space))) throw notFound('space');
   await noteSpaceNameChange(space, trimmed);
   const info = await getSpaceInfo(space);
@@ -3621,6 +3624,7 @@ export async function renameSpace(space: string, name: string): Promise<SpaceInf
 export async function createSpace(name: string, createdBy: string | null, opts: { starterTemplates?: boolean; language?: StarterLanguage } = {}): Promise<SpaceInfo> {
   const trimmed = singleLine(name).trim();
   if (!trimmed) throw badRequest('space name is required');
+  requireStorableText(trimmed, 'name');
   const slug = await uniqueSpaceSlug(trimmed);
   const dir = repoDir(slug);
   // Until the row exists, any failure (a 409 included) gives back the reserved directory and the token.
@@ -3668,6 +3672,7 @@ export async function createSpaceFromRepo(opts: {
 }): Promise<SpaceInfo & { vaultDetected?: boolean }> {
   const trimmed = singleLine(opts.name).trim();
   if (!trimmed) throw badRequest('space name is required');
+  requireStorableText(trimmed, 'name');
   const rootPath = normalizeDirParam(opts.rootPath ?? '');
   const slug = await uniqueSpaceSlug(trimmed);
   const dir = repoDir(slug);
@@ -4662,6 +4667,7 @@ async function modifyForm(id: string, change: (current: FormDoc) => FormDoc, bef
     const current = parseFormFile(prev);
     if (isFormParseError(current)) throw badRequest(`form file is invalid: ${current.message}`);
     const next = change(current);
+    requireStorableText(next.title, 'title');
     await writeFileAtomic(entry.absPath, withTablePageFields(serializeFormFile(next), entry.explicitOrder, entry.icon, prev));
     const title = (next.title && singleLine(next.title)) || titleFallback(entry.relPath, 'form');
     const updatedAt = new Date().toISOString();
@@ -5364,6 +5370,7 @@ export function duplicateParentPath(entry: PageIndexEntry): string {
 }
 
 export async function duplicatePage(id: string, liveContent?: string, title?: string, scope?: CopyScope): Promise<PageMeta> {
+  requireStorableText(title, 'title');
   const source = await requireEntry(id);
   const copied = await copyPage(id, source.space, duplicateParentPath(source), liveContent, true, scope);
   return retitleCopy(copied, title);
@@ -5395,6 +5402,7 @@ export async function createFromTemplate(
   parentPath: string,
   opts: { title?: string; author: string; liveContent?: string; scope?: CopyScope },
 ): Promise<PageMeta> {
+  requireStorableText(opts.title, 'title');
   const template = await requireEntry(templateId);
   if (template.space !== space || !isUnderTemplates(template.relPath)) throw badRequest('not a template of this space');
   if (isUnderTemplates(normalizeDirParam(parentPath))) throw badRequest('a page cannot be created inside the templates folder');
@@ -5423,6 +5431,7 @@ export async function createFromTemplate(
  * root page cannot be one, and a template is not made a template twice.
  */
 export async function makeTemplate(id: string, opts: { includeChildren?: boolean; liveContent?: string; scope?: CopyScope; title?: string } = {}): Promise<PageMeta> {
+  requireStorableText(opts.title, 'title');
   const source = await requireEntry(id);
   if (isUnderTemplates(source.relPath)) throw badRequest('this page is already a template');
   if (source.isIndex && source.dirPath === '') throw badRequest('the space root cannot be a template');

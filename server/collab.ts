@@ -4266,6 +4266,7 @@ export async function applyMarkdownUpdate(id: string, rawMarkdown: string, overr
 export async function editDocBody(id: string, rawMarkdown: string, overrideIcon?: string | null, overrideCover?: string | null, baseRevision?: string): Promise<PageMeta> {
   // Normalized for the file too: the next room opened on it is seeded from it.
   const markdown = normalizeEol(rawMarkdown);
+  storage.requireStorableText(markdown);
   // A closing room is not live, but its final save would write its old text over this one.
   await roomSettled(id);
   if (isDocLive(id)) {

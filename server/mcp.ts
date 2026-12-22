@@ -1026,6 +1026,8 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
     },
     async ({ space, parentPath, title, kind, markdown, columns }) => {
       if (!hasWriteScope) return errorResult('this action requires a token with write scope');
+      storage.requireStorableText(title, 'title');
+      storage.requireStorableText(markdown);
       const err = await checkSpaceRole(actor, space, 'editor');
       if (err) return errorResult(err);
       const agentErr = await checkAgentWriteAllowed(actor.user, space, parentPath);
@@ -1270,6 +1272,8 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
     },
     async ({ space, title, description, markdown }) => {
       if (!hasWriteScope) return errorResult('this action requires a token with write scope');
+      storage.requireStorableText(title, 'title');
+      storage.requireStorableText(markdown);
       const err = await checkSpaceRole(actor, space, 'editor');
       if (err) return errorResult(err);
       const agentErr = await checkAgentWriteAllowed(actor.user, space, '_templates');
