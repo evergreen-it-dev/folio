@@ -27,6 +27,7 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ### Fixed
 
+- CSV and TSV import through the API ticks a checkbox for `TRUE`, `Yes` and the same words in the interface languages. Before, only `[x]` counted, and every other value was imported as unchecked.
 - Pinned table headers stay visible while the page scrolls in both Reading and Live edit. Hover over the pin or focus it with the keyboard for an explanation.
 - Reading hides table settings immediately after a paragraph or list, including on existing pages.
 - Selecting part of a TODO label keeps the label intact and the surrounding text in place.

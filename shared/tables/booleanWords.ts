@@ -16,3 +16,10 @@ export const NO_WORDS: readonly string[] = [
   'não',
   'non',
 ];
+
+const CHECKED_TEXT = new Set(['[x]', 'x', 'true', '1', ...YES_WORDS]);
+
+/** Whether typed, pasted or imported text means a ticked checkbox. Table files themselves hold only `[x]` / `[ ]`. */
+export function isCheckedText(text: string): boolean {
+  return CHECKED_TEXT.has(text.trim().toLowerCase());
+}

@@ -16,7 +16,7 @@ import {
   type TableRow,
 } from '../contracts.js';
 import { decodeCell, encodeCell } from './values.js';
-import { NO_WORDS, YES_WORDS } from './booleanWords.js';
+import { isCheckedText, NO_WORDS, YES_WORDS } from './booleanWords.js';
 
 type TableColor = z.infer<typeof tableColorSchema>;
 type TableColumnType = z.infer<typeof tableColumnTypeSchema>;
@@ -147,12 +147,16 @@ export function tableToGrid(cols: TableColumn[], rows: TableRow[], opts: TableTo
   return [header, ...body];
 }
 
-/** Inverse of tableToGrid's body rows: decodes a grid's DATA rows (no header) into TableCellValue records, by column position. */
+/**
+ * Inverse of tableToGrid's body rows: decodes a grid's DATA rows (no header) into TableCellValue records, by column
+ * position. A checkbox also takes the words inferColumns reads as one (TRUE, Yes, …): a spreadsheet export has no `[x]`.
+ */
 export function gridToTableValues(cols: TableColumn[], dataRows: string[][]): Record<string, TableCellValue>[] {
   return dataRows.map((raw) => {
     const values: Record<string, TableCellValue> = {};
     cols.forEach((col, i) => {
-      values[col.id] = decodeCell(col, raw[i] ?? '');
+      const text = raw[i] ?? '';
+      values[col.id] = col.type === 'checkbox' ? isCheckedText(text) : decodeCell(col, text);
     });
     return values;
   });

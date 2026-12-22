@@ -67,6 +67,15 @@ describe('csv: TableRow[] <-> grid', () => {
     const values = gridToTableValues(cols, [['W9', 'IN PROG']]);
     expect(values).toEqual([{ week: 'W9', status: 'IN PROG' }]);
   });
+
+  it('ticks a checkbox for every word inferColumns reads as one, in any case', () => {
+    const checkbox: TableColumn = { id: 'done', name: 'Done', type: 'checkbox' };
+    const decode = (words: string[]) => gridToTableValues([checkbox], words.map((word) => [word])).map((row) => row.done);
+    const yes = ['[x]', '[X]', 'x', 'true', 'TRUE', '1', ' Yes ', ...YES_WORDS, ...YES_WORDS.map((word) => word.toUpperCase())];
+    const no = ['[ ]', '', 'false', 'FALSE', '0', 'No', ...NO_WORDS];
+    expect(decode(yes)).toEqual(yes.map(() => true));
+    expect(decode(no)).toEqual(no.map(() => false));
+  });
 });
 
 describe('csv: inferColumns (spec §10.1)', () => {
