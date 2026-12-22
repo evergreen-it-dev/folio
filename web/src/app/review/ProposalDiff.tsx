@@ -1,11 +1,11 @@
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { collapseUnchanged, diffLines, exceedsDiffLimit } from '../settings/lineDiff';
+import { collapseUnchanged, diffLines, exceedsDiffLimit } from '@shared/lineDiff';
 import '../i18n/register';
 
 /**
  * The page's text right now (`-`) against the proposed text (`+`), unchanged runs folded —
- * the same line diff the space settings conflict view uses (settings/lineDiff.ts). For a page
+ * the same line diff the space settings conflict view uses (shared/lineDiff.ts). For a page
  * that does not exist yet there is nothing to compare: the proposed text is shown whole.
  */
 export function ProposalDiff({ current, proposed }: { current: string | null; proposed: string }) {
