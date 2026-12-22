@@ -38,7 +38,7 @@ describe('the shared palette', () => {
       expect(PALETTE_NAMES[token].uk).toBeTruthy();
     }
     expect(paletteName('teal', 'uk-UA')).toBe('Бірюзовий');
-    expect(paletteName('teal', 'de')).toBe('Teal');
+    expect(paletteName('teal', 'it')).toBe('Teal');
   });
 
   it('feeds the export palette (PDF / DOCX) from the same values', () => {

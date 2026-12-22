@@ -1,0 +1,97 @@
+{
+  "mermaid": {
+    "rendering": "Diagramm wird gezeichnet…",
+    "errorTitle": "Das Diagramm konnte nicht dargestellt werden",
+    "staleVersion": "Eine neue Version von Folio ist verfügbar – bitte lade die Seite neu (⌘R)",
+    "copySource": "Diagramm-Quelltext kopieren",
+    "copied": "Kopiert",
+    "zoomIn": "Vergrößern",
+    "zoomOut": "Verkleinern",
+    "zoomReset": "Diagramm einpassen",
+    "fullscreen": "Im Vollbild öffnen",
+    "close": "Schließen",
+    "viewerAria": "Diagrammanzeige",
+    "toolbarAria": "Diagrammsteuerung",
+    "hint": "Zum Verschieben ziehen, Strg/⌘ + Mausrad zum Zoomen"
+  },
+  "board": {
+    "loading": "Whiteboard wird geladen…",
+    "loadingEditor": "Whiteboard-Editor wird geladen…",
+    "unavailableOffline": "Dieses Whiteboard ist offline nicht verfügbar: Es wurde auf diesem Gerät noch nicht geöffnet. Sobald die Verbindung wieder da ist, wird es von selbst geladen.",
+    "editorUnavailableOffline": "Der Whiteboard-Editor wurde noch nicht auf dieses Gerät heruntergeladen, und es gibt keine Verbindung, um ihn zu holen. Das Whiteboard selbst ist hier gespeichert und öffnet sich, sobald die Verbindung wieder da ist.",
+    "editorFailed": "Der Whiteboard-Editor konnte nicht geladen werden.",
+    "retry": "Erneut versuchen",
+    "mode": {
+      "view": "Ansehen",
+      "edit": "Bearbeiten",
+      "aria": "Whiteboard-Modus"
+    },
+    "menu": {
+      "aria": "Whiteboard-Menü"
+    },
+    "newBoardHint": "Neues Whiteboard – fang an zu zeichnen",
+    "fitToScreen": "An den Bildschirm anpassen",
+    "stickyNotes": {
+      "aria": "Haftnotizen",
+      "colors": {
+        "yellow": "Gelbe Haftnotiz",
+        "pink": "Pinke Haftnotiz",
+        "blue": "Blaue Haftnotiz",
+        "green": "Grüne Haftnotiz",
+        "violet": "Violette Haftnotiz",
+        "orange": "Orange Haftnotiz"
+      }
+    },
+    "heading": {
+      "make": "Zur Überschrift machen"
+    },
+    "reactions": {
+      "add": "Reaktion hinzufügen",
+      "pick": "Reaktion auswählen",
+      "you": "Du",
+      "labels": {
+        "yes": "Ja",
+        "no": "Nein",
+        "inProgress": "In Arbeit",
+        "thumbsUp": "Gefällt mir",
+        "heart": "Liebe ich",
+        "laugh": "Lustig",
+        "party": "Feiern",
+        "thinking": "Nachdenklich",
+        "eyes": "Schaue ich mir an",
+        "fire": "Stark",
+        "clap": "Applaus"
+      }
+    },
+    "history": {
+      "title": "Verlauf",
+      "added": "Hinzugefügt von",
+      "edited": "Zuletzt bearbeitet von",
+      "unknown": "Unbekannt",
+      "reactions": "Reaktionen"
+    },
+    "reload": "Erneut versuchen",
+    "loadFailed": "Das Whiteboard konnte nicht geladen werden – Speichern ist deaktiviert",
+    "sessionExpired": "Sitzung abgelaufen – bitte melde dich erneut an",
+    "invalidLink": "Dieser Link ist nicht mehr gültig",
+    "save": {
+      "saving": "Wird gespeichert…",
+      "saved": "Gespeichert",
+      "savedAt": "Gespeichert um {{time}}",
+      "failed": "Speichern fehlgeschlagen",
+      "retry": "Erneut versuchen",
+      "connecting": "Wird verbunden…",
+      "connected": "Live",
+      "offline": "Keine Verbindung"
+    },
+    "export": {
+      "button": "Exportieren",
+      "aria": "Exportmenü",
+      "png": "PNG",
+      "svg": "SVG",
+      "copyToClipboard": "In die Zwischenablage kopieren",
+      "copied": "Kopiert",
+      "failed": "Export fehlgeschlagen"
+    }
+  }
+}

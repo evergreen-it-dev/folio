@@ -24,7 +24,7 @@ describe('toUiLanguage', () => {
   });
 
   it('rejects everything else', () => {
-    expect(toUiLanguage('de-DE')).toBeNull();
+    expect(toUiLanguage('nl-NL')).toBeNull();
     expect(toUiLanguage('')).toBeNull();
     expect(toUiLanguage(null)).toBeNull();
     expect(toUiLanguage(undefined)).toBeNull();
@@ -44,12 +44,12 @@ describe('pickInitialLanguage', () => {
 
   it('reads the browser languages in order; a Russian browser gets Ukrainian', () => {
     expect(pickInitialLanguage(null, ['ru-RU', 'en-US'])).toBe('uk');
-    expect(pickInitialLanguage(null, ['de-DE', 'en-US', 'uk'])).toBe('en');
+    expect(pickInitialLanguage(null, ['nl-NL', 'en-US', 'uk'])).toBe('en');
     expect(pickInitialLanguage('xx', ['uk-UA'])).toBe('uk');
   });
 
   it('falls back to English when nothing matches', () => {
-    expect(pickInitialLanguage(null, ['de-DE', 'it'])).toBe('en');
+    expect(pickInitialLanguage(null, ['nl-NL', 'it'])).toBe('en');
     expect(pickInitialLanguage(null, [])).toBe('en');
   });
 });

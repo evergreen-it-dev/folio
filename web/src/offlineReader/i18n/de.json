@@ -1,0 +1,12 @@
+{
+  "offline": "Folio ist offline",
+  "library": "Gespeicherte Dokumente",
+  "empty": "Um hier ein Dokument zu lesen, öffne es online und wähle in seinem Menü „Zum Offline-Lesen speichern…“.",
+  "missing": "Dieses Dokument wurde nicht auf diesem Gerät gespeichert.",
+  "saved": "Nur-Lese-Kopie gespeichert am",
+  "retry": "Online erneut versuchen",
+  "unavailable": "Die gespeicherten Dokumente konnten auf diesem Gerät nicht geöffnet werden.",
+  "open": "Folio öffnen",
+  "pill": "Offline",
+  "hint": "Auf diesem Gerät gespeicherte Nur-Lese-Kopien."
+}

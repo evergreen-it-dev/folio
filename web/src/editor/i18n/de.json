@@ -1,0 +1,467 @@
+{
+  "mode": {
+    "source": "Quelltext",
+    "live": "Live-Bearbeitung",
+    "reading": "Lesen",
+    "sourceTitle": "Reines Markdown bearbeiten",
+    "liveTitle": "Mit Live-Formatierung bearbeiten",
+    "readingTitle": "Dargestellte Seite ansehen",
+    "aria": "Editor-Modus",
+    "pick": "Modus: {{mode}}. Ändern"
+  },
+  "status": {
+    "connected": "verbunden",
+    "connecting": "wird verbunden",
+    "offline": "offline",
+    "title": "Zusammenarbeit: {{state}}",
+    "peers": "· {{count}} weitere",
+    "unsaved": "Änderungen nicht gespeichert",
+    "unsavedShort": "Nicht gespeichert",
+    "unsavedHint": "Der Server hat deine letzten Änderungen noch nicht bestätigt. Sie bleiben in diesem Browser erhalten – schließe den Tab nicht. Bleibt diese Meldung stehen, darfst du diese Seite möglicherweise nicht bearbeiten."
+  },
+  "readonly": "Schreibgeschützt",
+  "loadingPage": "Seite wird geladen…",
+  "unavailableOffline": "Diese Seite ist offline nicht verfügbar: Sie wurde auf diesem Gerät noch nicht geöffnet. Sobald die Verbindung wieder da ist, wird sie von selbst geladen.",
+  "connecting": "Wird verbunden…",
+  "placeholder": "Schreibe Markdown – „/“ fügt einen Block ein, ⌘F durchsucht die Seite.",
+  "pagesHeader": "Seiten suchen – einfach lostippen",
+  "emptyHint": {
+    "insert": " – Block einfügen (Tabelle, Diagramm, Bild…)",
+    "links": " – auf eine Seite verlinken      (( – Emoji      :name – Emoji nach Name",
+    "search": " – Suche und Navigation"
+  },
+  "table": {
+    "addMenu": "Hinzufügen…",
+    "addRow": "Zeile",
+    "addRowTitle": "Zeile hinzufügen",
+    "addColumn": "Spalte",
+    "addColumnTitle": "Spalte hinzufügen",
+    "source": "Quelltext",
+    "sourceTitle": "Markdown-Quelltext anzeigen",
+    "deleteColumn": "Spalte löschen",
+    "deleteRow": "Zeile löschen",
+    "headerPlaceholder": "Spalte {{n}}",
+    "errorMoved": "Die Tabelle wurde geändert – Änderung nicht übernommen",
+    "errorParse": "Die Tabelle konnte nicht gelesen werden – Änderung nicht übernommen",
+    "pasteSize": "Die Daten passen nicht hinein. Wähle eine einzelne Zelle oder eine größere Auswahl.",
+    "pasteMerged": "Trenne vor dem Einfügen die verbundenen Zielzellen.",
+    "pasteLarge": "Die Tabelle ist zu groß. Versuche, einen kleineren Block einzufügen.",
+    "openCellRemoved": "Die Zeile oder Spalte, die du bearbeitet hast, wurde entfernt oder verschoben – dein Text wurde nicht gespeichert",
+    "copyDraft": "Text kopieren",
+    "writeLost": "Die Zelle wurde geändert, während dieses Fenster offen war, deshalb wurde nichts geschrieben",
+    "columnMenu": "Spalte {{n}}: Menü",
+    "rowMenu": "Zeile {{n}}: Menü",
+    "cellMenu": "Zelle: Menü",
+    "insertColumnHere": "Hier eine Spalte einfügen",
+    "insertRowHere": "Hier eine Zeile einfügen",
+    "insertColumnBefore": "Spalte links einfügen",
+    "insertColumnAfter": "Spalte rechts einfügen",
+    "insertRowAbove": "Zeile darüber einfügen",
+    "insertRowBelow": "Zeile darunter einfügen",
+    "alignLeft": "Linksbündig",
+    "alignCenter": "Zentriert",
+    "alignRight": "Rechtsbündig",
+    "alignNone": "Keine Ausrichtung",
+    "merge": "Zellen verbinden",
+    "unmerge": "Zellen trennen",
+    "background": "Hintergrund",
+    "emoji": "Emoji…",
+    "resetWidth": "Spaltenbreiten automatisch",
+    "columnWidth": "Breite von Spalte {{n}} – ziehen",
+    "tableWidth": "Tabellenbreite – am äußeren Rand ziehen",
+    "widthGroup": "Tabellenbreite",
+    "widthNarrow": "Schmale Tabelle",
+    "widthMedium": "Mittlere Tabelle",
+    "widthFull": "Tabelle in voller Breite",
+    "bg": {
+      "yellow": "Gelb",
+      "green": "Grün",
+      "teal": "Petrol",
+      "blue": "Blau",
+      "purple": "Lila",
+      "red": "Pink",
+      "orange": "Orange",
+      "gray": "Grau",
+      "none": "Kein Hintergrund"
+    }
+  },
+  "cellSlash": {
+    "aria": "Inhalt in die Zelle einfügen",
+    "bullet": "Aufzählung",
+    "task": "Checkliste",
+    "ordered": "Nummerierte Liste",
+    "heading1": "Überschrift 1",
+    "heading2": "Überschrift 2",
+    "heading3": "Überschrift 3",
+    "link": "Link",
+    "image": "Bild",
+    "emoji": "Emoji",
+    "linkPlaceholder": "Text"
+  },
+  "format": {
+    "aria": "Textformatierung",
+    "bold": "Fett",
+    "italic": "Kursiv",
+    "underline": "Unterstrichen",
+    "strike": "Durchgestrichen",
+    "code": "Code",
+    "highlight": "Hervorheben",
+    "highlightColor": "Hervorhebungsfarbe",
+    "highlightNone": "Keine Hervorhebung",
+    "clear": "Formatierung entfernen",
+    "quote": "Zitat",
+    "link": "Link",
+    "status": "Status",
+    "comment": "Kommentieren"
+  },
+  "toolbar": {
+    "aria": "Befehlsleiste",
+    "more": "Weitere Befehle",
+    "unpin": "Befehlsleiste ausblenden ({{key}})",
+    "show": "Befehlsleiste einblenden ({{key}})",
+    "hint": "Befehlsleiste ausgeblendet. Mit der Schaltfläche neben dem Moduswechsel oder mit {{key}} holst du sie zurück; „/“ fügt einen Block ein.",
+    "callout": "Hinweisbox",
+    "indent": "Listenpunkt einrücken",
+    "dedent": "Listenpunkt ausrücken"
+  },
+  "mdx": {
+    "titleJsx": "MDX-Komponente – im Quelltext bearbeiten",
+    "titleEsm": "MDX-Import – im Quelltext bearbeiten",
+    "badgeJsx": "MDX-Komponente",
+    "badgeEsm": "MDX-Import"
+  },
+  "html": {
+    "title": "HTML-Block – im Quelltext bearbeiten"
+  },
+  "details": {
+    "toggle": "Auf- oder zuklappen",
+    "untitled": "Details",
+    "empty": "Noch kein Inhalt",
+    "editHint": "Aufklappbereich – im Quelltext bearbeiten"
+  },
+  "preview": {
+    "loading": "Wird geladen…",
+    "missing": "Seite nicht gefunden",
+    "open": "Öffnen",
+    "openNewTab": "In neuem Tab öffnen",
+    "write": "Schreiben",
+    "editLink": "Link bearbeiten",
+    "removeLink": "Link entfernen"
+  },
+  "image": {
+    "clickToEdit": "Klicken, um den Markdown-Quelltext zu öffnen",
+    "edit": "Bild bearbeiten",
+    "description": "Beschreibung",
+    "descriptionPlaceholder": "Beschreibe das Bild",
+    "size": "Größe",
+    "sizeAuto": "Automatisch",
+    "cancel": "Abbrechen",
+    "save": "Speichern",
+    "delete": "Löschen",
+    "deleteTitle": "Bild löschen",
+    "notFound": "Bild nicht gefunden: {{src}}",
+    "revealMarkdown": "Markdown",
+    "revealMarkdownTitle": "Markdown anzeigen (Alt+Klick auf das Bild)"
+  },
+  "task": {
+    "done": "Aufgabe erledigt",
+    "notDone": "Aufgabe nicht erledigt"
+  },
+  "upload": {
+    "placeholder": "{{name}} wird hochgeladen…",
+    "failed": "{{name}} konnte nicht hochgeladen werden",
+    "onlyImages": "Nur Bilder können eingefügt werden"
+  },
+  "pasteChooser": {
+    "title": "Markdown-Dokument eingefügt",
+    "lines": "Markdown-Dokument eingefügt (Zeilen: {{count}})",
+    "body": "In den Text einfügen",
+    "link": "Unterseite erstellen und Link einfügen",
+    "cancel": "Abbrechen",
+    "failed": "Die Seite konnte nicht erstellt werden",
+    "untitled": "Eingefügtes Dokument"
+  },
+  "emoji": {
+    "searchPlaceholder": "Emoji suchen…"
+  },
+  "mermaid": {
+    "edit": "Diagramm bearbeiten",
+    "notFound": "Der Diagrammblock wurde nicht gefunden",
+    "doubleClickToEdit": "Zum Verschieben ziehen, Strg/⌘ + Mausrad zum Zoomen, Doppelklick zum Bearbeiten",
+    "zoomIn": "Vergrößern",
+    "zoomOut": "Verkleinern",
+    "zoomReset": "Diagramm einpassen",
+    "modalAria": "Diagramm-Editor",
+    "modalTitle": "Mermaid-Diagramm",
+    "fullscreen": "Im Vollbild öffnen",
+    "restore": "Vollbild beenden",
+    "close": "Schließen",
+    "templates": "Vorlagen",
+    "replaceConfirm": "Den aktuellen Code durch diese Vorlage ersetzen?",
+    "hint": "⌘/Strg + Enter – Speichern · Esc – Abbrechen",
+    "cancel": "Abbrechen",
+    "save": "Speichern",
+    "deleted": "Der Diagrammblock wurde gelöscht – Änderungen nicht gespeichert",
+    "changed": "Der Diagrammblock wurde geändert – Änderungen nicht gespeichert",
+    "visualLoading": "Visueller Editor wird geladen…",
+    "visualFailed": "Der visuelle Editor kann dieses Diagramm nicht verarbeiten – bearbeite links den Code, rechts siehst du die Vorschau",
+    "connect": "Verbinden",
+    "connectTitle": "Verbindungsmodus: von einem Knoten zu einem anderen ziehen",
+    "addHint": "(+) fügt ein verbundenes Element hinzu, mit dem Griff daneben ziehst du eine Verbindung; (+) auf einer Verbindung fügt etwas darin ein",
+    "linkTitle": "Von hier auf ein anderes Element ziehen, um beide zu verbinden",
+    "addTitle": "Füge der Zeichenfläche {{thing}} hinzu",
+    "addHintFlat": "(+) an einem Element fügt ein weiteres hinzu",
+    "addHintSequence": "(+) auf einer Lebenslinie fügt ein Ereignis ein; ziehe es auf einen anderen Teilnehmer, um beide zu verbinden",
+    "plus": {
+      "grow": "Füge {{thing}} samt Verbindung hinzu",
+      "split": "Füge {{thing}} in diese Verbindung ein",
+      "child": "Füge darin {{thing}} hinzu",
+      "append": "Füge {{thing}} hinzu"
+    },
+    "label": {
+      "node": "Knoten",
+      "state": "Zustand",
+      "class": "Klasse",
+      "entity": "Entität",
+      "participant": "Teilnehmer",
+      "task": "Aufgabe",
+      "slice": "Segment",
+      "period": "Zeitraum",
+      "idea": "Idee",
+      "item": "Element"
+    },
+    "thing": {
+      "node": "einen Knoten",
+      "state": "einen Zustand",
+      "class": "eine Klasse",
+      "entity": "eine Entität",
+      "participant": "einen Teilnehmer",
+      "task": "eine Aufgabe",
+      "slice": "ein Segment",
+      "period": "einen Zeitraum",
+      "idea": "eine Idee",
+      "item": "ein Element"
+    },
+    "new": {
+      "node": "Neuer Knoten",
+      "state": "Neuer Zustand",
+      "class": "NeueKlasse",
+      "entity": "NEUE_ENTITAET",
+      "participant": "Neuer Teilnehmer",
+      "task": "Neue Aufgabe",
+      "slice": "Neues Segment",
+      "period": "Neuer Zeitraum : Neues Ereignis",
+      "idea": "Neue Idee",
+      "item": "Neues Element"
+    }
+  },
+  "template": {
+    "flowchart": "Flussdiagramm",
+    "sequence": "Sequenz",
+    "class": "Klassen",
+    "state": "Zustände",
+    "er": "ER-Diagramm",
+    "gantt": "Gantt",
+    "timeline": "Zeitleiste",
+    "pie": "Kreisdiagramm",
+    "mindmap": "Mindmap"
+  },
+  "fence": {
+    "mermaid": "Ein Diagramm statt Code"
+  },
+  "templateCode": {
+    "flowchart": "flowchart TD\n  A[Beginn] --> B{Bedingung?}\n  B -- ja --> C[Aktion]\n  B -- nein --> D[Sonstiges]\n  C --> E[Ende]\n  D --> E",
+    "sequence": "sequenceDiagram\n  participant A as Client\n  participant S as Server\n  A->>S: Anfrage\n  S-->>A: Antwort\n  Note over A,S: Austausch abgeschlossen",
+    "class": "classDiagram\n  class Page {\n    +string id\n    +string title\n    +render()\n  }\n  class Space\n  Space \"1\" --> \"*\" Page",
+    "state": "stateDiagram-v2\n  [*] --> Entwurf\n  Entwurf --> Publiziert: publizieren\n  Publiziert --> Archiviert: archivieren\n  Archiviert --> [*]",
+    "er": "erDiagram\n  SPACE ||--o{ PAGE : \"enthält\"\n  PAGE ||--o{ ASSET : \"bettet ein\"\n  PAGE {\n    string id\n    string title\n  }",
+    "gantt": "gantt\n  title Arbeitsplan\n  dateFormat YYYY-MM-DD\n  section Phase 1\n  Analyse :a1, 2026-01-05, 7d\n  Entwicklung :after a1, 14d",
+    "timeline": "timeline\n  title Projektgeschichte\n  2024 : Idee\n  2025 : Prototyp : Erste Anwender\n  2026 : Veröffentlichung",
+    "pie": "pie showData\n  title Zeitaufteilung\n  \"Entwicklung\" : 45\n  \"Prüfung\" : 25\n  \"Besprechungen\" : 30",
+    "mindmap": "mindmap\n  root((Folio))\n    Seiten\n      Markdown\n      Diagramme\n    Zusammenarbeit\n      CRDT\n      Cursor"
+  },
+  "slash": {
+    "heading1": {
+      "name": "Überschrift 1",
+      "description": "Große Abschnittsüberschrift"
+    },
+    "heading2": {
+      "name": "Überschrift 2",
+      "description": "Zwischenüberschrift"
+    },
+    "heading3": {
+      "name": "Überschrift 3",
+      "description": "Überschrift der dritten Ebene"
+    },
+    "text": {
+      "name": "Einfacher Text",
+      "description": "Ein Absatz ohne Formatierung"
+    },
+    "list": {
+      "name": "Aufzählung",
+      "description": "Punkte mit Aufzählungszeichen"
+    },
+    "ordered": {
+      "name": "Nummerierte Liste",
+      "description": "Punkte in fester Reihenfolge"
+    },
+    "task": {
+      "name": "Checkliste",
+      "description": "Aufgaben mit Kontrollkästchen"
+    },
+    "table": {
+      "name": "Tabelle",
+      "description": "Ein Raster, das du direkt auf der Seite bearbeitest"
+    },
+    "columns2": {
+      "name": "2 Spalten",
+      "description": "Zweispaltiges Seitenlayout ohne Rahmen"
+    },
+    "columns3": {
+      "name": "3 Spalten",
+      "description": "Dreispaltiges Seitenlayout ohne Rahmen"
+    },
+    "columns4": {
+      "name": "4 Spalten",
+      "description": "Vierspaltiges Seitenlayout ohne Rahmen"
+    },
+    "columns5": {
+      "name": "5 Spalten",
+      "description": "Fünfspaltiges Seitenlayout ohne Rahmen"
+    },
+    "code": {
+      "name": "Codeblock",
+      "description": "Block in Festbreitenschrift mit Syntaxhervorhebung"
+    },
+    "mermaid": {
+      "name": "Mermaid-Diagramm",
+      "description": "Ein Diagramm aus Text, automatisch gezeichnet",
+      "code": "flowchart TD\nA[Beginn] --> B[Ende]"
+    },
+    "image": {
+      "name": "Bild",
+      "description": "Eine Datei von deinem Computer hochladen"
+    },
+    "link": {
+      "name": "Link",
+      "description": "Aus der Auswahl einen Link machen"
+    },
+    "imageLink": {
+      "name": "Bild per URL",
+      "description": "Das Markup einfügen und den Pfad von Hand eintragen"
+    },
+    "quote": {
+      "name": "Zitat",
+      "description": "Ein abgesetztes Zitat"
+    },
+    "note": {
+      "name": "Notiz",
+      "description": "Eine Hinweisbox mit neutraler Information"
+    },
+    "tip": {
+      "name": "Tipp",
+      "description": "Eine Hinweisbox mit einem Ratschlag"
+    },
+    "important": {
+      "name": "Wichtig",
+      "description": "Eine Hinweisbox mit dem Kernpunkt"
+    },
+    "warning": {
+      "name": "Warnung",
+      "description": "Eine Hinweisbox zu einem Risiko"
+    },
+    "expand": {
+      "name": "Aufklappbereich",
+      "description": "Ein Block, der die Details verbirgt",
+      "summary": "Titel"
+    },
+    "emoji": {
+      "name": "Emoji",
+      "description": "Ein Symbol aus der Palette auswählen"
+    },
+    "divider": {
+      "name": "Trennlinie",
+      "description": "Eine waagerechte Linie zwischen Blöcken"
+    },
+    "pagetree": {
+      "name": "Seitenbaum (Unterseiten)",
+      "description": "Die Unterseiten dieser Seite als Liste"
+    },
+    "status": {
+      "name": "Status",
+      "description": "Ein farbiges Status-Etikett, wie das Status-Makro in Confluence"
+    }
+  },
+  "base": {
+    "editHint": "Base-Ansicht – das YAML im Quelltext bearbeiten",
+    "badge": "BASE"
+  },
+  "mentionMatches": "Mitglieder des Bereichs ({{count}})",
+  "pagetree": {
+    "placeholder": "Seitenbaum (Tiefe {{depth}})",
+    "badge": "BAUM",
+    "depth": "Ebenen"
+  },
+  "statusTag": {
+    "edit": "Status bearbeiten",
+    "text": "Statustext",
+    "color": "Statusfarbe",
+    "defaultText": "Status",
+    "colors": {
+      "grey": "Grau",
+      "blue": "Blau",
+      "green": "Grün",
+      "yellow": "Gelb",
+      "red": "Rot",
+      "purple": "Lila"
+    }
+  },
+  "linkPopover": {
+    "placeholder": "Link einfügen oder Seiten suchen",
+    "aria": "Link hinzufügen",
+    "hint": "Gib eine Webadresse ein oder tippe einen Seitentitel",
+    "linkTo": "Link zu {{url}}",
+    "noPages": "Keine Seiten gefunden"
+  },
+  "listStart": {
+    "label": "Beginnen bei",
+    "apply": "Anwenden"
+  },
+  "find": {
+    "find": "Suchen",
+    "replace": "Ersetzen durch",
+    "matchCase": "Groß-/Kleinschreibung beachten",
+    "regexp": "Regulärer Ausdruck",
+    "wholeWord": "Ganzes Wort",
+    "previous": "Vorheriger Treffer",
+    "next": "Nächster Treffer",
+    "close": "Schließen",
+    "toggleReplace": "Ersetzen anzeigen",
+    "replaceOne": "Ersetzen",
+    "replaceAll": "Alle ersetzen",
+    "noResults": "Keine Treffer",
+    "count": "{{current}} / {{total}}",
+    "total": "{{total}} gefunden"
+  },
+  "callout": {
+    "changeType": "Art der Hinweisbox ändern",
+    "custom": "Eigene Art…",
+    "pickEmoji": "Emoji auswählen",
+    "clearEmoji": "Emoji entfernen",
+    "color": "Farbe der Hinweisbox",
+    "defaultColor": "Standardfarbe",
+    "colors": {
+      "grey": "Grau",
+      "brown": "Braun",
+      "orange": "Orange",
+      "yellow": "Gelb",
+      "green": "Grün",
+      "teal": "Petrol",
+      "blue": "Blau",
+      "indigo": "Indigo",
+      "purple": "Lila",
+      "pink": "Pink",
+      "red": "Rot"
+    }
+  }
+}

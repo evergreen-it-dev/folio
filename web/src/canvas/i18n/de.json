@@ -1,0 +1,64 @@
+{
+  "loading": "Canvas wird geladen…",
+  "readOnlyNote": "Obsidian-Canvas – wird unverändert angezeigt und ist schreibgeschützt. Folio ändert die Datei nie.",
+  "errorTitle": "Dieses Canvas konnte nicht geöffnet werden",
+  "errorHint": "Die Datei bleibt, wie sie ist. Öffne sie in Obsidian (oder korrigiere sie in Git), um sie zu reparieren.",
+  "warningsTitle": "Einige Teile dieses Canvas wurden übersprungen ({{count}})",
+  "empty": "Dieses Canvas ist leer.",
+  "toolbar": {
+    "fit": "An den Bildschirm anpassen",
+    "zoomIn": "Vergrößern",
+    "zoomOut": "Verkleinern",
+    "zoomReset": "Zoom auf 100 %",
+    "convert": "In Folio-Whiteboard umwandeln"
+  },
+  "card": {
+    "noAccess": "Kein Zugriff",
+    "missing": "Datei nicht gefunden",
+    "open": "Öffnen",
+    "openFile": "Datei öffnen",
+    "subpathMissing": "Abschnitt nicht gefunden – der Anfang der Notiz wird angezeigt",
+    "emptyNote": "Leere Notiz",
+    "openLink": "Link öffnen",
+    "kind": {
+      "doc": "Notiz",
+      "board": "Whiteboard",
+      "table": "Tabelle",
+      "form": "Formular",
+      "pdf": "PDF",
+      "office": "Office-Datei",
+      "canvas": "Canvas",
+      "folder": "Ordner"
+    }
+  },
+  "convert": {
+    "title": "In Folio-Whiteboard umwandeln",
+    "intro": "Aus diesem Canvas wird ein neues Whiteboard erstellt. Das Canvas selbst bleibt genau so, wie es ist.",
+    "name": "Name des Whiteboards",
+    "location": "Ordner",
+    "locationRoot": "Oberste Ebene",
+    "keep": "Canvas behalten",
+    "keepHint": "Immer: Die Canvas-Datei wird weder geändert noch entfernt.",
+    "lossesTitle": "Was sich im Whiteboard ändert",
+    "lossesLoading": "Änderungen werden ermittelt…",
+    "noLosses": "Nichts geht verloren.",
+    "submit": "Whiteboard erstellen",
+    "creating": "Wird erstellt…",
+    "failed": "Das Whiteboard konnte nicht erstellt werden",
+    "created": "Whiteboard erstellt",
+    "loss": {
+      "markdownFlattened": "Markdown in Textkarten wird zu reinem Text (Überschriften, Hervorhebungen, Links): {{count}}",
+      "textCut": "Text, der länger als seine Karte ist, wird mit „…“ abgeschnitten: {{count}}",
+      "noteContentNotEmbedded": "Notizkarten zeigen nur den Titel der Notiz mit einem Link zu ihr, nicht ihren Inhalt: {{count}}",
+      "imageAsCard": "Bilder, die zu groß sind, um im Whiteboard gespeichert zu werden, werden zu verlinkten Karten: {{count}}",
+      "mediaAsCard": "Audio, Video und andere Dateien werden zu verlinkten Karten: {{count}}",
+      "linkPreview": "Webseitenkarten werden zu Links: {{count}}",
+      "groupBackground": "Hintergrundbilder von Gruppen entfallen: {{count}}",
+      "nestedGroups": "Gruppen innerhalb von Gruppen werden zu separaten Rahmen: {{count}}",
+      "edgeRouting": "Gebogene Verbindungen werden zu rechtwinkligen Pfeilen: {{count}}",
+      "noAccessCards": "Karten, auf die du keinen Zugriff hast, werden zu Platzhaltern „Kein Zugriff“: {{count}}",
+      "missingCards": "Karten, deren Datei fehlt, behalten nur den Pfad der fehlenden Datei: {{count}}",
+      "skippedInvalid": "Teile der Datei, die nicht gelesen werden konnten, werden ausgelassen: {{count}}"
+    }
+  }
+}

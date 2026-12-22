@@ -30,7 +30,7 @@ const placeholders = (text: string) =>
 
 const PLURAL_MANY = new Set(['es', 'pt', 'fr']);
 
-describe.each([['ko', 'Korean'], ['ja', 'Japanese'], ['es', 'Spanish'], ['pt', 'Brazilian Portuguese'], ['fr', 'French']])('%s (%s) translation bundles', (code, name) => {
+describe.each([['ko', 'Korean'], ['ja', 'Japanese'], ['es', 'Spanish'], ['pt', 'Brazilian Portuguese'], ['fr', 'French'], ['de', 'German']])('%s (%s) translation bundles', (code, name) => {
   it('accepts every shipped language in the shared API contract', () => {
     for (const language of UI_LANGUAGES) expect(uiLanguageSchema.parse(language)).toBe(language);
   });

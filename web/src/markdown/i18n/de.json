@@ -1,0 +1,78 @@
+{
+  "pagetree": {
+    "loading": "Seitenbaum wird geladen…",
+    "empty": "Keine Unterseiten",
+    "fallback": "Seitenbaum"
+  },
+  "base": {
+    "unavailable": "Eine Base-Ansicht wird nur in Folio und nur angemeldeten Personen angezeigt"
+  },
+  "form": {
+    "loading": "Formular wird geladen…",
+    "notFound": "Formular nicht gefunden",
+    "fallback": "Formular",
+    "publicUnavailable": "Ein Formular kann nur innerhalb von Folio ausgefüllt werden"
+  },
+  "alerts": {
+    "note": "Notiz",
+    "tip": "Tipp",
+    "important": "Wichtig",
+    "warning": "Warnung",
+    "caution": "Vorsicht",
+    "info": "Info",
+    "todo": "Zu erledigen",
+    "abstract": "Zusammenfassung",
+    "success": "Erfolg",
+    "question": "Frage",
+    "failure": "Fehlschlag",
+    "danger": "Gefahr",
+    "bug": "Bug",
+    "example": "Beispiel",
+    "quote": "Zitat",
+    "toggle": "Aufklappbereich"
+  },
+  "table": {
+    "switchToScroll": "Ursprüngliche Spaltenbreiten anzeigen (scrollen)",
+    "switchToFit": "Tabelle an die Breite des Containers anpassen",
+    "pinScroll": "Kopfzeile anheften",
+    "unpinScroll": "Kopfzeile lösen",
+    "pinHint": "Lange Tabellen scrollen dann separat, und die Kopfzeile bleibt sichtbar.",
+    "unpinHint": "Die Kopfzeile und alle Zeilen scrollen dann mit der Seite."
+  },
+  "backlinks": {
+    "title": "Rückverweise"
+  },
+  "collapsible": {
+    "toggleLabel": "Abschnitt zuklappen",
+    "hiddenBlocks_one": "{{count}} ausgeblendeter Block",
+    "hiddenBlocks_other": "{{count}} ausgeblendete Blöcke"
+  },
+  "link": {
+    "shareUnavailable": "Diese Seite ist über diesen Link nicht verfügbar",
+    "notFound": "Seite nicht gefunden: {{path}}"
+  },
+  "image": {
+    "viewer": "Bildanzeige",
+    "zoomOut": "Verkleinern",
+    "zoomIn": "Vergrößern",
+    "resetZoom": "Zoom zurücksetzen",
+    "close": "Schließen"
+  },
+  "embed": {
+    "loading": "„{{title}}“ wird geladen…",
+    "cycle": "„{{title}}“ wird bereits weiter oben angezeigt und deshalb nicht noch einmal eingebettet",
+    "depth": "Eingebettete Notizen werden höchstens {{max}} Ebenen tief angezeigt",
+    "missing": "„{{title}}“ wurde nicht gefunden",
+    "fragment": "Der eingebettete Abschnitt von „{{title}}“ wurde nicht gefunden",
+    "forbidden": "Du hast keinen Zugriff auf „{{title}}“",
+    "unsupported": "„{{title}}“ kann hier nicht eingebettet werden",
+    "failed": "„{{title}}“ konnte nicht geladen werden",
+    "open": "„{{title}}“ öffnen"
+  },
+  "wikilink": {
+    "notFound": "Die Seite „{{name}}“ existiert nicht",
+    "create": "Seite „{{name}}“ erstellen",
+    "creating": "Wird erstellt…",
+    "createFailed": "Die Seite konnte nicht erstellt werden"
+  }
+}

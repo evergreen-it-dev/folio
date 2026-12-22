@@ -84,7 +84,7 @@ describe('JournalSettingsDialog', () => {
 describe('journal strings exist in every language', () => {
   const read = (lang: string) => JSON.parse(readFileSync(resolve(__dirname, `../i18n/${lang}.json`), 'utf8')) as { journal: Record<string, unknown>; sidebar: { spaceMenu: { journal: string } } };
   const keys = (o: Record<string, unknown>, prefix = ''): string[] => Object.entries(o).flatMap(([k, v]) => (typeof v === 'object' && v !== null ? keys(v as Record<string, unknown>, `${prefix}${k}.`) : [`${prefix}${k}`]));
-  it.each(['uk', 'es', 'fr', 'ja', 'ko', 'pt'])('%s has the same journal keys as English, none empty', (lang) => {
+  it.each(['uk', 'es', 'fr', 'ja', 'ko', 'pt', 'de'])('%s has the same journal keys as English, none empty', (lang) => {
     const en = read('en');
     const other = read(lang);
     expect(keys(other.journal).sort()).toEqual(keys(en.journal).sort());
