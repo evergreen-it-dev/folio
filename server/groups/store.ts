@@ -226,6 +226,12 @@ export async function listAllGroupRoles(): Promise<Array<{ groupId: string; spac
   return rows.map((row) => ({ groupId: row.group_id, space: row.space_slug, role: row.role }));
 }
 
+/** Every group's member ids, keyed by group id, in one query. */
+export async function listAllGroupMemberIds(): Promise<Map<string, string[]>> {
+  const rows = await query<{ group_id: string; user_ids: string[] }>('SELECT group_id, array_agg(user_id::text ORDER BY user_id) AS user_ids FROM group_members GROUP BY group_id');
+  return new Map(rows.map((row) => [row.group_id, row.user_ids]));
+}
+
 // --- last-admin guard ----------------------------------------------------------
 
 /**

@@ -718,7 +718,7 @@
       "confirmInstanceTitle": "「{{space}}」をインスタンス全体に公開しますか？",
       "confirmInstanceBody": "有効なFolioユーザー全員が、招待なしでこのスペースを閲覧できるようになります。編集は明示的なメンバーのみです。",
       "confirmPrivateTitle": "「{{space}}」を非公開にしますか？",
-      "confirmPrivateBody": "上に挙げた明示的なメンバーだけがこのスペースを閲覧できます。",
+      "confirmPrivateBody": "上に挙げたメンバーとグループだけがこのスペースを閲覧できます。",
       "confirmPublicTitle": "「{{space}}」をインターネットに公開しますか？",
       "confirmPublicBody": "インターネット上の誰でも、サインインなしでこのスペースを閲覧できるようになります。制限付きページと.agentルールは非表示のままです。"
     }
@@ -1433,8 +1433,8 @@
       "toInstanceTitle": "「{{space}}」をインスタンス全体に公開しますか？",
       "toInstanceBody": "「{{space}}」は、インスタンスの全{{count}}人のユーザーに閲覧専用で表示されるようになります。",
       "toPrivateTitle": "「{{space}}」を非公開にしますか？",
-      "toPrivateBody": "「{{space}}」は明示的なメンバーにのみ表示されます。次のユーザーはアクセスできなくなります：",
-      "toPrivateNoneLost": "アクセスを失うユーザーはいません。このスペースを見られる全員がすでに明示的なメンバーです。",
+      "toPrivateBody": "「{{space}}」は、直接またはグループ経由で追加されたメンバーにのみ表示されます。次のユーザーはアクセスできなくなります：",
+      "toPrivateNoneLost": "アクセスを失うユーザーはいません。このスペースを見られる全員が、すでに直接またはグループ経由でメンバーになっています。",
       "toPublicTitle": "「{{space}}」をインターネットに公開しますか？",
       "toPublicBody": "インターネット上の誰でも、サインインなしでこのスペースを閲覧できるようになります。制限付きページと.agentルールは非表示のままです。",
       "toInstanceFromPublicBody": "「{{space}}」は公開されなくなります。インスタンスの全{{count}}人のユーザーには、閲覧専用で引き続き表示されます。"

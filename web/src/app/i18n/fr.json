@@ -724,7 +724,7 @@
       "confirmInstanceTitle": "Rendre « {{space}} » visible pour toute l’instance ?",
       "confirmInstanceBody": "Tous les utilisateurs actifs de Folio pourront lire cet espace sans invitation. La modification reste réservée aux membres explicites.",
       "confirmPrivateTitle": "Rendre « {{space}} » privé ?",
-      "confirmPrivateBody": "Seuls les membres explicites listés ci-dessus verront l’espace.",
+      "confirmPrivateBody": "Seuls les membres et les groupes listés ci-dessus verront l’espace.",
       "confirmPublicTitle": "Publier « {{space}} » sur Internet ?",
       "confirmPublicBody": "Tout le monde sur Internet pourra lire cet espace sans se connecter. Les pages à accès restreint et les règles .agent restent masquées."
     }
@@ -1442,8 +1442,8 @@
       "toInstanceTitle": "Ouvrir « {{space}} » à toute l’instance ?",
       "toInstanceBody": "« {{space}} » deviendra visible pour les {{count}} utilisateurs de l’instance, en lecture seule.",
       "toPrivateTitle": "Rendre « {{space}} » privé ?",
-      "toPrivateBody": "« {{space}} » ne sera visible que pour ses membres explicites. Ces personnes perdront l’accès :",
-      "toPrivateNoneLost": "Personne ne perd l’accès — toutes les personnes qui voient cet espace en sont déjà membres explicites.",
+      "toPrivateBody": "« {{space}} » ne sera visible que pour ses membres, ajoutés directement ou par un groupe. Ces personnes perdront l’accès :",
+      "toPrivateNoneLost": "Personne ne perd l’accès — toutes les personnes qui voient cet espace en sont déjà membres, directement ou par un groupe.",
       "toPublicTitle": "Publier « {{space}} » sur Internet ?",
       "toPublicBody": "N’importe qui sur Internet pourra lire cet espace sans se connecter. Les pages restreintes et les règles .agent restent masquées.",
       "toInstanceFromPublicBody": "« {{space}} » ne sera plus public. Il reste visible pour les {{count}} utilisateurs de l’instance, en lecture seule."

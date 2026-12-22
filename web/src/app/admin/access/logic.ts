@@ -97,9 +97,10 @@ export function activeUserCount(users: AccessMatrixUser[]): number {
   return users.filter((u) => !u.disabled).length;
 }
 
-/** instance -> private confirmation needs WHO loses access: active users with no explicit row for this space (their read access today is purely the implicit grant this change removes). Instance admins are included — the honest framing (spec §2) is that they keep the ability to grant themselves access back, not that they're silently exempt from losing it. */
-export function usersLosingAccessOnPrivate(matrix: Pick<AccessMatrixResponse, 'users' | 'roles'>, space: string): AccessMatrixUser[] {
-  return matrix.users.filter((u) => !u.disabled && !matrix.roles[u.id]?.[space]);
+/** instance -> private confirmation needs WHO loses access: active users with no role of their own in this space and none through an active group (their read access today is purely the implicit grant this change removes). Instance admins are included — the honest framing (spec §2) is that they keep the ability to grant themselves access back, not that they're silently exempt from losing it. */
+export function usersLosingAccessOnPrivate(matrix: Pick<AccessMatrixResponse, 'users' | 'roles' | 'groups' | 'groupRoles'>, space: string): AccessMatrixUser[] {
+  const viaGroup = new Set(matrix.groups.filter((g) => !g.archived && matrix.groupRoles[g.id]?.[space]).flatMap((g) => g.memberIds));
+  return matrix.users.filter((u) => !u.disabled && !matrix.roles[u.id]?.[space] && !viaGroup.has(u.id));
 }
 
 // ---------------------------------------------------------------------------

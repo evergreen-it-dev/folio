@@ -724,7 +724,7 @@
       "confirmInstanceTitle": "Tornar “{{space}}” visível para toda a instância?",
       "confirmInstanceBody": "Todo usuário ativo do Folio poderá ler este espaço sem convite. A edição continua restrita aos membros explícitos.",
       "confirmPrivateTitle": "Tornar “{{space}}” privado?",
-      "confirmPrivateBody": "Somente os membros explícitos listados acima verão o espaço.",
+      "confirmPrivateBody": "Somente os membros e grupos listados acima verão o espaço.",
       "confirmPublicTitle": "Publicar “{{space}}” na internet?",
       "confirmPublicBody": "Qualquer pessoa na internet poderá ler este espaço sem fazer login. As páginas restritas e as regras de .agent continuam ocultas."
     }
@@ -1442,8 +1442,8 @@
       "toInstanceTitle": "Tornar \"{{space}}\" visível a toda a instância?",
       "toInstanceBody": "\"{{space}}\" ficará visível para todos os {{count}} usuários da instância, como leitores somente leitura.",
       "toPrivateTitle": "Tornar \"{{space}}\" privado?",
-      "toPrivateBody": "\"{{space}}\" ficará visível apenas para os membros explícitos. Estas pessoas perderão o acesso:",
-      "toPrivateNoneLost": "Ninguém perde o acesso — todos que podem ver este espaço já são membros explícitos.",
+      "toPrivateBody": "\"{{space}}\" ficará visível apenas para os membros adicionados diretamente ou por meio de um grupo. Estas pessoas perderão o acesso:",
+      "toPrivateNoneLost": "Ninguém perde o acesso — todos que podem ver este espaço já são membros, diretamente ou por meio de um grupo.",
       "toPublicTitle": "Publicar \"{{space}}\" na internet?",
       "toPublicBody": "Qualquer pessoa na internet poderá ler este espaço sem fazer login. As páginas restritas e as regras de .agent permanecem ocultas.",
       "toInstanceFromPublicBody": "\"{{space}}\" deixará de ser público. Ele continua visível para todos os {{count}} usuários da instância, como leitores somente leitura."

@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { setUpTestSchema, deleteTestSpace } from '../db/testSchema.js';
 import * as storage from '../storage.js';
 import * as authStore from '../auth/store.js';
+import * as groupStore from '../groups/store.js';
 import { updatePublicSettings } from '../publicSiteRoutes.js';
 import { applyAccessBulk, buildAccessMatrix, getSpaceAccessLog, getUserAccess, updateSpaceVisibility } from './routes.js';
 
@@ -59,6 +60,18 @@ describe('access/routes (round 27, real PG)', () => {
     expect(matrix.users.find((u) => u.id === admin.id)?.isAdmin).toBe(true);
 
     await deleteTestSpace(space.slug);
+  });
+
+  it('buildAccessMatrix: names the members of each group', async () => {
+    const admin = await authStore.createUser({ email: `mtx-group-admin-${Date.now()}@t.local`, name: 'Admin', passwordHash: 'x', isAdmin: true });
+    const member = await authStore.createUser({ email: `mtx-group-member-${Date.now()}@t.local`, name: 'Member', passwordHash: 'x', isAdmin: false });
+    const filled = await groupStore.createGroup({ slug: `mtx-filled-${Date.now()}`, name: 'Filled', description: '' }, admin.id);
+    const empty = await groupStore.createGroup({ slug: `mtx-empty-${Date.now()}`, name: 'Empty', description: '' }, admin.id);
+    await groupStore.addGroupMember(null, filled.id, member.id);
+
+    const { groups } = await buildAccessMatrix(admin);
+    expect(groups.find((g) => g.id === filled.id)?.memberIds).toEqual([member.id]);
+    expect(groups.find((g) => g.id === empty.id)?.memberIds).toEqual([]);
   });
 
   // ---------------------------------------------------------------------

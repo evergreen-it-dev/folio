@@ -42,7 +42,7 @@ const MATRIX: AccessMatrixResponse = {
   ],
   spaces: [{ slug: 'eng', name: 'Engineering', visibility: 'private' }],
   roles: {},
-  groups: [{ id: 'g-1', slug: 'platform', name: 'Platform', memberCount: 1, archived: false }],
+  groups: [{ id: 'g-1', slug: 'platform', name: 'Platform', memberCount: 1, memberIds: ['u-1'], archived: false }],
   groupRoles: { 'g-1': { eng: 'editor' } },
 };
 

@@ -718,7 +718,7 @@
       "confirmInstanceTitle": "Make “{{space}}” visible to the whole instance?",
       "confirmInstanceBody": "Every active Folio user will be able to read this space without an invitation. Editing stays with explicit members only.",
       "confirmPrivateTitle": "Make “{{space}}” private?",
-      "confirmPrivateBody": "Only the explicit members listed above will see the space.",
+      "confirmPrivateBody": "Only the members and groups listed above will see the space.",
       "confirmPublicTitle": "Publish “{{space}}” on the internet?",
       "confirmPublicBody": "Anyone on the internet will be able to read this space without signing in. Restricted pages and .agent rules stay hidden."
     }
@@ -1433,8 +1433,8 @@
       "toInstanceTitle": "Make \"{{space}}\" instance-wide?",
       "toInstanceBody": "\"{{space}}\" will become visible to all {{count}} users of the instance, as read-only viewers.",
       "toPrivateTitle": "Make \"{{space}}\" private?",
-      "toPrivateBody": "\"{{space}}\" will only be visible to its explicit members. These people will lose access:",
-      "toPrivateNoneLost": "No one loses access — everyone who can see this space is already an explicit member.",
+      "toPrivateBody": "\"{{space}}\" will only be visible to its members, added directly or through a group. These people will lose access:",
+      "toPrivateNoneLost": "No one loses access — everyone who can see this space is already a member, directly or through a group.",
       "toPublicTitle": "Publish \"{{space}}\" on the internet?",
       "toPublicBody": "Anyone on the internet will be able to read this space without signing in. Restricted pages and .agent rules stay hidden.",
       "toInstanceFromPublicBody": "\"{{space}}\" will stop being public. It stays visible to all {{count}} users of the instance, as read-only viewers."
