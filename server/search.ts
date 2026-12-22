@@ -24,7 +24,7 @@
  * longer pass an admin flag at all.
  */
 import type { PageKind, SearchHit, SearchQueryAst } from '../shared/contracts.js';
-import { isEmptySearchQuery, parseSearchQuery } from '../shared/searchQuery.js';
+import { emptySearchQuery, isEmptySearchQuery, parseSearchQuery, SEARCH_QUERY_MAX_CHARS } from '../shared/searchQuery.js';
 import { query } from './db/pool.js';
 import { sqlParam, visiblePagesSql } from './accessSql.js';
 
@@ -58,11 +58,14 @@ interface SearchRow {
   title: string;
   kind: PageKind;
   snippet: string;
+  sections?: SearchHit['sections'];
+  /** Relaxed hits only: PostgreSQL tsqueries (including spelling corrections) and their rarity. */
+  matched?: Record<string, number>;
 }
 
 /** The grammar in one paragraph, for the MCP tool descriptions (docs/AGENT-API.md has the table). */
 export const SEARCH_GRAMMAR_NOTE =
-  'The query takes words (all must match), "an exact phrase", -excluded words and these filters, ANDed together: tag:name (tag:a also matches a/b), kind:doc|table|board|form|pdf|office|canvas|base|artifact, status:draft|published|archived (any other value, e.g. status:todo, matches the front matter status), in:folder/ (path prefix), prop:key=value or prop:key (front matter). A query of filters alone lists the matching pages, most recently changed first.';
+  'The query takes words, "an exact phrase", -excluded words and these filters, ANDed together: tag:name (tag:a also matches a/b), kind:doc|table|board|form|pdf|office|canvas|base|artifact, status:draft|published|archived (any other value, e.g. status:todo, matches the front matter status), in:folder/ (path prefix), prop:key=value or prop:key (front matter). If nothing matches, ordinary words may match independently, including similar spellings. Phrases, exclusions and filters stay required. For queries made up of two or more distinct words only, one or two strict hits may be followed by relaxed hits. A query of filters alone lists the matching pages, most recently changed first.';
 
 export const SEARCH_DEFAULT_LIMIT = 50;
 export const SEARCH_MAX_LIMIT = 100;
@@ -83,6 +86,12 @@ export function clampSearchOffset(raw: unknown): number {
 export interface SearchWindow {
   limit?: number;
   offset?: number;
+  /** Agent callers only. Allow relaxed hits after a short or empty strict result. */
+  relax?: boolean;
+  /** Include matching document headings in search_pages. */
+  sections?: boolean;
+  /** Mark the last hit if another visible hit follows it. */
+  lookAhead?: boolean;
 }
 
 const escapeLike = (s: string): string => s.replace(/[\\%_]/g, '\\$&');
@@ -196,24 +205,231 @@ function buildSearch(ast: SearchQueryAst, params: unknown[], publicReader: boole
   };
 }
 
+// The shared parser bounds the input and the number of terms in each category. Also bound the number
+// of lexemes inside a term (a long hyphenated word or CJK phrase can expand into hundreds). Fail closed
+// on oversized agent queries rather than cutting off a trailing exclusion or filter.
+function searchAst(q: string, window: SearchWindow): SearchQueryAst {
+  if (!window.relax) return parseSearchQuery(q);
+  if (q.length > SEARCH_QUERY_MAX_CHARS || q.includes('\0')) return emptySearchQuery();
+  const ast = parseSearchQuery(q);
+  const text = [...ast.words, ...ast.phrases, ...ast.excluded].join(' ');
+  const parts = text.match(/[\p{L}\p{N}]+/gu) ?? [];
+  if (parts.reduce((n, part) => n + (hasCjk(part) ? part.length : 1), 0) > 96) return emptySearchQuery();
+  return ast;
+}
+
+const segmenter = new Intl.Segmenter(undefined, { granularity: 'word' });
+
+function distinctWords(words: string[]): string[] {
+  const tokens = words.flatMap((raw) => {
+    const word = raw.toLowerCase().replace(/^[^\p{L}\p{N}._/]+|[^\p{L}\p{N}\p{M}_/]+$/gu, '');
+    // Keep identifiers intact. Prefer multi-character words over isolated characters, but
+    // preserve a single character or an unrecognized run as an adjacent-character query.
+    if (!hasCjk(word) && !/^[\p{L}\p{M}]+$/u.test(word)) return [word];
+    const parts = [...segmenter.segment(word)].filter((part) => part.isWordLike && [...part.segment].length > 1);
+    if (parts.length < 2 && !hasCjk(word)) return [word];
+    const segments = parts.map((part) => part.segment);
+    // Outside the character index a run may still be a single PostgreSQL lexeme.
+    return hasCjk(word) && segments.length ? segments : [word, ...segments];
+  });
+  return [...new Set(tokens)].slice(0, 16);
+}
+
+// Only letters get prefix and spelling variants. Never parse caller text as tsquery syntax.
+function relaxedTerms(words: string[], params: unknown[]): string {
+  return words.map((word) => {
+    // The index splits Hangul syllables into individual lexemes. Shorten the adjacent
+    // run instead of applying a prefix operator to its last character.
+    const letters = [...word];
+    const stemmed = /^\p{Script=Hangul}{3,}$/u.test(word) ? letters.slice(0, Math.max(2, Math.floor(letters.length * 2 / 3))).join('') : word;
+    const w = sqlParam(params, stemmed);
+    const exact = hasCjk(word) ? `phraseto_tsquery('simple', unaccent(folio_cjk_split(${w})))` : `plainto_tsquery('simple', unaccent(${w}))`;
+    if (hasCjk(word) || !/^\p{L}{5,48}$/u.test(word)) return `(${w}::text, ${exact}, ${exact})`;
+    const prefix = (n: number) => `(NULLIF(plainto_tsquery('simple', left(unaccent(${w}), ${sqlParam(params, n)}))::text, '') || ':*')::tsquery`;
+    const stem = Math.max(4, letters.length - Math.min(3, Math.floor(letters.length / 3)));
+    return `(lower(unaccent(${w})), ${prefix(stem)}, ${prefix(3)})`;
+  }).join(',\n          ');
+}
+
+type SearchAccess = (params: unknown[]) => string;
+
+async function relaxedSearch(ast: SearchQueryAst, window: { limit: number; offset: number; strictIds: string[] }, publicReader: boolean, access: SearchAccess): Promise<SearchRow[]> {
+  const params: unknown[] = [];
+  // Reuse the strict builder for everything except ordinary words, including public-site policy.
+  const built = buildSearch({ ...ast, words: [] }, params, publicReader);
+  const visible = access(params);
+  const terms = relaxedTerms(ast.words, params);
+  // The parser indexes a file path as one lexeme. On an identifier miss, look for it literally
+  // in up to 8 MiB of visible text, shortest pages first, then reuse the enclosing lexeme for
+  // sections and snippets.
+  const identifiers = ast.words.filter((w) => w.length >= 5 && w.length <= 128 && /[-._/]/.test(w)).slice(0, 3);
+  const fragments = identifiers.length ? `
+      missing AS MATERIALIZED (
+        SELECT word FROM terms t WHERE word = ANY(${sqlParam(params, identifiers)}::text[])
+          AND NOT EXISTS (SELECT 1 FROM filtered p WHERE p.tsv @@ t.q)
+      ), sample AS MATERIALIZED (
+        SELECT id, lower(left(plain_text, 262144)) AS body
+          FROM (SELECT id, plain_text, sum(octet_length(plain_text)) OVER (ORDER BY octet_length(plain_text), id) AS total FROM filtered) p
+         WHERE total <= 8388608 AND EXISTS (SELECT 1 FROM missing)
+      ), fragments AS MATERIALIZED (
+        SELECT p.id, m.word, (
+                 SELECT plainto_tsquery('simple', lexeme)
+                   FROM unnest(tsvector_to_array(to_tsvector('simple', unaccent(
+                          substr(p.body, greatest(1, strpos(p.body, m.word) - 256), 640))))) lexeme
+                  WHERE strpos(lexeme, unaccent(m.word)) > 0 LIMIT 1
+               ) AS q
+          FROM sample p JOIN missing m ON strpos(p.body, m.word) > 0
+      ),` : '';
+  const skip = sqlParam(params, window.strictIds);
+  const limit = sqlParam(params, window.limit);
+  const offset = sqlParam(params, window.offset);
+  // One row per visible page and distinct word. The wider three-letter GIN probe is for typos:
+  // compare trigrams only on a prefix miss, and only on lexemes with that start and a similar length.
+  // Budget the worst case across all probes. Never unpack more than 32,768 lexemes for spelling
+  // across a query. Over budget, direct and prefix matches still count.
+  // Score each distinct word by log inverse frequency among eligible pages. Give short pages
+  // more body credit (half length normalization around the visible mean), plus a title or heading bonus.
+  return query<SearchRow>(
+    `WITH terms(word, q, probe) AS MATERIALIZED (
+        SELECT DISTINCT * FROM (VALUES ${terms}) AS words(word, q, probe)
+         WHERE numnode(q) > 0 AND numnode(probe) > 0
+      ), filtered AS NOT MATERIALIZED (
+        SELECT p.* FROM pages_index p WHERE ${[...built.conditions, visible].join('\n          AND ')}
+      ),${fragments}
+      eligible AS MATERIALIZED (
+        SELECT p.id, p.tsv, greatest(1, length(p.tsv)) AS size, to_tsvector('simple', unaccent(folio_cjk_split(p.title))) AS title,
+               to_tsvector('simple', unaccent(folio_cjk_split(coalesce((SELECT string_agg(left(h.text, 256), E'\\n')
+                       FROM page_headings h WHERE h.page_id = p.id AND h.position < 64), '')))) AS headings
+          FROM filtered p
+         WHERE p.tsv @@ (SELECT string_agg(probe::text, ' | ')::tsquery FROM terms)
+               ${fragments ? 'OR p.id IN (SELECT id FROM fragments)' : ''}
+      ), candidates AS MATERIALIZED (
+        SELECT p.id, p.size, p.title, p.headings, t.word,
+               CASE WHEN p.tsv @@ t.q THEN t.q
+                    ${fragments ? 'WHEN f.id IS NOT NULL THEN coalesce(f.q, t.q)' : ''}
+                    WHEN (SELECT sum(size) FROM eligible) * (SELECT count(*) FROM terms) <= 32768 AND p.tsv @@ t.probe THEN (
+                 SELECT plainto_tsquery('simple', lexeme)
+                   FROM unnest(tsvector_to_array(p.tsv)) lexeme
+                  WHERE starts_with(lexeme, left(t.word, 3))
+                    AND abs(length(lexeme) - length(t.word)) <= 1
+                    AND similarity(lexeme, t.word) >= 0.35
+                  ORDER BY similarity(lexeme, t.word) DESC, lexeme LIMIT 1
+               ) END AS matched
+          FROM eligible p CROSS JOIN terms t
+          ${fragments ? 'LEFT JOIN fragments f ON f.id = p.id AND f.word = t.word' : ''}
+      ), weighted AS (
+        SELECT id, word, matched, ln(((SELECT count(*) FROM eligible) + 1.0) / (count(*) OVER (PARTITION BY word) + 0.5)) AS rarity,
+               1 / (0.5 + 0.5 * size / (SELECT avg(size) FROM eligible))
+                 + CASE WHEN title @@ matched THEN 2 WHEN headings @@ matched THEN 0.7 ELSE 0 END AS boost
+          FROM candidates WHERE matched IS NOT NULL
+      ), ranked AS (
+        SELECT id, sum(boost * rarity ORDER BY word) AS score, jsonb_object_agg(matched::text, rarity ORDER BY rarity) AS matched
+          FROM weighted WHERE id <> ALL(${skip}::text[]) GROUP BY id
+         ORDER BY score DESC, id LIMIT ${limit} OFFSET ${offset}
+      )
+      SELECT p.id, p.space_slug AS space, p.path, p.title, p.kind, ranked.matched,
+             ts_headline('simple', folio_cjk_split(coalesce(NULLIF(p.plain_text, ''), p.title)),
+                         (SELECT string_agg(term, ' | ')::tsquery FROM jsonb_object_keys(ranked.matched) term),
+                         ${ast.words.some(hasCjk) ? HEADLINE_OPTIONS_CJK : built.headlineOptions}) AS snippet
+        FROM ranked JOIN pages_index p ON p.id = ranked.id ORDER BY ranked.score DESC, ranked.id`,
+    params,
+  );
+}
+
+type Section = NonNullable<SearchHit['sections']>[number];
+
+// Only inspect the first ten returned documents. Use the same one-based lines and deduplicated
+// anchors as get_page_metadata. Each passage ends at the next heading, even a deeper one, so
+// a single match does not return all its ancestors. Read one extra heading for the last boundary.
+async function addMatchingSections(rows: SearchRow[], ast: SearchQueryAst, access: SearchAccess): Promise<void> {
+  const docs = rows.filter((r) => r.kind === 'doc').slice(0, 10);
+  if (!docs.length || (!ast.words.length && !ast.phrases.length)) return;
+  // Reuse visible-page rarity for relaxed hits. For both kinds of hit split each term's
+  // weight across its matching passages without another search of the whole space.
+  const matched = Object.fromEntries(docs.map((r) => [r.id, r.matched]));
+  const params: unknown[] = [docs.map((r) => r.id), matched, [...ast.words, ...ast.phrases], ast.phrases];
+  // Generate a new snippet only for the winning passage, keeping the page snippet for large sections.
+  const headlineOptions = [...ast.words, ...ast.phrases].some(hasCjk) ? HEADLINE_OPTIONS_CJK : HEADLINE_OPTIONS;
+  const found = await query<Section & { id: string; snippet: string | null }>(
+    `WITH docs AS MATERIALIZED (
+       SELECT p.id, string_to_array(left(p.plain_text, 262144), E'\\n') AS lines, $2::jsonb -> p.id AS matched
+         FROM pages_index p
+        WHERE p.id = ANY($1::text[]) AND ${access(params)}
+     )
+     SELECT d.id, best.text, best.slug, best.line,
+            CASE WHEN best.place = 1 AND length(best.passage) <= 32768
+                 THEN ts_headline('simple', folio_cjk_split(best.passage), best.terms, ${headlineOptions}) END AS snippet
+       FROM docs d CROSS JOIN LATERAL (
+         WITH terms AS MATERIALIZED (
+           SELECT key::tsquery AS term, value::float AS rarity FROM jsonb_each_text(d.matched)
+           UNION ALL
+           SELECT phraseto_tsquery('simple', unaccent(folio_cjk_split(t))), 1
+             FROM unnest(CASE WHEN d.matched IS NULL THEN $3::text[] ELSE $4::text[] END) t
+         ), boundaries AS (
+           SELECT position, level, text, slug, line, lead(line, 1, cardinality(d.lines) + 1) OVER (ORDER BY position) AS next_line
+             FROM page_headings WHERE page_id = d.id AND position <= 256
+         ), passages AS MATERIALIZED (
+           SELECT level, text, slug, line, next_line, to_tsvector('simple', unaccent(folio_cjk_split(text))) AS heading,
+                  to_tsvector('simple', unaccent(folio_cjk_split(array_to_string(d.lines[line:next_line-1], ' ')))) AS body
+             FROM boundaries
+            WHERE position < 256 AND line <= cardinality(d.lines) AND length(text) <= 256 AND length(slug) <= 256
+         ), matches AS (
+           SELECT level, text, slug, line, next_line, term, rarity * (CASE WHEN heading @@ term THEN 2 ELSE 1 END)
+                    / count(*) OVER (PARTITION BY term) AS weight
+             FROM passages CROSS JOIN terms
+            WHERE body @@ term
+         )
+         SELECT text, slug, line, array_to_string(d.lines[line:next_line-1], E'\\n') AS passage,
+                string_agg(term::text, ' | ')::tsquery AS terms,
+                row_number() OVER (ORDER BY sum(weight) DESC, level DESC, line) AS place
+           FROM matches GROUP BY level, text, slug, line, next_line ORDER BY place LIMIT 3
+       ) best
+      ORDER BY d.id, best.place`,
+    params,
+  );
+  for (const { id, snippet, ...heading } of found) {
+    const doc = docs.find((row) => row.id === id)!;
+    if (snippet) doc.snippet = snippet;
+    (doc.sections ??= []).push(heading);
+  }
+}
+
 // ts_headline's default StartSel/StopSel are <b>/</b> (its options string doesn't
 // accept an empty override in this PG version) — SearchHit.snippet is plain text.
-async function runSearch(ast: SearchQueryAst, window: SearchWindow, params: unknown[], publicReader: boolean, access: (params: unknown[]) => string): Promise<SearchHit[]> {
+async function runSearch(ast: SearchQueryAst, window: SearchWindow, publicReader: boolean, access: SearchAccess): Promise<SearchHit[]> {
   if (isEmptySearchQuery(ast)) return [];
+  const params: unknown[] = [];
   const built = buildSearch(ast, params, publicReader);
   const visible = access(params);
-  const limit = sqlParam(params, clampSearchLimit(window.limit));
-  const offset = sqlParam(params, clampSearchOffset(window.offset));
+  const limit = clampSearchLimit(window.limit) + (window.lookAhead ? 1 : 0);
+  const offset = clampSearchOffset(window.offset);
+  const pageParams = [...params];
+  const where = [...built.conditions, visible].join('\n        AND ');
   const rows = await query<SearchRow>(
     `SELECT p.id, p.space_slug AS space, p.path, p.title, p.kind,
             ts_headline('simple', folio_cjk_split(coalesce(NULLIF(p.plain_text, ''), p.title)), ${built.headlineQuery}, ${built.headlineOptions}) AS snippet
        FROM pages_index p
-      WHERE ${[...built.conditions, visible].join('\n        AND ')}
+      WHERE ${where}
       ${built.orderBy}
-      LIMIT ${limit} OFFSET ${offset}`,
-    params,
+      LIMIT ${sqlParam(pageParams, limit)} OFFSET ${sqlParam(pageParams, offset)}`,
+    pageParams,
   );
+  if (window.relax && ast.words.length && rows.length < limit) {
+    // Only a plain multi-word question can supplement a nonempty result. Keep the first three
+    // positions strict whenever possible. A later window may have skipped some or all strict hits.
+    const words = distinctWords(ast.words);
+    const threshold = words.length >= 2 && isEmptySearchQuery({ ...ast, words: [] }) ? 3 : 1;
+    const strict = offset && rows.length < threshold
+      ? await query<{ id: string }>(`SELECT p.id FROM pages_index p WHERE ${where} LIMIT ${sqlParam(params, threshold)}`, params)
+      : rows;
+    if (strict.length < threshold) {
+      const rest = { limit: limit - rows.length, offset: Math.max(0, offset - strict.length), strictIds: strict.map((r) => r.id) };
+      rows.push(...await relaxedSearch({ ...ast, words }, rest, publicReader, access));
+    }
+  }
   if (rows.length === 0) return [];
+  const hasMore = window.lookAhead && rows.length === limit;
+  if (hasMore) rows.pop();
 
   // The hits' tags in one more query (only for the page of results, not for every match).
   const tagRows = await query<{ page_id: string; tags: string[] }>(
@@ -223,6 +439,7 @@ async function runSearch(ast: SearchQueryAst, window: SearchWindow, params: unkn
       GROUP BY page_id`,
     [rows.map((r) => r.id)],
   );
+  if (window.sections) await addMatchingSections(rows, ast, access);
   const tagsById = new Map(tagRows.map((r) => [r.page_id, r.tags]));
   return rows.map((r) => ({
     id: r.id,
@@ -232,6 +449,9 @@ async function runSearch(ast: SearchQueryAst, window: SearchWindow, params: unkn
     snippet: r.snippet.replace(/<\/?b>/g, '').replace(CJK_SEPARATOR, '').trim(),
     kind: r.kind,
     tags: tagsById.get(r.id) ?? [],
+    ...(hasMore && r === rows.at(-1) ? { hasMore: true } : {}),
+    ...(r.matched ? { relaxed: true } : {}),
+    ...(r.sections ? { sections: r.sections } : {}),
   }));
 }
 
@@ -249,9 +469,7 @@ export interface SearchOptions extends SearchWindow {
 }
 
 export async function searchPages(q: string, options: SearchOptions): Promise<SearchHit[]> {
-  const ast = parseSearchQuery(q);
-  const params: unknown[] = [];
-  return runSearch(ast, options, params, false, (p) => {
+  return runSearch(searchAst(q, options), options, false, (p) => {
     // Templates stay searchable for members (unchanged); only the index reads hide them.
     const visible = visiblePagesSql('p', { kind: 'user', userId: options.userId, isInstanceAdmin: options.isInstanceAdmin ?? false }, p);
     if (options.space === undefined) return visible;
@@ -267,5 +485,5 @@ export async function searchPages(q: string, options: SearchOptions): Promise<Se
  * reader, the same set as publicSites.publicReadablePageIds. No user is involved.
  */
 export async function searchPublicSpace(q: string, space: string, window: SearchWindow = {}): Promise<SearchHit[]> {
-  return runSearch(parseSearchQuery(q), window, [], true, (p) => visiblePagesSql('p', { kind: 'public', space }, p));
+  return runSearch(searchAst(q, window), window, true, (p) => visiblePagesSql('p', { kind: 'public', space }, p));
 }

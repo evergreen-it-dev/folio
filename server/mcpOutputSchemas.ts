@@ -218,6 +218,8 @@ export const outputSchemas = {
     elements: z.record(z.string(), z.unknown()).describe('Layout summary of the board after the operations'),
   },
   search_pages: {
+    hasMore: z.boolean().optional().describe('True if another visible hit follows the returned hits. Omitted otherwise.'),
+    relaxed: z.boolean().optional().describe('True if at least one returned hit is relaxed. Omitted otherwise.'),
     hits: z
       .array(
         z.looseObject({
@@ -226,6 +228,9 @@ export const outputSchemas = {
           path: z.string().describe('Path relative to the space root'),
           title: z.string().describe('Page title'),
           snippet: z.string().describe('Matching excerpt'),
+          hasMore: z.boolean().optional().describe('True on the last hit if more hits exist. Omitted otherwise.'),
+          relaxed: z.boolean().optional().describe('True for a relaxed hit. Omitted for strict hits.'),
+          sections: z.array(z.looseObject({ text: z.string(), slug: z.string(), line: z.number() })).optional().describe('Up to three matching headings from get_page_metadata, best first'),
           kind: z.string().optional().describe('Page kind: doc, board, table, form, pdf, office or canvas'),
           tags: z.array(z.string()).optional().describe('Normalized tags of the page (lowercase, hierarchy as a/b)'),
         }),

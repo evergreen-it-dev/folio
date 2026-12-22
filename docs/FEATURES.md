@@ -919,6 +919,8 @@ it exactly as they read a space with `instance` visibility.
   tags of tables, forms, boards and files, only on pages you can edit). `labels:` is a synonym of `tags:`: new tags are written as `tags:`, an existing `labels:` is only ever edited in place, never moved or removed.
 - **Search:** words, `"exact phrase"`, `-word`, `tag:`, `in:folder/`, `kind:`,
   `status:`, `prop:key=value`, plus **saved searches** (up to 50 per person) in Cmd+K.
+  Agents (MCP and the built-in assistant) can also ask a question: when few pages
+  match every word, pages that match some of them follow.
 - **Space files** are indexed as files: attachments and `assets/` are not in the
   tree or in search, but links to them are resolved, counted in backlinks and
   reported when missing.

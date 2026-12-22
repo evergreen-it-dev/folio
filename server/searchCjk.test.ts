@@ -54,6 +54,25 @@ describe('search: CJK (real PG)', () => {
     expect(await find('日本語のページを検索する')).toEqual(['ja']);
   });
 
+  it('keeps neighbouring characters together in a relaxed search', async () => {
+    expect(await searchPages('missingword 検索', { userId, relax: true })).toMatchObject([{ id: ids.ja, relaxed: true }]);
+    expect(await searchPages('missingword 索検', { userId, relax: true })).toEqual([]);
+  });
+
+  it('segments an unspaced mixed query for agent hits and sections but leaves quotes literal', async () => {
+    const options = { userId, relax: true, sections: true };
+    const q = 'Acmeセットアップの方法';
+    expect(await searchPages(q, options)).toMatchObject([{ id: ids.ja, relaxed: true, sections: [{ line: 1 }] }]);
+    expect(await searchPages(`"${q}"`, options)).toEqual([]);
+    expect(await searchPages('検索する方法', options)).toEqual(expect.arrayContaining([expect.objectContaining({ id: ids.ja })]));
+    expect(await searchPages('missingword 検', options)).toMatchObject([{ id: ids.ja }]);
+  });
+
+  it('allows a different ending on a syllabic word only in the relaxed search', async () => {
+    expect(await searchPages('검색하는', { userId, relax: true })).toMatchObject([{ id: ids.ko, relaxed: true }]);
+    expect(await searchPages('"검색하는"', { userId, relax: true })).toEqual([]);
+  });
+
   it('finds a katakana word', async () => {
     expect(await find('セットアップ')).toEqual(['ja']);
     expect(await find('ガイド')).toEqual(['ja']);

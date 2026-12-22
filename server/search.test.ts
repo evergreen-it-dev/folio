@@ -152,6 +152,93 @@ describe('search v2 grammar (real PG): phrases, exclusions, tag:, kind:, status:
     await teardownSchema();
   });
 
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const actor: McpActor = { user: owner, scopes: ['read'], tokenId: 'search-v2' };
+    const server = buildFolioMcpServer(actor);
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'test', version: '1.0.0' });
+    await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
+    try {
+      return { result: await client.callTool({ name, arguments: args }), tools: (await client.listTools()).tools };
+    } finally {
+      await client.close();
+    }
+  };
+
+  const agent = (q: string, window: { limit?: number; offset?: number } = {}) =>
+    searchPages(q, { userId: owner.id, space: slug, relax: true, ...window });
+
+  it('answers a question with the rare word first, counting each word once', async () => {
+    const question = 'Where is the cluster strategy?';
+    expect(await search(question)).toEqual([]);
+    const hits = await agent(question);
+    expect(hits[0]).toMatchObject({ path: 'docs/alpha.md', relaxed: true });
+    expect(hits).toHaveLength(5);
+    expect(await agent(question + ' cluster CLUSTER')).toEqual(hits);
+  });
+
+  it('finds a word form and a typo in the body alone', async () => {
+    for (const q of ['updates', 'stratgey']) {
+      const hits = await agent(q);
+      expect(hits.map((h) => h.path), q).toEqual(['docs/alpha.md']);
+      expect(hits[0].relaxed).toBe(true);
+    }
+  });
+
+  it('relaxes only ordinary words, keeping every explicit condition', async () => {
+    const q = 'cluster missingword';
+    for (const filter of ['"rolling update"', '-stones -another -plain -labels', 'tag:project/alpha', 'status:draft', 'prop:rating=5']) {
+      expect((await agent(q + ' ' + filter)).map((h) => h.path), filter).toEqual(['docs/alpha.md']);
+    }
+    expect(await agent(q + ' kind:board')).toEqual([]);
+    expect(await agent(q + ' in:docs/ -"rolling update" -stones')).toMatchObject([{ path: 'docs/beta.md' }]);
+    expect(await agent('tag:project/alpha')).toEqual(await searchPages('tag:project/alpha', { userId: owner.id, space: slug }));
+    expect(await agent('"rolling cluster"')).toEqual([]);
+  });
+
+  it('pages one sequence of strict then distinct relaxed hits, even across the boundary', async () => {
+    for (const q of ['cluster missingword', 'cluster strategy', 'cluster rolling']) {
+      const strict = await search(q);
+      const all = await agent(q);
+      expect(all.map((h) => h.path).slice(0, strict.length)).toEqual(strict);
+      expect(all).toHaveLength(5);
+      expect(new Set(all.map((h) => h.id)).size).toBe(5);
+      expect(all.map((h) => h.relaxed)).toEqual(all.map((_, i) => i < strict.length ? undefined : true));
+      for (const limit of [1, 2, 3]) {
+        for (let offset = 0; offset <= all.length + 1; offset++) {
+          expect(await agent(q, { limit, offset }), `${q} ${limit}/${offset}`).toEqual(all.slice(offset, offset + limit));
+        }
+      }
+    }
+  });
+
+  it('marks a mixed MCP result only when the returned window contains a relaxed hit', async () => {
+    const query = 'rolling update';
+    const first = (await call('search_pages', { query, space: slug, limit: 1 })).result;
+    const mixed = (await call('search_pages', { query, space: slug, limit: 2 })).result;
+    const hits = JSON.parse((mixed.content as { text: string }[])[0].text);
+    expect(hits).toMatchObject([{ path: 'docs/alpha.md' }, { path: 'docs/sub/delta.md', relaxed: true }]);
+    expect(hits[0].relaxed).toBeUndefined();
+    expect(first.structuredContent).toEqual({ hits: [{ ...hits[0], hasMore: true }], hasMore: true });
+    expect(mixed.structuredContent).toEqual({ hits, relaxed: true });
+    const chat = (await call('search', { query })).result;
+    expect(chat.structuredContent).toEqual({ results: hits.map((h: SearchHit) => ({ id: h.id, title: h.title, url: expect.any(String) })) });
+  });
+
+  it('drops empty full-text operands without losing usable words', async () => {
+    expect(await agent('zzq ²')).toEqual([]);
+    expect(await agent('zzq ² strategy')).toMatchObject([{ path: 'docs/alpha.md' }]);
+  });
+
+  it('bounds hostile agent input and treats syntax as data', async () => {
+    expect(await agent('cluster missingword in:%_\\/')).toEqual([]);
+    expect(await agent('cluster missingword tag:%_\\')).toEqual([]);
+    expect(await agent("cluster &!('missing:*|foo') <> \\%_ prop:rating=5")).toMatchObject([{ path: 'docs/alpha.md' }]);
+    for (const q of ['a '.repeat(5000), 'x'.repeat(100000), 'x\0y', 'a-'.repeat(450), 'prop:x=0 '.repeat(1000)]) {
+      expect(await agent(q)).toEqual([]);
+    }
+  });
+
   it('plain words are ANDed exactly as before; "or" is just a word', async () => {
     expect(await search('rolling cluster')).toEqual(expect.arrayContaining(['docs/alpha.md', 'docs/sub/delta.md']));
     expect(await search('rolling update')).toEqual(['docs/alpha.md']);
@@ -309,18 +396,16 @@ describe('search v2 grammar (real PG): phrases, exclusions, tag:, kind:, status:
       expect((await get('in:docs/ in:notes/', '&limit=1000&offset=-5')).map((h) => h.path)).toEqual(all); // clamped
       expect((await app.inject({ method: 'GET', url: `/api/search?q=tag%3Aproject&space=${slug}`, headers: { cookie: 'x=y' } })).statusCode).toBe(401);
 
-      const call = async (name: string, args: Record<string, unknown>) => {
-        const actor: McpActor = { user: owner, scopes: ['read'], tokenId: 'search-v2' };
-        const server = buildFolioMcpServer(actor);
-        const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-        const client = new Client({ name: 'test', version: '1.0.0' });
-        await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
-        try {
-          return { result: await client.callTool({ name, arguments: args }), tools: (await client.listTools()).tools };
-        } finally {
-          await client.close();
-        }
-      };
+      const question = 'Where is the cluster strategy?';
+      expect(await get(question)).toEqual([]);
+      const answer = (await call('search_pages', { query: question, space: slug, limit: 0 })).result;
+      const text = JSON.parse((answer.content as { text: string }[])[0].text);
+      expect(text).toMatchObject([{ path: 'docs/alpha.md', relaxed: true }]);
+      expect(answer.structuredContent).toEqual({ hits: text, relaxed: true, hasMore: true });
+      const chat = (await call('search', { query: question })).result;
+      const results = (chat.structuredContent as { results: SearchHit[] }).results;
+      expect(results[0]).toEqual({ id: ids['docs/alpha.md'], title: 'Alpha plan', url: expect.any(String) });
+      expect(chat.structuredContent).toEqual({ results });
       const viaPages = await call('search_pages', { query: 'tag:project -rolling prop:owner=Grace', space: slug });
       expect((viaPages.result.structuredContent as { hits: SearchHit[] }).hits.map((h) => [h.path, h.kind, h.tags])).toEqual([['docs/beta.md', 'doc', ['project/beta', 'projection']]]);
       const viaSearch = await call('search', { query: 'tag:project -rolling prop:owner=Grace' });
@@ -337,6 +422,9 @@ describe('search v2 grammar (real PG): phrases, exclusions, tag:, kind:, status:
   it('the public reader gets the text grammar and body tags only: prop: is ignored, front matter tags are neither matched nor returned', async () => {
     await authStore.setSpaceVisibility(slug, 'public');
     try {
+      expect(await searchPublicSpace('cluster missingword', slug)).toEqual([]);
+      expect(await searchPublicSpace('cluster missingword tag:project/alpha', slug, { relax: true })).toMatchObject([{ path: 'docs/alpha.md', relaxed: true, tags: ['project/alpha'] }]);
+      expect(await searchPublicSpace('cluster missingword tag:team', slug, { relax: true })).toEqual([]);
       const bodyTag = await searchPublicSpace('tag:project/alpha', slug);
       expect(bodyTag.map((h) => h.path)).toEqual(['docs/alpha.md']);
       expect(bodyTag[0].tags).toEqual(['project/alpha']); // `team/core` came from the front matter
@@ -350,5 +438,156 @@ describe('search v2 grammar (real PG): phrases, exclusions, tag:, kind:, status:
     } finally {
       await authStore.setSpaceVisibility(slug, 'private');
     }
+  });
+
+  it('ranks title and heading matches above body matches, irrespective of repetition', async () => {
+    const doc = (title: string, text: string) => storage.createPage({ space: slug, parentPath: '', title, kind: 'doc' }, { docBody: `# ${title}\n\n${text}\n` });
+    const body = await doc('Appendix', 'Quartz '.repeat(20));
+    const heading = await doc('Materials', '## Quartz');
+    const title = await doc('Quartz catalogue', 'Index');
+    expect((await agent('quartz absentword')).map((h) => h.id)).toEqual([title.id, heading.id, body.id]);
+  });
+
+  it('one rare body term outranks two words shared by nearly every note', async () => {
+    const rare = await storage.createPage({ space: slug, parentPath: '', title: 'Minerals', kind: 'doc' }, { docBody: '# Minerals\n\nRhodonite\n' });
+    const hits = await agent('the cluster rhodonite');
+    expect(hits.length).toBeGreaterThan(1);
+    expect(hits[0].id).toBe(rare.id);
+  });
+
+  it('a restricted page changes neither the hits nor the frequency ranking for a viewer', async () => {
+    const viewer = await authStore.createUser({ email: 'reader@example.com', name: 'Reader', passwordHash: 'x', isAdmin: false });
+    await authStore.setMembership(slug, viewer.id, 'viewer');
+    const find = () => searchPages('strategy deploys', { userId: viewer.id, space: slug, relax: true, sections: true, lookAhead: true, limit: 2 });
+    const before = await find();
+    expect(before).toHaveLength(2);
+    expect(before.every((hit) => hit.sections?.length === 1)).toBe(true);
+    // Both words occur once. Counting a hidden copy of the winner would put the runner-up first.
+    const word = before[0].path === 'docs/alpha.md' ? 'strategy' : 'deploys';
+    const hidden = await storage.createPage({ space: slug, parentPath: '', title: 'Private', kind: 'doc' }, { docBody: `# Private\n\n## ${word}\n` });
+    await pageAccess.setAccess(owner, await storage.requireEntry(hidden.id), 'restricted', []);
+    expect(await find()).toEqual(before);
+    await storage.writeDocBody(hidden.id, '# Private\n\n## Strategy deploys\n');
+    const ownerHits = await agent('strategy deploys');
+    expect(ownerHits[0].id).toBe(hidden.id);
+    expect(ownerHits.slice(1).map((hit) => hit.relaxed)).toEqual([true, true]);
+    expect(await find()).toEqual(before);
+  });
+
+  it('search_pages points to the best three sections using the exact metadata anchors and body lines', async () => {
+    const docBody = '# Handbook\n\n## Setup\n\nNotes\n\n## Setup\n\nCertificates for routers\n\n## Certificates\n\n## Details\n\nCertificates\n\n## Appendix\n\nCertificates\n';
+    const page = await storage.createPage({ space: slug, parentPath: '', title: 'Handbook', kind: 'doc' }, { docBody });
+    const metadata = (await call('get_page_metadata', { id: page.id })).result.structuredContent as { headings: Array<{ text: string; slug: string; line: number }> };
+    const headings = metadata.headings.map(({ text, slug, line }) => ({ text, slug, line }));
+    expect(headings[2]).toEqual({ text: 'Setup', slug: 'setup-2', line: 7 });
+    for (const query of ['certificates', 'certifciates missingword']) {
+      const result = (await call('search_pages', { query, space: slug, limit: 1 })).result;
+      const hit = (result.structuredContent as { hits: SearchHit[] }).hits[0];
+      expect(hit.sections).toEqual([headings[3], headings[2], headings[4]]);
+      expect(JSON.parse((result.content as { text: string }[])[0].text)).toEqual([hit]);
+    }
+    expect((await searchPages('certificates', { userId: owner.id, space: slug }))[0].sections).toBeUndefined();
+  });
+
+  it('ranks a rare section term above common terms and breaks ties by heading depth', async () => {
+    const docBody = '# Directory\n\nEndpoint\n\n## Services\n\n' + 'Service port. '.repeat(60) + '\n\n## Notes\n\nService port\n\n## Reference\n\nService port\n\n### Listener\n\n8610 endpoint\n';
+    const page = await storage.createPage({ space: slug, parentPath: '', title: 'Directory', kind: 'doc' }, { docBody });
+    for (const q of ['service port 8610', 'which service uses port 8610', 'endpoint']) {
+      const hits = await searchPages(q, { userId: owner.id, space: slug, relax: true, sections: true });
+      expect(hits[0].id).toBe(page.id);
+      expect(hits[0].sections?.[0], q).toEqual({ text: 'Listener', slug: 'listener', line: 17 });
+      expect(hits[0].snippet, q).toContain('8610 endpoint');
+      expect(hits[0].snippet, q).not.toContain('Service port');
+    }
+  });
+
+  it('uses visible page frequencies when two terms each occur in just one passage', async () => {
+    const docBody = '# Directory notes\n\n## Overview\n\nCluster\n\n## Connection\n\n7391\n';
+    const page = await storage.createPage({ space: slug, parentPath: '', title: 'Directory notes', kind: 'doc' }, { docBody });
+    const hits = await searchPages('cluster 7391 missingword', { userId: owner.id, space: slug, relax: true, sections: true });
+    expect(hits[0].id).toBe(page.id);
+    expect(hits[0].sections?.map((s) => s.slug)).toEqual(['connection', 'overview']);
+  });
+
+  it('keeps strict results alone for single words, explicit queries and three or more hits', async () => {
+    // A third strict 'rolling cluster' hit and a near match for the single word 'update'.
+    await storage.createPage({ space: slug, parentPath: '', title: 'Release notes', kind: 'doc' }, { docBody: '# Release notes\n\nRolling cluster updates.\n' });
+    expect(await search('rolling cluster')).toHaveLength(3);
+    for (const q of ['update', 'update UPDATE?', 'rolling cluster tag:project', 'rolling cluster -stones', 'rolling update "cluster"', 'rolling cluster']) {
+      const strict = await search(q);
+      expect(strict.length, q).toBeGreaterThan(0);
+      expect((await agent(q)).map((h) => h.path), q).toEqual(strict);
+      expect(await agent(q, { offset: strict.length }), q).toEqual([]);
+    }
+  });
+
+  it('skips spelling expansion when all the candidate vocabularies together exceed the budget', async () => {
+    const doc = await storage.createPage({ space: slug, parentPath: '', title: 'Dictionary', kind: 'doc' }, { docBody: '# Dictionary\n\nStrategy\n' });
+    // Twenty individually small vocabularies would need 40,000 lexeme checks for this typo.
+    await query(`INSERT INTO pages_index (id, space_slug, path, kind, title, tsv)
+      SELECT 'vocab-' || i, $1, 'vocab/' || i || '.md', 'doc', 'Vocabulary', v.tsv
+        FROM generate_series(1,20) i CROSS JOIN (
+          SELECT to_tsvector('simple', 'strategy ' || string_agg('str' || n, ' ')) AS tsv FROM generate_series(1,1999) n
+        ) v`, [slug]);
+    expect(await agent('stratgey')).toEqual([]);
+    expect((await agent('strategy absentword')).some((h) => h.id === doc.id)).toBe(true);
+  });
+
+  it('prefers a focused body match to the same words in a large vocabulary', async () => {
+    const make = (title: string, extra: string) => storage.createPage({ space: slug, parentPath: '', title, kind: 'doc' }, { docBody: `# ${title}\n\nGlacier map. ${extra}\n` });
+    const long = await make('Atlas', Array.from({ length: 300 }, (_, i) => `entry${i}`).join(' '));
+    const short = await make('Summary', '');
+    expect((await agent('glacier map absentword')).map((h) => h.id)).toEqual([short.id, long.id]);
+  });
+
+  it('finds an identifier far down a long page', async () => {
+    const docBody = `# Record\n\n${'Plain filler sentence.\n\n'.repeat(1_500)}Read /srv/ledger-sync-key first.\n`;
+    const page = await storage.createPage({ space: slug, parentPath: '', title: 'Record', kind: 'doc' }, { docBody });
+    expect(await agent('ledger-sync-key')).toMatchObject([{ id: page.id }]);
+  });
+
+  it('finds an identifier buried in a path only on a visible literal miss', async () => {
+    const docBody = '# Settings\n\n## Files\n\nRead /etc/acme/edge-api-key and /opt/acme/agent_mode.cfg or /data/a-b and /data/otherXmode.\n';
+    const page = await storage.createPage({ space: slug, parentPath: '', title: 'Settings', kind: 'doc' }, { docBody });
+    for (const q of ['edge-api-key', 'agent_mode', 'mode.cfg', 'acme/agent', '/etc/', '/acme']) {
+      expect(await search(q)).toEqual([]);
+      const hits = await searchPages(q, { userId: owner.id, space: slug, relax: true, sections: true });
+      expect(hits, q).toMatchObject([{ id: page.id, relaxed: true, sections: [{ slug: 'files' }] }]);
+      expect(hits[0].snippet).toContain(q);
+    }
+    expect(await agent('a-b')).toEqual([]);
+    expect(await agent('edge-api-key -files')).toEqual([]);
+    expect(await agent('edge-api-key in:docs/')).toEqual([]);
+    expect(await agent('"edge-api-key"')).toEqual([]);
+    expect(await agent('other_mode')).toEqual([]);
+    const exact = await storage.createPage({ space: slug, parentPath: '', title: 'Record', kind: 'doc' }, { docBody: '# Record\n\nedge-api-key\n' });
+    expect(await agent('edge-api-key missingword')).toMatchObject([{ id: exact.id }]);
+    await pageAccess.setAccess(owner, await storage.requireEntry(exact.id), 'restricted', []);
+    await authStore.setSpaceVisibility(slug, 'public');
+    try {
+      expect(await searchPublicSpace('edge-api-key', slug, { relax: true })).toMatchObject([{ id: page.id }]);
+      expect(await searchPublicSpace('edge-api-key', slug)).toEqual([]);
+      await pageAccess.setAccess(owner, await storage.requireEntry(page.id), 'restricted', []);
+      expect(await searchPublicSpace('edge-api-key', slug, { relax: true })).toEqual([]);
+    } finally {
+      await authStore.setSpaceVisibility(slug, 'private');
+    }
+  });
+
+  it('limits search_pages to ten by default and flags a further hit in both MCP forms', async () => {
+    await query(`INSERT INTO pages_index (id, space_slug, path, kind, title, tsv)
+      SELECT 'guide-' || i, $1, 'guides/' || i || '.md', 'doc', 'Guide', to_tsvector('simple', 'checklist')
+        FROM generate_series(1,101) i`, [slug]);
+    const args = { query: 'checklist', space: slug };
+    for (const limit of [undefined, 20, 200]) {
+      const result = (await call('search_pages', { ...args, limit })).result;
+      const hits = JSON.parse((result.content as { text: string }[])[0].text) as SearchHit[];
+      expect(hits).toHaveLength(Math.min(limit ?? 10, 100));
+      expect(hits.filter((hit) => hit.hasMore)).toEqual([hits.at(-1)]);
+      expect(result.structuredContent).toEqual({ hits, hasMore: true });
+    }
+    const chat = (await call('search', { query: args.query })).result;
+    expect((chat.structuredContent as { results: unknown[] }).results).toHaveLength(50);
+    expect(await search(args.query)).toHaveLength(50);
   });
 });

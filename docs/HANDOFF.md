@@ -1045,6 +1045,14 @@ PostgreSQL, not in Git.
   or page gets "not found", identical to a missing one. `toolAccess.test.ts`
   pins every read tool against a private space, a page hidden by page access
   and `.agent`.
+- **Agent search** (`relax` and `sections` in `server/search.ts`) is on for MCP and
+  the built-in assistant (public sites included) only; REST, the quick switcher and
+  the public search box stay strict. Words come from `Intl.Segmenter`, never from a
+  list for one language; no stop words either, rarity among visible pages does that job. A plain query of several words with fewer than three strict hits gets
+  relaxed hits appended; an explicit one (phrase, exclusion, filter) relaxes only
+  when nothing matched. Word frequencies are counted inside the SQL visibility
+  boundary, so a rank says nothing about hidden pages. `sections` reuses the
+  slugs and lines of `page_headings`.
 - **Run progress and timing** (`server/assistant/genProgress.ts`,
   `runTiming.ts`, `web/src/app/assistant/runStream.ts`). While the model writes a
   long tool call (a whole page) the SDK reports nothing, so the status line shows
