@@ -261,7 +261,8 @@ describe('full flow with the MCP SDK OAuth client', () => {
     // The access token works on /mcp, through a real MCP client.
     const client = await mcpClient(tokens!.access_token);
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(57);
+    expect(tools).toHaveLength(58);
+    expect(tools.map(tool => tool.name)).toContain('folio_table_move_row');
     expect(client.getInstructions()).toMatch(/Folio is a team wiki/);
     await client.close();
 
