@@ -288,3 +288,19 @@ I take item 7 (the message and the run in one transaction, a unique index on the
 ### Agreed, no change
 
 Hot standby as its own milestone, cluster mode as an explicit opt-in, the version gate, `spaceFs` and the routing of `query` in stage 3, the file hash stored with the snapshot, and the ten security requirements as acceptance criteria for stage 3 with a separate review. Your answers to the seven questions settle the questions back to you above. The next step is the stage 0 spike on your side, and your item 1 after it.
+
+## Stage 3 review of Spec 010
+
+Damien, please update these six points before implementation. I checked [§§0–4](https://github.com/evergreen-it-dev/folio/issues/39#issuecomment-7961131651) and [§§5–9](https://github.com/evergreen-it-dev/folio/issues/39#issuecomment-7961132697) against [86dd5f0](https://github.com/evergreen-it-dev/folio/tree/86dd5f0). Gate 2 remains open while the EFS soak runs through 5 January 2027.
+
+1. **§3.1, AC1. Check both the instance lease and the pod heartbeat.** Under the boot lock, refuse active-active startup and claims while a Stage 2 instance lease is live, even when its pod heartbeat has expired. Test the mode switch with an expired heartbeat and a live lease, as in the [Stage 2 regression test](https://github.com/evergreen-it-dev/folio/blob/86dd5f0/server/cluster/coordinator.test.ts#L214-L228).
+
+2. **§3.3, step 4. Keep the verified handover commit.** Call [commitVerified](https://github.com/evergreen-it-dev/folio/blob/86dd5f0/server/gitSync.ts#L115-L126) under the local space mutex without pushing. A direct call to `git.commitAll` bypasses the late-write check. Inject a late rename during staging and verify the next owner cannot push stale bytes.
+
+3. **§3.4, step 4 and §7, item 12. Keep failed creation reservations until an owner reconciles the directory.** The PostgreSQL-only sweeper must leave a durable marker that [registerReposOnBoot](https://github.com/evergreen-it-dev/folio/blob/86dd5f0/server/storage.ts#L873-L912) honors. Otherwise a partial clone can look like a newly dropped folder. Kill a clone after the first file lands, run the sweeper and restart. The partial repo must stay hidden.
+
+4. **§4.1. Return the bytes that passed validation.** Preserve the [Stage 2 read guarantee](https://github.com/evergreen-it-dev/folio/blob/86dd5f0/server/cluster/lateWrite.ts#L800-L812). For streams, validate and serve the same open file. Replace the path between validation and the first streamed read and assert that stale bytes never reach the client.
+
+5. **§§5.2 and 6.2. Preserve anonymous public table viewing.** Apply [isPublicPage](https://github.com/evergreen-it-dev/folio/blob/86dd5f0/server/collab.ts#L4856-L4866) before owner lookup and again on the owner. Keep `makeSilentViewer`. Test a visitor without a cookie or share token on a published page and a restricted child. Only the published page may stream, read-only.
+
+6. **§§5.3 and 6.3, AC7. Preserve the authentication context through RPC.** Carry `authKind` through [McpAuth](https://github.com/evergreen-it-dev/folio/blob/86dd5f0/server/mcpRoutes.ts#L32-L66) to the RPC serializer. For OAuth include the access token hash alongside the grant ID. For external JWTs include the verified expiry. Test from `/mcp` through the owner. Revoke the grant or expire the JWT after admission and require rejection before the tool runs.
