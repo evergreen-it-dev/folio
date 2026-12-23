@@ -127,6 +127,8 @@ export interface TableEditorProps {
   onPatch?: TableBatchPatchSink;
   /** Mentionable users for the `user` column type; empty in wave 1 mocks. */
   mentionable?: string[];
+  /** The reader's username, for the "is me" filter. Without it (a guest) that filter matches nothing. */
+  currentUser?: string;
   /**
    * Builds the deep link the row panel's "copy link" writes to the
    * clipboard. Wave 3 (SHELL-TABLES) supplies a router-aware, ABSOLUTE one;

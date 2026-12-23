@@ -36,7 +36,9 @@ export async function createArtifact(space: string, body: ArtifactPublishBody, a
   assertProperties(body.properties);
   const prepared = await prepareArtifactBundle(body, upload);
   const title = (body.title ?? prepared.derivedTitle ?? 'Artifact').trim().slice(0, 200) || 'Artifact';
+  storage.requireStorableText(title, 'title');
   const manifest: ArtifactManifest = { folio: 'artifact', version: 1, ...prepared.manifest, title };
+  storage.requireStorableValue([manifest, prepared.properties]);
   assertProperties(prepared.properties);
   const manifestText = writeArtifactManifest(null, manifest, prepared.properties ?? {});
   gitSync.recordEditor(space, { name: actor.name, email: actor.email });
@@ -68,7 +70,9 @@ export async function replaceArtifact(id: string, body: ArtifactPublishBody, act
       title: body.title ?? (previous.present ? previous.manifest.title : undefined) ?? prepared.derivedTitle ?? previous.manifest.title,
       icon: body.icon ?? previous.manifest.icon,
     };
+    storage.requireStorableText(manifest.title, 'title');
     if (manifest.icon === undefined) delete manifest.icon;
+    storage.requireStorableValue([manifest, body.properties ?? prepared.properties]);
     // Properties: the ones sent (or that came in a zip's manifest) replace the page's; none sent keeps them.
     const text = writeArtifactManifest(previous.parseable ? previousText : null, manifest, body.properties ?? prepared.properties);
     await writeBundleDir(dirAbs, prepared.files, text);
@@ -91,6 +95,7 @@ export async function setArtifactTitleIcon(id: string, change: { title?: string;
     if (change.title !== undefined) {
       const t = change.title.trim();
       if (!t) throw badRequest('title must not be empty');
+      storage.requireStorableText(t, 'title');
       manifest.title = t.slice(0, 200);
     }
     if (change.icon === null) delete manifest.icon;

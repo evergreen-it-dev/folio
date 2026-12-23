@@ -5,7 +5,7 @@ import { activeUserCount, usersLosingAccessOnPrivate } from './logic';
 import '../../i18n/register';
 
 export interface VisibilityConfirmDialogProps {
-  matrix: Pick<AccessMatrixResponse, 'users' | 'roles'>;
+  matrix: Pick<AccessMatrixResponse, 'users' | 'roles' | 'groups' | 'groupRoles'>;
   space: string;
   spaceName: string;
   next: SpaceVisibility;

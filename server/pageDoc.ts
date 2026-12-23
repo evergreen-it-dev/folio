@@ -22,7 +22,7 @@ export async function buildPageDoc(entry: PageIndexEntry, reader: CanvasReader =
   const meta = storage.toPageMeta(entry);
   if (entry.kind === 'doc') {
     // A live collaboration room is authoritative over the file (the debounced write may be behind).
-    const markdown = collab.isDocLive(entry.id) ? (collab.getLiveText(entry.id) ?? entry.body ?? '') : await storage.readFreshDocBody(entry.id);
+    const markdown = await collab.readDocBody(entry.id);
     const revision = collab.bodyRevision(markdown);
     return storage.isLightFootprintSpace(entry.space) ? { ...meta, markdown, bodyRevision: revision, lightFootprint: true } : { ...meta, markdown, bodyRevision: revision };
   }

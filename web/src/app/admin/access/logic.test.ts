@@ -63,13 +63,15 @@ describe('hasNoExplicitAccess', () => {
 });
 
 describe('activeUserCount / usersLosingAccessOnPrivate', () => {
-  const matrix: Pick<AccessMatrixResponse, 'users' | 'roles'> = {
+  const matrix: Pick<AccessMatrixResponse, 'users' | 'roles' | 'groups' | 'groupRoles'> = {
     users: [
       { id: 'u1', name: 'A', email: 'a@t', isAdmin: true, disabled: false },
       { id: 'u2', name: 'B', email: 'b@t', isAdmin: false, disabled: false },
       { id: 'u3', name: 'C', email: 'c@t', isAdmin: false, disabled: true },
     ],
     roles: { u2: { eng: 'editor' } },
+    groups: [],
+    groupRoles: {},
   };
 
   it('counts only active users', () => {
@@ -79,6 +81,14 @@ describe('activeUserCount / usersLosingAccessOnPrivate', () => {
   it('lists active users with no explicit row in the target space as losing access', () => {
     const losing = usersLosingAccessOnPrivate(matrix, 'eng');
     expect(losing.map((u) => u.id)).toEqual(['u1']);
+  });
+
+  it('keeps people who have a role through an active group off the list, but not through an archived one', () => {
+    const group = { id: 'g1', slug: 'platform', name: 'Platform', memberCount: 1, memberIds: ['u1'], archived: false };
+    const viaGroup = { ...matrix, groups: [group], groupRoles: { g1: { eng: 'viewer' as const } } };
+    expect(usersLosingAccessOnPrivate(viaGroup, 'eng')).toEqual([]);
+    expect(usersLosingAccessOnPrivate(viaGroup, 'other').map((u) => u.id)).toEqual(['u1', 'u2']);
+    expect(usersLosingAccessOnPrivate({ ...viaGroup, groups: [{ ...group, archived: true }] }, 'eng').map((u) => u.id)).toEqual(['u1']);
   });
 
   it('excludes disabled users (they never had access to lose)', () => {

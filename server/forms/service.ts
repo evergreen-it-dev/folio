@@ -370,6 +370,8 @@ export async function createFormFromDefinition(
   input: FormSettingsInput & { space: string; parentPath: string; title: string; tableId?: string; fields?: FormFieldInput[] },
   language?: string,
 ): Promise<FormWriteResult> {
+  storage.requireStorableText(input.title, 'title');
+  storage.requireStorableValue(input);
   let meta: PageMeta;
   let tableId: string;
   let fields: FormField[] | undefined;
@@ -427,6 +429,8 @@ export async function updateFormDefinition(
   etag?: string,
 ): Promise<FormWriteResult> {
   if (formEntry.kind !== 'form') throw badRequest('page is not a form');
+  storage.requireStorableText(input.title, 'title');
+  storage.requireStorableValue(input);
   const raw = await storage.readFreshFormRaw(formEntry.id);
   const expected = etag ?? formEtag(raw);
   if (formEtag(raw) !== expected) throw new FormConflictError(formEtag(raw));

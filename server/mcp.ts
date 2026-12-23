@@ -711,7 +711,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
       const { entry, error } = await checkPageRole(actor, id, 'viewer');
       if (error || !entry) return errorResult(error ?? 'page not found');
       if (entry.kind === 'doc') {
-        const markdown = collab.isDocLive(id) ? (collab.getLiveText(id) ?? entry.body ?? '') : await storage.readFreshDocBody(id);
+        const markdown = await collab.readDocBody(id);
         return structuredResult({ ...storage.toPageMeta(entry), markdown, bodyRevision: collab.bodyRevision(markdown) });
       }
       if (entry.kind === 'board') {
@@ -973,7 +973,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
       if (error || !entry) return errorResult(error ?? 'page not found');
       let text: string;
       if (entry.kind === 'doc') {
-        text = collab.isDocLive(id) ? (collab.getLiveText(id) ?? entry.body ?? '') : await storage.readFreshDocBody(id);
+        text = await collab.readDocBody(id);
       } else if (entry.kind === 'table') {
         const result = await tableService.queryRows(id, { limit: FETCH_TABLE_ROW_LIMIT, ctx: { currentUser: actor.user.username ?? undefined } });
         text = `${rowsToMarkdown(result.columns, result.rows)}\n\n(${result.rows.length} of ${result.total} row(s) shown)`;
@@ -1026,6 +1026,8 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
     },
     async ({ space, parentPath, title, kind, markdown, columns }) => {
       if (!hasWriteScope) return errorResult('this action requires a token with write scope');
+      storage.requireStorableText(title, 'title');
+      if (markdown !== undefined) storage.requireStorableMarkdown(markdown);
       const err = await checkSpaceRole(actor, space, 'editor');
       if (err) return errorResult(err);
       const agentErr = await checkAgentWriteAllowed(actor.user, space, parentPath);
@@ -1270,6 +1272,8 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
     },
     async ({ space, title, description, markdown }) => {
       if (!hasWriteScope) return errorResult('this action requires a token with write scope');
+      storage.requireStorableText(title, 'title');
+      if (markdown !== undefined) storage.requireStorableMarkdown(markdown);
       const err = await checkSpaceRole(actor, space, 'editor');
       if (err) return errorResult(err);
       const agentErr = await checkAgentWriteAllowed(actor.user, space, '_templates');

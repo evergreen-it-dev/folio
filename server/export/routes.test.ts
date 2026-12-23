@@ -53,6 +53,7 @@ describe('R23 export — HTTP routes (real PG, fastify inject)', () => {
   let space: string;
   let userId: string;
   let sessionCookie: string;
+  const username = `exporter${Date.now()}`;
   let originalPublicUrl: string | undefined;
 
   let root: storage.PageIndexEntry;
@@ -64,7 +65,7 @@ describe('R23 export — HTTP routes (real PG, fastify inject)', () => {
     originalPublicUrl = process.env.PUBLIC_URL;
     process.env.PUBLIC_URL = PUBLIC_URL;
 
-    const user = await authStore.createUser({ email: `export-http-${Date.now()}@test.local`, name: 'HTTP Exporter', passwordHash: 'x', isAdmin: false });
+    const user = await authStore.createUser({ email: `export-http-${Date.now()}@test.local`, name: 'HTTP Exporter', username, passwordHash: 'x', isAdmin: false });
     userId = user.id;
     const created = await storage.createSpace(`Export HTTP ${Date.now()}`, userId);
     space = created.slug;
@@ -373,6 +374,27 @@ describe('R23 export — HTTP routes (real PG, fastify inject)', () => {
       expect((parsed.rows as { values: { name: string } }[])[0].values.name).toBe('Alpha');
       expect(parsed.title).toBeUndefined();
       expect(parsed.body).toBeUndefined();
+
+      await storage.deletePage(page.id, null, allowDelete);
+    });
+
+    it('a table view filtered by "is me": Markdown and YAML hold the rows of the person who exports', async () => {
+      const page = await storage.createPage({ space, parentPath: '', title: `Mine ${Date.now()}`, kind: 'table' });
+      await storage.writeTableDoc(page.id, {
+        meta: { id: page.id, version: 1, rowIds: 'column' },
+        head: '',
+        tail: '',
+        columns: [{ id: 'name', name: 'Name', type: 'text' }, { id: 'owner', name: 'Owner', type: 'user' }],
+        views: [{ id: 'mine', name: 'Mine', columns: { hidden: [], order: ['name', 'owner'], width: {} }, sort: [], filter: { op: 'and', rules: [{ column: 'owner', operator: 'is_me' }] }, frozen: 0, rowHeight: 'short' }],
+        rows: [{ id: 'r1', values: { name: 'Alpha', owner: username } }, { id: 'r2', values: { name: 'Beta', owner: 'someone-else' } }],
+      });
+
+      for (const format of ['md', 'yaml']) {
+        const res = await app.inject({ method: 'GET', url: `/api/pages/${page.id}/export.${format}?view=mine`, headers: { cookie: sessionCookie } });
+        expect(res.statusCode).toBe(200);
+        expect(res.body, format).toContain('Alpha');
+        expect(res.body, format).not.toContain('Beta');
+      }
 
       await storage.deletePage(page.id, null, allowDelete);
     });

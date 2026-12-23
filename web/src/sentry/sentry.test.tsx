@@ -224,7 +224,7 @@ describe('the report dialog', () => {
     vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:shot', revokeObjectURL: () => {} }));
     wrap(<ReportProblemDialog onClose={() => {}} />, '/s/eng');
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'looks wrong' } });
-    expect(screen.getByText(/^Sent to the Folio team with the page address .* Page text is not included/)).toBeTruthy();
+    expect(screen.getByText(/^Sent to the people who run this Folio, with the page address .* Page text is not included/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Capture page' }));
     expect(screen.queryByRole('dialog', { name: 'Report a problem' })).toBeNull(); // out of the way of the capture

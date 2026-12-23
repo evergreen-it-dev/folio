@@ -53,12 +53,13 @@ const ACCESS_LOG_LIMIT = 100;
 export async function buildAccessMatrix(actor: User): Promise<AccessMatrixResponse> {
   if (!actor.isAdmin) throw forbidden('requires instance admin');
 
-  const [users, spaces, memberships, groups, groupRoleRows] = await Promise.all([
+  const [users, spaces, memberships, groups, groupRoleRows, groupMemberIds] = await Promise.all([
     store.listUsers(),
     storage.listSpaces(),
     store.listAllMemberships(),
     groupStore.listGroups({ includeArchived: true }),
     groupStore.listAllGroupRoles(),
+    groupStore.listAllGroupMemberIds(),
   ]);
 
   const roles: Record<string, Record<string, SpaceRole>> = {};
@@ -72,7 +73,7 @@ export async function buildAccessMatrix(actor: User): Promise<AccessMatrixRespon
     users: users.map((u) => ({ id: u.id, name: u.name, email: u.email, isAdmin: u.isAdmin, disabled: Boolean(u.disabled) })),
     spaces: spaces.map((s) => ({ slug: s.slug, name: s.name, visibility: s.visibility ?? 'private' })),
     roles,
-    groups: groups.map((g) => ({ id: g.id, slug: g.slug, name: g.name, memberCount: g.memberCount, archived: g.archivedAt !== null })),
+    groups: groups.map((g) => ({ id: g.id, slug: g.slug, name: g.name, memberCount: g.memberCount, memberIds: groupMemberIds.get(g.id) ?? [], archived: g.archivedAt !== null })),
     groupRoles,
   };
 }

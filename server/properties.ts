@@ -522,6 +522,7 @@ export async function updatePageProperties(pageId: string, body: UpdatePagePrope
   const entry = await storage.requireEntry(pageId);
   const store = propertiesStoreOf(entry.kind);
   if (store === 'none') throw badRequest('this page has no properties');
+  storage.requireStorableValue(body.properties);
   if (store === 'embedded') return updateEmbeddedProperties(entry, body, roleCanEdit);
   if (store === 'sidecar') return updateSidecarProperties(entry, body, roleCanEdit, actor ?? { name: 'Folio', email: 'folio@localhost' });
   if (store === 'manifest') return updateManifestProperties(entry, body, roleCanEdit);

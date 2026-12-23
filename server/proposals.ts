@@ -17,6 +17,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { User } from '../shared/contracts.js';
+import { PROPOSAL_CHANGED_CODE, PROPOSAL_STALE_CODE } from '../shared/proposals.js';
 import type { PageProposalDetail, PageProposalSummary, ProposalKind, ProposalStatus, AgentWriteMode } from '../shared/proposals.js';
 import { recordAudit } from './audit.js';
 import { isAgentPath } from './agentPath.js';
@@ -84,7 +85,7 @@ export function hashText(text: string): string {
 export async function currentText(pageId: string): Promise<string> {
   // A room still closing has not written its last text to the file yet: read after it has.
   await collab.roomSettled(pageId);
-  return collab.isDocLive(pageId) ? (collab.getLiveText(pageId) ?? (await storage.readFreshDocBody(pageId))) : await storage.readFreshDocBody(pageId);
+  return collab.getLiveText(pageId) ?? (await storage.readFreshDocBody(pageId));
 }
 
 // ---------------------------------------------------------------------------
@@ -112,9 +113,16 @@ interface ProposalRow {
   created_at: Date;
   updated_at: Date;
   decided_at: Date | null;
+  proposal_revision: string;
 }
 
-const SELECT = `SELECT p.*, a.name AS author_name, r.name AS reviewer_name
+/**
+ * What a proposal says, as one value: resubmitting replaces the row under the same id, so a decision names the version the
+ * reviewer read, and the claim below applies only to the row as it was loaded.
+ */
+const REVISION = `encode(sha256(convert_to(json_build_array(p.id, p.page_id, p.parent_path, p.title, p.base_hash, p.markdown)::text, 'UTF8')), 'hex')`;
+
+const SELECT = `SELECT p.*, a.name AS author_name, r.name AS reviewer_name, ${REVISION} AS proposal_revision
                   FROM page_proposals p
                   LEFT JOIN users a ON a.id = p.author_id
                   LEFT JOIN users r ON r.id = p.reviewer_id`;
@@ -154,6 +162,9 @@ function newPageKey(parentPath: string, title: string): string {
  * tells nobody again: reviewers were already told there is something to look at.
  */
 export async function submitProposal(input: Submission): Promise<SubmitResult> {
+  // Nothing could be stored: 400 here, not an error from the database.
+  storage.requireStorableText(input.title, 'title');
+  storage.requireStorableMarkdown(input.markdown);
   let title = input.title ?? '';
   let baseHash: string | null = null;
   let dedupeKey: string;
@@ -316,7 +327,7 @@ export async function getProposal(user: User, id: string): Promise<PageProposalD
   const hash = await currentHashOf(row);
   const summary = await summarize(row, { hash });
   const current = row.page_id && hash !== undefined ? await currentText(row.page_id) : null;
-  return { ...summary, markdown: row.markdown, currentMarkdown: current, currentHash: hash ?? null };
+  return { ...summary, proposalRevision: row.proposal_revision, markdown: row.markdown, currentMarkdown: current, currentHash: hash ?? null };
 }
 
 // ---------------------------------------------------------------------------
@@ -328,36 +339,56 @@ export interface Decision {
   comment?: string;
   /** For a stale proposal: the currentHash of the detail the reviewer was shown. */
   currentHash?: string;
+  /** The proposalRevision of that detail. Optional for older API clients; when sent, a replaced proposal is not decided. */
+  proposalRevision?: string;
+}
+
+function changedProposal(): HttpError {
+  return new HttpError(409, 'The proposal changed. Reload it and review the new differences before deciding.', PROPOSAL_CHANGED_CODE);
+}
+
+function staleProposal(): HttpError {
+  // The page has changed since the proposal: it can be accepted only by someone who was shown the differences.
+  return new HttpError(409, 'The page changed after this proposal was made: review the differences against the current text before accepting.', PROPOSAL_STALE_CODE);
 }
 
 export async function decideProposal(reviewer: User, id: string, decision: Decision): Promise<PageProposalDetail> {
+  storage.requireStorableText(decision.comment);
   const row = await loadRow(id);
   if (!row || !(await mayReview(reviewer, row))) throw notFound('proposal');
   if (row.status !== 'pending') throw conflict('this proposal has already been decided');
+  if (decision.proposalRevision !== undefined && decision.proposalRevision !== row.proposal_revision) throw changedProposal();
 
+  // The revision of the very text the check below looks at: the write is refused if anyone typed after this read.
+  let baseRevision: string | undefined;
   if (decision.decision === 'accept' && row.page_id) {
-    const hash = await currentHashOf(row);
-    if (hash === undefined) throw conflict('the page no longer exists; reject this proposal');
-    if (hash !== row.base_hash && decision.currentHash !== hash) {
-      // The page has changed since the proposal: it can be accepted only by someone who was shown the differences.
-      throw new HttpError(409, 'The page changed after this proposal was made: review the differences against the current text before accepting.', 'proposal_stale');
-    }
+    const entry = await storage.getEntry(row.page_id);
+    if (!entry || entry.kind !== 'doc') throw conflict('the page no longer exists; reject this proposal');
+    const current = await currentText(entry.id);
+    const hash = hashText(current);
+    if (hash !== row.base_hash && decision.currentHash !== hash) throw staleProposal();
+    baseRevision = collab.bodyRevision(current);
   }
 
   // Claim the row first: two reviewers pressing the button at once apply the text once.
+  // The revision condition: a resubmission since the row was loaded leaves it open.
   const claimed = await queryOne<{ id: string }>(
-    `UPDATE page_proposals SET status = $2, reviewer_id = $3, review_comment = $4, decided_at = now(), updated_at = now()
-      WHERE id = $1 AND status = 'pending' RETURNING id`,
-    [id, decision.decision === 'accept' ? 'accepted' : 'rejected', reviewer.id, decision.comment?.trim() || null],
+    `UPDATE page_proposals p SET status = $2, reviewer_id = $3, review_comment = $4, decided_at = now(), updated_at = now()
+      WHERE p.id = $1 AND p.status = 'pending' AND ${REVISION} = $5 RETURNING p.id`,
+    [id, decision.decision === 'accept' ? 'accepted' : 'rejected', reviewer.id, decision.comment?.trim() || null, row.proposal_revision],
   );
-  if (!claimed) throw conflict('this proposal has already been decided');
+  if (!claimed) {
+    if ((await loadRow(id))?.status === 'pending') throw changedProposal();
+    throw conflict('this proposal has already been decided');
+  }
 
   let resultPageId: string | null = null;
   if (decision.decision === 'accept') {
     try {
-      resultPageId = await applyAccepted(reviewer, row);
+      resultPageId = await applyAccepted(reviewer, row, baseRevision);
     } catch (err) {
-      await query("UPDATE page_proposals SET status = 'pending', reviewer_id = NULL, review_comment = NULL, decided_at = NULL WHERE id = $1", [id]);
+      await reopen(id);
+      if (err instanceof collab.RevisionConflictError) throw staleProposal();
       throw err;
     }
     if (resultPageId) await query('UPDATE page_proposals SET result_page_id = $2 WHERE id = $1', [id, resultPageId]);
@@ -378,12 +409,23 @@ export async function decideProposal(reviewer: User, id: string, decision: Decis
   return getProposal(reviewer, id);
 }
 
+/** Puts back in the queue a claimed proposal whose text could not be written. */
+async function reopen(id: string): Promise<void> {
+  try {
+    await query("UPDATE page_proposals SET status = 'pending', reviewer_id = NULL, review_comment = NULL, decided_at = NULL WHERE id = $1", [id]);
+  } catch (err) {
+    // The author sent a newer proposal while this one was claimed, and only one of the two can be open: that one replaces it.
+    if ((err as { code?: string }).code !== '23505') throw err;
+    await query("UPDATE page_proposals SET status = 'rejected', reviewer_id = NULL, review_comment = NULL, decided_at = now() WHERE id = $1", [id]);
+  }
+}
+
 /** Writes the accepted text through the path every direct write takes. Returns the id of a page that was created. */
-async function applyAccepted(reviewer: User, row: ProposalRow): Promise<string | null> {
+async function applyAccepted(reviewer: User, row: ProposalRow, baseRevision: string | undefined): Promise<string | null> {
   const space = row.space_slug;
   gitSync.recordEditor(space, { name: reviewer.name, email: reviewer.email });
   if (row.page_id) {
-    await collab.editDocBody(row.page_id, row.markdown);
+    await collab.editDocBody(row.page_id, row.markdown, undefined, undefined, baseRevision);
     gitSync.noteActivity(space);
     recordAudit(reviewer.id, 'page.updated', row.page_id, { source: 'proposal', proposalId: row.id, authorId: row.author_id, tokenId: row.token_id });
     return null;
@@ -395,9 +437,9 @@ async function applyAccepted(reviewer: User, row: ProposalRow): Promise<string |
     const { icon, cover, body } = storage.splitLeadingFrontmatter(row.markdown);
     const added = body.replace(/^\s*#\s+[^\n]*\n?/, '').trim();
     if (added) {
-      await collab.roomSettled(day.id);
-      const current = await storage.readFreshDocBody(day.id);
-      await collab.editDocBody(day.id, `${current.trimEnd()}\n\n${added}\n`, icon, cover);
+      // What is on screen, not only what has reached the file; and only if it is still that when written.
+      const current = await currentText(day.id);
+      await collab.editDocBody(day.id, `${current.trimEnd()}\n\n${added}\n`, icon, cover, collab.bodyRevision(current));
     }
     gitSync.noteActivity(space);
     recordAudit(reviewer.id, 'page.updated', day.id, { source: 'proposal', proposalId: row.id, authorId: row.author_id, tokenId: row.token_id });

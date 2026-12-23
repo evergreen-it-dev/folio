@@ -52,6 +52,8 @@ export interface PageProposalSummary {
 }
 
 export interface PageProposalDetail extends PageProposalSummary {
+  /** Identifies what this detail shows. A resubmission keeps the id and changes this; send it back with the decision. */
+  proposalRevision: string;
   /** The proposed body text. */
   markdown: string;
   /** The page text right now; null for a page that does not exist yet. */
@@ -81,6 +83,8 @@ export const decideProposalBodySchema = z.object({
   comment: z.string().trim().max(2_000).optional(),
   /** Required to accept a stale proposal: the currentHash of the detail the reviewer looked at. */
   currentHash: z.string().max(128).optional(),
+  /** The proposalRevision of that detail. Optional for older clients; when sent, a replaced proposal is not decided (409 proposal_changed). */
+  proposalRevision: z.string().max(128).optional(),
 });
 export type DecideProposalBody = z.infer<typeof decideProposalBodySchema>;
 
@@ -92,3 +96,4 @@ export interface ProposedResult {
 }
 
 export const PROPOSAL_STALE_CODE = 'proposal_stale';
+export const PROPOSAL_CHANGED_CODE = 'proposal_changed';

@@ -4,16 +4,19 @@
  * MCP tool `journal_day`.
  */
 import * as fs from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
 import * as fastifyCookieModule from '@fastify/cookie';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import type * as Y from 'yjs';
 import type { ApiTokenScope, User } from '../shared/contracts.js';
 import type { JournalDayResponse, JournalListResponse } from '../shared/journal.js';
 import * as authStore from './auth/store.js';
 import * as session from './auth/session.js';
+import * as collab from './collab.js';
 import * as pool from './db/pool.js';
 import { query } from './db/pool.js';
 import { deleteTestSpace, setUpTestSchema } from './db/testSchema.js';
@@ -312,6 +315,39 @@ describe('journal (real PG)', () => {
     expect(decided.statusCode).toBe(200);
     expect(await bodyOf(day.id)).toBe('# 2026-12-14\n\n- agent standup note\n');
     expect(await query('SELECT 1 FROM pages_index WHERE space_slug = $1 AND path LIKE $2', [space, 'journal/2026-12-14%'])).toHaveLength(1);
+  });
+
+  it('review: appending to an open day keeps text that has not reached the file, and text typed during the write', async () => {
+    const date = '2026-12-10';
+    const day = (await openDay(date, 'admin')).json() as JournalDayResponse;
+    const [{ id }] = await query<{ id: string }>(
+      `INSERT INTO page_proposals (space_slug, parent_path, title, dedupe_key, markdown, author_id, token_id, source)
+       VALUES ($1, 'journal', $2, $3, $4, $5, 'tok-open', 'mcp') RETURNING id`,
+      [space, date, `new:journal/${date}`, `# ${date}\n\n- agent note\n`, editor.id],
+    );
+    const decide = () => app.inject({ method: 'POST', url: `/api/proposals/${id}/decision`, headers: cookies.admin, payload: { decision: 'accept' } });
+    await collab.ensureDocSeeded(day.id);
+    const rooms = (createRequire(import.meta.url)('y-websocket/bin/utils') as { docs: Map<string, Y.Doc> }).docs;
+    const text = rooms.get(day.id)!.getText('content');
+    text.insert(text.length, '- typed, not saved yet\n');
+
+    const edit = collab.editDocBody;
+    const spy = vi.spyOn(collab, 'editDocBody').mockImplementationOnce(async (...args) => {
+      text.insert(text.length, '- typed during the accept\n');
+      return edit(...args);
+    });
+    try {
+      const refused = await decide();
+      expect(text.toString()).toContain('- typed, not saved yet\n- typed during the accept\n');
+      expect(text.toString()).not.toContain('agent note');
+      expect(refused.statusCode).toBe(409);
+      expect(await query('SELECT status FROM page_proposals WHERE id = $1', [id])).toEqual([{ status: 'pending' }]);
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect((await decide()).statusCode).toBe(200);
+    expect(text.toString()).toMatch(/typed, not saved yet[\s\S]*typed during the accept[\s\S]*agent note/);
   });
 
   it('turning the journal off keeps the pages and answers 400 again', async () => {

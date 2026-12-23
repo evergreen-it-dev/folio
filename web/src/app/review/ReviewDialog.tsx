@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import type { PageProposalSummary } from '@shared/proposals';
-import { PROPOSAL_STALE_CODE } from '@shared/proposals';
+import { PROPOSAL_CHANGED_CODE, PROPOSAL_STALE_CODE } from '@shared/proposals';
 import { api, ApiError } from '../api';
 import { useApiErrorText } from '../errorText';
 import { formatDateTime } from '../formatDate';
@@ -20,6 +20,15 @@ export interface ReviewDialogProps {
 
 function sourceLabel(t: (key: string) => string, p: PageProposalSummary): string {
   return t(`review.source.${p.source}`);
+}
+
+/** The message for a 409 that means "what you looked at is out of date"; undefined for any other error. */
+function conflictMessage(err: unknown): string | undefined {
+  if (!(err instanceof ApiError)) return undefined;
+  const code = (err.body as { code?: string } | undefined)?.code;
+  if (code === PROPOSAL_CHANGED_CODE) return 'review.proposalChanged';
+  if (code === PROPOSAL_STALE_CODE) return 'review.staleAgain';
+  return undefined;
 }
 
 /**
@@ -54,6 +63,8 @@ export function ReviewDialog({ space, proposalId, onClose }: ReviewDialogProps) 
     mutationFn: (decision: 'accept' | 'reject') =>
       api.decideProposal(activeId!, {
         decision,
+        // Which version of the proposal is on screen.
+        ...(proposal?.proposalRevision ? { proposalRevision: proposal.proposalRevision } : {}),
         ...(comment.trim() ? { comment: comment.trim() } : {}),
         // What the diff on screen was drawn against; the server demands it for a stale proposal.
         ...(decision === 'accept' && proposal?.currentHash ? { currentHash: proposal.currentHash } : {}),
@@ -66,8 +77,8 @@ export function ReviewDialog({ space, proposalId, onClose }: ReviewDialogProps) 
       void queryClient.invalidateQueries({ queryKey: ['resolve'] });
     },
     onError: (err) => {
-      // The page moved again while the diff was open: reload the detail so the NEW differences are what the reviewer sees.
-      if (err instanceof ApiError && (err.body as { code?: string } | undefined)?.code === PROPOSAL_STALE_CODE) {
+      // The page or the proposal moved while the diff was open: reload the detail so the NEW differences are what the reviewer sees.
+      if (conflictMessage(err)) {
         void queryClient.invalidateQueries({ queryKey: ['proposal'] });
         void queryClient.invalidateQueries({ queryKey: ['proposals'] });
       }
@@ -134,9 +145,7 @@ export function ReviewDialog({ space, proposalId, onClose }: ReviewDialogProps) 
               </label>
               {decide.isError && (
                 <p role="alert" className="text-xs text-red-600 dark:text-red-400">
-                  {decide.error instanceof ApiError && (decide.error.body as { code?: string } | undefined)?.code === PROPOSAL_STALE_CODE
-                    ? t('review.staleAgain')
-                    : errorText(decide.error, 'review.decideFailed')}
+                  {conflictMessage(decide.error) ? t(conflictMessage(decide.error)!) : errorText(decide.error, 'review.decideFailed')}
                 </p>
               )}
               {decide.isSuccess && <p role="status" className="text-xs text-green-700 dark:text-green-400">{t('review.decided')}</p>}

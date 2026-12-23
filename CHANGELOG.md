@@ -27,6 +27,12 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ### Fixed
 
+- "Report a problem" says that the report goes to the people who run this Folio, into their own Sentry project. It named the Folio team, which does not receive these reports (reported in #102).
+- The confirmation before a space becomes private no longer lists people who keep access through a group among those who lose it, and its text says that access through a group counts (reported in #100).
+- A table filter "is me" on a person column shows the rows of the signed-in person. In the browser the table was always empty, and Markdown and YAML exports compared the email address instead of the username (reported in #98).
+- **Accepting a proposal no longer overwrites text typed at the same moment.** The write is refused with `409` and the proposal stays open, for a page and for a journal day that already exists (appending now also keeps text that had not reached the file yet). A proposal that its author replaces while you are reading it is not decided in its place: the web app sends the optional `proposalRevision` of the proposal's detail with its decision; API clients that omit it work as before (reported in #92).
+- A page is no longer read as empty over REST and MCP, or written to, while its editing session is still loading (reported in #92).
+- A NUL character in a title, a space name, page text, table or form content, properties or an icon is refused with `400` before anything is written. Before, a page could be left behind without a working index entry (reported in #92).
 - CSV and TSV import through the API ticks a checkbox for `TRUE`, `Yes` and the same words in the interface languages. Before, only `[x]` counted, and every other value was imported as unchecked (reported in #96).
 - Spanish, Brazilian Portuguese, French, Japanese and Korean no longer show English in the "Connect a git repository" confirmation, the ZIP export hint and three access and audit log entries added in 0.4.14 (reported in #94).
 - Pinned table headers stay visible while the page scrolls in both Reading and Live edit. Hover over the pin or focus it with the keyboard for an explanation.

@@ -7,16 +7,19 @@
  * open proposal without telling the reviewers twice.
  */
 import * as fs from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
 import * as fastifyCookieModule from '@fastify/cookie';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import type * as Y from 'yjs';
 import type { ApiTokenScope, User } from '../shared/contracts.js';
 import type { PageProposalDetail, PageProposalSummary, ProposalListResponse } from '../shared/proposals.js';
 import * as authStore from './auth/store.js';
 import * as session from './auth/session.js';
+import * as collab from './collab.js';
 import * as pool from './db/pool.js';
 import { query } from './db/pool.js';
 import { deleteTestSpace, setUpTestSchema } from './db/testSchema.js';
@@ -457,5 +460,104 @@ describe('agent write mode and the review queue (real PG)', () => {
     } finally {
       await deleteTestSpace(own);
     }
+  });
+
+  /** A new page sent for review, with its live room open (as with a browser tab on it). */
+  async function proposeOnOpenPage(title: string, token: string) {
+    await setMode('review');
+    const page = await storage.createPage({ space, parentPath: '', title, kind: 'doc' }, { docBody: `# ${title}\n\nOriginal.\n` });
+    const queued = await withMcp(agentOwner, token, (call) => call('update_page', { id: page.id, markdown: `# ${title}\n\nProposed.\n` }));
+    await collab.ensureDocSeeded(page.id);
+    const rooms = (createRequire(import.meta.url)('y-websocket/bin/utils') as { docs: Map<string, Y.Doc> }).docs;
+    const text = rooms.get(page.id)!.getText('content');
+    return { page, text, shown: await detail(String(queued.structured?.proposalId)) };
+  }
+
+  /** Runs `during` after the decision has checked the page and before it writes it. */
+  function beforeTheWrite(during: () => void | Promise<void>) {
+    const edit = collab.editDocBody;
+    return vi.spyOn(collab, 'editDocBody').mockImplementationOnce(async (...args) => {
+      await during();
+      return edit(...args);
+    });
+  }
+
+  it('keeps text typed between the check and the write of an accepted proposal, and leaves it open', async () => {
+    const { page, text, shown } = await proposeOnOpenPage('Typed meanwhile', 'tok-window');
+    const spy = beforeTheWrite(() => text.insert(text.length, 'Typed here.\n'));
+    try {
+      const refused = await decide('editor', shown.id, { decision: 'accept', proposalRevision: shown.proposalRevision, currentHash: shown.currentHash });
+      expect(text.toString()).toBe('# Typed meanwhile\n\nOriginal.\nTyped here.\n');
+      expect(refused.statusCode).toBe(409);
+      expect(refused.json()).toMatchObject({ code: 'proposal_stale' });
+      const again = await detail(shown.id);
+      expect(again).toMatchObject({ status: 'stale', decidedAt: null, reviewerName: null, currentMarkdown: text.toString() });
+      // Seen now, so it can be accepted.
+      expect((await decide('editor', shown.id, { decision: 'accept', proposalRevision: again.proposalRevision, currentHash: again.currentHash })).statusCode).toBe(200);
+      expect(text.toString()).toBe('# Typed meanwhile\n\nProposed.\n');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('does not decide a proposal its author replaced after the reviewer read it', async () => {
+    const { page, text, shown } = await proposeOnOpenPage('Replaced', 'tok-replace');
+    await withMcp(agentOwner, 'tok-replace', async (call) => {
+      expect((await call('update_page', { id: page.id, markdown: 'Unseen.' })).structured?.proposalId).toBe(shown.id);
+    });
+    for (const decision of ['accept', 'reject']) {
+      const refused = await decide('editor', shown.id, { decision, proposalRevision: shown.proposalRevision, currentHash: shown.currentHash });
+      expect(refused.statusCode).toBe(409);
+      expect(refused.json()).toMatchObject({ code: 'proposal_changed' });
+    }
+    expect(text.toString()).toBe('# Replaced\n\nOriginal.\n');
+    const latest = await detail(shown.id);
+    expect(latest).toMatchObject({ status: 'pending', markdown: 'Unseen.' });
+    // A client that sends no proposalRevision keeps working.
+    expect((await decide('editor', shown.id, { decision: 'accept' })).statusCode).toBe(200);
+    expect(text.toString()).toBe('Unseen.');
+  });
+
+  it('leaves a proposal replaced while its decision was being made open, also for an older client', async () => {
+    const { page, text, shown } = await proposeOnOpenPage('In flight', 'tok-flight');
+    const entry = storage.getEntry;
+    const spy = vi.spyOn(storage, 'getEntry');
+    let replaced = false;
+    spy.mockImplementation(async (id) => {
+      // The first look at the page by the decision comes after it has loaded the proposal.
+      if (id === page.id && !replaced) {
+        replaced = true;
+        await query('UPDATE page_proposals SET markdown = $2 WHERE id = $1', [shown.id, 'Replacement.']);
+      }
+      return entry(id);
+    });
+    try {
+      const refused = await decide('editor', shown.id, { decision: 'accept' });
+      expect(refused.statusCode).toBe(409);
+      expect(refused.json()).toMatchObject({ code: 'proposal_changed' });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(text.toString()).toBe('# In flight\n\nOriginal.\n');
+    expect(await detail(shown.id)).toMatchObject({ status: 'pending', markdown: 'Replacement.' });
+  });
+
+  it('keeps one open proposal when a newer one arrives during an accept that then fails', async () => {
+    const { page, text, shown } = await proposeOnOpenPage('Both', 'tok-both');
+    let newer = '';
+    const spy = beforeTheWrite(async () => {
+      text.insert(text.length, 'Typed here.\n');
+      const sent = await withMcp(agentOwner, 'tok-both', (call) => call('update_page', { id: page.id, markdown: 'Newer.' }));
+      newer = String(sent.structured?.proposalId);
+    });
+    try {
+      const refused = await decide('editor', shown.id, { decision: 'accept', proposalRevision: shown.proposalRevision });
+      expect(refused.statusCode).toBe(409);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await detail(shown.id)).toMatchObject({ status: 'rejected', reviewerName: null });
+    expect(await detail(newer)).toMatchObject({ status: 'pending', markdown: 'Newer.' });
+    expect(text.toString()).toContain('Typed here.');
   });
 });

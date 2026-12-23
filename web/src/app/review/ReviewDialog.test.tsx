@@ -42,7 +42,7 @@ const summary: PageProposalSummary = {
   decidedAt: null,
   resultPageId: null,
 };
-const detail: PageProposalDetail = { ...summary, markdown: '# Handbook\n\nlimit is 5\n', currentMarkdown: '# Handbook\n\nlimit is 3 (typed)\n', currentHash: 'hash-now' };
+const detail: PageProposalDetail = { ...summary, proposalRevision: 'first', markdown: '# Handbook\n\nlimit is 5\n', currentMarkdown: '# Handbook\n\nlimit is 3 (typed)\n', currentHash: 'hash-now' };
 
 function stub(handler: (url: string, init?: RequestInit) => unknown) {
   const fn = vi.fn((url: string, init?: RequestInit) => Promise.resolve({ ok: true, status: 200, statusText: '', json: () => Promise.resolve(handler(url, init)) }));
@@ -74,7 +74,7 @@ describe('ReviewDialog', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Accept the changes anyway' }));
     await waitFor(() => expect(fn.mock.calls.some(([url, init]) => String(url).endsWith('/api/proposals/p1/decision') && init?.method === 'POST')).toBe(true));
     const post = fn.mock.calls.find(([url]) => String(url).endsWith('/decision'))!;
-    expect(JSON.parse(String(post[1]?.body))).toEqual({ decision: 'accept', currentHash: 'hash-now' });
+    expect(JSON.parse(String(post[1]?.body))).toEqual({ decision: 'accept', proposalRevision: 'first', currentHash: 'hash-now' });
   });
 });
 

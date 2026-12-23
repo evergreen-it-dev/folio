@@ -1223,6 +1223,8 @@ export interface AccessMatrixGroup {
   slug: string;
   name: string;
   memberCount: number;
+  /** User ids of the members: who keeps access to a private space through this group. */
+  memberIds: string[];
   archived: boolean;
 }
 export interface AccessMatrixResponse {
