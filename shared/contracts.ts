@@ -228,6 +228,12 @@ export const searchHitSchema = z.object({
   /** Wave 3 (search v2), additive: the page kind and its normalized tags. Older servers omit them. */
   kind: pageKindSchema.optional(),
   tags: z.array(z.string()).optional(),
+  /** Agent search only: this hit matched ordinary words independently, after any strict hits. */
+  relaxed: z.boolean().optional(),
+  /** Last search_pages hit only, when another visible hit follows. */
+  hasMore: z.boolean().optional(),
+  /** Matching document headings from the page index, best first (agent search only). */
+  sections: z.array(z.object({ text: z.string(), slug: z.string(), line: z.number() })).optional(),
 });
 export type SearchHit = z.infer<typeof searchHitSchema>;
 
@@ -1502,7 +1508,7 @@ export interface ErrorResponse {
 // this module) before this move — the block used to sit at the bottom of
 // the file, after userSchema.
 
-export const uiLanguageSchema = z.enum(['uk', 'en', 'ko', 'ja', 'es', 'pt', 'fr']);
+export const uiLanguageSchema = z.enum(['uk', 'en', 'ko', 'ja', 'es', 'pt', 'fr', 'de']);
 export type UiLanguage = z.infer<typeof uiLanguageSchema>;
 export const DEFAULT_UI_LANGUAGE: UiLanguage = 'uk';
 

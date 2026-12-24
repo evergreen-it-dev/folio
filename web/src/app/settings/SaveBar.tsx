@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import type { AppearanceFile } from '@shared/contracts';
 import type { AppearanceController } from './useAppearance';
 import type { SettingsTab } from './appearanceLogic';
-import { collapseUnchanged, diffLines } from './lineDiff';
+import { collapseUnchanged, diffLines } from '@shared/lineDiff';
 import '../i18n/register';
 
 export interface SaveBarProps {

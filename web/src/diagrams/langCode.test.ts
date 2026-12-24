@@ -24,6 +24,11 @@ describe('mapToExcalidrawLangCode', () => {
     expect(mapToExcalidrawLangCode('FR-ca')).toBe('fr-FR');
   });
 
+  it('maps German to the shipped de-DE locale', () => {
+    expect(mapToExcalidrawLangCode('de')).toBe('de-DE');
+    expect(mapToExcalidrawLangCode('DE-at')).toBe('de-DE');
+  });
+
   it('maps uk to Excalidraw\'s uk-UA locale', () => {
     expect(mapToExcalidrawLangCode('uk')).toBe('uk-UA');
   });
@@ -38,7 +43,7 @@ describe('mapToExcalidrawLangCode', () => {
   });
 
   it('falls back to "en" for an unrecognized or missing language', () => {
-    expect(mapToExcalidrawLangCode('de')).toBe('en');
+    expect(mapToExcalidrawLangCode('it')).toBe('en');
     expect(mapToExcalidrawLangCode('ru')).toBe('en');
     expect(mapToExcalidrawLangCode(undefined)).toBe('en');
     expect(mapToExcalidrawLangCode(null)).toBe('en');

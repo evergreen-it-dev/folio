@@ -142,7 +142,7 @@ describe('POST /api/spaces/:space/sync — role gate', () => {
       await storage.writeDocBody(id, '# Base\n');
       const { absPath } = await storage.requireEntry(id);
       const merged = (await fs.readFile(absPath, 'utf8')).replace('Base', 'Remote');
-      const queued = vi.spyOn(storage, 'writeDocBody');
+      const queued = vi.spyOn(storage, 'rewriteDocBody');
       let release!: () => void;
       const gate = new Promise<void>((resolve) => { release = resolve; });
       const writer = storage.withDocFileLock(id, () => gate);

@@ -8,6 +8,7 @@ export const YES_WORDS: readonly string[] = [
   'sí',
   'sim',
   'oui',
+  'ja',
 ];
 
 export const NO_WORDS: readonly string[] = [
@@ -15,6 +16,7 @@ export const NO_WORDS: readonly string[] = [
   'ні',
   'não',
   'non',
+  'nein',
 ];
 
 const CHECKED_TEXT = new Set(['[x]', 'x', 'true', '1', ...YES_WORDS]);

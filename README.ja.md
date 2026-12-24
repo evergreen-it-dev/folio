@@ -1,6 +1,6 @@
 # Folio (foliowiki)
 
-[English](README.md) · [Українська](README.uk.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Français](README.fr.md)
+[English](README.md) · [Українська](README.uk.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Français](README.fr.md) · [Deutsch](README.de.md)
 
 **人とAIエージェントのためのAI Wikiと共有のセカンドブレイン。NotionやConfluenceに代わるオープンソースです。**
 チームのWikiはGitの中にあります。メンバーはブラウザで同時にリアルタイム編集でき、AIエージェントはMCP経由で同じページを読み書きします。セルフホストは1つのコマンドで始められます。
@@ -53,7 +53,7 @@ docker compose up -d
 - **アクセス管理。** ロール、ページ単位の制限、グループ、シングルサインオン、監査ログに対応しています。
 - **スペースをWebサイトとして公開。** 読み取り専用のサイトとして公開でき、検索とAsk AIも提供できます。
 - **Folio AI。** チーム自身のページを根拠に、出典付きで回答する組み込みアシスタントです。回答が役立っているかを管理者が確認できる分析もあります。ご自身のAPIキーで利用でき、スペースごとに専用エージェント(`.agent`)も置けます。
-- **インターフェース言語。** 英語、ウクライナ語、韓国語、日本語、スペイン語、ブラジルポルトガル語、フランス語に対応しています。日本語、スペイン語、ブラジルポルトガル語、フランス語は次のリリースで提供されます([CHANGELOG.md](CHANGELOG.md)の Unreleased を参照)。
+- **インターフェース言語。** 英語、ウクライナ語、韓国語、日本語、スペイン語、ブラジルポルトガル語、フランス語、ドイツ語に対応しています。日本語、スペイン語、ブラジルポルトガル語、フランス語、ドイツ語は次のリリースで提供されます([CHANGELOG.md](CHANGELOG.md)の Unreleased を参照)。
 
 短い紹介動画(英語、音声は合成)もあります。[Gitに置くチームWiki](https://youtu.be/tm1xB9x9HeY)、[MCP経由でAIエージェントがWikiを更新する様子](https://youtu.be/3ORtBgYlIeY)をご覧ください。
 
@@ -65,7 +65,7 @@ FolioはチームのためのLLM Wikiです。エージェントがMarkdownペ�
 
 [![evergreen-it-dev/folio MCP server](https://glama.ai/mcp/servers/evergreen-it-dev/folio/badges/score.svg)](https://glama.ai/mcp/servers/evergreen-it-dev/folio)
 
-**MCPサーバー。** `/mcp` で58のツールを提供します。スペースの一覧と検索、ページの読み取り・書き込み・移動、フォームの作成、データテーブルの照会と更新、ホワイトボードやObsidianのベースの作成と編集、インタラクティブなアーティファクトの公開、履歴やコメントの読み書き、リンクグラフの取得などが可能です。接続には個人アクセストークンを使うか、ベンダーのクラウドで動くクライアント(claude.ai、Claude Desktop、ChatGPT)ではOAuth 2.1を使います。ChatGPTのディープリサーチ用に `search` と `fetch` も用意しています。
+**MCPサーバー。** `/mcp` で59のツールを提供します。スペースの一覧と検索、ページの読み取り・書き込み・移動、フォームの作成、データテーブルの照会と更新、ホワイトボードやObsidianのベースの作成と編集、インタラクティブなアーティファクトの公開、履歴やコメントの読み書き、リンクグラフの取得などが可能です。接続には個人アクセストークンを使うか、ベンダーのクラウドで動くクライアント(claude.ai、Claude Desktop、ChatGPT)ではOAuth 2.1を使います。ChatGPTのディープリサーチ用に `search` と `fetch` も用意しています。
 
 ```bash
 claude mcp add folio --transport http https://wiki.example.com/mcp \

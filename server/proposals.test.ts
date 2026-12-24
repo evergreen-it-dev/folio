@@ -29,6 +29,7 @@ import { buildFolioMcpServer, MCP_WRITE_TOOL_NAMES } from './mcp.js';
 import { REVIEW_DIRECT_TOOL_NAMES, REVIEW_QUEUED_TOOL_NAMES, REVIEW_REFUSED_TOOL_NAMES } from './mcpReviewGuard.js';
 import { listNotifications } from './notifications/routes.js';
 import * as pageAccess from './pageAccess.js';
+import * as proposals from './proposals.js';
 import { registerProposalRoutes } from './proposalsRoutes.js';
 import { registerRoutes } from './routes.js';
 import * as storage from './storage.js';
@@ -337,6 +338,44 @@ describe('agent write mode and the review queue (real PG)', () => {
     expect(told).toMatchObject({ pageId: null, payload: { decision: 'rejected', pageTitle: 'Never made' } });
   });
 
+  it('creates the reviewed page with its final body and metadata in one write', async () => {
+    await setMode('review');
+    const first = await withMcp(agentOwner, 'tok-one-write', (call) => call('create_page', { space, parentPath: '', title: 'Guide', markdown: '---\nicon: book\ncover: blue\n---\n# Manual\n\nReviewed.\n' }));
+    const id = String(first.structured?.proposalId);
+    // A second write is a window: it can fail (an empty page stays behind) or land on text typed into the new page.
+    const spy = vi.spyOn(collab, 'editDocBody').mockRejectedValueOnce(new Error('second write failed'));
+    try {
+      const accepted = await decide('editor', id, { decision: 'accept' });
+      const pages = await query("SELECT path, title, icon, cover FROM pages_index WHERE space_slug = $1 AND path LIKE 'guide%'", [space]);
+      expect(pages).toEqual([{ path: 'guide.md', title: 'Manual', icon: 'book', cover: 'blue' }]);
+      expect(accepted.statusCode).toBe(200);
+      expect(await pageText((accepted.json() as PageProposalDetail).resultPageId!)).toBe('# Manual\n\nReviewed.');
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('keeps the proposed title in the front matter of a reviewed MDX page', async () => {
+    const site = (await storage.createSpace('Review site ' + Date.now(), admin.id)).slug;
+    try {
+      await authStore.setMembership(site, editor.id, 'editor');
+      await storage.setSpaceRootPathCache(site, '', true);
+      const dir = path.join(storage.getSpaceDir(site), 'guides');
+      await fs.mkdir(dir);
+      await fs.writeFile(path.join(dir, 'index.mdx'), '# Guides\n');
+      const [{ id }] = await query<{ id: string }>(
+        `INSERT INTO page_proposals (space_slug, parent_path, title, dedupe_key, markdown, author_id, token_id)
+         VALUES ($1, 'guides', 'Guide', 'new:guides/guide', $2, $3, 'site') RETURNING id`,
+        [site, '# Manual\n', agentOwner.id],
+      );
+      expect((await decide('editor', id, { decision: 'accept' })).statusCode).toBe(200);
+      expect(await fs.readFile(path.join(dir, 'guide.mdx'), 'utf8')).toBe('---\ntitle: "Guide"\n---\n# Manual\n');
+    } finally {
+      await deleteTestSpace(site);
+    }
+  });
+
   it('back to direct: agents write at once again, and the open queue stays reviewable', async () => {
     expect((await setMode('direct')).statusCode).toBe(200);
     await withMcp(agentOwner, 'tok-d', async (call) => {
@@ -559,5 +598,48 @@ describe('agent write mode and the review queue (real PG)', () => {
     expect(await detail(shown.id)).toMatchObject({ status: 'rejected', reviewerName: null });
     expect(await detail(newer)).toMatchObject({ status: 'pending', markdown: 'Newer.' });
     expect(text.toString()).toContain('Typed here.');
+  });
+
+  it('queues a whole-page replacement behind a targeted edit, and a decision waits for it', async () => {
+    await setMode('review');
+    const page = await storage.createPage({ space, parentPath: '', title: 'Draft', kind: 'doc' });
+    const target = { space, pageId: page.id, author: agentOwner, tokenId: 'draft', source: 'mcp' as const };
+    const first = await proposals.submitProposal({ ...target, markdown: 'First draft.' });
+    const soon = <T>(p: Promise<T>) => Promise.race([p, new Promise((resolve) => setTimeout(resolve, 150))]);
+    let replacement!: Promise<proposals.SubmitResult>;
+    const edited = await proposals.submitPageEdit(target, async (text) => {
+      replacement = proposals.submitProposal({ ...target, markdown: 'Second draft.' });
+      // Give the replacement time to land if it can bypass the running edit.
+      await soon(replacement);
+      return text + ' Addition.';
+    });
+    expect(edited?.markdown).toBe('First draft. Addition.');
+    expect((await replacement).proposalId).toBe(first.proposalId);
+    expect((await detail(first.proposalId)).markdown).toBe('Second draft.');
+
+    let decision!: Promise<unknown>;
+    await proposals.submitPageEdit(target, async (text) => {
+      decision = proposals.decideProposal(editor, first.proposalId, { decision: 'reject' });
+      await soon(decision);
+      expect((await detail(first.proposalId)).status).toBe('pending');
+      return text + ' More.';
+    });
+    await decision;
+    expect((await detail(first.proposalId)).status).toBe('rejected');
+  });
+
+  it('adds targeted edits to the open proposal only while the page is the one it was made from', async () => {
+    await setMode('review');
+    const page = await storage.createPage({ space, parentPath: '', title: 'Added', kind: 'doc' }, { docBody: '# Added\n\nText.\n' });
+    const target = { space, pageId: page.id, author: agentOwner, tokenId: 'adds', source: 'mcp' as const };
+    const first = await proposals.submitPageEdit(target, async (text) => text + 'One.\n');
+    const second = await proposals.submitPageEdit(target, async (text) => text + 'Two.\n');
+    expect(second?.proposalId).toBe(first?.proposalId);
+    expect((await detail(first!.proposalId)).markdown).toBe('# Added\n\nText.\nOne.\nTwo.\n');
+    expect((await storage.readFreshDocBody(page.id))).toBe('# Added\n\nText.\n');
+    await storage.writeDocBody(page.id, '# Added\n\nSomebody else.\n');
+    await expect(proposals.submitPageEdit(target, async (text) => text + 'Three.\n')).rejects.toThrow('stale_proposal');
+    expect((await detail(first!.proposalId)).markdown).toBe('# Added\n\nText.\nOne.\nTwo.\n');
+    await expect(proposals.submitPageEdit({ ...target, tokenId: 'other' }, async (text) => text + '\0')).rejects.toThrow('NUL');
   });
 });

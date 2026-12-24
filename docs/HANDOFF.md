@@ -229,7 +229,7 @@ Claude artifact, a Cursor canvas, any self-contained HTML. Code: `server/artifac
   version column is read-only (`VersionBody`): a document is rendered, a table or
   base shows its file text, a board or a file is a preview.
 - "Highlight changes" diffs each version column against the leftmost column,
-  block by block (`compareDiff.ts` over `settings/lineDiff.ts`); text that is new
+  block by block (`compareDiff.ts` over `shared/lineDiff.ts`); text that is new
   or changed is green, text that is gone is red and struck through, placed where
   it used to be. It is capped for very large pages and only marks version
   columns. "Compare side by side" is offered to viewers too, and not for a page that
@@ -359,6 +359,12 @@ it are dropped until it reloads.
   also used for boards and the local asset store); the temporary files are
   excluded from every `git add -A` and orphans are removed by a scan. A live
   room never holds `\r`: CRLF and CR become LF wherever text enters a `Y.Text`.
+  `collab.changeDocBody` is the only write path for a body from REST or MCP. It
+  takes the new text or a synchronous transform of the current one. `edit_page`
+  works its edits out on a snapshot (`PageEditor`), and `writePageEdits` only moves
+  the finished splices onto the current text: never parse inside a `BodyTransform`,
+  it blocks the server. `getLiveText` is undefined while a room loads; fall back to
+  the file, never to an empty text.
   Before the server replaces all of a live room's text (a file changed while
   closed, a REST or MCP body write, "Take the version from Git") the old text
   goes to `page_text_backups` (migration 035, no foreign key on purpose, so a
@@ -995,7 +1001,7 @@ PostgreSQL, not in Git.
 
 ### Agents
 
-- **MCP** at `/mcp`, 58 tools, each with explicit `title` and
+- **MCP** at `/mcp`, 59 tools, each with explicit `title` and
   `readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`
   annotations, plus a short `instructions` text on `initialize`. `search` and `fetch` are read-only twins of `search_pages` and `read_page` with the same access rules; they exist because ChatGPT deep research and company knowledge only accept tools with exactly those names. Ready-made client setups live in `integrations/` (placeholders only), and `.claude-plugin/marketplace.json` makes the Claude Code plugin installable from this repository. It accepts a
   personal access token (`folio_pat_…`), a Folio OAuth access token
@@ -1031,8 +1037,19 @@ PostgreSQL, not in Git.
   breaks. stdout carries only the protocol; logs go to stderr and never
   contain the token. It needs no web build: `npm ci` and
   `node --import tsx server/mcpStdio.ts`.
+- **Parts of a page**: `server/pageOutline.ts` cuts a document into sections with
+  the index's own heading rules (`headingEntry` in `indexV2/parse.ts`), from the
+  text at hand, never from the index. `read_page` (`heading`, `startLine`) and
+  `edit_page` (`server/pageEdits.ts`) use it. Whether an insert lands in an open
+  block or swallows a heading is asked of the parser, never of a regex. `parsePiece`
+  in `server/markdownAst.ts` remembers texts that took over 100 ms to parse; go
+  through it, not `parseMarkdownAst`, for whole pages. In review mode
+  `proposals.submitPageEdit` builds on the token's open proposal, so edits in a
+  row add up, and refuses with `stale_proposal` once the page has changed.
 - **Markdown links**: `/share/<token>.md` returns a page, or a page with its
   subtree, as one Markdown document.
+- **`list_tree`** resolves `path` and counts `pagesBelow` on the tree already filtered
+  by `listablePageIds`; otherwise a count reveals hidden pages.
 - **The built-in assistant** runs on the server as a job, survives a closed
   browser, and uses the MCP tool implementations in-process. In Ask mode the
   write tools are refused by the server. The Cursor agent is given **no
@@ -1045,6 +1062,14 @@ PostgreSQL, not in Git.
   or page gets "not found", identical to a missing one. `toolAccess.test.ts`
   pins every read tool against a private space, a page hidden by page access
   and `.agent`.
+- **Agent search** (`relax` and `sections` in `server/search.ts`) is on for MCP and
+  the built-in assistant (public sites included) only; REST, the quick switcher and
+  the public search box stay strict. Words come from `Intl.Segmenter`, never from a
+  list for one language; no stop words either, rarity among visible pages does that job. A plain query of several words with fewer than three strict hits gets
+  relaxed hits appended; an explicit one (phrase, exclusion, filter) relaxes only
+  when nothing matched. Word frequencies are counted inside the SQL visibility
+  boundary, so a rank says nothing about hidden pages. `sections` reuses the
+  slugs and lines of `page_headings`.
 - **Run progress and timing** (`server/assistant/genProgress.ts`,
   `runTiming.ts`, `web/src/app/assistant/runStream.ts`). While the model writes a
   long tool call (a whole page) the SDK reports nothing, so the status line shows
@@ -1671,7 +1696,7 @@ Each of these was a real defect. They are here so that nobody pays twice.
 
 **Languages**
 
-- The interface ships in English, Ukrainian, Korean, Japanese, Spanish, Brazilian Portuguese and French. Which languages a build has
+- The interface ships in English, Ukrainian, Korean, Japanese, Spanish, Brazilian Portuguese, French and German. Which languages a build has
   is decided by the bundle files that exist (`web/src/*/i18n/<code>.json`,
   `server/i18n/<code>.json`, `web/src/emoji/keywords/<code>.ts`,
   `web/src/editor/emoji-aliases/<code>.ts`). New locales also need to be accepted
@@ -1679,13 +1704,13 @@ Each of these was a real defect. They are here so that nobody pays twice.
   mapped to an Excalidraw locale when its code differs. Migration 066 adds
   Korean without rewriting existing preferences, and migration 068 does the same
   for Japanese, and migration 069 (`069_user_lang_es_pt_fr.sql`) for Spanish (`es`), Brazilian Portuguese (`pt`; the
-  file code is `pt` because `toUiLanguage()` maps browser tags by their first two letters); the Docker image includes Noto CJK fonts for Korean, Chinese and
+  file code is `pt` because `toUiLanguage()` maps browser tags by their first two letters), and migration 080 (`080_user_lang_de.sql`) for German; the Docker image includes Noto CJK fonts for Korean, Chinese and
   Japanese PDF export. Existing language defaults and browser
   detection remain in place.
 - Spanish, Portuguese and French bundles carry a `_many` twin of every `_other` plural key
   (i18next does not fall back from the CLDR `many` category, so 1,000,000 would show
   the raw key); the bundle test allows these extra keys.
-- Korean, Japanese, Spanish, Portuguese and French are also wired into starter templates, palette labels, writing-rules
+- Korean, Japanese, Spanish, Portuguese, French and German are also wired into starter templates, palette labels, writing-rules
   feedback and Excalidraw's offline locale cache.
 - Code, comments, tests and the assistant's prompts are in English. Tests run
   in English; a test that needs language-specific text lives in a file of its own.

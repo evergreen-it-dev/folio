@@ -51,7 +51,7 @@ import { CANVAS_MAX_BYTES, canvasSearchText, parseJsonCanvas } from '../shared/c
 import { inlineMarkdownToPlainText } from '../shared/inlineText.js';
 import { docExtOf, isMdxPath, isStrongIndexName, stripDocExt } from '../shared/mdx.js';
 import { computeVerification, hasVerificationProps, pickVerificationProps, VERIFICATION_KEYS, type VerificationProps } from '../shared/verification.js';
-import { carryFrontmatterKeys, mergeFrontmatter, writeFrontmatterKeys, type FolioFrontmatter, type FrontmatterKeyEdit } from './frontmatter.js';
+import { carryFrontmatterKeys, mergeFrontmatter, opensFrontMatter, writeFrontmatterKeys, type FolioFrontmatter, type FrontmatterKeyEdit } from './frontmatter.js';
 import * as propsSidecar from './propsSidecar.js';
 import { ownProperties, reservedKeysOf } from './reservedPropertyKeys.js';
 import * as spaceFiles from './spaceFiles.js';
@@ -466,6 +466,7 @@ async function requireFileAtIndexedPath(abs: string): Promise<void> {
   });
 }
 
+export { opensFrontMatter };
 export { isAtomicTempName, removeOrphanTempFile, writeFileAtomic } from './atomicWrite.js';
 
 /**
@@ -2685,11 +2686,14 @@ export async function spacesWithWritingRules(spaces: readonly string[]): Promise
  * own. A same-named page claims the directory as its child container, so the
  * sidebar never renders X.md beside a misleading folder X.
  * `_templates/` is excluded (round 5 — reachable via listTemplates instead).
+ * `from` (a folder or page path, normalized here) returns only the node there,
+ * with everything below it; [] when `allowedPageIds` holds nothing at it, so a
+ * folder of hidden pages and one that does not exist are the same answer.
  */
-export async function getTree(space: string, allowedPageIds?: ReadonlySet<string>): Promise<TreeNode[]> {
+export async function getTree(space: string, allowedPageIds?: ReadonlySet<string>, from = ''): Promise<TreeNode[]> {
   if (!(await spaceExists(space))) throw notFound('space');
   const entries = (await listEntryMetadata(space)).filter((e) => !isUnderTemplates(e.relPath) && (!allowedPageIds || allowedPageIds.has(e.id)));
-  return buildTreeFromEntries(space, entries);
+  return buildTreeFromEntries(space, entries, normalizeDirParam(from));
 }
 
 /**
@@ -2705,7 +2709,7 @@ export async function getTemplatesTree(space: string, allowedPageIds?: ReadonlyS
   return root.children.find((n) => n.path === TEMPLATES_DIR_NAME)?.children ?? [];
 }
 
-function buildTreeFromEntries(space: string, entries: PageIndexEntry[]): TreeNode[] {
+function buildTreeFromEntries(space: string, entries: PageIndexEntry[], from = ''): TreeNode[] {
 
   const selfForDir = new Map<string, PageIndexEntry>();
   for (const e of entries) if (e.isIndex) selfForDir.set(e.dirPath, e);
@@ -2793,7 +2797,23 @@ function buildTreeFromEntries(space: string, entries: PageIndexEntry[]): TreeNod
     };
   }
 
-  return [buildDirNode('')];
+  /** The node at `rel`: a directory, the page that stands for one, or a leaf page. */
+  function nodeAt(rel: string): TreeNode | undefined {
+    if (neededDirs.has(rel)) return buildDirNode(rel);
+    const page = entries.find((e) => e.relPath === rel);
+    if (!page) return undefined;
+    if (selfForDir.get(page.dirPath) === page) return buildDirNode(page.dirPath);
+    for (const [dirPath, self] of claimedSelfForDir) if (self === page) return buildDirNode(dirPath);
+    return { ...toPageMeta(page), children: [] };
+  }
+  let start = nodeAt(from);
+  if (!start) {
+    // Another letter case or Unicode form of a path is accepted when only one path fits.
+    const fold = (p: string) => p.normalize('NFC').toLowerCase();
+    const similar = [...neededDirs, ...entries.map((e) => e.relPath)].filter((p) => fold(p) === fold(from));
+    if (similar.length === 1) start = nodeAt(similar[0]);
+  }
+  return start ? [start] : [];
 }
 
 // ---------------------------------------------------------------------------
@@ -3083,6 +3103,11 @@ export function normalizeFileStem(raw: string): string {
 export interface CreatePageInitial {
   /** The markdown BODY (no frontmatter) — becomes the file body instead of `# <title>`. */
   docBody?: string;
+  /** Name the file (and the MDX front matter title) after the requested title even when `docBody` has an H1 of its own: a reviewed page. */
+  keepRequestedTitle?: boolean;
+  /** Presentation fields of the submitted Markdown, written with the body in the same write. */
+  docIcon?: string;
+  docCover?: string;
   /** A rendered `.excalidraw.svg` with the scene embedded — replaces the blank 1x1 starter. */
   boardSvg?: string;
   /** kind 'base': the `.base` YAML (already validated by the caller) instead of the starter view. */
@@ -3133,10 +3158,11 @@ export async function createPage(body: CreatePageBody, initial?: CreatePageIniti
   // Whitespace-only content counts as "nothing supplied": the starter (`# <title>`)
   // keeps the page findable by name, where an empty file would be titled by its slug.
   const docBody = body.kind === 'doc' && initial?.docBody?.trim() ? initial.docBody : undefined;
-  if (docBody !== undefined) title = extractH1(docBody) ?? title;
+  if (docBody !== undefined && !initial?.keepRequestedTitle) title = extractH1(docBody) ?? title;
   const boardSvg = body.kind === 'board' && initial?.boardSvg ? initial.boardSvg : undefined;
   const fileStem = assertCreatableBody(body);
   requireStorableText(docBody);
+  requireStorableValue([initial?.docIcon, initial?.docCover]);
   requireStorableValue(body.columns);
   if (!(await spaceExists(body.space))) throw notFound('space');
 
@@ -3283,6 +3309,7 @@ export async function createPage(body: CreatePageBody, initial?: CreatePageIniti
       relPath = await uniqueRelPath(body.space, parentPath, fileStem ?? translitSlug(title), docExt);
       const abs = path.join(spaceDir(body.space), relPath);
       await idAtPath(relPath);
+      const fields = { icon: initial?.docIcon, cover: initial?.docCover };
       if (isLightFootprintSpace(body.space)) {
         // No Folio front matter at all: the id rides a claim into the scan below — the
         // path's own deterministic id unless the client minted one (offline create).
@@ -3291,10 +3318,11 @@ export async function createPage(body: CreatePageBody, initial?: CreatePageIniti
         // A new `.mdx` page in a docs folder of a site generator gets what that generator asks of every page: a
         // `title` in the front matter (Nimbus and Starlight refuse to build a page without one, and say "do not
         // repeat the title in the body"). A `.md` page keeps its `# Title`.
-        if (isMdxPath(relPath) && docBody === undefined) await persistDocFrontmatter(abs, {}, '', { raw: `---\ntitle: ${JSON.stringify(title)}\n---\n` });
-        else await persistDocFrontmatter(abs, {}, docBody ?? `# ${title}\n`);
+        if (isMdxPath(relPath) && (docBody === undefined || initial?.keepRequestedTitle)) {
+          await persistDocFrontmatter(abs, fields, docBody ?? '', { raw: `---\ntitle: ${JSON.stringify(title)}\n---\n` });
+        } else await persistDocFrontmatter(abs, fields, docBody ?? `# ${title}\n`);
       } else {
-        await persistDocFrontmatter(abs, { id }, docBody ?? `# ${title}\n`);
+        await persistDocFrontmatter(abs, { id, ...fields }, docBody ?? `# ${title}\n`);
       }
     }
     await scanPathsOrAll(body.space, { files: [relPath, ...writtenFiles] }, id);
@@ -4046,10 +4074,22 @@ export function pendingBodyWrite(id: string): Promise<unknown> | undefined {
 
 export async function writeDocBody(
   id: string, markdown: string, overrideIcon?: string | null, overrideCover?: string | null,
-  validate?: (currentBody: string) => void,
 ): Promise<PageMeta> {
-  return withDirectBodyWrite(id, async (entry) =>
-    (await writeLockedDocBody(entry, markdown, overrideIcon, overrideCover, undefined, validate)).meta);
+  return withDirectBodyWrite(id, async (entry) => (await writeLockedDocBody(entry, markdown, overrideIcon, overrideCover)).meta);
+}
+
+/**
+ * writeDocBody whose new body is made from the one on disk NOW, under the same locks: `rewrite` gets it and returns the
+ * new one, or null to write nothing at all, icon and cover included (it may throw: nothing is written then either).
+ * Answers with the body of the file before and after.
+ */
+export async function rewriteDocBody(
+  id: string, rewrite: (currentBody: string) => string | null, overrideIcon?: string | null, overrideCover?: string | null, keepInBody = false,
+): Promise<{ meta: PageMeta; before: string; after: string }> {
+  return withDirectBodyWrite(id, async (entry) => {
+    const { meta, bodies } = await writeLockedDocBody(entry, rewrite, overrideIcon, overrideCover, undefined, keepInBody);
+    return { meta, ...bodies! };
+  });
 }
 
 async function withDirectBodyWrite<T>(id: string, fn: (entry: PageIndexEntry) => Promise<T>): Promise<T> {
@@ -4191,10 +4231,40 @@ export async function writeDocBodyIfChanged(
   });
 }
 
+/** Folio's front matter keys of a page, as its row has them. */
+const folioKeysOf = (entry: PageIndexEntry): FolioFrontmatter => ({ id: docFileId(entry.space, entry.id), order: entry.explicitOrder, status: entry.explicitStatus, icon: entry.icon, cover: entry.cover });
+
+/**
+ * Refuses a body that would not be read back from the file: where a file has no front matter (light-footprint spaces),
+ * a `---` at the start of the body makes it one, and the text up to the next `---`, or all of it, is gone from the page.
+ */
+function requireBodyKept(raw: string | undefined, keys: FolioFrontmatter, body: string): void {
+  if (!opensFrontMatter(body)) return;
+  let kept: string | undefined;
+  try {
+    kept = matter(mergeFrontmatter(raw, keys, body), {}).content;
+  } catch {
+    // Read as front matter, and not even valid.
+  }
+  if (kept === undefined || !sameDocText(kept, body)) {
+    throw badRequest('a text that starts with `---` would be read as the front matter of this page and disappear from its text; nothing was written. Write a separator as `***`, and set properties with set_page_properties');
+  }
+}
+
+/** requireBodyKept for the page of an open room, whose text is changed without its file at hand. */
+export async function bodyKeptCheck(entry: PageIndexEntry): Promise<(body: string) => void> {
+  const raw = await lateWrite.readRepoTextFileOptional(entry.absPath);
+  return (body) => requireBodyKept(raw, folioKeysOf(entry), body);
+}
+
+/**
+ * `bodies` (the file's body before and after) comes with a `body` that is made from the current one. `keepInBody`
+ * refuses a new text that the file would not give back as the body (requireBodyKept).
+ */
 async function writeLockedDocBody(
-  entry: PageIndexEntry, markdown: string, overrideIcon?: string | null, overrideCover?: string | null,
-  entryHint?: PageIndexEntry, validate?: (currentBody: string) => void,
-): Promise<{ meta: PageMeta; written: boolean }> {
+  entry: PageIndexEntry, body: string | ((currentBody: string) => string | null), overrideIcon?: string | null, overrideCover?: string | null,
+  entryHint?: PageIndexEntry, keepInBody = false,
+): Promise<{ meta: PageMeta; written: boolean; bodies?: { before: string; after: string } }> {
   const { id } = entry;
   if (entry.kind !== 'doc') throw badRequest('page is not a document');
   const icon = resolveIconCoverOverride(overrideIcon, entry.icon);
@@ -4216,9 +4286,14 @@ async function writeLockedDocBody(
     }
     if (expectedId !== undefined && fileId !== expectedId) throw conflict('the file at the remembered path is not this page any more; not overwriting it');
   }
-  if (validate && raw !== undefined) validate(matter(raw).content);
-  const next = mergeFrontmatter(raw, { id: docFileId(entry.space, entry.id), order: entry.explicitOrder, status: entry.explicitStatus, icon, cover }, markdown);
-  if (raw !== undefined && sameDocText(next, raw)) return { meta: toPageMeta(entry), written: false };
+  const before = typeof body === 'string' ? undefined : matter(raw).content;
+  const unchanged = () => ({ meta: toPageMeta(entry), written: false, bodies: before === undefined ? undefined : { before, after: before } });
+  const markdown = typeof body === 'string' ? body : body(before!);
+  if (markdown === null) return unchanged();
+  const keys = { ...folioKeysOf(entry), icon, cover };
+  if (keepInBody) requireBodyKept(raw, keys, markdown);
+  const next = mergeFrontmatter(raw, keys, markdown);
+  if (raw !== undefined && sameDocText(next, raw)) return unchanged();
   await writeFileAtomic(entry.absPath, next);
   try {
     if (icon !== entry.icon || cover !== entry.cover) {
@@ -4226,7 +4301,8 @@ async function writeLockedDocBody(
       entry.icon = icon;
       entry.cover = cover;
     }
-    return { meta: await patchEntryContent(entry, markdown), written: true };
+    const meta = await patchEntryContent(entry, markdown);
+    return { meta, written: true, bodies: before === undefined ? undefined : { before, after: matter(next, {}).content } };
   } catch (err) {
     throw new FileWrittenError(err);
   }

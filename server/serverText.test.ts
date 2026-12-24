@@ -14,7 +14,7 @@ describe('serverText', () => {
   });
 
   it('falls back to the browser languages, in order', () => {
-    expect(resolveTextLanguage(undefined, 'de-DE,uk;q=0.8,en;q=0.5')).toBe('uk');
+    expect(resolveTextLanguage(undefined, 'nl-NL,uk;q=0.8,en;q=0.5')).toBe('uk');
     expect(resolveTextLanguage('xx', 'en-GB')).toBe('en');
   });
 
@@ -24,7 +24,7 @@ describe('serverText', () => {
   });
 
   it('falls back to English when nothing matches', () => {
-    expect(resolveTextLanguage(undefined, 'de-DE,it;q=0.8')).toBe('en');
+    expect(resolveTextLanguage(undefined, 'nl-NL,it;q=0.8')).toBe('en');
     expect(resolveTextLanguage(null, null)).toBe('en');
   });
 

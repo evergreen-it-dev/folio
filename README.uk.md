@@ -1,6 +1,6 @@
 # Folio
 
-[English](README.md) · [Українська](README.uk.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Français](README.fr.md)
+[English](README.md) · [Українська](README.uk.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Français](README.fr.md) · [Deutsch](README.de.md)
 
 **Folio (foliowiki) — ШІ-вікі та спільний «другий мозок» для людей і ШІ-агентів:
 open-source альтернатива Notion і Confluence.**
@@ -139,7 +139,7 @@ MCP-сервер. Вона стає спільним «другим мозком
 
 [![evergreen-it-dev/folio MCP server](https://glama.ai/mcp/servers/evergreen-it-dev/folio/badges/score.svg)](https://glama.ai/mcp/servers/evergreen-it-dev/folio)
 
-**MCP-сервер.** 58 інструментів на `/mcp`: пошук і перегляд просторів, читання,
+**MCP-сервер.** 59 інструментів на `/mcp`: пошук і перегляд просторів, читання,
 запис і переміщення сторінок, форми, таблиці даних, дошки, бази Obsidian,
 артефакти, історія, коментарі, перевірка сторінки за правилами письма простору
 тощо. Підключення — через персональний токен доступу або через OAuth 2.1 для
@@ -241,8 +241,8 @@ docker compose up -d
 - [Журнал змін](CHANGELOG.md)
 
 Інтерфейс Folio доступний англійською, українською, корейською, японською, іспанською,
-бразильською португальською та французькою; японська, іспанська, португальська й французька з'являться в
-наступному релізі.
+бразильською португальською, французькою та німецькою; японська, іспанська, португальська,
+французька й німецька з'являться в наступному релізі.
 
 ## Розробка
 

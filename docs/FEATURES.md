@@ -175,7 +175,7 @@ the list with a note.
 
 **Review of agent edits.** Per space (space menu, **AI agents**): **Edit at
 once** (default) or **Send edits for review**; only a space admin changes it. In
-review mode `update_page`, `create_page` and `PUT /api/pages/:id` with an API
+review mode `edit_page`, `update_page`, `create_page` and `PUT /api/pages/:id` with an API
 token create a proposal; the page text does not change until an editor or admin
 accepts it in the **On review** list, which shows line-by-line differences. A
 proposal whose page has changed since is marked and can be accepted only after
@@ -919,6 +919,8 @@ it exactly as they read a space with `instance` visibility.
   tags of tables, forms, boards and files, only on pages you can edit). `labels:` is a synonym of `tags:`: new tags are written as `tags:`, an existing `labels:` is only ever edited in place, never moved or removed.
 - **Search:** words, `"exact phrase"`, `-word`, `tag:`, `in:folder/`, `kind:`,
   `status:`, `prop:key=value`, plus **saved searches** (up to 50 per person) in Cmd+K.
+  Agents (MCP and the built-in assistant) can also ask a question: when few pages
+  match every word, pages that match some of them follow.
 - **Space files** are indexed as files: attachments and `assets/` are not in the
   tree or in search, but links to them are resolved, counted in backlinks and
   reported when missing.
@@ -1138,7 +1140,7 @@ work continues; come back and read on from where it stopped.
 ## 12. Integration for external tools (MCP)
 
 The `/mcp` endpoint with a personal access token (`folio_pat_…`), scopes
-`read` and `write`. 58 tools: listing and creating spaces, listing trees, reading, creating, updating, moving, renaming and deleting pages,
+`read` and `write`. 59 tools: listing and creating spaces, listing trees, reading a page or one section of it, creating pages, changing a passage or the whole text, moving, renaming and deleting pages,
 search (plus `search` and `fetch` for ChatGPT deep research), resolving a Folio link, backlinks
 with context, a page's metadata (outline, tags, properties, links), a space's
 unresolved links and orphan pages, the link graph of a space or a page's neighbourhood, the rows of an Obsidian base (and creating or replacing one), publishing an interactive artifact, listing a space's templates and creating pages from them or saving a page as a template, checking a page against the space's writing rules, a space's tags and property keys, renaming a tag across a space, setting a page's properties, history and reading a page at a given
@@ -1208,7 +1210,7 @@ See [INSTALL](INSTALL.md).
   reports an @mention in a comment and a reply in a thread you took part in
   (only to people who can see the page; an agent's comment through MCP counts),
   and an overdue page review (see below). There is no email.
-- **Interface languages**: English, Ukrainian, Korean, Japanese, Spanish, Brazilian Portuguese and French; a new language is a set
+- **Interface languages**: English, Ukrainian, Korean, Japanese, Spanish, Brazilian Portuguese, French and German; a new language is a set
   of bundle files. Content is not translated — it is data.
 - **Theme**: light, dark, system.
 - **Mobile**: responsive layout, a separate mobile mode for tables. There is

@@ -6,8 +6,14 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ### Added
 
+- German (Deutsch) interface: the web interface, offline reader, server-generated text, emoji search and editor aliases, palette names, writing-rules feedback and the whiteboard toolbar. It can be selected and saved (migration 080) without changing existing language preferences or defaults. The translations are machine-made; fixes from native speakers are welcome. (#104 by nichtlegacy)
+- The README in German (`README.de.md`): a shorter version of the English README, linked from the top of every README. (#105 by nichtlegacy)
 - Choose one to five levels of child pages directly in a page tree block. The tree updates immediately, and Source still opens the Markdown.
 - Type `@` in a page to search all available space members, including people without usernames. Picking someone without a username inserts their full name. The picker shows the number of matches.
+- MCP `list_tree` takes `path`, `depth` and `compact`, so an agent can read a large page tree in parts (#111 by nichtlegacy).
+- MCP `search_pages` and `search` also find pages for an ordinary question: when few pages match every word, pages that match some of them follow (`relaxed: true`), and document hits name the matching `sections`. `search_pages` now returns 10 hits by default, takes `limit` and says `hasMore` (#112 by nichtlegacy).
+- MCP `read_page` reads a part of a document: one section by `heading`, or lines `startLine` to `endLine` (#113 by nichtlegacy).
+- MCP tool `edit_page` changes a part of a document (replace a passage, insert at a section) without resending the page, keeping what others type meanwhile; in review mode the edits add up in the open proposal. `edit_page` and `update_page` answer with a diff of what they wrote. 59 tools (#114 by nichtlegacy).
 
 - **Hot standby** (#39, stage 2). With `FOLIO_CLUSTER_MODE=hot-standby`, several Folio pods share one PostgreSQL database and one shared `data/` volume: one pod (the leader) owns every space and serves all traffic, the others answer `/readyz` with `503` and take over automatically when the leader crashes, receives `SIGTERM`, or is replaced by a newer version. The leader holds a lease in PostgreSQL on its own connection and stops serving by itself before the lease runs out, even if that connection hangs; a stopped leader flushes open pages, commits pending edits without pushing, and hands over. A newer version makes older pods step down before it migrates; if it dies before migrating, the older pods take over again. A write that a stopped leader leaves stalled on the volume is detected and repaired when it lands, before it can reach a reader, a scan, a commit or a push. Boot checks the volume's mount options (NFS needs `hard` and `actimeo=0`; SMB and object-store mounts are refused) and requires a `FOLIO_SECRET` of at least 32 bytes shared by all pods. Enabling it for the first time needs one full stop of the existing instance. New settings: `FOLIO_CLUSTER_LEASE_TTL_MS`, `FOLIO_CLUSTER_RENEW_INTERVAL_MS`, `FOLIO_CLUSTER_LEASE_MARGIN_MS`, `FOLIO_CLUSTER_HANDOVER_TIMEOUT_MS`, `FOLIO_CLUSTER_MOUNT_CHECK`, `FOLIO_CLUSTER_VERSION`. Kubernetes rollout notes are in `docs/HANDOFF.md`. Migrations 078 and 079 run on start; with the default `FOLIO_CLUSTER_MODE=off` nothing else changes.
 - A failed handover leaves the lease to expire. If a late write overwrites a file larger than 4 MiB, recovery checks the Git copy against the last accepted hash and reports 503 if no matching copy is available.
@@ -27,6 +33,8 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ### Fixed
 
+- The compare and review views show a few changes far apart in a very long page instead of "too large" (from #109).
+- Accepting a proposed new page writes it with its text in one step: a failed write no longer leaves an empty page behind, and a journal day created at the same moment is not duplicated as `<date>-2` (from #108).
 - "Report a problem" says that the report goes to the people who run this Folio, into their own Sentry project. It named the Folio team, which does not receive these reports (reported in #102).
 - The confirmation before a space becomes private no longer lists people who keep access through a group among those who lose it, and its text says that access through a group counts (reported in #100).
 - A table filter "is me" on a person column shows the rows of the signed-in person. In the browser the table was always empty, and Markdown and YAML exports compared the email address instead of the username (reported in #98).

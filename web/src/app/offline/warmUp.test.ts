@@ -9,7 +9,7 @@ const manifest: BuildManifest = {
   'src/diagrams/BoardCanvas.tsx': {
     file: 'assets/BoardCanvas-EEEEEEEE.js',
     imports: ['index.html', '_shared.js', '_core.js'],
-    dynamicImports: ['_roundRect.js', '_uk.js', '_de.js', '_en.js', '_ko.js', '_ja.js', '_es.js', '_pt.js', '_fr.js'],
+    dynamicImports: ['_roundRect.js', '_uk.js', '_de.js', '_en.js', '_ko.js', '_ja.js', '_es.js', '_pt.js', '_fr.js', '_pl.js'],
     css: ['assets/BoardCanvas-FFFFFFFF.css'],
   },
   '_core.js': { file: 'assets/chunk-EIO257PC-GGGGGGGG.js', assets: ['assets/Assistant-Bold-HHHHHHHH.woff2'] },
@@ -22,6 +22,7 @@ const manifest: BuildManifest = {
   '_es.js': { file: 'assets/es-ES-ABCDEFGH-NNNNNNNN.js' },
   '_pt.js': { file: 'assets/pt-BR-ABCDEFGH-OOOOOOOO.js' },
   '_fr.js': { file: 'assets/fr-FR-ABCDEFGH-PPPPPPPP.js' },
+  '_pl.js': { file: 'assets/pl-PL-ABCDEFGH-QQQQQQQQ.js' },
 };
 
 describe('boardEditorFiles', () => {
@@ -48,7 +49,7 @@ describe('boardEditorFiles', () => {
     expect(files).not.toContain('assets/TableGrid-DDDDDDDD.js');
   });
 
-  it('keeps the seven interface languages Folio speaks and drops the others', () => {
+  it('keeps the eight interface languages Folio speaks and drops the others', () => {
     expect(files).toContain('assets/uk-UA-QMV73CPH-JJJJJJJJ.js');
     expect(files).toContain('assets/en-B4ZKOASM-LLLLLLLL.js');
     expect(files).toContain('assets/ko-KR-ABCDEFGH-MMMMMMMM.js');
@@ -56,7 +57,8 @@ describe('boardEditorFiles', () => {
     expect(files).toContain('assets/es-ES-ABCDEFGH-NNNNNNNN.js');
     expect(files).toContain('assets/pt-BR-ABCDEFGH-OOOOOOOO.js');
     expect(files).toContain('assets/fr-FR-ABCDEFGH-PPPPPPPP.js');
-    expect(files).not.toContain('assets/de-DE-XR44H4JA-KKKKKKKK.js');
+    expect(files).toContain('assets/de-DE-XR44H4JA-KKKKKKKK.js');
+    expect(files).not.toContain('assets/pl-PL-ABCDEFGH-QQQQQQQQ.js');
   });
 
   it('is empty, not an error, when the build has no board editor in it', () => {

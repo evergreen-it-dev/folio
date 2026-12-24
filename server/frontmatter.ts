@@ -22,6 +22,9 @@ import * as matterNS from 'gray-matter';
 // Same CJS interop fallback as storage.ts.
 const matter = (typeof matterNS === 'function' ? matterNS : (matterNS as unknown as { default: typeof matterNS }).default) as typeof matterNS;
 
+/** Whether a file that starts with `text` starts with front matter, as gray-matter sees it: it skips a byte-order mark, and four dashes are none. */
+export const opensFrontMatter = (text: string): boolean => /^\uFEFF?---(?!-)/.test(text);
+
 /** Folio's own front matter keys, in the order a freshly written block lists them. */
 export const FOLIO_FRONTMATTER_KEYS = ['id', 'order', 'status', 'icon', 'cover'] as const;
 export type FolioKey = (typeof FOLIO_FRONTMATTER_KEYS)[number];

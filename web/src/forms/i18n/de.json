@@ -1,0 +1,31 @@
+{
+  "submit": "Absenden",
+  "submitting": "Wird gesendet…",
+  "required": "Pflichtfeld",
+  "successTitle": "Danke! Deine Antwort wurde gesendet.",
+  "submitAnother": "Weitere Antwort senden",
+  "genericError": "Das Formular konnte nicht gesendet werden",
+  "fieldRequiredError": "Dieses Feld ist erforderlich",
+  "fieldInvalidError": "Ungültiger Wert",
+  "loading": "Formular wird geladen…",
+  "notFound": "Formular nicht gefunden",
+  "viewTable": "Tabelle ansehen",
+  "checkboxYes": "Ja",
+  "answersRestored": "Deine Antworten mit Stand {{time}} wurden wiederhergestellt.",
+  "answersClear": "Verwerfen",
+  "answersSkipped": "Dateien werden nicht aufbewahrt – hänge sie erneut an: {{fields}}.",
+  "choiceNone": "Noch keine Optionen zur Auswahl",
+  "choiceClear": "Auswahl aufheben",
+  "choicePlaceholder": "Auswählen…",
+  "choiceSearch": "Suchen…",
+  "choiceNothingFound": "Nichts gefunden",
+  "choiceRemove": "{{value}} entfernen",
+  "linkUrl": "Link-URL",
+  "linkLabel": "Beschriftung (optional)",
+  "answersDropped": "Diese Antworten stehen nicht mehr zur Auswahl und wurden weggelassen: {{fields}}.",
+  "error": {
+    "anonymousClosed": "Dieses Formular nimmt keine Antworten von Gästen an. Melde dich als Mitglied des Bereichs an, um es abzusenden.",
+    "shareTokenInvalid": "Über diesen Link kann das Formular nicht abgesendet werden (er fehlt, wurde widerrufen oder gehört zu einer anderen Seite).",
+    "rateLimited": "Zu viele Einsendungen über diesen Link. Versuche es in einer Minute erneut."
+  }
+}

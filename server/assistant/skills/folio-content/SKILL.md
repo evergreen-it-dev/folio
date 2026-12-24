@@ -8,7 +8,7 @@ tags: [folio, markdown, content]
 # How to write content for Folio
 
 The main skill for any write of the body of a page (`create_page`,
-`update_page`). Follow it every time you create or edit markdown — both when
+`edit_page`, `update_page`). Follow it every time you create or edit markdown — both when
 you write a new page from scratch and when you make a pinpoint edit of an
 existing one.
 

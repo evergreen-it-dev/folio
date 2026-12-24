@@ -1,0 +1,108 @@
+{
+  "loading": "Wird geladen…",
+  "frameTitle": "{{title}} (Artefakt)",
+  "empty": "Dieses Artefakt hat keine Seite zum Anzeigen.",
+  "emptyHint": "Ersetze es durch einen neuen Import oder veröffentliche es noch einmal aus Claude oder Cursor.",
+  "source": {
+    "claude": "Aus Claude",
+    "cursor": "Aus Cursor",
+    "codex": "Aus Codex",
+    "gemini": "Aus Gemini",
+    "google-one": "Aus Google One",
+    "url": "Aus einem Link",
+    "upload": "Hochgeladene Datei",
+    "other": "Quelle",
+    "openOriginal": "Original öffnen"
+  },
+  "toolbar": {
+    "fullscreen": "Vollbild",
+    "exitFullscreen": "Vollbild beenden",
+    "openInTab": "In neuem Tab öffnen",
+    "download": ".zip herunterladen",
+    "showSource": "Quelltext anzeigen",
+    "replace": "Ersetzen…"
+  },
+  "partial": "Funktioniert nur teilweise. In Folio nicht verfügbar: {{what}}.",
+  "live": {
+    "ask": "Diese Anfrage aus dem Artefakt an einen neuen Chat mit dem Folio-Assistenten senden?",
+    "page": "Diesem Artefakt erlauben, die Seite zu lesen?",
+    "table": "Diesem Artefakt erlauben, alle Tabellenzeilen zu lesen?",
+    "comments": "Diesem Artefakt erlauben, Kommentare zu lesen?",
+    "trust": "Gilt, bis du die Seite verlässt. Der Code des Artefakts kann diese Daten weitergeben. Erlaube nur Code, dem du vertraust.",
+    "append": "An das Dokument anhängen?",
+    "setCell": "Diese Zelle ändern?",
+    "commentCell": "Diese Zelle kommentieren?",
+    "reply": "Diese Antwort senden?"
+  },
+  "capability": {
+    "folio": "Folio-Daten",
+    "claude": "Aufrufe an Claude",
+    "network": "Netzwerkanfragen",
+    "connectors": "Connectors",
+    "storage": "Speicher"
+  },
+  "warningsTitle": "Hinweise zu diesem Artefakt ({{count}})",
+  "sourceDialog": {
+    "title": "Quelltext: {{name}}",
+    "loading": "Quelltext wird geladen…",
+    "failed": "Der Quelltext konnte nicht geladen werden.",
+    "copy": "Kopieren",
+    "copied": "Kopiert"
+  },
+  "import": {
+    "title": "Artefakt",
+    "replaceTitle": "Artefakt ersetzen",
+    "name": "Titel",
+    "namePlaceholder": "Ohne Eingabe aus der Seite übernommen",
+    "location": "Speicherort",
+    "rootLabel": "Oberste Ebene",
+    "tabs": {
+      "link": "Link",
+      "file": "Datei",
+      "paste": "HTML einfügen"
+    },
+    "link": {
+      "label": "Link oder Einbettungscode",
+      "placeholder": "https://… oder <iframe src=\"…\"></iframe>",
+      "hint": "Zeigt der Link direkt auf eine .html-, .zip-, .svg- oder .md-Datei, wird sie als Kopie heruntergeladen. Bei einem Claude-Artefakt füge dessen Einbettungscode ein (Share → Get embed code)."
+    },
+    "file": {
+      "label": "Datei",
+      "hint": ".html, .htm, .zip, .svg oder .md. Eine .zip-Datei braucht auf der obersten Ebene eine index.html (oder artifact.yaml).",
+      "choose": "Datei auswählen…",
+      "none": "Keine Datei ausgewählt"
+    },
+    "paste": {
+      "label": "HTML",
+      "placeholder": "<!doctype html>…"
+    },
+    "mcpHint": "Sag in Claude oder Cursor mit verbundenem Folio-MCP: „Veröffentliche dieses Artefakt in Folio“.",
+    "create": "Importieren",
+    "creating": "Wird importiert…",
+    "replace": "Ersetzen",
+    "replacing": "Wird ersetzt…",
+    "cancel": "Abbrechen",
+    "created": "Artefakt importiert",
+    "replaced": "Artefakt ersetzt",
+    "nothingToImport": "Füge zuerst einen Link, eine Datei oder HTML hinzu.",
+    "useMcp": {
+      "title": "Folio lädt keine Seiten von claude.ai oder Cursor herunter",
+      "body": "Die Nutzungsbedingungen von Anthropic erlauben es nicht, geteilte Artefakte zu kopieren. Zwei Wege, sie nach Folio zu holen:",
+      "optionEmbed": "Öffne in Claude das Artefakt, wähle Share → Get embed code und füge den Code im Tab „Link“ ein.",
+      "optionMcp": "Schreib in Claude oder Cursor mit verbundenem Folio-MCP:",
+      "prompt": "Veröffentliche dieses Artefakt in Folio",
+      "copy": "Anfrage kopieren",
+      "copied": "Kopiert"
+    },
+    "errors": {
+      "badUrl": "Dieser Link konnte nicht heruntergeladen werden: Es muss eine öffentliche http(s)-Adresse sein, die rechtzeitig antwortet.",
+      "tooLarge": "Das ist zu groß für den Import.",
+      "tooManyFiles": "Das Archiv enthält zu viele Dateien.",
+      "badZip": "Das Archiv konnte nicht gelesen werden oder enthält auf der obersten Ebene weder index.html noch artifact.yaml.",
+      "badPath": "Eine Datei im Paket hat einen unsicheren Pfad.",
+      "noEntry": "Es gibt keine Seite zum Anzeigen: Füge eine HTML-Seite hinzu.",
+      "unsupportedType": "Diese Art von Datei wird nicht unterstützt.",
+      "generic": "Das Artefakt konnte nicht importiert werden."
+    }
+  }
+}

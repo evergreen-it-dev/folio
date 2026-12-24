@@ -4,7 +4,7 @@ import { z } from 'zod';
  * Agent write mode and the review queue ("On review"), migration 062.
  *
  * A space is in one of two modes. `direct` (default): an agent's edit lands at once.
- * `review`: an agent's edit to a Markdown page (update_page, create_page, PUT
+ * `review`: an agent's edit to a Markdown page (edit_page, update_page, create_page, PUT
  * /api/pages/:id with a token, the built-in assistant) becomes a PROPOSAL and the page
  * text does not change until an editor accepts it. A person typing in the browser is
  * never queued.

@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { collapseUnchanged, diffLines, exceedsDiffLimit } from '../settings/lineDiff';
+import { collapseUnchanged, diffLines, exceedsDiffLimit } from '@shared/lineDiff';
 import '../i18n/register';
 
 /**

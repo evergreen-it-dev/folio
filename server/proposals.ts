@@ -1,8 +1,8 @@
 /**
  * Agent write mode and the review queue (migration 062, contract shared/proposals.ts).
  *
- * In a space set to `review`, a Markdown edit made by an AGENT — update_page and
- * create_page over MCP (external agents and the built-in assistant alike), PUT
+ * In a space set to `review`, a Markdown edit made by an AGENT — edit_page, update_page
+ * and create_page over MCP (external agents and the built-in assistant alike), PUT
  * /api/pages/:id with an API token — is not written. It lands here as a proposal;
  * an editor accepts it (the text is then applied through collab.editDocBody, the
  * path every direct write takes) or rejects it. Typing in the browser never comes
@@ -13,7 +13,7 @@
  * stays in audit_log (proposal.created / proposal.accepted).
  *
  * The HTTP wrapper is server/proposalsRoutes.ts; the MCP tools call
- * submitProposal() from server/mcp.ts.
+ * submitProposal() and submitPageEdit() from server/mcp.ts.
  */
 import { createHash } from 'node:crypto';
 import type { User } from '../shared/contracts.js';
@@ -37,8 +37,12 @@ import type { PageIndexEntry } from './storage.js';
 export const PROPOSED_MESSAGE =
   'The edit was sent for review and will be applied when an editor accepts it; there is no need to repeat it. Sending a new edit to the same page replaces this one while it is open.';
 
+/** The same for edit_page, whose next call builds on the open proposal (submitPageEdit). */
+export const PROPOSED_EDIT_MESSAGE =
+  'The edit was sent for review and will be applied when an editor accepts it; there is no need to repeat it. Another edit_page call on the same page adds to this proposal while it is open and the page is unchanged; `change` shows everything it holds.';
+
 export function reviewRefusal(what: string): string {
-  return `This space is in review mode: ${what} is not available to agents, because only Markdown page edits (update_page, create_page) can be sent for review so far. Ask a person to make this change, or ask a space admin to switch the space back to direct mode.`;
+  return `This space is in review mode: ${what} is not available to agents, because only Markdown page edits (edit_page, update_page, create_page) can be sent for review so far. Ask a person to make this change, or ask a space admin to switch the space back to direct mode.`;
 }
 
 // ---------------------------------------------------------------------------
@@ -150,6 +154,8 @@ export interface SubmitResult {
   proposalId: string;
   /** True when an open proposal of the same token on the same page was replaced instead of a new one being added. */
   replaced: boolean;
+  /** The page's text the proposal was made against; absent for a new page. */
+  currentMarkdown?: string;
 }
 
 function newPageKey(parentPath: string, title: string): string {
@@ -165,14 +171,32 @@ export async function submitProposal(input: Submission): Promise<SubmitResult> {
   // Nothing could be stored: 400 here, not an error from the database.
   storage.requireStorableText(input.title, 'title');
   storage.requireStorableMarkdown(input.markdown);
+  const key = input.pageId ?? newPageKey(input.parentPath ?? '', input.title ?? '');
+  return withProposalLock(key, () => submitLocked(input));
+}
+
+// One writer process serves the queue. Wait in memory, never on a pooled connection: the page write itself needs the
+// pool. Keys are apart from the page file locks, so a holder may write the page. Two kinds of key: `proposal:` orders
+// what is queued, `decision:` keeps a decision and a targeted edit (which reads the page and the open proposal) apart;
+// a plain submission does not wait for a decision. Only submitPageEdit takes both, in that order.
+function withDecisionLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  return storage.withDocFileLock(`decision:${key}`, fn);
+}
+
+function withProposalLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  return storage.withDocFileLock(`proposal:${key}`, fn);
+}
+
+async function submitLocked(input: Submission): Promise<SubmitResult> {
   let title = input.title ?? '';
   let baseHash: string | null = null;
+  let current: string | undefined;
   let dedupeKey: string;
   if (input.pageId) {
     const entry = await storage.requireEntry(input.pageId);
     if (entry.kind !== 'doc') throw badRequest('only document pages can be sent for review');
     title = entry.title;
-    const current = await currentText(entry.id);
+    current = await currentText(entry.id);
     if (input.baseRevision !== undefined && collab.bodyRevision(current) !== input.baseRevision) throw new collab.RevisionConflictError(collab.bodyRevision(current));
     baseHash = hashText(current);
     dedupeKey = entry.id;
@@ -205,7 +229,52 @@ export async function submitProposal(input: Submission): Promise<SubmitResult> {
       console.error('[proposals] could not notify reviewers:', err);
     });
   }
-  return { proposalId: id, replaced: !inserted };
+  return { proposalId: id, replaced: !inserted, currentMarkdown: current };
+}
+
+/** Tries before an edit without `baseRevision` gives up on a page that keeps changing while it is queued. */
+const EDIT_ATTEMPTS = 5;
+
+/**
+ * Queues a targeted edit of a page (edit_page): the proposal holds the whole resulting text. `edit` gets the page's
+ * text as it is now — or this token's own open proposal, so that several edits in a row add up instead of the last one
+ * replacing the others. Once the page is no longer the text that proposal was made from, the edits fit neither: they are
+ * refused, and the proposal stays as it is. Null when the edit changes nothing.
+ */
+export async function submitPageEdit(
+  input: Omit<Submission, 'markdown'> & { pageId: string },
+  edit: (text: string) => Promise<string>,
+): Promise<(SubmitResult & { currentMarkdown: string; markdown: string }) | null> {
+  // One at a time per page: two parallel edits would each start from the proposal without the other.
+  return withProposalLock(input.pageId, () => withDecisionLock(input.pageId, async () => {
+    for (let attempt = 1; ; attempt++) {
+      const current = collab.normalizeEol(await currentText(input.pageId));
+      const revision = collab.bodyRevision(current);
+      if (input.baseRevision !== undefined && revision !== input.baseRevision) throw new collab.RevisionConflictError(revision);
+      const open = await queryOne<{ id: string; markdown: string; base_hash: string | null }>(
+        "SELECT id, markdown, base_hash FROM page_proposals WHERE dedupe_key = $1 AND author_id = $2 AND token_id = $3 AND status = 'pending'",
+        [input.pageId, input.author.id, input.tokenId],
+      );
+      if (open && open.base_hash !== hashText(current)) {
+        throw conflict(
+          `stale_proposal: the page has changed since your open proposal ${open.id} was made, so these edits were not added to it; nothing was sent, and the proposal still waits for review as it was. Ask a reviewer to accept or reject it, then edit again. Or start over from the page as it is now: read it and send its whole new text with update_page, which replaces that proposal and drops the edits it holds`,
+        );
+      }
+      const text = open ? collab.normalizeEol(open.markdown) : current;
+      const markdown = await edit(text);
+      if (markdown === text) return null;
+      // An edit must not turn the start of the text into front matter; a whole text sent with update_page may carry one.
+      if (!storage.opensFrontMatter(text) && storage.opensFrontMatter(markdown)) (await storage.bodyKeptCheck(await storage.requireEntry(input.pageId)))(markdown);
+      try {
+        // Naming the revision keeps the queued text and the base it is compared with in step.
+        storage.requireStorableMarkdown(markdown);
+        const sent = await submitLocked({ ...input, markdown, baseRevision: revision });
+        return { ...sent, currentMarkdown: current, markdown };
+      } catch (err) {
+        if (!(err instanceof collab.RevisionConflictError) || input.baseRevision !== undefined || attempt === EDIT_ATTEMPTS) throw err;
+      }
+    }
+  }));
 }
 
 /** The page's owner (a restricted page has one), else the admins of the space. */
@@ -354,6 +423,14 @@ function staleProposal(): HttpError {
 
 export async function decideProposal(reviewer: User, id: string, decision: Decision): Promise<PageProposalDetail> {
   storage.requireStorableText(decision.comment);
+  const target = await loadRow(id);
+  if (!target) throw notFound('proposal');
+  // Not beside a targeted edit of the same page: one that runs while the text is being written would start from the
+  // page without it, and its proposal would take the accepted text out again.
+  return withDecisionLock(target.dedupe_key, () => decideLocked(reviewer, id, decision));
+}
+
+async function decideLocked(reviewer: User, id: string, decision: Decision): Promise<PageProposalDetail> {
   const row = await loadRow(id);
   if (!row || !(await mayReview(reviewer, row))) throw notFound('proposal');
   if (row.status !== 'pending') throw conflict('this proposal has already been decided');
@@ -431,10 +508,10 @@ async function applyAccepted(reviewer: User, row: ProposalRow, baseRevision: str
     return null;
   }
   const title = row.title ?? '';
+  const { icon, cover, body } = storage.splitLeadingFrontmatter(row.markdown);
   // A journal day a person (or another agent) already made since the proposal was sent: the proposed text is added to that page, never a second `<date>-2.md`.
   const day = await journalDayAt(space, row.parent_path, title);
   if (day) {
-    const { icon, cover, body } = storage.splitLeadingFrontmatter(row.markdown);
     const added = body.replace(/^\s*#\s+[^\n]*\n?/, '').trim();
     if (added) {
       // What is on screen, not only what has reached the file; and only if it is still that when written.
@@ -445,11 +522,19 @@ async function applyAccepted(reviewer: User, row: ProposalRow, baseRevision: str
     recordAudit(reviewer.id, 'page.updated', day.id, { source: 'proposal', proposalId: row.id, authorId: row.author_id, tokenId: row.token_id });
     return day.id;
   }
-  const meta = await storage.createPage({ space, parentPath: row.parent_path, title, kind: 'doc' });
-  if (row.markdown.trim()) {
-    const { icon, cover, body } = storage.splitLeadingFrontmatter(row.markdown);
-    await collab.editDocBody(meta.id, storage.ensureLeadingTitle(body, title), icon, cover);
-  }
+  // The page is published with its text in one write: a second one could fail and leave an empty page, or land on text
+  // typed into the new page. A journal day takes its exact name, so one made since the lookup above answers 409 (the
+  // proposal stays open and the next accept appends to it) instead of becoming `<date>-2.md`.
+  const meta = await storage.createPage(
+    { space, parentPath: row.parent_path, title, kind: 'doc', fileStem: day === null ? title : undefined },
+    {
+      docBody: row.markdown.trim() ? collab.normalizeEol(storage.ensureLeadingTitle(body, title)) : undefined,
+      docIcon: icon,
+      docCover: cover,
+      keepRequestedTitle: true,
+      exactName: day === null,
+    },
+  );
   gitSync.noteActivity(space);
   recordAudit(reviewer.id, 'page.created', meta.id, { source: 'proposal', proposalId: row.id, authorId: row.author_id, tokenId: row.token_id });
   return meta.id;

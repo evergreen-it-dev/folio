@@ -26,6 +26,11 @@ describe('writing rules response language', () => {
     expect(writingRulesCheckMessage(target)).toContain('in Spanish, whatever language these instructions are in');
   });
 
+  it('asks for German feedback for German interface tags', () => {
+    expect(writingRulesLanguageName('de')).toBe('German');
+    expect(writingRulesLanguageName('de-AT')).toBe('German');
+  });
+
   it('asks for French feedback for French interface tags', () => {
     expect(writingRulesLanguageName('fr')).toBe('French');
     expect(writingRulesLanguageName('fr-FR')).toBe('French');

@@ -102,6 +102,43 @@ what is not there.
    match (half-width and full-width kana, or kana and kanji, are different
    characters), and in a very long page (roughly past 16 000 characters) a
    run of characters may not be found.
+
+   **Agent search** can supplement one or two strict hits only for queries
+   made up of at least two distinct ordinary words. If nothing matches,
+   it can also relax a single word or the ordinary words in a filtered
+   query. It tries the first 16 distinct ordinary words independently.
+   For words of 5–48 letters it can shorten the ending by up to three
+   letters and compare spellings that share the first three letters.
+   It skips spelling comparisons when checking every query word against
+   every eligible page's indexed vocabulary could exceed 32,768 terms.
+   It then also reads titles and headings of only the 300 pages whose words
+   match best, and a relaxed query that runs for 1.5 s is dropped: the
+   answer holds the strict hits alone.
+   Agent search splits unspaced text into words where the runtime can
+   identify them. Each CJK word still requires adjacent characters. It
+   can shorten a run of Hangul syllables to match different endings.
+   Quoted phrases stay intact. Other scripts, such as Thai, can have a
+   whole sentence stored as one index term. Query segmentation alone
+   cannot find arbitrary words inside that term.
+   If no visible indexed match exists for an identifier containing
+   `-`, `.`, `_` or `/` (5–128 characters), relaxed search also looks
+   for literal text inside paths. It checks up to three identifiers in
+   8 MiB of filtered page text, shortest pages first (the first 262,144
+   characters of each).
+   It uses 640 characters around the first match to identify the enclosing
+   term for a section hint. A longer path can match without a hint.
+   Agent queries over 1,000 characters or 96 text units (words and numbers
+   in the search text, phrases and exclusions, counting CJK runs character
+   by character) are searched strictly only. The parser keeps up to 24 terms
+   per category.
+
+   `search_pages` looks for section hints in the first ten document hits,
+   up to 262,144 characters of indexed text and 256 headings per document.
+   It skips headings with text or slugs longer than 256 characters. A passage
+   ends at the next heading. If the best passage is at most 32,768 characters,
+   it supplies the snippet. Otherwise the page excerpt is kept.
+   A match can have no hint, for example when it comes from title similarity
+   or falls beyond the text limit. The returned slug and line always come from the page index.
 7. **Whiteboard reactions live in the board's live state, not in its file.**
    They are saved in the database with the board's real-time snapshot, not in
    the `.excalidraw.svg` file, so they are not in Git history and do not
@@ -169,8 +206,23 @@ what is not there.
     an API token (exceptions in [MCP.md](MCP.md)); `git push` is not
     intercepted,
     and people editing in the browser do not go through the queue.
+    Each token has one open proposal per page: `update_page` replaces it,
+    `edit_page` adds to it only while the page is unchanged and is refused
+    after that. An agent cannot withdraw its proposal.
 12b. **Notifications are in the bell only.** There is no email, and no
     notification for a person who cannot see the page.
+12c. **`edit_page` finds text, not meaning.** `oldText` must match the page's
+    Markdown exactly, spaces included; a near miss is named in the error, never
+    edited. Only `insert` knows about headings, lists and code fences: a
+    `replace` can still open a fence or move a section under another heading.
+    `insert` does not renumber a numbered list, place text under a heading
+    inside a quote or a list, or see a table row without its outer pipes as one.
+    One call takes up to 20 edits, 200,000 characters per text and 10,000
+    changed places. What somebody types elsewhere in the page during the call is
+    kept, and the result is the same as if the edit had come just before that
+    typing. If somebody keeps typing right where an edit applies, it
+    gives up after five tries and writes nothing. There is no edit by line number, and no REST
+    counterpart: `PUT /api/pages/:id` replaces the whole page.
 
 ## Import
 

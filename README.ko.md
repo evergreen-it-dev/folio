@@ -1,6 +1,6 @@
 # Folio (foliowiki)
 
-[English](README.md) · [Українська](README.uk.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Français](README.fr.md)
+[English](README.md) · [Українська](README.uk.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Français](README.fr.md) · [Deutsch](README.de.md)
 
 **사람과 AI 에이전트를 위한 AI 위키이자 공유 세컨드 브레인입니다. Notion과 Confluence를 대체하는 오픈소스입니다.**
 팀의 위키는 Git에 있습니다. 사람은 브라우저에서 함께 실시간으로 작성하고, AI 에이전트는 MCP로 같은 페이지를 읽고 씁니다. 셀프 호스팅은 명령어 하나로 시작할 수 있습니다.
@@ -53,7 +53,7 @@ docker compose up -d
 - **접근 관리.** 역할(뷰어, 편집자, 관리자), 페이지 단위 제한, 그룹, 통합 로그인, 감사 로그를 지원합니다.
 - **스페이스를 웹사이트로 게시.** 읽기 전용 사이트로 게시하고 검색과 Ask AI를 제공할 수 있습니다.
 - **Folio AI.** 팀의 페이지를 근거로 출처와 함께 답하는 내장 AI 도우미입니다. 답변이 도움이 되는지 관리자가 확인하는 분석도 있습니다. 직접 발급한 API 키로 사용하며 스페이스마다 전용 에이전트(`.agent`)를 둘 수 있습니다.
-- **인터페이스 언어.** 영어, 우크라이나어, 한국어, 일본어, 스페인어, 브라질 포르투갈어, 프랑스어를 지원합니다. 일본어, 스페인어, 브라질 포르투갈어, 프랑스어는 다음 릴리스에서 제공됩니다([CHANGELOG.md](CHANGELOG.md)의 Unreleased 참고).
+- **인터페이스 언어.** 영어, 우크라이나어, 한국어, 일본어, 스페인어, 브라질 포르투갈어, 프랑스어, 독일어를 지원합니다. 일본어, 스페인어, 브라질 포르투갈어, 프랑스어, 독일어는 다음 릴리스에서 제공됩니다([CHANGELOG.md](CHANGELOG.md)의 Unreleased 참고).
 
 짧은 소개 영상도 있습니다(영어, 음성은 합성). [Git에 저장되는 팀 위키](https://youtu.be/tm1xB9x9HeY), [MCP로 AI 에이전트가 위키를 업데이트하는 모습](https://youtu.be/3ORtBgYlIeY)을 확인해 보세요.
 
@@ -65,7 +65,7 @@ Folio는 팀을 위한 LLM 위키입니다. 에이전트가 Markdown 페이지�
 
 [![evergreen-it-dev/folio MCP server](https://glama.ai/mcp/servers/evergreen-it-dev/folio/badges/score.svg)](https://glama.ai/mcp/servers/evergreen-it-dev/folio)
 
-**MCP 서버.** `/mcp`에서 58개의 도구를 제공합니다. 스페이스 목록과 검색, 페이지 읽기·쓰기·이동, 양식 만들기, 데이터 표 조회와 수정, 화이트보드와 Obsidian 베이스 생성·편집, 인터랙티브 아티팩트 게시, 변경 이력과 댓글 읽기·쓰기, 링크 그래프 조회 등을 할 수 있습니다. 개인 액세스 토큰으로 연결하거나, 공급업체 클라우드에서 실행되는 클라이언트(claude.ai, Claude Desktop, ChatGPT)는 OAuth 2.1로 연결합니다. ChatGPT 딥 리서치용으로 `search`와 `fetch`도 있습니다.
+**MCP 서버.** `/mcp`에서 59개의 도구를 제공합니다. 스페이스 목록과 검색, 페이지 읽기·쓰기·이동, 양식 만들기, 데이터 표 조회와 수정, 화이트보드와 Obsidian 베이스 생성·편집, 인터랙티브 아티팩트 게시, 변경 이력과 댓글 읽기·쓰기, 링크 그래프 조회 등을 할 수 있습니다. 개인 액세스 토큰으로 연결하거나, 공급업체 클라우드에서 실행되는 클라이언트(claude.ai, Claude Desktop, ChatGPT)는 OAuth 2.1로 연결합니다. ChatGPT 딥 리서치용으로 `search`와 `fetch`도 있습니다.
 
 ```bash
 claude mcp add folio --transport http https://wiki.example.com/mcp \

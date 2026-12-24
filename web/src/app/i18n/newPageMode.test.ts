@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import de from './de.json';
 import en from './en.json';
 import es from './es.json';
 import fr from './fr.json';
@@ -7,7 +8,7 @@ import ko from './ko.json';
 import pt from './pt.json';
 import uk from './uk.json';
 
-const locales = { en, uk, es, fr, ja, ko, pt } as Record<string, any>;
+const locales = { en, uk, es, fr, ja, ko, pt, de } as Record<string, any>;
 const BLOCK_KEYS = ['title', 'intro', 'instance', 'reading', 'live', 'source', 'note', 'save', 'saving', 'saveFailed'];
 
 describe.each(Object.entries(locales))('"Default mode for new pages" strings in %s', (_lang, json) => {

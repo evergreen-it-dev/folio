@@ -1,8 +1,8 @@
 /**
  * Agent write mode, MCP side (migration 062, server/proposals.ts).
  *
- * In a space set to `review` an agent's Markdown edits are queued: `update_page` and
- * `create_page` handle that themselves (server/mcp.ts). Every OTHER tool that writes
+ * In a space set to `review` an agent's Markdown edits are queued: `edit_page`, `update_page`
+ * and `create_page` handle that themselves (server/mcp.ts). Every OTHER tool that writes
  * something a person would see change — boards, data tables, forms, bases, page
  * properties and tags, artifacts, templates — has no review path yet, so in a review
  * space it is refused with a plain explanation instead of being let through: a switch
@@ -18,7 +18,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import * as proposals from './proposals.js';
 
 /** Writes that go to the review queue (they handle review mode inside their own handler). */
-export const REVIEW_QUEUED_TOOL_NAMES: ReadonlySet<string> = new Set(['create_page', 'update_page', 'journal_day']);
+export const REVIEW_QUEUED_TOOL_NAMES: ReadonlySet<string> = new Set(['create_page', 'update_page', 'edit_page', 'journal_day']);
 
 /** Writes that do not change what a page says (a comment is a remark beside it, a page made from a template carries the template's text), so review mode leaves them direct. */
 export const REVIEW_DIRECT_TOOL_NAMES: ReadonlySet<string> = new Set([

@@ -63,11 +63,11 @@ describe('server/mcp.ts — server identity', () => {
 describe('server/mcp.ts — tool annotations and instructions', () => {
   const actor: McpActor = { user: { id: 'nobody' } as User, scopes: ['read'], tokenId: 'test-annotations-token' };
 
-  it('annotates all 58 tools: a title, explicit booleans, and readOnlyHint or destructiveHint', async () => {
+  it('annotates all 59 tools: a title, explicit booleans, and readOnlyHint or destructiveHint', async () => {
     const { client, close } = await connectedClient(actor);
     try {
       const { tools } = await client.listTools();
-      expect(tools).toHaveLength(58);
+      expect(tools).toHaveLength(59);
       for (const tool of tools) {
         const a = tool.annotations;
         expect(a?.title ?? tool.title, `${tool.name} title`).toBeTruthy();
@@ -86,7 +86,7 @@ describe('server/mcp.ts — tool annotations and instructions', () => {
       expect(readOnly).toContain('fetch');
       // Tools that replace or delete content say so.
       const byName = new Map(tools.map((t) => [t.name, t.annotations]));
-      for (const name of ['update_page', 'move_page', 'rename_page', 'delete_page', 'update_board', 'folio_table_update', 'folio_table_move_row', 'folio_table_delete', 'set_page_properties', 'save_base', 'rename_tag', 'update_form', 'folio_table_update_column', 'folio_table_delete_column', 'folio_table_save_view', 'folio_table_delete_view']) expect(byName.get(name)?.destructiveHint, name).toBe(true);
+      for (const name of ['update_page', 'edit_page', 'move_page', 'rename_page', 'delete_page', 'update_board', 'folio_table_update', 'folio_table_move_row', 'folio_table_delete', 'set_page_properties', 'save_base', 'rename_tag', 'update_form', 'folio_table_update_column', 'folio_table_delete_column', 'folio_table_save_view', 'folio_table_delete_view']) expect(byName.get(name)?.destructiveHint, name).toBe(true);
       for (const name of ['create_page', 'create_space', 'resolve_comment', 'create_board', 'folio_table_insert', 'folio_table_create', 'folio_table_add_column', 'create_form', 'convert_canvas_to_board']) expect(byName.get(name)?.destructiveHint, name).toBe(false);
       // rename_tag rewrites many files, so clients should ask; it is not the same call twice (the second finds nothing)
       expect(byName.get('rename_tag')?.destructiveHint).toBe(true);
@@ -117,7 +117,7 @@ describe('server/mcp.ts — tool annotations and instructions', () => {
       const writers = tools.filter((t) => !t.annotations?.readOnlyHint);
       expect(writers.map((t) => t.name).sort()).toEqual(
         [
-          'add_comment', 'board_ops', 'convert_canvas_to_board', 'create_board', 'create_form', 'create_page', 'create_page_from_template', 'create_space', 'create_template', 'delete_page', 'folio_table_add_column', 'folio_table_create', 'folio_table_delete',
+          'add_comment', 'board_ops', 'convert_canvas_to_board', 'create_board', 'create_form', 'create_page', 'create_page_from_template', 'create_space', 'create_template', 'delete_page', 'edit_page', 'folio_table_add_column', 'folio_table_create', 'folio_table_delete',
           'folio_table_delete_column', 'folio_table_delete_view', 'folio_table_insert', 'folio_table_move_row', 'folio_table_save_view', 'folio_table_update', 'folio_table_update_column', 'journal_day', 'move_page', 'publish_artifact', 'rename_page', 'rename_tag',
           'reply_comment', 'resolve_comment', 'save_base', 'save_page_as_template', 'set_page_properties', 'update_board', 'update_form', 'update_page',
         ],

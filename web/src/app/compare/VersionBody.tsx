@@ -7,7 +7,7 @@ import { Markdown } from '../../markdown';
 import { HistoryFilePreview, HistorySvgPreview } from '../header/HistoryPanel';
 import { EmbeddedNotice } from '../routes/EmbeddedNotice';
 import { FormPageView } from '../routes/FormPageView';
-import { diffLines, exceedsDiffLimit } from '../settings/lineDiff';
+import { diffLines, exceedsDiffLimit } from '@shared/lineDiff';
 import { highlightChanges } from './compareDiff';
 import '../i18n/register';
 

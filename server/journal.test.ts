@@ -317,6 +317,30 @@ describe('journal (real PG)', () => {
     expect(await query('SELECT 1 FROM pages_index WHERE space_slug = $1 AND path LIKE $2', [space, 'journal/2026-12-14%'])).toHaveLength(1);
   });
 
+  it('review: a day created between the lookup and the creation never produces a second file', async () => {
+    const date = '2026-12-11';
+    const [{ id }] = await query<{ id: string }>(
+      `INSERT INTO page_proposals (space_slug, parent_path, title, dedupe_key, markdown, author_id, token_id)
+       VALUES ($1, 'journal', $2, $3, $4, $5, 'tok-race') RETURNING id`,
+      [space, date, 'new:journal/' + date, '# ' + date + '\n\nReviewed.\n', editor.id],
+    );
+    const accept = () => app.inject({ method: 'POST', url: `/api/proposals/${id}/decision`, headers: cookies.admin, payload: { decision: 'accept' } });
+    const create = storage.createPage;
+    const spy = vi.spyOn(storage, 'createPage').mockImplementationOnce(async (...args) => {
+      await create({ space, parentPath: 'journal', title: date, kind: 'doc' }, { docBody: '# ' + date + '\n\nTyped.\n' });
+      return create(...args);
+    });
+    try {
+      expect((await accept()).statusCode).toBe(409);
+      const retry = await accept();
+      expect(retry.statusCode).toBe(200);
+      expect(await bodyOf(retry.json().resultPageId)).toBe('# ' + date + '\n\nTyped.\n\nReviewed.\n');
+      expect(await query('SELECT path FROM pages_index WHERE space_slug = $1 AND path LIKE $2', [space, 'journal/' + date + '%'])).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('review: appending to an open day keeps text that has not reached the file, and text typed during the write', async () => {
     const date = '2026-12-10';
     const day = (await openDay(date, 'admin')).json() as JournalDayResponse;

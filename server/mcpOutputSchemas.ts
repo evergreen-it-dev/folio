@@ -111,9 +111,14 @@ const rowOutput = z.looseObject({
   values: z.record(z.string(), cellValueOutput).describe('Cell values keyed by column id'),
 });
 
-type TreeNodeOutput = z.infer<typeof pageMetaOutput> & { children: TreeNodeOutput[] };
+/** A `compact` answer leaves these fields out. */
+const treeNodeMeta = pageMetaOutput.partial({ space: true, order: true, status: true, updatedAt: true });
+type TreeNodeOutput = z.infer<typeof treeNodeMeta> & { children: TreeNodeOutput[]; pagesBelow?: number };
 const treeNodeOutput: z.ZodType<TreeNodeOutput> = z.lazy(() =>
-  pageMetaOutput.extend({ children: z.array(treeNodeOutput).describe('Child pages') }),
+  treeNodeMeta.extend({
+    children: z.array(treeNodeOutput).describe('Child pages'),
+    pagesBelow: z.number().optional().describe('Present when `depth` cut the children of this node: how many pages the caller can see below it. Call list_tree with its path for them'),
+  }),
 );
 
 export interface TagNodeOutput {
@@ -164,11 +169,20 @@ export const outputSchemas = {
     childrenCount: z.number().describe('Number of subpages moved to the trash along with the page (0 for a single page)'),
     trashItemId: z.string().describe('Id of the trash record created for this deletion'),
   },
-  list_tree: { tree: z.array(treeNodeOutput).describe('Top-level pages of the space; each carries its children') },
+  list_tree: { tree: z.array(treeNodeOutput).describe('One node, the root of the space or the folder or page at `path`; it carries its children') },
   read_page: {
     ...pageMetaOutput.shape,
-    markdown: z.string().optional().describe('Document body as Markdown (doc pages)'),
-    bodyRevision: z.string().optional().describe('Doc pages: opaque revision of `markdown`. Pass it to update_page as baseRevision to refuse the write if the page changed since this read'),
+    markdown: z.string().optional().describe('Document body as Markdown (doc pages); only the part asked for with heading or startLine/endLine'),
+    range: z
+      .looseObject({
+        startLine: z.number().describe('First line returned (1-based, as in get_page_metadata)'),
+        endLine: z.number().describe('Last line returned'),
+        totalLines: z.number().describe('Lines of the whole body'),
+        heading: z.looseObject({ level: z.number(), text: z.string(), slug: z.string() }).optional().describe('The heading of the section'),
+      })
+      .optional()
+      .describe('Which part of the document `markdown` is; absent when it is the whole body'),
+    bodyRevision: z.string().optional().describe('Doc pages: opaque revision of the WHOLE body. Pass it to update_page or edit_page as baseRevision to refuse the write if the page changed since this read'),
     svg: z.string().optional().describe('Raw SVG source (board pages when no layout summary applies)'),
     scene: z.record(z.string(), z.unknown()).nullable().optional().describe('Board layout summary: shapes, arrows, texts, frames, layout rows/cols, bounds; null when the board has no readable scene'),
     note: z.string().optional().describe('Why the content is not returned (PDF/Office file, unreadable board)'),
@@ -191,11 +205,20 @@ export const outputSchemas = {
     ...pageMetaOutput.shape,
     url: z.string().optional().describe('Link to the page in Folio; returned by the template tools'),
   },
-  /** update_page / create_page: the page, or in a review space (status 'proposed') the proposal that waits for an editor. */
+  /** update_page / edit_page / create_page: the page, or in a review space (status 'proposed') the proposal that waits for an editor. */
   page_or_proposal: {
     ...pageMetaOutput.partial().shape,
     proposalId: z.string().optional().describe('Review mode only: id of the proposal that was queued instead of writing the page'),
     message: z.string().optional().describe('Review mode only: what happened and what to do next'),
+    bodyRevision: z.string().optional().describe('update_page, edit_page: revision of the body after the write, for the next call\'s baseRevision'),
+    change: z
+      .looseObject({
+        added: z.number().describe('Lines added'),
+        removed: z.number().describe('Lines removed'),
+        diff: z.string().describe('Unified diff of the text before and after; says so when it was cut; "" when nothing changed'),
+      })
+      .optional()
+      .describe('update_page, edit_page: what the call really changed in the page (review mode: what the open proposal would change)'),
   },
   journal_day: {
     found: z.boolean().describe('true when the day page exists (it was found or has just been created)'),
@@ -218,6 +241,8 @@ export const outputSchemas = {
     elements: z.record(z.string(), z.unknown()).describe('Layout summary of the board after the operations'),
   },
   search_pages: {
+    hasMore: z.boolean().optional().describe('True if another visible hit follows the returned hits. Omitted otherwise.'),
+    relaxed: z.boolean().optional().describe('True if at least one returned hit is relaxed. Omitted otherwise.'),
     hits: z
       .array(
         z.looseObject({
@@ -226,6 +251,9 @@ export const outputSchemas = {
           path: z.string().describe('Path relative to the space root'),
           title: z.string().describe('Page title'),
           snippet: z.string().describe('Matching excerpt'),
+          hasMore: z.boolean().optional().describe('True on the last hit if more hits exist. Omitted otherwise.'),
+          relaxed: z.boolean().optional().describe('True for a relaxed hit. Omitted for strict hits.'),
+          sections: z.array(z.looseObject({ text: z.string(), slug: z.string(), line: z.number() })).optional().describe('Up to three matching headings from get_page_metadata, best first'),
           kind: z.string().optional().describe('Page kind: doc, board, table, form, pdf, office or canvas'),
           tags: z.array(z.string()).optional().describe('Normalized tags of the page (lowercase, hierarchy as a/b)'),
         }),

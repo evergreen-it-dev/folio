@@ -1,6 +1,6 @@
 # Folio
 
-[English](README.md) · [Українська](README.uk.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Français](README.fr.md)
+[English](README.md) · [Українська](README.uk.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Français](README.fr.md) · [Deutsch](README.de.md)
 
 **Folio (foliowiki) : un wiki doté d’IA et un « second cerveau » partagé pour
 les personnes et les agents d’IA, l’alternative open source à Notion et
@@ -154,7 +154,7 @@ retrouvent dans les mêmes pages.
 
 [![evergreen-it-dev/folio MCP server](https://glama.ai/mcp/servers/evergreen-it-dev/folio/badges/score.svg)](https://glama.ai/mcp/servers/evergreen-it-dev/folio)
 
-**Serveur MCP.** 58 outils sur `/mcp` : lister et rechercher les espaces, lire,
+**Serveur MCP.** 59 outils sur `/mcp` : lister et rechercher les espaces, lire,
 écrire et déplacer des pages, des formulaires, des tableaux de données, des
 tableaux blancs, des bases Obsidian, des artefacts, l’historique, des fils de
 commentaires, vérifier une page selon les règles de rédaction de l’espace, et
