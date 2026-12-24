@@ -602,6 +602,7 @@ async function restorePageItem(actor: User, staleRow: TrashRow): Promise<TrashRe
       if (!(await rereadRow(staleRow.id))) throw notFound('trash item');
       throw conflict(`space "${space}" no longer exists — restore the space itself first`);
     }
+    await storage.requireSettled(space);
     // A restore that stopped half way is finished (or taken back) first.
     let resumed: string | undefined;
     if ((await rereadRow(staleRow.id))?.restoring) {

@@ -4,7 +4,7 @@
  * repository, its history and every clone of it can never carry what page access hides from members.
  *
  * This module computes WHAT stays local for one space (`restrictedSetFor`), and settles the one conflict the
- * rule creates: a file arriving from the remote at the very path of a restricted page (`settleCollisions`).
+ * rule creates: a file arriving from the remote at the very path of a restricted file (`settleCollisions`).
  * server/git.ts applies the set at every commit and every push; see its `prepareStage` / `guardedPush`.
  *
  * What counts as restricted, all of it by PATH so that a move, a rename or a sync keeps being followed:
@@ -20,10 +20,13 @@ import path from 'node:path';
 import { query } from './db/pool.js';
 import { childPrefixSql, closedPagesSql } from './access/roleSql.js';
 import { SIDECAR_DIR, sidecarRelPath } from './propsSidecar.js';
-import { filesOfHiddenPagesOnly } from './fileAccess.js';
+import { filesOfHiddenPagesOnly, isPageFile } from './fileAccess.js';
+import { gitSpaceLockBusy, withGitSpaceLock } from './db/redis.js';
 import { recordAudit } from './audit.js';
+import { trashedRefs } from './trash/closedFiles.js';
 import * as storage from './storage.js';
-import type { RestrictedSet } from './git.js';
+import * as git from './git.js';
+import { isRestrictedPath, type RestrictedSet } from './git.js';
 import { renameRepoPath } from './cluster/lateWrite.js';
 
 type Kind = Parameters<typeof filesOfHiddenPagesOnly>[1][number]['kind'];
@@ -54,7 +57,8 @@ export async function restrictedPlanFor(space: string): Promise<RestrictedPlan> 
       WHERE a.space_slug = $1`,
     [space],
   );
-  if (rules.length === 0) return { set, ruledPages };
+  // Restricted pages in the trash keep their files out of git too: their rules are not in page_access any more.
+  if (rules.length === 0 && (await trashedRefs(space)).size === 0) return { set, ruledPages };
 
   const rootPath = storage.getRootPath(space);
   const repoPath = (rel: string): string => (rootPath ? `${rootPath}/${rel}` : rel);
@@ -102,7 +106,7 @@ export async function restrictedSetForDir(dir: string): Promise<RestrictedSet | 
 }
 
 // ---------------------------------------------------------------------------
-// A remote file at the path of a restricted page
+// A remote file at the path of a restricted file
 // ---------------------------------------------------------------------------
 
 async function exists(abs: string): Promise<boolean> {
@@ -112,69 +116,87 @@ async function exists(abs: string): Promise<boolean> {
   );
 }
 
-async function moveIfExists(from: string, to: string): Promise<boolean> {
-  if (!(await exists(from))) return false;
-  await fs.mkdir(path.dirname(to), { recursive: true });
-  await renameRepoPath(from, to);
-  return true;
+/** Errors of putting a file back that no retry will get past: the file goes to quarantine instead. */
+export const STUCK_CODES: ReadonlySet<string> = new Set(['ENOTDIR', 'EISDIR', 'EEXIST', 'ENOTEMPTY', 'ENAMETOOLONG', 'EACCES', 'EPERM']);
+
+/**
+ * The remote brought a file to a path where a restricted file was (git.ts set the local one aside under `heldRoot`,
+ * `<repo>/.git/folio-held`, while the merge ran). The restricted file keeps its path, because no other name is certain
+ * to be closed by the same rules: the local file goes back over the incoming one, which stays in git history and leaves
+ * the remote with the next push. Audited as `git.restricted_kept` with the pushed blob, commit and author.
+ *
+ * A file that cannot go back (a directory or a symlink is in the way, the name folds into a tracked one) or that no
+ * rule covers any more goes to `.git/folio-quarantine` (git.quarantineFile) and never into the tree.
+ *
+ * Whatever fails or is killed half way, a file not yet settled is still under `.git`, where `settleLeftovers` finds it.
+ * Returns the repository paths where the local file is back.
+ */
+export async function settleCollisions(space: string, dir: string, heldRoot: string, collisions: readonly string[]): Promise<Set<string>> {
+  const kept = new Set<string>();
+  if (collisions.length === 0) return kept;
+  const rootPath = storage.getRootPath(space);
+  const isPage = (repoRel: string): boolean => isPageFile(rootPath && repoRel.startsWith(`${rootPath}/`) ? repoRel.slice(rootPath.length + 1) : repoRel);
+  let failure: unknown;
+
+  // Page files first: which attachments are still covered is read from the pages, so they have to be back.
+  for (const group of [collisions.filter(isPage), collisions.filter((p) => !isPage(p))]) {
+    if (group.length === 0) continue;
+    const { set } = await restrictedPlanFor(space);
+    for (const repoRel of group) {
+      const heldFile = path.join(heldRoot, repoRel);
+      if (!(await exists(heldFile))) continue;
+      const pushed = await git.pushedAt(dir, repoRel);
+      try {
+        if (!isRestrictedPath(set, repoRel) || !(await git.canPutBack(dir, repoRel))) {
+          await git.quarantineFile(dir, heldFile, repoRel, pushed);
+          continue;
+        }
+        await git.keepUnknownFile(dir, repoRel);
+        await fs.mkdir(path.dirname(path.join(dir, repoRel)), { recursive: true });
+        await renameRepoPath(heldFile, path.join(dir, repoRel));
+        kept.add(repoRel);
+        recordAudit(null, 'git.restricted_kept', space, { path: repoRel, ...pushed });
+      } catch (err) {
+        if (STUCK_CODES.has((err as NodeJS.ErrnoException).code ?? '')) await git.quarantineFile(dir, heldFile, repoRel, pushed);
+        else failure ??= err; // may pass: the file stays set aside and the next settle tries again
+      }
+    }
+  }
+  if (failure) throw failure;
+  return kept;
 }
 
 /**
- * The remote brought a file to a path a restricted page occupies. The incoming file takes the path (it is the
- * repository's); the restricted page is renamed to a free name, with its child folder and sidecars, the index row
- * and every row below it follow, and the rename is audited as `git.restricted_renamed`. Whatever restricted
- * file is not a page file (an attachment, a sidecar) keeps its content next to the incoming file as `<name>
- * (restricted)`. `heldRoot` is where git.ts put the local copies aside while the merge ran (`<repo>/.git/folio-held`).
- * Returns the repository paths the restricted files ended up at.
+ * Settles what a killed or failed sync left set aside, before anything else commits or scans: files git does not
+ * track at their path go back, tracked ones are settled as collisions. The caller holds the space's git lock.
  */
-export async function settleCollisions(space: string, dir: string, heldRoot: string, collisions: readonly string[]): Promise<Array<{ from: string; to: string }>> {
-  if (collisions.length === 0) return [];
-  const rootPath = storage.getRootPath(space);
-  const contentRel = (repoRel: string): string | null => (rootPath ? (repoRel.startsWith(`${rootPath}/`) ? repoRel.slice(rootPath.length + 1) : null) : repoRel);
-  const plan = await restrictedPlanFor(space);
-  const byPath = new Map([...plan.ruledPages].map(([id, p]) => [p, id]));
-  const moved: Array<{ from: string; to: string }> = [];
+export async function settleLeftovers(space: string, dir: string): Promise<void> {
+  const { untracked, tracked } = await git.pendingHeld(dir);
+  if (untracked.length > 0) await git.restoreHeld(dir, untracked);
+  if (tracked.length > 0) await settleCollisions(space, dir, await git.heldRootFor(dir), tracked);
+}
 
-  for (const repoRel of collisions) {
-    const rel = contentRel(repoRel);
-    const heldFile = path.join(heldRoot, repoRel);
-    if (!(await exists(heldFile))) continue;
-    const pageId = rel === null ? undefined : byPath.get(rel);
-    if (pageId && rel !== null) {
-      const ext = path.posix.extname(rel);
-      const stem = rel.slice(0, rel.length - ext.length);
-      const taken = async (candidate: string): Promise<boolean> =>
-        (await exists(path.join(dir, rootPath, `${candidate}${ext}`))) ||
-        (await exists(path.join(dir, rootPath, candidate))) ||
-        (await exists(path.join(dir, rootPath, sidecarRelPath(`${candidate}${ext}`))));
-      let newStem = `${stem}-restricted`;
-      for (let n = 2; await taken(newStem); n += 1) newStem = `${stem}-restricted-${n}`;
-      const newRel = `${newStem}${ext}`;
-      const abs = (r: string): string => path.join(dir, rootPath, r);
-      await fs.mkdir(path.dirname(abs(newRel)), { recursive: true });
-      await renameRepoPath(heldFile, abs(newRel));
-      await moveIfExists(abs(stem), abs(newStem)); // the children
-      await moveIfExists(abs(sidecarRelPath(rel)), abs(sidecarRelPath(newRel)));
-      await moveIfExists(abs(`${SIDECAR_DIR}/${stem}`), abs(`${SIDECAR_DIR}/${newStem}`));
-      // The index follows before the scan sees the files: a page with no id in its file would otherwise come back as a new, open page.
-      await query(
-        `UPDATE pages_index
-            SET path = CASE WHEN id = $2 THEN $4 ELSE $5 || substr(path, length($3) + 1) END
-          WHERE space_slug = $1 AND (id = $2 OR starts_with(path, $3 || '/'))`,
-        [space, pageId, stem, newRel, newStem],
-      );
-      moved.push({ from: repoRel, to: rootPath ? `${rootPath}/${newRel}` : newRel });
-      recordAudit(null, 'git.restricted_renamed', space, { pageId, from: rel, to: newRel });
-    } else {
-      const ext = path.posix.extname(repoRel);
-      const stem = repoRel.slice(0, repoRel.length - ext.length);
-      let candidate = `${stem} (restricted)${ext}`;
-      for (let n = 2; await exists(path.join(dir, candidate)); n += 1) candidate = `${stem} (restricted ${n})${ext}`;
-      await fs.mkdir(path.dirname(path.join(dir, candidate)), { recursive: true });
-      await renameRepoPath(heldFile, path.join(dir, candidate));
-      moved.push({ from: repoRel, to: candidate });
-      recordAudit(null, 'git.restricted_renamed', space, { from: repoRel, to: candidate });
-    }
+/**
+ * Asked by every space scan. A file still set aside means the tree shows something else in a restricted file's place
+ * (or nothing): an index built from that would drop the page's row and with it what closes its attachments. So the scan
+ * settles first (when no git operation of this space is running) and, if files remain, leaves the index as it is.
+ * A scan of named paths only goes ahead when it touches none of them.
+ */
+export async function readyToScan(space: string, scope?: { dirs?: readonly string[]; files?: readonly string[] }): Promise<boolean> {
+  const dir = storage.getRepoDir(space);
+  if (!(await git.hasHeldFiles(dir))) return true;
+  if (!gitSpaceLockBusy(space)) {
+    await withGitSpaceLock(space, () => settleLeftovers(space, dir)).catch((err) => {
+      // eslint-disable-next-line no-console
+      console.error(`[scan] ${space}: could not settle the restricted files set aside by a sync:`, err);
+    });
   }
-  return moved;
+  const { untracked, tracked } = await git.pendingHeld(dir);
+  const rootPath = storage.getRootPath(space);
+  let pending = [...untracked, ...tracked].map((p) => (rootPath && p.startsWith(`${rootPath}/`) ? p.slice(rootPath.length + 1) : p));
+  if (scope) pending = pending.filter((p) => scope.files?.includes(p) || scope.dirs?.some((d) => p.startsWith(`${d}/`)));
+  if (pending.length === 0) return true;
+  // eslint-disable-next-line no-console
+  console.warn(`[scan] ${space}: skipped, the index stays as it was: ${pending.length} restricted file(s) are still set aside in .git/folio-held`);
+  return false;
 }

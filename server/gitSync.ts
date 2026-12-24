@@ -119,10 +119,16 @@ export async function flushAllPendingSyncs(opts: { commitOnly?: boolean; deadlin
     if (opts.deadlineMs !== undefined && performance.now() >= opts.deadlineMs) break;
     await withGitSpaceLock(space, async () => {
       const dir = storageMod.getRepoDir(space);
-      await releaseStaleLocks(space, dir);
+      await recoverRepo(space, dir);
       await commitVerified(space, dir, 'folio:update', authorFor(space));
     }).catch((err) => console.error(`[git-sync] handover commit failed for "${space}":`, err));
   }
+}
+
+/** Under the space's git lock, before anything commits: abandoned locks, then restricted files a sync left set aside. */
+async function recoverRepo(space: string, dir: string): Promise<void> {
+  await releaseStaleLocks(space, dir);
+  await gitRestricted.settleLeftovers(space, dir);
 }
 
 /** git.commitAll with the cluster late-write guard (lateWrite.commitAllVerified); plain commitAll in single-instance mode. */
@@ -191,12 +197,13 @@ async function unresolvedConflicts(dir: string, branch: string, askpass: string 
 }
 
 /**
- * A file arrived from the remote at the path of a restricted page (which never goes to git): the file takes the path, the
- * restricted page is renamed to a free name (gitRestricted.settleCollisions, audited). Inside the sync's pause, before the scan.
+ * A file arrived from the remote at the path of a restricted file (which never goes to git): see
+ * gitRestricted.settleCollisions. Inside the sync's pause, before the scan. Returns the repository paths where the local
+ * file stayed: what the remote has there must not reach a room or the late-write baseline.
  */
-async function settleRestrictedCollisions(space: string, dir: string, collisions: readonly string[] | undefined): Promise<void> {
-  if (!collisions || collisions.length === 0) return;
-  await gitRestricted.settleCollisions(space, dir, await git.heldRootFor(dir), collisions);
+async function settleRestrictedCollisions(space: string, dir: string, collisions: readonly string[] | undefined): Promise<Set<string>> {
+  if (!collisions || collisions.length === 0) return new Set();
+  return gitRestricted.settleCollisions(space, dir, await git.heldRootFor(dir), collisions);
 }
 
 export interface SyncResult {
@@ -223,7 +230,7 @@ export async function performSync(space: string, requestedBy?: GitIdentity): Pro
 
     await setSpaceStatus(space, { status: 'syncing' }, actor);
     try {
-      await releaseStaleLocks(space, dir);
+      await recoverRepo(space, dir);
       const remote = await git.hasRemote(dir);
       const askpass = remote && (await hasSpaceToken(space)) ? await ensureAskpassScript() : undefined;
       // Open rooms first: whatever they still hold unwritten goes into this
@@ -252,6 +259,7 @@ export async function performSync(space: string, requestedBy?: GitIdentity): Pro
         const failed = new Set<string>();
         let preMerge: string;
         let conflict: boolean;
+        let kept = new Set<string>();
         try {
           ({ conflict, preMerge } = await collab.withSpaceSavesPaused(space, async () => {
             // Include direct edits admitted while fetching. A dirty working tree here
@@ -260,9 +268,9 @@ export async function performSync(space: string, requestedBy?: GitIdentity): Pro
             assertLease();
             const base = await git.headSha(dir);
             const merge = await git.mergeFetchedRemote(dir, branch, askpass, space);
-            await settleRestrictedCollisions(space, dir, merge.collisions);
+            kept = await settleRestrictedCollisions(space, dir, merge.collisions);
             // What the remote brought is legitimate content: a later stale write is repaired to it, not to the old bytes.
-            if (cluster.isClusterMode()) await lateWrite.recordExternalPaths(space, await git.filesChangedBetween(dir, base, 'HEAD', askpass, space));
+            if (cluster.isClusterMode()) await lateWrite.recordExternalPaths(space, (await git.filesChangedBetween(dir, base, 'HEAD', askpass, space)).filter((p) => !kept.has(p)));
             if (merge.conflict) {
               // Remember every conflicted path durably BEFORE the commit below
               // clears git's unmerged index entries: deletion and binary conflicts
@@ -274,8 +282,8 @@ export async function performSync(space: string, requestedBy?: GitIdentity): Pro
             await storageMod.scanMergedSpace(space);
             // A room's merge is applied once (a second fork of the same base would insert the merged text twice): a room
             // is marked done only when the merge reached it, and a second pass picks up the rooms that closed meanwhile.
-            await reconcileMergedRooms(space, dir, base, roomBases, askpass, reconciled, undefined, failed, true);
-            await reconcileMergedRooms(space, dir, base, roomBases, askpass, reconciled, undefined, failed, true);
+            await reconcileMergedRooms(space, dir, base, roomBases, askpass, reconciled, undefined, failed, true, kept);
+            await reconcileMergedRooms(space, dir, base, roomBases, askpass, reconciled, undefined, failed, true, kept);
             return { conflict: merge.conflict, preMerge: base };
           }, { resumeClosed: closed }));
         } catch (err) {
@@ -287,7 +295,7 @@ export async function performSync(space: string, requestedBy?: GitIdentity): Pro
         // now, before they are saved.
         let applied = false;
         try {
-          await reconcileMergedRooms(space, dir, preMerge, roomBases, askpass, reconciled, closed, failed);
+          await reconcileMergedRooms(space, dir, preMerge, roomBases, askpass, reconciled, closed, failed, false, kept);
           applied = true;
         } finally {
           // Saved only when the merge reached them: their pre-merge text would be written over the merged files otherwise.
@@ -401,6 +409,7 @@ async function reconcileMergedRooms(
   closedRooms = new Map<string, YDoc>(),
   failed = new Set<string>(),
   inPause = false,
+  kept: ReadonlySet<string> = new Set(),
 ): Promise<void> {
   // Rooms that closed during the pause count too: their state is what the page reopens with.
   const live = [...new Set([...collab.liveRoomIds(), ...collab.closedDuringPause(space).keys(), ...closedRooms.keys()])];
@@ -413,7 +422,7 @@ async function reconcileMergedRooms(
     const entry = await storageMod.getEntry(id);
     if (!entry || entry.space !== space) continue;
     const repoRelPath = rootPath ? `${rootPath}/${entry.relPath}` : entry.relPath;
-    if (!changed.has(repoRelPath)) continue;
+    if (!changed.has(repoRelPath) || kept.has(repoRelPath)) continue;
     try {
       const merged = await git.showFileAt(dir, 'HEAD', repoRelPath, askpass, space);
       if (collab.reconcileLiveRoomAfterMerge(entry, merged, roomBases.get(id), closedRooms.get(id))) {
@@ -448,7 +457,7 @@ async function reconcileMergedRooms(
  */
 export async function commitNow(space: string, message: string, author: GitIdentity): Promise<boolean> {
   return withGitSpaceLock(space, async () => {
-    await releaseStaleLocks(space, storageMod.getRepoDir(space));
+    await recoverRepo(space, storageMod.getRepoDir(space));
     return commitVerified(space, storageMod.getRepoDir(space), message, author);
   });
 }
@@ -506,7 +515,7 @@ export async function resetSpaceToRemote(space: string, requestedBy?: GitIdentit
 
     await setSpaceStatus(space, { status: 'syncing' }, actor);
     try {
-      await releaseStaleLocks(space, dir);
+      await recoverRepo(space, dir);
       const askpass = (await hasSpaceToken(space)) ? await ensureAskpassScript() : undefined;
       // Land every pending editor write on disk FIRST: it then goes into the
       // backup branch instead of being written over the reset file afterwards.
@@ -515,8 +524,8 @@ export async function resetSpaceToRemote(space: string, requestedBy?: GitIdentit
       const { backupRef, changed } = await collab.withSpaceSavesPaused(space, async () => {
         assertLease();
         const reset = await git.resetToRemote(dir, branch, askpass, space);
-        await settleRestrictedCollisions(space, dir, reset.collisions);
-        await lateWrite.recordExternalPaths(space, reset.changed);
+        const kept = await settleRestrictedCollisions(space, dir, reset.collisions);
+        await lateWrite.recordExternalPaths(space, reset.changed.filter((p) => !kept.has(p)));
         const affectedPageIds: string[] = [];
         for (const repoRelPath of reset.changed) {
           const relPath = relPathUnderRoot(rootPath, repoRelPath);
@@ -653,6 +662,7 @@ export async function resolveConflict(space: string, repoPath: string, choice: G
   if (choice === 'delete-page' && id) await storageMod.deletePage(id, user.id, (e) => requireMayDelete(user, e));
   else await assertMayResolveFile(space, relPath, id, user, viaToken, choice);
   return withGitSpaceLock(space, async () => {
+    await recoverRepo(space, storageMod.getRepoDir(space));
     const actor = requestedBy ?? authorFor(space);
     const dir = storageMod.getRepoDir(space);
     const branch = await storageMod.getSpaceInfo(space).then((s) => s?.git?.branch ?? 'main');

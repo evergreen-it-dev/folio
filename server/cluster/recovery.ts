@@ -71,7 +71,7 @@ export async function recoverSpaceGit(slug: string, ctx?: AcquireContext): Promi
   }
   const gitDir = (await runGit(dir, ['rev-parse', '--absolute-git-dir'], ctx?.signal)).trim();
   // The lease makes this pod the only writer, so every lock goes, whatever its age.
-  const locks = await lockFilesUnder(gitDir, ['objects', 'folio-stale-locks', 'folio-held']);
+  const locks = await lockFilesUnder(gitDir, ['objects', 'folio-stale-locks', 'folio-held', 'folio-quarantine']);
   if (locks.length > 0) {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     for (const lock of locks) {
@@ -101,7 +101,8 @@ export async function recoverSpaceGit(slug: string, ctx?: AcquireContext): Promi
   const { restored, trackedCollisions } = await git.recoverHeld(dir, check);
   const heldRoot = await git.heldRootFor(dir);
   check();
-  if (trackedCollisions.length > 0) await gitRestricted.settleCollisions(slug, dir, heldRoot, trackedCollisions);
+  // One space's stuck file must not stop the acquisition: its scan keeps the old index, its sync reports the error.
+  if (trackedCollisions.length > 0) await gitRestricted.settleCollisions(slug, dir, heldRoot, trackedCollisions).catch((err) => console.error(`[cluster] ${slug}: restricted files stay set aside:`, err));
   await removeEmptyDirs(heldRoot, check);
   return { initialized: false, locks: locks.length, mergeAborted, restored: restored.length, collisions: trackedCollisions.length };
 }

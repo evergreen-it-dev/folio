@@ -28,6 +28,12 @@ export const pageSaving = () => {
   err.retryAfter = 5;
   return err;
 };
+/** A sync left restricted files set aside (gitRestricted.readyToScan): page files are not moved until they are back. */
+export const spaceSettling = () => {
+  const err = new HttpError(503, 'the space is still recovering from a git sync; wait a few seconds and try again', 'space_settling');
+  err.retryAfter = 5;
+  return err;
+};
 export const notFound = (what: string) => new HttpError(404, `${what} not found`);
 export const badRequest = (message: string) => new HttpError(400, message);
 export const conflict = (message: string) => new HttpError(409, message);

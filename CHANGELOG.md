@@ -4,6 +4,30 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ## [Unreleased]
 
+## [0.4.16] - 2026-12-24
+
+Security release, please update. It fixes several ways in which files of restricted pages could reach people who are not let in, or a space's Git remote.
+
+### Security
+
+- **A push to a connected repository could expose a restricted file.** When the remote brought a file to the path where a restricted page, or a file of such a page, was kept, the local copy could be moved to a name that the page's rules did not cover. It could then be opened by other members of the space and sent to the remote. The restricted file now stays at its path.
+- A directory, a symbolic link or a file in another letter case arriving from the remote could overwrite a restricted file. The local copy is now set aside first and, if it cannot go back, kept in `.git/folio-quarantine`.
+- A sync that failed or was stopped half way could leave the index of a space without a restricted page. The index is now left as it was until the sync's work is finished.
+- Files of a restricted page stay restricted while the page is in the trash, to the same people as before.
+- Converting a canvas to a board now applies the access rules to the pictures it copies.
+
+### Changed
+
+- A restricted page is no longer renamed to `...-restricted` when a file from Git arrives at its path. The page stays where it is, and the incoming file leaves the remote with the next push. It remains in the Git history, and the space's access log names its commit and author.
+- Restricting a page no longer removes from the Git remote attachments that the remote already has. The page text and its properties are removed as before.
+- Moving, renaming, copying, deleting and restoring pages answer "the space is still recovering from a git sync" while a sync has unfinished work. Reading and editing keep working.
+- Two new entries in the space access log: a restricted file that was kept, and one that was moved to quarantine.
+
+### Fixed
+
+- A link with a control character or an overly long name on a restricted page stopped every commit and sync of the space.
+- Updated dependencies with published advisories (`parse5` 8, `glob`, `minimatch`, `ws`, `hono`, `semver`, `es-toolkit`, `react-router`). Raw HTML tables in a page now keep the whitespace inside them.
+
 ## [0.4.15] - 2026-12-24
 
 Security release, please update. It fixes remote code execution through page front matter ([GHSA-944q-5pxg-f9q2](https://github.com/evergreen-it-dev/folio/security/advisories/GHSA-944q-5pxg-f9q2)) and eight more groups of security problems reported privately by [@nichtlegacy](https://github.com/nichtlegacy), one reported by [@Yusufbek10](https://github.com/Yusufbek10), and a restricted page that could come back open when its restore from the trash was interrupted. It also adds a German interface, reading and editing parts of a page over MCP, search by an ordinary question, hot standby, and manual card order in Kanban views. Migrations 078 to 083 run on start.

@@ -25,7 +25,7 @@ export async function resolveCopyScope(user: User, source: PageIndexEntry, withC
   return {
     actorId: user.id,
     hiddenPageIds: new Set(hidden.map((page) => page.id)),
-    privateFiles: withChildren ? await filesOfHiddenPagesOnly(source.space, hidden) : new Set(),
+    privateFiles: withChildren ? await filesOfHiddenPagesOnly(source.space, hidden, user.id) : new Set(),
     skipAgentFolder: !canAdminister,
   };
 }

@@ -197,7 +197,7 @@ describe('restricted pages stay on the Folio server (GHSA-f4q8 B)', () => {
     expect(await remoteTree(s.bare)).toEqual(expect.arrayContaining(['toggle.md', 'toggle/toggle-child.md', 'toggle/late-child.md']));
   });
 
-  it('4. a remote file at the path of a restricted page: the file takes the path, the restricted page is renamed (same id), audited', async () => {
+  it('4. a remote file at the path of a restricted page: the restricted page keeps its path, the pushed file leaves the remote, audited', async () => {
     const s = await connectedSpace('RL collide');
     const page = await newPage(s.slug, 'Collide', '# Collide\n\nLOCAL-RESTRICTED-BODY\n');
     await restrict(page.id);
@@ -210,15 +210,13 @@ describe('restricted pages stay on the Folio server (GHSA-f4q8 B)', () => {
 
     const result = await gitSync.performSync(s.slug);
     expect(result.status, result.lastError ?? '').toBe('clean');
-    expect(await fs.readFile(path.join(s.dir, 'collide.md'), 'utf8')).toContain('INCOMING-FROM-GIT');
-    const entry = await storage.requireEntry(page.id); // same id, new path
-    expect(entry.relPath).not.toBe('collide.md');
+    const entry = await storage.requireEntry(page.id); // same id, same path
+    expect(entry.relPath).toBe('collide.md');
     expect(await fs.readFile(entry.absPath, 'utf8')).toContain('LOCAL-RESTRICTED-BODY');
     expect(await query('SELECT 1 FROM page_access WHERE page_id = $1', [page.id])).toHaveLength(1);
-    const rows = await waitAudit('git.restricted_renamed', s.slug);
-    expect(rows[0]?.meta).toMatchObject({ pageId: page.id, from: 'collide.md' });
-    expect(await remoteTree(s.bare)).toContain('collide.md');
-    expect(await remoteTree(s.bare)).not.toContain(entry.relPath);
+    const rows = await waitAudit('git.restricted_kept', s.slug);
+    expect(rows[0]?.meta).toMatchObject({ path: 'collide.md', author: 'Other <o@example.test>' });
+    expect(await remoteTree(s.bare)).not.toContain('collide.md');
     expect(await remoteEverything(s.bare)).not.toContain('LOCAL-RESTRICTED-BODY');
     expect((await gitSync.performSync(s.slug)).status).toBe('clean');
     expect(await fs.readFile((await storage.requireEntry(page.id)).absPath, 'utf8')).toContain('LOCAL-RESTRICTED-BODY');

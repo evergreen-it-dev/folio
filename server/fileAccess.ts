@@ -83,6 +83,7 @@ import { queryString } from './validate.js';
 import { setSentryUser } from './sentry.js';
 import { CANVAS_MAX_BYTES, parseJsonCanvas } from '../shared/canvas/index.js';
 import { assertInsideOwnRepo } from './repoBoundary.js';
+import { filesClosedByTrash, trashedNaming } from './trash/closedFiles.js';
 
 const fastifyStatic = fastifyStaticModule.default;
 /**
@@ -221,6 +222,17 @@ type LinkTargets = () => Promise<PageLookup>;
 function linkTargetsOf(space: string): LinkTargets {
   let loaded: Promise<PageLookup> | undefined;
   return () => (loaded ??= loadLinkTargets(space));
+}
+
+/** Everything the source of a page that is not in the index links to, by path or by name; `relPath` is where the page was written. */
+export async function sourceReferences(text: string, relPath: string, space: string): Promise<Set<string>> {
+  const targets = linkTargetsOf(space);
+  const canvas = relPath.toLowerCase().endsWith('.canvas');
+  const refs = canvas ? canvasReferencedFiles(text, relPath, space) : referencedFiles(text, relPath, space);
+  const parsed = canvas ? parseJsonCanvas(text) : undefined;
+  const sources = !parsed ? [text] : parsed.ok ? parsed.document.nodes.flatMap((node) => (node.type === 'text' ? [node.text] : [])) : [];
+  for (const source of sources) for (const named of await namedFiles(source, relPath, targets)) refs.add(named);
+  return refs;
 }
 
 /** The files `text` of the page at `pagePath` means by the rules of the page index: wikilinks and embeds, and Markdown links that name a file kept in another folder. */
@@ -376,6 +388,29 @@ export async function publicMayReadFile(space: string, relPath: string): Promise
 /** Whether the reader an export is made for may have this file of the space. */
 export type MayReadFile = (relPath: string) => Promise<boolean>;
 
+/**
+ * The same rule for a signed-in caller without a request (an MCP or service call). `ignorePageId`: a page whose naming a
+ * file must not by itself open it — the one whose content is being turned into something that carries the bytes.
+ */
+export function userMayReadFile(user: User, space: string, ignorePageId?: string): MayReadFile {
+  return async (relPath) => {
+    if (user.disabled || !(await session.effectiveRole(user, space))) return false;
+    const pages = await pagesAt(space, relPath);
+    for (const page of pages) {
+      const entry = await storage.getEntry(page.id);
+      if (!entry || !(await session.effectivePageRole(user, entry))) return false;
+    }
+    if (pages.length > 0) return true;
+    return requireUnindexedFileAccess(user, space, relPath, ignorePageId).then(
+      () => true,
+      (err) => {
+        if (err instanceof HttpError) return false;
+        throw err;
+      },
+    );
+  };
+}
+
 /** `requireSessionFileAccess` as a yes/no answer, for a file an export leaves out instead of failing. */
 export function sessionMayReadFile(request: FastifyRequest, space: string): MayReadFile {
   return (relPath) =>
@@ -410,6 +445,11 @@ export async function requireSessionFileAccess(request: FastifyRequest, space: s
 /** A file that would be a page if it were indexed. */
 const PAGE_FILE_RE = /\.(mdx?|excalidraw\.svg|pdf|docx|xlsx|pptx|canvas|base)$|\.artifact\//;
 
+export function isPageFile(relPath: string): boolean {
+  const rel = relPath.toLowerCase();
+  return PAGE_FILE_RE.test(rel) && !/(^|\/)assets\//.test(rel);
+}
+
 /**
  * The rules (page ids) that close a file out of the index, though none of them is indexed with it (restrictions outlive
  * the index row, migration 076); undefined when none does. Every one of them has to let the reader in. A rule closes:
@@ -432,7 +472,7 @@ export async function unindexedRestrictedIds(space: string, relPath: string): Pr
   );
   const rel = relPath.toLowerCase();
   const below = (prefix: string): boolean => rel.startsWith(prefix.toLowerCase());
-  const pageFile = PAGE_FILE_RE.test(rel) && !/(^|\/)assets\//.test(rel);
+  const pageFile = isPageFile(rel);
   const ids = new Set<string>();
   for (const rule of rules) {
     const own = rule.indexed ? undefined : rule.last_path;
@@ -459,7 +499,7 @@ async function frontmatterId(space: string, relPath: string): Promise<string | u
   }
 }
 
-export async function requireUnindexedFileAccess(user: User, space: string, relPath: string): Promise<void> {
+export async function requireUnindexedFileAccess(user: User, space: string, relPath: string, ignorePageId?: string): Promise<void> {
   // A file out of the index that restrictions still close is read only by those every one of them lets in.
   const restrictedIds = await unindexedRestrictedIds(space, relPath);
   if (restrictedIds) {
@@ -470,15 +510,20 @@ export async function requireUnindexedFileAccess(user: User, space: string, relP
     }
   }
   const hidden = await pageAccess.hiddenPages(user.id, space, await session.canAdministerSpace(user, space));
-  if (hidden.length === 0) return;
+  // A restricted page in the trash still references its files: its rules decide, as if it were there.
+  const trashed = await trashedNaming(space, relPath, user.id);
+  if (hidden.length === 0 && trashed !== 'closed') return;
   const root = storage.getSpaceDir(space);
   const hiddenSources = hidden.map((page) => ({ ...page, space, relPath: page.path, absPath: path.join(root, page.path) }));
   const targets = linkTargetsOf(space);
-  if (!(await indexedReference(hidden.map((page) => page.id), relPath)) && !(await anyReferences(hiddenSources, relPath, targets))) return;
+  if (trashed !== 'closed') {
+    if (!(await indexedReference(hidden.map((page) => page.id), relPath)) && !(await anyReferences(hiddenSources, relPath, targets))) return;
+    if (trashed === 'open') return;
+  }
 
   // Also shown on a page this user CAN open? Then it is theirs as well.
   const hiddenIds = new Set(hidden.map((page) => page.id));
-  const readable = (await storage.listEntryMetadata(space)).filter((e) => !hiddenIds.has(e.id));
+  const readable = (await storage.listEntryMetadata(space)).filter((e) => !hiddenIds.has(e.id) && e.id !== ignorePageId);
   if ((await indexedReference(readable.map((e) => e.id), relPath)) || (await anyReferences(readable, relPath, targets))) return;
   // 404, not 403: a 403 would confirm the hidden page references this file.
   throw notFound('file');
@@ -492,9 +537,10 @@ export async function requireUnindexedFileAccess(user: User, space: string, relP
  * hidden, or used by nothing, is not in the set. Used by a subtree copy
  * (server/copyScope.ts) to leave a hidden page's private attachments behind.
  */
-export async function filesOfHiddenPagesOnly(space: string, hidden: ReadonlyArray<{ id: string; path: string; kind: PageKind }>): Promise<Set<string>> {
-  const only = new Set<string>();
-  if (hidden.length === 0) return only;
+export async function filesOfHiddenPagesOnly(space: string, hidden: ReadonlyArray<{ id: string; path: string; kind: PageKind }>, viewerId: string | null = null): Promise<Set<string>> {
+  // What the restricted pages in the trash close to this viewer (nobody: git) counts like a hidden page's files.
+  const only = await filesClosedByTrash(space, viewerId);
+  if (hidden.length === 0 && only.size === 0) return only;
   const root = storage.getSpaceDir(space);
   const targets = linkTargetsOf(space);
   const entries = await storage.listEntryMetadata(space);

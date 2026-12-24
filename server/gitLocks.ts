@@ -210,7 +210,7 @@ export async function releaseStaleLocks(space: string, dir: string = path.join(R
     // eslint-disable-next-line no-console
     const warn = (text: string) => console.warn(`[git-locks] ${space}: ${text}`);
     // `worktrees` and `modules` hold the locks of other work trees.
-    const skip = ['objects', 'folio-stale-locks', 'folio-held', 'worktrees', 'modules', 'lfs'];
+    const skip = ['objects', 'folio-stale-locks', 'folio-held', 'folio-quarantine', 'worktrees', 'modules', 'lfs'];
     if (dirs.shared) {
       for (const lock of await lockFilesUnder(dirs.shared, skip)) warn(`${lock} is in a git dir shared with another repository, left alone`);
     }
@@ -273,7 +273,11 @@ async function settleInterrupted(space: string, dir: string, gitDir: string, war
 /** Start-up pass over every space, before this process runs git in any of them. Hot standby does this at acquisition (cluster/recovery.ts). */
 export async function releaseStaleLocksAtBoot(slugs: readonly string[]): Promise<void> {
   for (const slug of slugs) {
-    await withGitSpaceLock(slug, () => releaseStaleLocks(slug)).catch((err: Error) => {
+    await withGitSpaceLock(slug, async () => {
+      await releaseStaleLocks(slug);
+      // Before the boot scan: it must not read a pushed file as the restricted page it collided with.
+      await gitRestricted.settleLeftovers(slug, path.join(REPOS_DIR, slug));
+    }).catch((err: Error) => {
       // eslint-disable-next-line no-console
       console.warn(`[git-locks] ${slug}: not checked at start: ${err.message}`);
     });

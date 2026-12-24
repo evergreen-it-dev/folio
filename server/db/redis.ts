@@ -117,6 +117,11 @@ export async function withSpaceLock<T>(space: string, fn: () => Promise<T>, opti
 // writers, and a writer holding the mutex must finish for that drain to end.
 const gitTails = new Map<string, Promise<void>>();
 
+/** Whether a git operation of `space` runs or waits in this process (the lock is not re-entrant). */
+export function gitSpaceLockBusy(space: string): boolean {
+  return gitTails.has(space);
+}
+
 export async function withGitSpaceLock<T>(space: string, fn: () => Promise<T>, options: SpaceLockOptions = {}): Promise<T> {
   const previous = gitTails.get(space) ?? Promise.resolve();
   let release!: () => void;

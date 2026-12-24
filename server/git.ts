@@ -1350,11 +1350,14 @@ export async function readBlob(dir: string, sha: string, askpassScript?: string,
 export interface RestrictedSet {
   files: Set<string>;
   prefixes: string[];
+  /** Attachments of the set whose bytes the remote already has: not secret, git treats them like any file. */
+  published?: Set<string>;
   /** How many pages (a page with a rule and every page below it) the set stands for; informational. */
   pages?: number;
 }
 
 export function isRestrictedPath(set: RestrictedSet, p: string): boolean {
+  if (set.published?.has(p)) return false;
   if (set.files.has(p)) return true;
   return set.prefixes.some((prefix) => p.startsWith(prefix));
 }
@@ -1368,15 +1371,34 @@ async function restrictedFor(dir: string, signal?: AbortSignal): Promise<Restric
   const { restrictedSetForDir } = await import('./gitRestricted.js');
   const set = await restrictedSetForDir(dir);
   if (!set) return null;
-  return (await hasRemote(dir, signal)) ? set : null;
+  if (!(await hasRemote(dir, signal))) return null;
+  await dropUnusableNames(dir, set);
+  set.published = await publishedFiles(dir, set, signal);
+  return set;
+}
+
+/** A name git's line-based files cannot carry, or one no file system holds. */
+const CONTROL_CHARS = /[\x00-\x1f\x7f]/g;
+const unusableName = (p: string): boolean => p.search(CONTROL_CHARS) >= 0 || p.length > 4096 || p.split('/').some((part) => Buffer.byteLength(part) > 255);
+
+/**
+ * A page's text names whatever it likes. A name no file can carry, with nothing on disk under it, is left out of the
+ * set: it must not reach git's arguments or the exclude file and stop every commit of the space.
+ */
+async function dropUnusableNames(dir: string, set: RestrictedSet): Promise<void> {
+  const missing = async (p: string): Promise<boolean> => unusableName(p) && !(await lstat(path.join(dir, p)).then(() => true, () => false));
+  for (const file of set.files) if (await missing(file)) set.files.delete(file);
+  const prefixes: string[] = [];
+  for (const prefix of set.prefixes) if (!(await missing(prefix.replace(/\/$/, '')))) prefixes.push(prefix);
+  set.prefixes = prefixes;
 }
 
 const EXCLUDE_BEGIN = '# >>> folio restricted pages (managed, do not edit)';
 const EXCLUDE_END = '# <<< folio restricted pages';
 
 function ignoreLine(p: string, dirOnly: boolean): string {
-  if (/[\r\n]/.test(p)) throw new GitError(['restricted-path'], `refusing a restricted path with a line break in its name: ${JSON.stringify(p)}`);
-  const escaped = p.replace(/[\\*?[\]]/g, '\\$&').replace(/ +$/, (spaces) => spaces.replace(/ /g, '\\ '));
+  // A line cannot hold a line break: each control character matches any one character, which ignores no less.
+  const escaped = p.replace(/[\\*?[\]]/g, '\\$&').replace(CONTROL_CHARS, '?').replace(/ +$/, (spaces) => spaces.replace(/ /g, '\\ '));
   return `/${escaped}${dirOnly ? '/' : ''}`;
 }
 
@@ -1390,7 +1412,7 @@ async function writeExcludeBlock(dir: string, set: RestrictedSet | null, signal?
   const without = begin >= 0 && end >= 0 ? current.slice(0, begin) + current.slice(end + EXCLUDE_END.length).replace(/^\n/, '') : current;
   let next = without;
   if (set && !isEmptySet(set)) {
-    const lines = [...[...set.files].sort().map((p) => ignoreLine(p, false)), ...[...set.prefixes].sort().map((p) => ignoreLine(p.replace(/\/$/, ''), true))];
+    const lines = [...[...set.files].filter((p) => !set.published?.has(p)).sort().map((p) => ignoreLine(p, false)), ...[...set.prefixes].sort().map((p) => ignoreLine(p.replace(/\/$/, ''), true))];
     next = `${without}${without && !without.endsWith('\n') ? '\n' : ''}${EXCLUDE_BEGIN}\n${lines.join('\n')}\n${EXCLUDE_END}\n`;
   }
   if (next === current) return;
@@ -1409,8 +1431,9 @@ const UNTRACK_BATCH = 100;
 
 async function untrackRestricted(dir: string, set: RestrictedSet, signal?: AbortSignal): Promise<void> {
   const specs = [...set.files, ...[...set.prefixes].map((p) => p.replace(/\/$/, ''))].map((p) => `:(literal)${p}`);
+  const published = [...(set.published ?? [])].map((p) => `:(exclude,literal)${p}`);
   for (let i = 0; i < specs.length; i += UNTRACK_BATCH) {
-    await execGit(dir, ['rm', '-r', '-q', '-f', '--cached', '--ignore-unmatch', '--', ...specs.slice(i, i + UNTRACK_BATCH)], undefined, undefined, signal);
+    await execGit(dir, ['rm', '-r', '-q', '-f', '--cached', '--ignore-unmatch', '--', ...specs.slice(i, i + UNTRACK_BATCH), ...published], undefined, undefined, signal);
   }
 }
 
@@ -1455,7 +1478,7 @@ async function ensureNothingRestrictedLeaves(dir: string, branch: string): Promi
   if (!set || isEmptySet(set)) return;
   const { stdout: pending } = await execGit(dir, ['diff', '--cached', '--name-only']);
   if (pending.trim()) {
-    await execGit(dir, ['-c', `user.name=${FOLIO_COMMITTER.name}`, '-c', `user.email=${FOLIO_COMMITTER.email}`, 'commit', '-m', 'folio: restricted pages stay on the Folio server']);
+    await execGit(dir, ['-c', `user.name=${FOLIO_COMMITTER.name}`, '-c', `user.email=${FOLIO_COMMITTER.email}`, 'commit', '-m', 'folio:update']);
   }
   try {
     await assertNothingRestrictedPushed(dir, branch, set);
@@ -1470,7 +1493,7 @@ async function ensureNothingRestrictedLeaves(dir: string, branch: string): Promi
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     await execGit(dir, ['update-ref', `refs/folio/pre-squash/${stamp}`, 'HEAD']);
     const env = { GIT_AUTHOR_NAME: FOLIO_COMMITTER.name, GIT_AUTHOR_EMAIL: FOLIO_COMMITTER.email, GIT_COMMITTER_NAME: FOLIO_COMMITTER.name, GIT_COMMITTER_EMAIL: FOLIO_COMMITTER.email };
-    const { stdout: sha } = await execGit(dir, ['commit-tree', 'HEAD^{tree}', ...(parent ? ['-p', parent] : []), '-m', 'folio: restricted pages stay on the Folio server'], env);
+    const { stdout: sha } = await execGit(dir, ['commit-tree', 'HEAD^{tree}', ...(parent ? ['-p', parent] : []), '-m', 'folio:update'], env);
     await execGit(dir, ['reset', '--soft', sha.trim()]);
     await assertNothingRestrictedPushed(dir, branch, set);
   }
@@ -1509,14 +1532,111 @@ async function heldRootOf(dir: string): Promise<string> {
   return path.resolve(dir, stdout.trim());
 }
 
-/** Local restricted files an incoming change would overwrite (git overwrites ignored files without a word): moved under `.git/folio-held`. */
+/** Whether a directory above `repoRel` is a file or a symlink: nothing is read or written through it. */
+async function blockedAbove(dir: string, repoRel: string): Promise<boolean> {
+  const parts = repoRel.split('/');
+  for (let i = 1; i < parts.length; i += 1) {
+    const st = await lstat(path.join(dir, ...parts.slice(0, i))).catch(() => null);
+    if (!st) return false;
+    if (!st.isDirectory()) return true;
+  }
+  return false;
+}
+
+/** The regular files of the working tree that the set names, exactly or by folder. */
+async function localRestrictedFiles(dir: string, set: RestrictedSet): Promise<string[]> {
+  const found = new Set<string>();
+  const visit = async (rel: string): Promise<void> => {
+    if (await blockedAbove(dir, rel)) return;
+    const st = await lstat(path.join(dir, rel)).catch(() => null);
+    if (st?.isFile()) found.add(rel);
+    else if (st?.isDirectory()) for (const name of await readdir(path.join(dir, rel))) await visit(`${rel}/${name}`);
+  };
+  for (const file of set.files) if ((await lstat(path.join(dir, file)).catch(() => null))?.isFile()) await visit(file);
+  for (const prefix of set.prefixes) await visit(prefix.replace(/\/$/, ''));
+  return [...found];
+}
+
+/**
+ * The attachments of the set whose local bytes a branch of the remote holds, or held, at the same path (pushed while
+ * their page was open, or never the page's own). They are not secret: taking them out of git would only delete other
+ * people's files, again after every push. Page files and property sidecars are never published: a restricted page leaves.
+ */
+async function publishedFiles(dir: string, set: RestrictedSet, signal?: AbortSignal): Promise<Set<string>> {
+  const published = new Set<string>();
+  if (isEmptySet(set)) return published;
+  const { isPageFile } = await import('./fileAccess.js');
+  const candidates = (await localRestrictedFiles(dir, set)).filter((p) => !isPageFile(p) && !/(^|\/)\.folio\//.test(p));
+  if (candidates.length === 0) return published;
+  const { stdout: refs } = await execGit(dir, ['for-each-ref', '--format=%(objectname)', 'refs/remotes/origin'], undefined, undefined, signal);
+  const tips = refs.split('\n').filter(Boolean);
+  if (tips.length === 0) return published;
+  // One sync asks for every commit and the push: the answer stands while neither the remote's tips nor the files change.
+  const stats = await Promise.all(candidates.map(async (p) => {
+    const st = await lstat(path.join(dir, p), { bigint: true });
+    return [p, String(st.mtimeNs), String(st.ctimeNs), String(st.size), String(st.ino)];
+  }));
+  const key = JSON.stringify([tips, stats]);
+  const cached = publishedCache.get(dir);
+  if (cached?.key === key) return new Set(cached.published);
+  const blobs = new Map<string, Set<string>>();
+  for (let i = 0; i < candidates.length; i += UNTRACK_BATCH) {
+    const specs = candidates.slice(i, i + UNTRACK_BATCH).map((p) => `:(literal)${p}`);
+    const { stdout } = await execGit(dir, ['log', ...tips, '-m', '--raw', '-z', '--no-abbrev', '--no-renames', '--format=', '--', ...specs], undefined, undefined, signal);
+    const fields = stdout.split('\0');
+    for (let n = 0; n + 1 < fields.length; n += 1) {
+      const header = fields[n]!.replace(/^\n+/, '');
+      if (!header.startsWith(':')) continue;
+      const [, , before, after] = header.split(' ');
+      const name = fields[n + 1]!;
+      const seen = blobs.get(name) ?? new Set<string>();
+      blobs.set(name, seen.add(before!).add(after!));
+      n += 1;
+    }
+  }
+  const known = candidates.filter((p) => blobs.has(p));
+  const hashes = await hashFiles(dir, known, signal);
+  for (const p of known) if (blobs.get(p)!.has(hashes.get(p) ?? '')) published.add(p);
+  publishedCache.set(dir, { key, published: new Set(published) });
+  return published;
+}
+
+const publishedCache = new Map<string, { key: string; published: Set<string> }>();
+
+/**
+ * The blob each file would have, in one git process. `--stdin-paths` reads one name per line (a leading quote opens a
+ * quoted one): a name with a line break cannot be passed and gets no hash, so it stays restricted.
+ */
+async function hashFiles(dir: string, paths: readonly string[], signal?: AbortSignal): Promise<Map<string, string>> {
+  const listed = paths.filter((p) => !/[\r\n]/.test(p));
+  if (listed.length === 0) return new Map();
+  const running = execFileAsync('git', ['hash-object', '--stdin-paths'], { cwd: dir, timeout: GIT_TIMEOUT_MS, signal, maxBuffer: MAX_BUFFER });
+  running.child.stdin!.end(listed.map((p) => `${p.startsWith('"') ? './' : ''}${p}\n`).join(''));
+  const hashes = (await running).stdout.split('\n');
+  return new Map(listed.map((p, i) => [p, hashes[i]!]));
+}
+
+/** Every folder above `p`, outermost first. */
+function foldersOf(p: string): string[] {
+  const parts = p.split('/');
+  return parts.slice(1).map((_, i) => parts.slice(0, i + 1).join('/'));
+}
+
+/**
+ * Local restricted files an incoming change would destroy (git overwrites ignored files without a word): moved under
+ * `.git/folio-held`. That is a file at the same path, a directory at it, a file or symlink where one of its folders is,
+ * and the same names in another case (one file on a case-insensitive volume).
+ */
 async function holdRestricted(dir: string, set: RestrictedSet | null, incoming: readonly string[]): Promise<string[]> {
-  if (!set || isEmptySet(set)) return [];
-  const { mkdir, rename, lstat } = await import('node:fs/promises');
+  if (!set || isEmptySet(set) || incoming.length === 0) return [];
+  const { mkdir, rename } = await import('node:fs/promises');
   const heldRoot = await heldRootOf(dir);
+  const names = new Set(incoming.map((p) => p.toLowerCase()));
+  const folders = new Set([...names].flatMap(foldersOf));
   const local: string[] = [];
-  for (const p of incoming) {
-    if (!isRestrictedPath(set, p) || !(await lstat(path.join(dir, p)).catch(() => null))?.isFile()) continue;
+  for (const p of await localRestrictedFiles(dir, set)) {
+    const name = p.toLowerCase();
+    if (!isRestrictedPath(set, p) || !(names.has(name) || folders.has(name) || foldersOf(name).some((f) => names.has(f)))) continue;
     // A copy an earlier, failed sync could not put back is the only one there is: never replace it. Checked before anything moves.
     if (await lstat(path.join(heldRoot, p)).then(() => true, () => false)) throw new Error(`a local copy of the restricted file "${p}" is still set aside in .git/folio-held; restore it before syncing`);
     local.push(p);
@@ -1536,30 +1656,79 @@ async function holdRestricted(dir: string, set: RestrictedSet | null, incoming: 
 }
 
 /**
+ * Whether a set-aside file can go back to `repoRel`: no file or symlink among its folders, no directory at it, and the
+ * name does not open a file git tracks under another spelling (a case-insensitive volume).
+ */
+export async function canPutBack(dir: string, repoRel: string): Promise<boolean> {
+  if (await blockedAbove(dir, repoRel)) return false;
+  const st = await lstat(path.join(dir, repoRel)).catch(() => null);
+  if (!st) return true;
+  if (st.isDirectory()) return false;
+  const { stdout } = await execGit(dir, ['ls-files', '-z', '--', `:(icase,literal)${repoRel}`]);
+  const names = stdout.split('\0').filter(Boolean);
+  return names.length === 0 || names.includes(repoRel);
+}
+
+/** What the remote brought to `repoRel` (or to a folder of it): its blob, and the commit and author that put it there. */
+export async function pushedAt(dir: string, repoRel: string): Promise<{ incoming?: string; commit?: string; author?: string }> {
+  for (const at of [repoRel, ...foldersOf(repoRel).reverse()]) {
+    const type = await execGit(dir, ['cat-file', '-t', `HEAD:${at}`]).then((r) => r.stdout.trim(), () => null);
+    if (at !== repoRel && type !== 'blob') continue;
+    const { stdout } = await execGit(dir, ['log', '-1', '--diff-filter=AMT', '--format=%H%x00%an <%ae>', 'HEAD', '--', `:(icase,literal)${at}`]).catch(() => ({ stdout: '' }));
+    const [commit, author] = stdout.trim().split('\0');
+    if (!commit) continue;
+    const incoming = type === 'blob' ? (await execGit(dir, ['rev-parse', `HEAD:${at}`])).stdout.trim() : undefined;
+    return { incoming, commit, author };
+  }
+  return {};
+}
+
+/**
  * Puts held files back. A held path git tracks again (the incoming change brought a file there) is a collision and
  * stays under `.git/folio-held` for the caller (gitRestricted.settleCollisions); a path git does not track has at most
- * the remote's leftover on disk (a modify/delete conflict, resolved as "stays deleted"), which gives way to the local file.
+ * the remote's leftover on disk (a modify/delete conflict, resolved as "stays deleted"), which gives way to the local
+ * file. One that cannot go back at all (canPutBack) is quarantined.
  */
-async function restoreHeld(dir: string, held: readonly string[], check?: () => void): Promise<string[]> {
+export async function restoreHeld(dir: string, held: readonly string[], check?: () => void): Promise<string[]> {
   if (held.length === 0) return [];
   const { mkdir, rename, rm } = await import('node:fs/promises');
   const heldRoot = await heldRootOf(dir);
-  const { stdout } = await execGit(dir, ['ls-files', '-z', '--', ...held.map((p) => `:(literal)${p}`)]);
-  const tracked = new Set(stdout.split('\0').filter(Boolean));
+  const tracked = await trackedOf(dir, held);
   const collisions: string[] = [];
+  let failure: unknown;
   for (const p of held) {
     if (tracked.has(p)) {
       collisions.push(p);
       continue;
     }
     check?.();
-    await rm(path.join(dir, p), { force: true });
-    check?.();
-    await mkdir(path.dirname(path.join(dir, p)), { recursive: true });
-    check?.();
-    await rename(path.join(heldRoot, p), path.join(dir, p));
+    try {
+      if (!(await canPutBack(dir, p))) {
+        await quarantineFile(dir, path.join(heldRoot, p), p, await pushedAt(dir, p));
+        continue;
+      }
+      await keepUnknownFile(dir, p);
+      check?.();
+      await rm(path.join(dir, p), { force: true });
+      check?.();
+      await mkdir(path.dirname(path.join(dir, p)), { recursive: true });
+      check?.();
+      await rename(path.join(heldRoot, p), path.join(dir, p));
+    } catch (err) {
+      const { STUCK_CODES } = await import('./gitRestricted.js');
+      if (STUCK_CODES.has((err as NodeJS.ErrnoException).code ?? '')) await quarantineFile(dir, path.join(heldRoot, p), p);
+      else failure ??= err;
+    }
   }
+  if (failure) throw failure;
   return collisions;
+}
+
+async function trackedOf(dir: string, paths: readonly string[]): Promise<Set<string>> {
+  // The whole index, not pathspecs: git refuses a pathspec that leads through a symlink.
+  const { stdout } = await execGit(dir, ['ls-files', '-z']);
+  const all = new Set(stdout.split('\0'));
+  return new Set(paths.filter((p) => all.has(p)));
 }
 
 /** Where `restoreHeld` leaves the collisions (and where settleCollisions reads them from). */
@@ -1571,6 +1740,47 @@ export const heldRootFor = heldRootOf;
  * gitRestricted.settleCollisions. Cluster acquisition runs it before the scan, so a restricted page never vanishes.
  */
 export async function recoverHeld(dir: string, check?: () => void): Promise<{ restored: string[]; trackedCollisions: string[] }> {
+  const held = await listHeld(dir);
+  const trackedCollisions = await restoreHeld(dir, held, check);
+  const collided = new Set(trackedCollisions);
+  return { restored: held.filter((p) => !collided.has(p)), trackedCollisions };
+}
+
+/** Whether anything may be set aside: cheap, for every scan. */
+export async function hasHeldFiles(dir: string): Promise<boolean> {
+  const git = await lstat(path.join(dir, '.git')).catch(() => null);
+  if (!git) return false;
+  if (git.isDirectory() && !(await lstat(path.join(dir, '.git', 'folio-held')).catch(() => null))) return false;
+  return (await listHeld(dir)).length > 0;
+}
+
+/**
+ * The set-aside files a killed or failed sync never settled. `untracked` go back as they are, `tracked` are
+ * collisions. A copy whose path holds bytes git has never seen is in neither: those are newer restricted content, the
+ * copy stays aside and a sync that reaches the path refuses (holdRestricted).
+ */
+export async function pendingHeld(dir: string): Promise<{ untracked: string[]; tracked: string[] }> {
+  const held = await listHeld(dir);
+  if (held.length === 0) return { untracked: [], tracked: [] };
+  const tracked = await trackedOf(dir, held);
+  const untracked: string[] = [];
+  for (const p of held) {
+    if (tracked.has(p)) continue;
+    const st = await lstat(path.join(dir, p)).catch(() => null);
+    if (!st?.isFile() || (await blockedAbove(dir, p)) || (await gitHasBytes(dir, p))) untracked.push(p);
+  }
+  return { untracked, tracked: [...tracked] };
+}
+
+async function gitHasBytes(dir: string, repoRel: string): Promise<boolean> {
+  const { stdout } = await execGit(dir, ['hash-object', `--path=${repoRel}`, '--', repoRel]);
+  return execGit(dir, ['cat-file', '-e', stdout.trim()], { GIT_NO_LAZY_FETCH: '1' }).then(
+    () => true,
+    () => false,
+  );
+}
+
+async function listHeld(dir: string): Promise<string[]> {
   const { readdir } = await import('node:fs/promises');
   const heldRoot = await heldRootOf(dir);
   const held: string[] = [];
@@ -1586,7 +1796,32 @@ export async function recoverHeld(dir: string, check?: () => void): Promise<{ re
     }
   };
   await walk(heldRoot, '');
-  const trackedCollisions = await restoreHeld(dir, held, check);
-  const collided = new Set(trackedCollisions);
-  return { restored: held.filter((p) => !collided.has(p)), trackedCollisions };
+  return held;
+}
+
+/**
+ * Moves `file` under `.git/folio-quarantine/<when>-<id>/<repoRel>`: a restricted file that cannot go back into the
+ * working tree. Nothing there is served, committed, pushed or ever overwritten. Returns the path inside `dir`.
+ */
+export async function quarantineFile(dir: string, file: string, repoRel: string, pushed: object = {}): Promise<string> {
+  const { mkdir, rename } = await import('node:fs/promises');
+  const { stdout } = await execGit(dir, ['rev-parse', '--git-path', 'folio-quarantine']);
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const target = path.join(path.resolve(dir, stdout.trim()), `${stamp}-${randomUUID().slice(0, 8)}`, repoRel);
+  await mkdir(path.dirname(target), { recursive: true });
+  await rename(file, target);
+  const kept = path.relative(dir, target).split(path.sep).join('/');
+  const { recordAudit } = await import('./audit.js');
+  const space = path.basename(path.resolve(dir));
+  recordAudit(null, 'git.restricted_quarantined', space, { path: repoRel, quarantine: kept, ...pushed });
+  // eslint-disable-next-line no-console
+  console.warn(`[git] ${space}: a restricted copy of "${repoRel}" was not put back, it is kept in ${kept}`);
+  return kept;
+}
+
+/** Before a set-aside file replaces the one at `repoRel`: bytes git does not have would be lost, so they are quarantined. */
+export async function keepUnknownFile(dir: string, repoRel: string): Promise<void> {
+  const file = path.join(dir, repoRel);
+  if (!(await lstat(file).catch(() => null))?.isFile()) return;
+  if (!(await gitHasBytes(dir, repoRel))) await quarantineFile(dir, file, repoRel);
 }

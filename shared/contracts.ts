@@ -1264,6 +1264,8 @@ export interface AccessLogEntry {
     | 'space.export'
     | 'space.git_connected'
     | 'git.restricted_renamed'
+    | 'git.restricted_kept'
+    | 'git.restricted_quarantined'
     | 'group.create'
     | 'group.update'
     | 'group.archive'

@@ -28,7 +28,7 @@ import { effectiveNewPageMode } from './newPageMode.js';
 import { parseNewPageMode, type NewPageMode } from '../shared/newPageMode.js';
 import { INDEX_META_VERSION, officeFormat, TEMPLATE_DESCRIPTION_KEY, WRITING_RULES_PATH } from '../shared/contracts.js';
 import { compileScanIgnore } from './scanIgnore.js';
-import { badRequest, conflict, forbidden, notFound } from './errors.js';
+import { badRequest, conflict, forbidden, notFound, spaceSettling } from './errors.js';
 import { redactUrlUserinfo } from '../shared/redactUrl.js';
 import { translitSlug } from './translit.js';
 import { getPool, query, queryOne, withTransaction } from './db/pool.js';
@@ -1938,6 +1938,9 @@ export function scanMergedSpace(space: string): Promise<ScanStats> {
 /** The scan itself; with a `scope` it only visits those paths (see scanPaths) and skips every whole-space step: the stale-row cleanup, the files-index mirror, the sidecar comparison. */
 async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress) => void, restoredAccess?: RestoredAccess, scope?: ScanScope, signal?: AbortSignal): Promise<ScanStats> {
   const startedAt = Date.now();
+  // Restricted files a sync left set aside: nothing is concluded from this tree until they are back.
+  const { readyToScan } = await import('./gitRestricted.js');
+  if (!(await readyToScan(space, scope))) return { filesRead: 0, filesSkipped: 0, idsStamped: 0, skippedUnsupported: 0, indexedFiles: 0, durationMs: 0 };
   // Cluster mode: a write a former leader left stalled is repaired BEFORE the (mtime, size) fast path could skip it.
   await lateWrite.repairStaleLateWritesForSpace(space);
   // A restore from the trash that is not finished: its pages get their ids and rules from every scan. Unreadable = no scan.
@@ -3504,6 +3507,7 @@ export async function changeFilePageExtension(id: string, newExt: string): Promi
     const stem = relPathStem(entry.relPath, entry.kind);
     const currentExt = path.posix.extname(entry.relPath);
     if (currentExt.toLowerCase() === newExt.toLowerCase()) return { meta: toPageMeta(entry), moved: [] };
+    await requireSettled(entry.space);
 
     const destAbs = path.join(path.dirname(entry.absPath), `${stem}${newExt}`);
     const newRelPath = entry.dirPath ? `${entry.dirPath}/${stem}${newExt}` : `${stem}${newExt}`;
@@ -4927,6 +4931,12 @@ export async function movePage(id: string, toParentPathRaw: string): Promise<Pag
   return (await movePageTracked(id, toParentPathRaw)).meta;
 }
 
+/** Before an operation moves or copies page files: while a sync's restricted files are not back, the index cannot follow it. */
+export async function requireSettled(space: string): Promise<void> {
+  const { readyToScan } = await import('./gitRestricted.js');
+  if (!(await readyToScan(space))) throw spaceSettling();
+}
+
 /** movePage plus the bookkeeping collab.movePage needs to fix links (see PageMoveResult); `moved` is empty when the page is already at the destination. */
 export async function movePageTracked(id: string, toParentPathRaw: string): Promise<PageMoveResult> {
   // Read before the lock only to learn the space (and refuse the root early): a move can wait many seconds for the lock while an earlier
@@ -4938,6 +4948,7 @@ export async function movePageTracked(id: string, toParentPathRaw: string): Prom
     const entry = await requireEntry(id);
     // A move never changes a page's space; if the id somehow lives elsewhere now, it is not the page this request was about.
     if (entry.space !== stale.space) throw notFound('page');
+    await requireSettled(entry.space);
     const toParentPath = normalizePageParentDir(toParentPathRaw);
     const space = entry.space;
     const srcAbs = entry.isIndex ? path.dirname(entry.absPath) : entry.absPath;
@@ -5387,6 +5398,8 @@ async function copyPageInternal(
   const sourceEntries = scope ? await listEntryMetadata(source.space) : [];
 
   return withSpaceLock(toSpace, async () => {
+    await requireSettled(source.space);
+    if (toSpace !== source.space) await requireSettled(toSpace);
     const toParentPath = normalizePageParentDir(toParentPathRaw);
     const destParentDirAbs = path.join(spaceDir(toSpace), toParentPath);
     await mkdirInRepo(destParentDirAbs);
@@ -5702,6 +5715,7 @@ export async function renamePageSlug(id: string, rawSlug: string): Promise<SlugR
     const entry = await requireEntry(id);
     if (entry.space !== stale.space) throw notFound('page');
     if (entry.isIndex && entry.dirPath === '') throw badRequest('cannot change the slug of the space root');
+    await requireSettled(entry.space);
     const space = entry.space;
     let srcAbs: string;
     let destAbs: string;
@@ -6266,6 +6280,7 @@ export async function deletePage(id: string, deletedBy: string | null, assertMay
     // On the fresh entry only: a root README.md becomes the index once a sync removes index.md.
     if (entry.isIndex && entry.dirPath === '') throw badRequest('cannot delete the space root');
     await assertMayDelete(entry);
+    await requireSettled(space);
     const placed = entry.isIndex ? [path.dirname(entry.absPath)] : [entry.absPath, path.join(path.dirname(entry.absPath), relPathStem(entry.relPath, entry.kind))];
     // Finishing a restore changes what is there: the permission is asked again, and the deletion works on the page as it is then.
     if (await finishRestoresBefore(space, placed)) {
@@ -6363,7 +6378,10 @@ export async function deletePage(id: string, deletedBy: string | null, assertMay
  */
 export async function deleteSpace(space: string, deletedBy: string | null = null): Promise<void> {
   await withSpaceLock(space, async () => {
-    if (await spaceExists(space)) await finishRestoresBefore(space);
+    if (await spaceExists(space)) {
+      await requireSettled(space);
+      await finishRestoresBefore(space);
+    }
     const snapshot = await buildSpaceSnapshot(space);
     if (!snapshot) throw notFound('space');
     snapshot.fullRepo = true;

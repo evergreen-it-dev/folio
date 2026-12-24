@@ -33,7 +33,7 @@ export async function buildSpaceZip(space: string, viewer: User): Promise<SpaceZ
   const entries = await storage.listEntryMetadata(space);
   const hidden = await pageAccess.hiddenPages(viewer.id, space, true);
   const hiddenIds = new Set(hidden.map((page) => page.id));
-  const left = new Set<string>(await filesOfHiddenPagesOnly(space, hidden));
+  const left = new Set<string>(await filesOfHiddenPagesOnly(space, hidden, viewer.id));
   for (const entry of entries) {
     if (!hiddenIds.has(entry.id)) continue;
     left.add(entry.relPath);

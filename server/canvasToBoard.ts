@@ -59,6 +59,8 @@ import { resolveCanvasFiles, type CanvasReader } from './canvasView.js';
 import type { CanvasConvertBody, CanvasConvertResult } from '../shared/contracts.js';
 import { parseJsonCanvas } from '../shared/canvas/index.js';
 import { isInsideOwnRepo } from './repoBoundary.js';
+import { publicMayReadFile, userMayReadFile, type MayReadFile } from './fileAccess.js';
+import { findUserById } from './auth/store.js';
 
 /** One picture larger than this stays a linked card (it would be carried twice in the board file: scene + preview). */
 export const IMAGE_MAX_BYTES = 1_500_000;
@@ -343,12 +345,25 @@ function fileCard(
   return card(`📎 ${target.path}`, { link: fileLink(target.path) });
 }
 
+/** The reader's own rule for the bytes of a file (fileAccess.ts): a canvas may name any path of the space. */
+async function mayReadAs(reader: CanvasReader, space: string, canvasId: string): Promise<MayReadFile> {
+  if (reader.kind === 'public') return (file) => publicMayReadFile(space, file);
+  const user = reader.kind === 'user' ? await findUserById(reader.userId) : undefined;
+  // The canvas's own cards do not count: whoever can edit a canvas could name any picture and get its bytes.
+  return user ? userMayReadFile(user, space, canvasId) : async () => false;
+}
+
 /**
  * The pictures of the image cards that fit the caps, read from the space's
  * content root (`root`), first come first served in card order. Anything that
  * fails to read just stays a linked card.
  */
-export async function readCanvasPictures(root: string, doc: CanvasDocument, files: Record<string, CanvasFileTarget>): Promise<Map<string, BoardSketchImage>> {
+export async function readCanvasPictures(
+  root: string,
+  doc: CanvasDocument,
+  files: Record<string, CanvasFileTarget>,
+  mayRead: MayReadFile,
+): Promise<Map<string, BoardSketchImage>> {
   const out = new Map<string, BoardSketchImage>();
   let total = 0;
   for (const node of doc.nodes) {
@@ -357,6 +372,10 @@ export async function readCanvasPictures(root: string, doc: CanvasDocument, file
     const ext = target.path.slice(target.path.lastIndexOf('.') + 1).toLowerCase();
     const mime = IMAGE_MIME[ext];
     if (!mime) continue;
+    if (!(await mayRead(target.path))) {
+      files[node.id] = { status: 'noAccess' } as CanvasFileTarget; // the board gets the placeholder, not the bytes
+      continue;
+    }
     const abs = path.join(root, ...target.path.split('/'));
     if (!abs.startsWith(root + path.sep)) continue;
     if (!(await isInsideOwnRepo(abs))) continue;
@@ -381,7 +400,7 @@ async function loadForConversion(entry: PageIndexEntry, reader: CanvasReader, ba
   const parsed = parseJsonCanvas(raw.text);
   if (!parsed.ok) throw badRequest(parsed.error);
   const resolved = await resolveCanvasFiles(entry.space, parsed.document, reader, { excerpts: false });
-  const pictures = await readCanvasPictures(storage.getSpaceDir(entry.space), resolved.document, resolved.files);
+  const pictures = await readCanvasPictures(storage.getSpaceDir(entry.space), resolved.document, resolved.files, await mayReadAs(reader, entry.space, entry.id));
   const conversion = convertCanvasDocument({ space: entry.space, document: resolved.document, files: resolved.files, baseUrl, pictures });
   // Cards and connections the reader skipped (bad JSON entries) are lost too.
   if (parsed.warnings.length > 0) conversion.report.losses.push({ code: 'skippedInvalid', count: parsed.warnings.length });
