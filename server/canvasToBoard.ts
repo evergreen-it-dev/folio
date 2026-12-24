@@ -58,6 +58,7 @@ import type { GitIdentity } from './git.js';
 import { resolveCanvasFiles, type CanvasReader } from './canvasView.js';
 import type { CanvasConvertBody, CanvasConvertResult } from '../shared/contracts.js';
 import { parseJsonCanvas } from '../shared/canvas/index.js';
+import { isInsideOwnRepo } from './repoBoundary.js';
 
 /** One picture larger than this stays a linked card (it would be carried twice in the board file: scene + preview). */
 export const IMAGE_MAX_BYTES = 1_500_000;
@@ -358,6 +359,7 @@ export async function readCanvasPictures(root: string, doc: CanvasDocument, file
     if (!mime) continue;
     const abs = path.join(root, ...target.path.split('/'));
     if (!abs.startsWith(root + path.sep)) continue;
+    if (!(await isInsideOwnRepo(abs))) continue;
     const stat = await fs.lstat(abs).catch(() => null);
     if (!stat?.isFile() || stat.size > IMAGE_MAX_BYTES || total + stat.size > IMAGES_MAX_BYTES) continue;
     const bytes = await fs.readFile(abs).catch(() => null);

@@ -9,7 +9,8 @@
  *
  * Budget: a query evaluates at most `budget` AST nodes in total (all rows), so a
  * hostile base cannot pin the server; regular expressions with nested
- * quantifiers or back-references are refused, and their input is capped.
+ * quantifiers or back-references are refused, and their input is capped; what
+ * a single match may still cost is bounded by the server (server/bases/regexLimit.ts).
  */
 import { calledFunctions, parseExpr, type Expr } from './expr.js';
 import {
@@ -497,7 +498,7 @@ function multiplicative(op: '*' | '/' | '%', a: Value, b: Value): Value {
 const MAX_REGEX_SOURCE = 200;
 const MAX_REGEX_INPUT = 2000;
 
-/** Refuses patterns that can backtrack exponentially: a quantified group that itself contains a quantifier, or a back-reference. */
+/** Refuses the obvious patterns that backtrack exponentially: a quantified group that itself contains a quantifier, or a back-reference. Not every such pattern (server/bases/regexLimit.ts). */
 export function isSafeRegex(source: string): boolean {
   if (source.length > MAX_REGEX_SOURCE) return false;
   if (/\\[1-9]|\\k</.test(source)) return false;

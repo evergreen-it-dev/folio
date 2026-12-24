@@ -3,12 +3,13 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import * as collab from '../collab.js';
 import type { User } from '../../shared/contracts.js';
-import { filesOfHiddenPagesOnly, unindexedRestrictedId, requireUnindexedFileAccess } from '../fileAccess.js';
+import { filesOfHiddenPagesOnly, unindexedRestrictedIds, requireUnindexedFileAccess } from '../fileAccess.js';
 import { HttpError } from '../errors.js';
 import * as pageAccess from '../pageAccess.js';
 import { SIDECAR_DIR, sidecarRelPath } from '../propsSidecar.js';
 import * as storage from '../storage.js';
 import { readRepoBytes } from '../cluster/lateWrite.js';
+import { assertInsideOwnRepo } from '../repoBoundary.js';
 
 export interface SpaceZip {
   archive: Buffer;
@@ -57,6 +58,7 @@ export async function buildSpaceZip(space: string, viewer: User): Promise<SpaceZ
   const indexedPaths = new Set(entries.map((entry) => entry.relPath));
 
   const root = storage.getSpaceDir(space);
+  await assertInsideOwnRepo(root);
   const zip = new JSZip();
 
   async function addDirectory(absDir: string, relDir: string): Promise<void> {
@@ -72,7 +74,7 @@ export async function buildSpaceZip(space: string, viewer: User): Promise<SpaceZ
       else if (stat.isFile()) {
         // A page file out of the index (scan-ignored, or taken away by a sync) keeps its restriction by id (migration 076):
         // only those the rule lets in get it, as with /files.
-        if (!indexedPaths.has(rel) && (await unindexedRestrictedId(space, rel))) {
+        if (!indexedPaths.has(rel) && (await unindexedRestrictedIds(space, rel))) {
           try {
             await requireUnindexedFileAccess(viewer, space, rel);
           } catch (err) {

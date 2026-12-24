@@ -29,6 +29,7 @@
  */
 import * as zlib from 'node:zlib';
 import { badRequest } from './errors.js';
+import { ConfluenceAddressError, confluenceFetch } from './confluenceFetch.js';
 import { boardDrawOrder } from './boardOrder.js';
 import { ADV_TABLE } from './confluenceWhiteboardMetrics.js';
 
@@ -1568,14 +1569,11 @@ export function whiteboardDocumentToSvg(doc: unknown, options: WhiteboardConvert
 const ATLASSIAN_CLOUD_SUFFIX = '.atlassian.net';
 const WHITEBOARD_PATH_RE = /\/whiteboard\/(\d+)(?:[/?#]|$)/;
 /**
- * A loopback host is the one non-Cloud host this module will talk to: it is
- * the address of the machine the server is already running on, so neither of
- * the guard's two jobs applies (a token cannot leave the box, and it is not
- * somebody's on-prem Confluence being told about whiteboards it doesn't
- * have). This is what lets the importer's own end-to-end tests drive the real
+ * A loopback host is the one non-Cloud host this module accepts, and
+ * confluenceFetch.ts connects to it only when the operator listed it in
+ * FOLIO_CONFLUENCE_PRIVATE_HOSTS. This is what lets the importer's own end-to-end tests drive the real
  * network path against a local mock server — exactly how the PAGE importer's
- * happy-path test already works, since parseConfluenceUrl has no host
- * restriction at all.
+ * happy-path test already works.
  */
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
@@ -1668,18 +1666,20 @@ async function jsonRequest(
 ): Promise<Json> {
   let res: Response;
   try {
-    res = await fetch(url, {
+    res = await confluenceFetch(url, {
+      base: url,
+      authHeader,
       method,
       headers: {
-        Authorization: authHeader,
         Accept: 'application/json',
         ...(payload === undefined ? {} : { 'Content-Type': 'application/json' }),
       },
       body: payload === undefined ? undefined : JSON.stringify(payload),
       redirect: 'manual', // never re-send Authorization to another host
-      signal: AbortSignal.timeout(60_000),
+      timeoutMs: 60_000,
     });
   } catch (err) {
+    if (err instanceof ConfluenceAddressError) throw err;
     throw new Error(`${label}: network error: ${err instanceof Error ? err.message : String(err)}`);
   }
   if (res.status >= 300 && res.status < 400) {

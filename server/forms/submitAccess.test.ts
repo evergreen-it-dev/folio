@@ -6,7 +6,7 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 import * as fastifyCookieModule from '@fastify/cookie';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { TableColumn, User } from '../../shared/contracts.js';
+import type { ApiTokenScope, TableColumn, User } from '../../shared/contracts.js';
 import * as authStore from '../auth/store.js';
 import * as session from '../auth/session.js';
 import { setUpTestSchema, deleteTestSpace } from '../db/testSchema.js';
@@ -127,6 +127,19 @@ describe('POST /api/forms/:id/submit requires access to the form page', () => {
   it('a space admin submits to a .agent form (201)', async () => {
     expect((await submit(forms.agent, adminAuth)).statusCode).toBe(201);
     expect(await rowCount(forms.agent)).toBe(1);
+  });
+
+  it('a token submits only with the write scope, whoever owns it; a refused call writes no row', async () => {
+    const pat = async (user: User, scopes: ApiTokenScope[]): Promise<Auth> => ({
+      authorization: `Bearer ${(await authStore.createApiToken(user.id, scopes.join('+'), scopes)).token}`,
+    });
+    const before = await rowCount(forms.open);
+    for (const user of [viewer, owner]) {
+      expect((await submit(forms.open, await pat(user, ['read']))).statusCode).toBe(403);
+    }
+    expect(await rowCount(forms.open)).toBe(before);
+    expect((await submit(forms.open, await pat(viewer, ['read', 'write']))).statusCode).toBe(201);
+    expect(await rowCount(forms.open)).toBe(before + 1);
   });
 
   it('the anonymous share-token path is unchanged', async () => {

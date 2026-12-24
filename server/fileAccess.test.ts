@@ -207,6 +207,35 @@ describe('F-01: GET /files/:space/* follows page access and the share boundary',
       expect(res.body).not.toContain('SECRET-CHART');
     });
 
+    it('nor one the hidden page names without a path: ![[embed]], [[link]], a Markdown image kept in another folder', async () => {
+      await putFile('Attachments/embed.png', 'WIKI-EMBED');
+      await putFile('Attachments/link.csv', 'WIKI-LINK');
+      await putFile('Attachments/named.png', 'BY-NAME');
+      await putFile('Attachments/both.png', 'WIKI-BOTH');
+      const closed = await doc('', 'Closed Notes', '![[embed.png]]\n\n[[link.csv]]\n\n![n](named.png)\n\n![[both.png|200]]');
+      const open = await doc('', 'Open Notes', '![[both.png]]');
+      await storage.scanSpace(space); // the files are in the index
+      await pageAccess.setAccess(owner, closed, 'restricted', []);
+
+      for (const [name, body] of [['embed.png', 'WIKI-EMBED'], ['link.csv', 'WIKI-LINK'], ['named.png', 'BY-NAME']]) {
+        expect((await get(`/files/${space}/Attachments/${name}`, viewerCookie)).statusCode, name).toBe(404);
+        expect((await get(`/files/${space}/Attachments/${name}`, ownerCookie)).body, name).toBe(body);
+      }
+      expect((await get(`/files/${space}/Attachments/both.png`, viewerCookie)).body).toBe('WIKI-BOTH');
+
+      // Text being typed counts before it is saved, on either side.
+      await putFile('Attachments/typed.png', 'WIKI-TYPED');
+      await storage.scanSpace(space);
+      liveTexts.set(closed.id, '# Closed Notes\n\n![[typed.png]]\n');
+      try {
+        expect((await get(`/files/${space}/Attachments/typed.png`, viewerCookie)).statusCode).toBe(404);
+        liveTexts.set(open.id, '# Open Notes\n\n![[typed.png]]\n');
+        expect((await get(`/files/${space}/Attachments/typed.png`, viewerCookie)).body).toBe('WIKI-TYPED');
+      } finally {
+        liveTexts.clear();
+      }
+    });
+
     it('a file the hidden page shares with a page the viewer CAN open is still served', async () => {
       const res = await get(`/files/${space}/guide/diagram.png`, viewerCookie);
       expect(res.statusCode).toBe(200);

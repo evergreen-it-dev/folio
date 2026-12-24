@@ -55,7 +55,7 @@ describe('R23 export — DOCX', () => {
     const entry = await storage.requireEntry(meta.id);
     const { markdown } = await assembleMarkdown(singlePage(entry), { baseUrl: BASE });
 
-    const buf = await renderDocx({ markdown, entry, baseUrl: BASE });
+    const buf = await renderDocx({ markdown, entry, baseUrl: BASE, mayReadFile: async () => true });
     expect(buf.subarray(0, 2).toString('latin1')).toBe('PK'); // it really is a zip
 
     const { documentXml } = await openDocx(buf);
@@ -78,7 +78,7 @@ describe('R23 export — DOCX', () => {
     const entry = await storage.requireEntry(meta.id);
     const { markdown } = await assembleMarkdown(singlePage(entry), { baseUrl: BASE });
 
-    const { documentXml } = await openDocx(await renderDocx({ markdown, entry, baseUrl: BASE }));
+    const { documentXml } = await openDocx(await renderDocx({ markdown, entry, baseUrl: BASE, mayReadFile: async () => true }));
     expect(documentXml).not.toContain(':status[');
     expect(documentXml).toContain('Selected');
     expect(documentXml).toContain('w:fill="e3fcef"'); // green lozenge background
@@ -94,7 +94,7 @@ describe('R23 export — DOCX', () => {
     const entry = await storage.requireEntry(meta.id);
     const { markdown } = await assembleMarkdown(singlePage(entry), { baseUrl: BASE });
 
-    const { documentXml } = await openDocx(await renderDocx({ markdown, entry, baseUrl: BASE }));
+    const { documentXml } = await openDocx(await renderDocx({ markdown, entry, baseUrl: BASE, mayReadFile: async () => true }));
     expect(documentXml).toContain('<w:tbl>'); // a real table, not preformatted text
     expect(documentXml).toContain('<w:tblHeader/>'); // the spec's actual requirement
     expect((documentXml.match(/<w:tblHeader\/>/g) ?? []).length).toBe(1); // exactly the first row
@@ -107,7 +107,7 @@ describe('R23 export — DOCX', () => {
   it('a page separator becomes a real page break', async () => {
     const meta = await storage.createPage({ space, parentPath: '', title: `Docx Break ${Date.now()}`, kind: 'doc' });
     const entry = await storage.requireEntry(meta.id);
-    const { documentXml } = await openDocx(await renderDocx({ markdown: '# A\n\ntext\n\n---\n\n# B\n\nmore\n', entry, baseUrl: BASE }));
+    const { documentXml } = await openDocx(await renderDocx({ markdown: '# A\n\ntext\n\n---\n\n# B\n\nmore\n', entry, baseUrl: BASE, mayReadFile: async () => true }));
     expect(documentXml).toContain('w:type="page"');
     await storage.deletePage(meta.id, null, allowDelete);
   }, 60_000);
@@ -115,7 +115,7 @@ describe('R23 export — DOCX', () => {
   it('an empty document does not crash the packer', async () => {
     const meta = await storage.createPage({ space, parentPath: '', title: `Docx Empty ${Date.now()}`, kind: 'doc' });
     const entry = await storage.requireEntry(meta.id);
-    const buf = await renderDocx({ markdown: '', entry, baseUrl: BASE });
+    const buf = await renderDocx({ markdown: '', entry, baseUrl: BASE, mayReadFile: async () => true });
     expect(buf.subarray(0, 2).toString('latin1')).toBe('PK');
     await storage.deletePage(meta.id, null, allowDelete);
   }, 60_000);
@@ -146,7 +146,7 @@ describe('R23 export — DOCX', () => {
     const entry = await storage.requireEntry(board.id);
     const { markdown } = await assembleMarkdown(singlePage(entry), { baseUrl: BASE });
 
-    const { documentXml, mediaFiles } = await openDocx(await renderDocx({ markdown, entry, baseUrl: BASE }));
+    const { documentXml, mediaFiles } = await openDocx(await renderDocx({ markdown, entry, baseUrl: BASE, mayReadFile: async () => true }));
     expect(mediaFiles.length).toBeGreaterThan(0); // the raster actually made it in
     expect(documentXml).toContain('<w:drawing>');
     expect(documentXml).toContain(entry.title); // caption = the board page's title

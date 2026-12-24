@@ -173,7 +173,7 @@ describe('space appearance — the .folio/ store (real PG + git)', () => {
 
     // The PDF renderer reads .folio/ and inlines the asset from disk.
     const home = await storage.createPage({ space: slug, parentPath: '', title: 'Home', kind: 'doc' });
-    const doc = await buildPrintDocument({ markdown: '# Home\n', entry: await storage.requireEntry(home.id), baseUrl: 'https://folio.test' });
+    const doc = await buildPrintDocument({ markdown: '# Home\n', entry: await storage.requireEntry(home.id), baseUrl: 'https://folio.test', mayReadFile: async () => true });
     expect(doc.headerTemplate).toContain('src="data:image/png;base64,');
     expect(doc.footerTemplate).toContain('totalPages');
     expect(doc.html).toContain('h1 { color: navy }');

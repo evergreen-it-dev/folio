@@ -13,6 +13,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { getPool, query, queryOne, withTransaction } from '../db/pool.js';
+import { assertInsideOwnRepo, isInsideOwnRepo } from '../repoBoundary.js';
 import { REPOS_DIR } from '../reposDir.js';
 import { isAtomicTempName, rawWriteFileAtomic, registerRepoWriteHook, type RepoWriteHook } from '../atomicWrite.js';
 import { pageSaving } from '../errors.js';
@@ -434,6 +435,7 @@ async function listLeafFiles(abs: string): Promise<string[]> {
 
 /** Deletes a file or directory under data/repos (force; recursive for a directory). Records tombstones in cluster mode. */
 export async function removeRepoPath(abs: string): Promise<void> {
+  await assertInsideOwnRepo(path.dirname(abs)); // a link itself is removed, never followed; its parents must not lead out
   if (!cluster.isClusterMode() || !isUnderOrEqualRepoRoot(abs)) {
     await fs.rm(abs, { recursive: true, force: true });
     return;
@@ -475,6 +477,9 @@ export async function removeRepoPath(abs: string): Promise<void> {
  * data/repos gets tombstones, a destination under it gets generations (the moved bytes).
  */
 export async function renameRepoPath(fromAbs: string, toAbs: string): Promise<void> {
+  // Folio's own copies of restricted files, set aside in `.git/folio-held` during a merge, come back from there.
+  if (!/\/\.git\/folio-held(\/|$)/.test(path.dirname(fromAbs).split(path.sep).join('/'))) await assertInsideOwnRepo(path.dirname(fromAbs));
+  await assertInsideOwnRepo(path.dirname(toAbs));
   const fromTracked = isUnderOrEqualRepoRoot(fromAbs);
   const toTracked = isUnderOrEqualRepoRoot(toAbs);
   if (!cluster.isClusterMode() || (!fromTracked && !toTracked)) {
@@ -530,6 +535,8 @@ type CopyFilter = (src: string, dest: string) => boolean | Promise<boolean>;
 
 /** fs.cp (recursive) / fs.copyFile into data/repos. In cluster mode every destination file goes through the write protocol. */
 export async function copyRepoPath(fromAbs: string, toAbs: string, opts: { filter?: CopyFilter } = {}): Promise<void> {
+  await assertInsideOwnRepo(path.dirname(fromAbs));
+  await assertInsideOwnRepo(path.dirname(toAbs));
   const st = await fs.lstat(fromAbs);
   if (!cluster.isClusterMode() || !isUnderOrEqualRepoRoot(toAbs)) {
     if (st.isDirectory()) await fs.cp(fromAbs, toAbs, { recursive: true, ...(opts.filter ? { filter: opts.filter } : {}) });
@@ -564,6 +571,7 @@ export async function copyRepoPath(fromAbs: string, toAbs: string, opts: { filte
  * first rename removes them all) and every new file as written, under the final paths.
  */
 export async function replaceRepoDir(stagingAbs: string, targetAbs: string, oldAbs: string): Promise<void> {
+  await assertInsideOwnRepo(path.dirname(targetAbs));
   const swap = async () => {
     let hadOld = false;
     try {
@@ -691,6 +699,8 @@ async function repairInner(loc: RepoLoc, abs: string, lease: HeldLease): Promise
   const gen = meta && meta.file_sha256 !== null ? meta : null;
   // Steady state: no write of an older term is pending for this file, nothing can be stale (one indexed lookup).
   if (!meta?.has_stale) return { repaired: false, gen };
+  // A folder above the file turned into a link out of the space: whatever is there is not this file, leave it alone.
+  if (!(await isInsideOwnRepo(path.dirname(abs)))) return { repaired: false, gen };
   let disk = await readIfExists(abs);
   if (disk === null) {
     await restoreParkedBundles(lease.term, loc);
@@ -709,6 +719,7 @@ async function repairInner(loc: RepoLoc, abs: string, lease: HeldLease): Promise
     const bytes = await restoreBytes(loc, gen.file_sha256);
     const base = { spaceSlug: loc.spaceSlug, relPath: loc.relPath, stalePodId: row.pod_id, staleTerm: row.lease_term, currentTerm: cur, diskSha: '' };
     if (bytes) {
+      await assertInsideOwnRepo(path.dirname(abs));
       await fs.mkdir(path.dirname(abs), { recursive: true });
       await trackedWriteInner(loc, abs, bytes, () => rawWriteFileAtomic(abs, bytes), { exclusive: false, skipBaseline: true }, lease);
       record({ ...base, action: 'restored' });
@@ -798,6 +809,7 @@ export async function repairStaleLateWritesForSpace(space: string): Promise<numb
 }
 
 export async function readRepoBytes(abs: string): Promise<Buffer> {
+  await assertInsideOwnRepo(abs);
   const loc = cluster.isClusterMode() ? resolveRepoRelPath(abs) : null;
   if (!loc) return fs.readFile(abs);
   const lease = requireLease();

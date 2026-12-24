@@ -48,6 +48,7 @@ import { syncEnvProviders } from './auth/providers.js';
 import { registerGitHubConnectRoutes } from './auth/githubConnect.js';
 import { requestLogSerializers } from './logRedaction.js';
 import { importJsonIfNeeded } from './auth/importJson.js';
+import { settlePendingRestores } from './trash/service.js';
 import { ensurePgReachable, getPool, closePool } from './db/pool.js';
 import { migrateOnClient } from '../db/migrate.js';
 import { withBootLock } from './bootLock.js';
@@ -84,6 +85,8 @@ import { fenceCodexRuns } from './assistant/codexHome.js';
 import { stopReviewReminders } from './verification.js';
 import { invalidatePublicSiteCache } from './publicSites.js';
 import * as gitSync from './gitSync.js';
+import { releaseStaleLocksAtBoot } from './gitLocks.js';
+import { finishRunningGit } from './git.js';
 
 loadEnv();
 
@@ -409,6 +412,9 @@ async function main(): Promise<void> {
     // loop; a single space's scan that threw killed the process before it opened its port, on every restart. Now
     // only the registry (fast, and what importJsonIfNeeded/periodic fetch/collab lookups need) runs before listen;
     // page indexing runs after, per space and isolated — see server/bootScan.ts.
+    // Restores a stopped process left half done, before anything scans, commits or adopts a directory.
+    await settlePendingRestores();
+    signal.throwIfAborted();
     const slugs = await storage.prepareSpacesRegistry();
     signal.throwIfAborted();
     await importJsonIfNeeded();
@@ -420,6 +426,8 @@ async function main(): Promise<void> {
   await registerAppRoutes({ skipBootBackfill: false });
 
   await ensureAskpassScript();
+  // Before anything syncs or commits: lock files a killed git left on the volume (server/gitLocks.ts).
+  await releaseStaleLocksAtBoot(spacesToIndex);
   await startPeriodicFetchForAllSpaces();
 
   instanceNewPageMode(); // reads FOLIO_NEW_PAGE_MODE now so a bad value is warned about at boot
@@ -618,6 +626,7 @@ async function shutdown(signal: string): Promise<void> {
       if (c.state !== 'stopped') await c.beginStepDown('sigterm');
     }
     await app.close().catch(() => undefined);
+    await finishRunningGit(2_000);
     await closePool().catch(() => {});
     await closeRedis().catch(() => {});
     await flushSentry(2000);
@@ -643,6 +652,8 @@ async function shutdown(signal: string): Promise<void> {
   // Active Codex runs are stopped and given a few seconds to store the refreshed sign-in and remove their auth.json.
   await shutdownCodexRuns(5_000).catch(() => {});
   await app.close();
+  // Last: a sync the flush above did not start (a periodic fetch) may still be in git.
+  await finishRunningGit(2_000);
   await closePool().catch(() => {});
   await closeRedis().catch(() => {});
   await flushSentry(2000);

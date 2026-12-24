@@ -23,6 +23,7 @@ import type {
 import { conflict, forbidden, notFound } from '../errors.js';
 import { query, queryOne } from '../db/pool.js';
 import { recordAudit } from '../audit.js';
+import { stopAccountWork } from '../accountWork.js';
 import { disconnectSessions, disconnectUser } from '../liveConnections.js';
 import { revokeAllOAuthAccessForUser } from '../oauth/store.js';
 import { serverText } from '../serverText.js';
@@ -93,7 +94,9 @@ export interface RevokedAccess {
   sessions: number;
   apiTokens: number;
   oauthGrants: number;
+  invites: number;
   sockets: number;
+  assistantRuns: number;
 }
 
 
@@ -263,21 +266,26 @@ export interface UpdateUserOptions {
 /**
  * Everything a deactivated account could still use, cut off in one place so no path forgets one:
  * browser sessions, personal API tokens, MCP OAuth grants (access + refresh tokens, pending
- * consents and unredeemed codes) and the live collab / notification sockets. Idempotent.
+ * consents and unredeemed codes), the invites they issued (a way back in), the live collab /
+ * notification sockets and the assistant runs still working for it. Idempotent.
  */
 export async function revokeAllAccessForUser(userId: string): Promise<RevokedAccess> {
   const sessions = await query<{ token_hash: string }>('DELETE FROM sessions WHERE user_id = $1 RETURNING token_hash', [userId]);
   const apiTokens = await query<{ id: string }>('UPDATE api_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL RETURNING id', [userId]);
   const oauthGrants = await revokeAllOAuthAccessForUser(userId);
+  const invites = await query<{ id: string }>('UPDATE invites SET revoked_at = now() WHERE created_by = $1 AND revoked_at IS NULL RETURNING id', [userId]);
   const sockets = disconnectUser(userId);
-  return { sessions: sessions.length, apiTokens: apiTokens.length, oauthGrants, sockets };
+  const assistantRuns = stopAccountWork(userId);
+  return { sessions: sessions.length, apiTokens: apiTokens.length, oauthGrants, invites: invites.length, sockets, assistantRuns };
 }
 
 /**
  * Caller (routes) is responsible for calling wouldRemoveLastActiveAdmin first and rejecting if true.
  * Disabling an account (any caller: the admin edit dialog, a future SCIM deactivation) revokes all of
  * its access (revokeAllAccessForUser) and writes `user.disable` with the counts; re-enabling writes
- * `user.enable`. Only a real change of state is audited.
+ * `user.enable`. Gaining or losing the instance-admin right writes `user.admin_grant` / `user.admin_revoke`, a new
+ * password `user.password_set` (that it was set, never anything of the password). Except for a set password, only a
+ * real change of state is audited.
  */
 export async function updateUser(id: string, patch: UpdateUserInput, options: UpdateUserOptions = {}): Promise<User> {
   const current = await findStoredUserById(id);
@@ -306,6 +314,11 @@ export async function updateUser(id: string, patch: UpdateUserInput, options: Up
   } else if (patch.disabled === false && current.disabled) {
     recordAudit(options.actorId ?? null, 'user.enable', id, { email: current.email, name: current.name });
   }
+  const person = { targetUserId: id, email: current.email, name: current.name };
+  if (patch.isAdmin !== undefined && patch.isAdmin !== current.isAdmin) {
+    recordAudit(options.actorId ?? null, patch.isAdmin ? 'user.admin_grant' : 'user.admin_revoke', id, person);
+  }
+  if (patch.passwordHash !== undefined) recordAudit(options.actorId ?? null, 'user.password_set', id, person);
   return toPublicUser(rowToStoredUser(row!));
 }
 
@@ -762,6 +775,36 @@ export async function setMembership(space: string, userId: string, role: SpaceRo
 
 export async function removeMembership(space: string, userId: string): Promise<void> {
   await query('DELETE FROM space_members WHERE space_slug = $1 AND user_id = $2', [space, userId]);
+}
+
+/**
+ * A person gives, changes or (`role: null`) takes away someone's role in a space: the write and its audit record in one
+ * place, for every route that does this. The caller has checked the right to do it and the last-admin rule.
+ *
+ * spec §2: an instance admin granting THEMSELVES access is allowed — it's an unavoidable consequence of controlling
+ * memberships — but must never happen silently: it is recorded as `access.self_grant`. Detected purely off
+ * `actor.isAdmin` + `actor.id === userId`, regardless of the space or the actor's own membership there (a space admin
+ * acting only within a space they already administer isn't the scenario this event exists to flag).
+ */
+export async function changeMembership(
+  actor: User,
+  change: { space: string; userId: string; role: SpaceRole | null; previousRole: SpaceRole | undefined; reason?: string },
+): Promise<void> {
+  const { space, userId, role } = change;
+  const previousRole = change.previousRole ?? null;
+  if (role === null) {
+    await removeMembership(space, userId);
+    recordAudit(actor.id, 'access.revoke', space, { targetUserId: userId, previousRole });
+    return;
+  }
+  await setMembership(space, userId, role);
+  const isSelfGrant = actor.isAdmin && actor.id === userId;
+  recordAudit(actor.id, isSelfGrant ? 'access.self_grant' : 'access.grant', space, {
+    targetUserId: userId,
+    role,
+    previousRole,
+    ...(isSelfGrant && change.reason ? { reason: change.reason } : {}),
+  });
 }
 
 /**

@@ -23,7 +23,6 @@
  * the primitive the CSS rules above exist to deny.
  */
 import { randomBytes } from 'node:crypto';
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import rehypeRaw from 'rehype-raw';
 import rehypeStringify from 'rehype-stringify';
@@ -31,6 +30,7 @@ import remarkGfm from 'remark-gfm';
 import remarkParse from 'remark-parse';
 import remarkRehype from 'remark-rehype';
 import { unified } from 'unified';
+import { readFileForExport, type MayReadFile } from '../fileAccess.js';
 import * as storage from '../storage.js';
 import type { PageIndexEntry } from '../storage.js';
 import { rehypeHighlight } from '../../shared/highlight.js';
@@ -76,8 +76,10 @@ export async function markdownToHtml(markdown: string): Promise<string> {
 /**
  * Raw HTML in a page body is authored by people who can already write to the
  * space's git repo, so this is not a trust boundary in the way css.ts is —
- * but a headless browser is still a browser, so nothing executable survives.
- * pdf.ts additionally disables JavaScript on the page outright.
+ * but a headless browser is still a browser, so what is plainly executable is
+ * dropped. This is tidying, not the control: it knows neither every way to run
+ * a script nor the board SVGs inlined after it. JavaScript is off on the page
+ * pdf.ts prints, and the HTTP routes send printHeaders().
  */
 function stripExecutable(html: string): string {
   return html
@@ -102,12 +104,6 @@ const MIME_BY_EXT: Record<string, string> = {
   '.ico': 'image/x-icon',
 };
 
-/** Keeps a crafted `../../..` path in a page's markdown from reading outside the space. */
-function insideSpace(spaceDir: string, candidate: string): boolean {
-  const rel = path.relative(spaceDir, candidate);
-  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
-}
-
 const IMG_RE = /<img\b([^>]*?)\ssrc="([^"]*)"([^>]*)>/gi;
 
 /**
@@ -115,9 +111,11 @@ const IMG_RE = /<img\b([^>]*?)\ssrc="([^"]*)"([^>]*)>/gi;
  * bytes. A board's `.excalidraw.svg` is inlined as REAL SVG markup, not as a
  * data URI — R23 addendum 3: "the board's SVG is put into the flow as it is
  * (chromium renders SVG natively) ... it is not split between pages".
+ *
+ * A file `mayReadFile` refuses, or one behind a symlink, keeps its original tag: the export shows what the reader sees
+ * on the page, a missing image.
  */
-export async function inlineLocalAssets(html: string, space: string, baseUrl: string): Promise<string> {
-  const spaceDir = storage.getSpaceDir(space);
+export async function inlineLocalAssets(html: string, space: string, baseUrl: string, mayReadFile: MayReadFile): Promise<string> {
   const prefixes = [`${baseUrl}/files/${space}/`, `/files/${space}/`];
 
   const matches = [...html.matchAll(IMG_RE)];
@@ -138,13 +136,14 @@ export async function inlineLocalAssets(html: string, space: string, baseUrl: st
       continue;
     }
 
-    const abs = path.resolve(spaceDir, relPath);
-    if (!insideSpace(spaceDir, abs)) continue;
-
-    const ext = path.extname(abs).toLowerCase();
+    const isBoard = relPath.endsWith('.excalidraw.svg');
+    const mime = MIME_BY_EXT[path.extname(relPath).toLowerCase()];
+    if (!isBoard && !mime) continue;
     try {
-      if (relPath.endsWith('.excalidraw.svg')) {
-        const svg = await fs.readFile(abs, 'utf8');
+      const data = await readFileForExport(space, relPath, mayReadFile);
+      if (!data) continue;
+      if (isBoard) {
+        const svg = data.toString('utf8');
         const altMatch = /\salt="([^"]*)"/i.exec(`${before} ${after}`);
         const caption = altMatch ? altMatch[1] : '';
         // Drop the leading `<!-- folio-id: … -->` / `<!-- folio-order: … -->`
@@ -156,9 +155,6 @@ export async function inlineLocalAssets(html: string, space: string, baseUrl: st
         );
         continue;
       }
-      const mime = MIME_BY_EXT[ext];
-      if (!mime) continue;
-      const data = await fs.readFile(abs);
       replacements.set(whole, `<img${before} src="data:${mime};base64,${data.toString('base64')}"${after}>`);
     } catch {
       // Missing/unreadable file: leave the original tag. A broken image is a
@@ -240,6 +236,7 @@ export interface PrintDocumentOptions {
   markdown: string;
   entry: PageIndexEntry;
   baseUrl: string;
+  mayReadFile: MayReadFile;
 }
 
 export interface PrintDocument {
@@ -264,7 +261,7 @@ export async function buildPrintDocument(opts: PrintDocumentOptions): Promise<Pr
   };
 
   const rendered = markWideTables(stripExecutable(await markdownToHtml(opts.markdown)));
-  const body = await inlineLocalAssets(rendered, opts.entry.space, opts.baseUrl);
+  const body = await inlineLocalAssets(rendered, opts.entry.space, opts.baseUrl, opts.mayReadFile);
 
   const html = [
     '<!doctype html><html lang="en"><head><meta charset="utf-8">',
@@ -287,6 +284,23 @@ export async function buildPrintDocument(opts: PrintDocumentOptions): Promise<Pr
 
 export async function buildPrintHtml(opts: PrintDocumentOptions): Promise<string> {
   return (await buildPrintDocument(opts)).html;
+}
+
+/**
+ * For every response that carries the print document to an ordinary browser. Its markup is a page author's and it is
+ * served from the application's own origin: `sandbox` gives it an opaque origin and no script, so opening it cannot act
+ * with the reader's session. Pictures that are not inlined still load as they do on the page: ones on other https hosts,
+ * and the attachment store (`<base>/a/…`, public by content hash), which a plain-http instance needs to name.
+ */
+export function printHeaders(baseUrl: string): Record<string, string> {
+  // The base can come from the Host header: only a plain origin or path may be written into the policy.
+  const attachments = /^https?:\/\/[A-Za-z0-9.:\[\]_/-]+$/.test(baseUrl) ? ` ${baseUrl.replace(/\/+$/, '')}/a/` : '';
+  return {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Content-Security-Policy': `default-src 'none'; style-src 'unsafe-inline'; img-src data: https:${attachments}; font-src data:; sandbox`,
+    'X-Content-Type-Options': 'nosniff',
+    'X-Robots-Tag': 'noindex',
+  };
 }
 
 // ---------------------------------------------------------------------------

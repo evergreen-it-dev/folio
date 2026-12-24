@@ -18,14 +18,17 @@
  * documented simplification, not silently dropped.
  */
 import path from 'node:path';
+import { matter } from '../shared/frontMatter.js';
 import type { Doc as YDoc } from 'yjs';
 import * as fsp from 'node:fs/promises';
 import { query } from './db/pool.js';
 import { withGitSpaceLock } from './db/redis.js';
 import * as storageMod from './storage.js';
+import type { PageIndexEntry } from './storage.js';
 import * as fileAccess from './fileAccess.js';
 import * as git from './git.js';
 import * as gitRestricted from './gitRestricted.js';
+import { releaseStaleLocks } from './gitLocks.js';
 import { GitError, type GitIdentity } from './git.js';
 import { ensureAskpassScript, hasSpaceToken } from './gitCredentials.js';
 import { canAdministerSpace, effectivePageRole, effectiveRole, requireMayDelete, roleAtLeast } from './auth/session.js';
@@ -39,6 +42,7 @@ import * as collab from './collab.js';
 import * as cluster from './cluster/index.js';
 import * as lateWrite from './cluster/lateWrite.js';
 import { pageSaving } from './errors.js';
+import { assertInsideOwnRepo } from './repoBoundary.js';
 
 const FOLIO_IDENTITY: GitIdentity = { name: 'Folio', email: 'folio@instance' };
 const QUIET_PERIOD_MS = 90_000;
@@ -115,6 +119,7 @@ export async function flushAllPendingSyncs(opts: { commitOnly?: boolean; deadlin
     if (opts.deadlineMs !== undefined && performance.now() >= opts.deadlineMs) break;
     await withGitSpaceLock(space, async () => {
       const dir = storageMod.getRepoDir(space);
+      await releaseStaleLocks(space, dir);
       await commitVerified(space, dir, 'folio:update', authorFor(space));
     }).catch((err) => console.error(`[git-sync] handover commit failed for "${space}":`, err));
   }
@@ -218,6 +223,7 @@ export async function performSync(space: string, requestedBy?: GitIdentity): Pro
 
     await setSpaceStatus(space, { status: 'syncing' }, actor);
     try {
+      await releaseStaleLocks(space, dir);
       const remote = await git.hasRemote(dir);
       const askpass = remote && (await hasSpaceToken(space)) ? await ensureAskpassScript() : undefined;
       // Open rooms first: whatever they still hold unwritten goes into this
@@ -360,6 +366,7 @@ async function applyMergeFromDisk(entry: storageMod.PageIndexEntry, id: string, 
   if (!(await git.fileMatchesCommit(dir, 'HEAD', repoRelPath))) return false;
   let raw: string;
   try {
+    await assertInsideOwnRepo(entry.absPath);
     raw = await fsp.readFile(entry.absPath, 'utf8');
   } catch {
     return false;
@@ -440,7 +447,10 @@ async function reconcileMergedRooms(
  * if there was nothing to commit).
  */
 export async function commitNow(space: string, message: string, author: GitIdentity): Promise<boolean> {
-  return withGitSpaceLock(space, () => commitVerified(space, storageMod.getRepoDir(space), message, author));
+  return withGitSpaceLock(space, async () => {
+    await releaseStaleLocks(space, storageMod.getRepoDir(space));
+    return commitVerified(space, storageMod.getRepoDir(space), message, author);
+  });
 }
 
 // --- reset-to-remote ("Take the version from Git") -------------------------
@@ -496,6 +506,7 @@ export async function resetSpaceToRemote(space: string, requestedBy?: GitIdentit
 
     await setSpaceStatus(space, { status: 'syncing' }, actor);
     try {
+      await releaseStaleLocks(space, dir);
       const askpass = (await hasSpaceToken(space)) ? await ensureAskpassScript() : undefined;
       // Land every pending editor write on disk FIRST: it then goes into the
       // backup branch instead of being written over the reset file afterwards.
@@ -720,19 +731,117 @@ function stripFrontmatterBody(raw: string): string {
   return rest.startsWith('\n') ? rest.slice(1) : rest;
 }
 
-export async function getPageHistory(pageId: string, max = 100): Promise<PageHistoryEntry[]> {
+/** The id a page file carries itself (front matter, or a board's leading comment); undefined for one that carries none. */
+function fileIdOf(kind: PageIndexEntry['kind'], raw: string): string | undefined {
+  if (kind === 'board') return storageMod.extractBoardId(raw) ?? undefined;
+  // Only a bare `---` line: gray-matter picks its parser from the word after it, `js` among them.
+  if (!/^---[ \t]*\r?\n/.test(raw)) return undefined;
+  try {
+    const id: unknown = matter(raw, {}).data.id;
+    return typeof id === 'string' && id ? id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The kinds whose id only pages_index knows (storage.ts "Index-only page ids"); a doc of a light-footprint space is told by its text. */
+const KINDS_WITHOUT_FILE_ID = new Set<PageIndexEntry['kind']>(['pdf', 'office', 'canvas', 'base', 'artifact']);
+
+/** A page's file in the repo and how to tell its old versions from those of another page. */
+async function openPageFile(pageId: string) {
   const entry = await storageMod.requireEntry(pageId);
   const dir = storageMod.getRepoDir(entry.space);
   const rootPath = storageMod.getRootPath(entry.space);
-  const relToRepo = rootPath ? `${rootPath}/${entry.relPath}` : entry.relPath;
+  const repoPath = rootPath ? `${rootPath}/${entry.relPath}` : entry.relPath;
   // Partial clone (server/git.ts clone(): --filter=blob:none): `--follow`'s
-  // rename detection may need to lazily fetch a historical blob from the
-  // promisor remote, same as performSync's merge above — needs credentials.
+  // rename detection and `git show` may need to lazily fetch a historical blob
+  // from the promisor remote, same as performSync's merge above — needs credentials.
   const askpass = (await hasSpaceToken(entry.space)) ? await ensureAskpassScript() : undefined;
-  return git.fileHistory(dir, relToRepo, max, askpass, entry.space);
+  const carriesId = !KINDS_WITHOUT_FILE_ID.has(entry.kind);
+  // The id in the file can differ from the page's in a light-footprint space (two files with the same id): both are this page.
+  const inFile = carriesId ? fileIdOf(entry.kind, await fsp.readFile(entry.absPath, 'utf8').catch(() => '')) : undefined;
+  const whose = (raw: string): 'page' | 'other' | 'unknown' => {
+    const id = carriesId ? fileIdOf(entry.kind, raw) : undefined;
+    if (id === undefined) return 'unknown';
+    return id === entry.id || id === inFile ? 'page' : 'other';
+  };
+  const textAt = (sha: string, at: string) => git.showFileAt(dir, sha, at, askpass, entry.space);
+  return { entry, dir, rootPath, repoPath, askpass, carriesId, whose, textAt };
+}
+type PageFile = Awaited<ReturnType<typeof openPageFile>>;
+
+/**
+ * The commits of `git log --follow` that belong to THIS page. A path is reused
+ * (a page is deleted or moved away, another one is created there), and
+ * `--follow` also walks into a file the page was copied from or resembles, so
+ * the log can go on with another page's commits.
+ *
+ * The boundary is the commit that created the file: added (A), copied (C), or
+ * the path deleted before it (D). Older commits count only when the text just
+ * behind the boundary carries the page's id (deleted and restored from the
+ * trash). Between boundaries a page can still be replaced within one commit;
+ * there the id in the text changes, and that change is looked up by bisection
+ * instead of reading every version. A file that carries no id (pdf, office,
+ * canvas, base, artifact, a doc of a light-footprint space) ends at the first
+ * boundary; a replacement within one commit cannot be told there
+ * (docs/LIMITATIONS.md).
+ */
+async function ownRevisions(file: PageFile, max?: number): Promise<git.FileRevision[]> {
+  const { entry, dir, repoPath, askpass } = file;
+  // One more than asked for: whether a deletion belongs to the page shows in the commit before it.
+  const revisions = await git.fileRevisions(dir, repoPath, max === undefined ? undefined : max + 1, askpass, entry.space);
+  if (entry.kind === 'artifact') {
+    // A folder: only the commit that left nothing of it is a deletion.
+    for (const rev of revisions) if (rev.status !== 'D' || (await git.pathExistsAt(dir, rev.sha, repoPath))) rev.status = 'M';
+  }
+  const whoseAt = async (rev: git.FileRevision) => (file.carriesId ? file.whose(await file.textAt(rev.sha, rev.path)) : 'unknown');
+
+  const own: git.FileRevision[] = [];
+  let deletions: git.FileRevision[] = [];
+  for (let i = 0; i < revisions.length; ) {
+    if (revisions[i].status === 'D') {
+      deletions.push(revisions[i++]);
+      continue;
+    }
+    let end = i;
+    while (end + 1 < revisions.length && !['A', 'C'].includes(revisions[end].status) && revisions[end + 1].status !== 'D') end++;
+    const newest = await whoseAt(revisions[i]);
+    if (newest === 'other' || ((i > 0 || deletions.length > 0) && newest !== 'page')) break;
+    // revisions[i..last] are the page's. Its newest text says what counts as the same page: its id where it has one, else any text without another page's id.
+    const same = (whose: string) => (newest === 'page' ? whose === 'page' : whose !== 'other');
+    let last = end;
+    if (end > i && !same(await whoseAt(revisions[end]))) {
+      let bad = end;
+      last = i;
+      while (bad - last > 1) {
+        const middle = (last + bad) >> 1;
+        if (same(await whoseAt(revisions[middle]))) last = middle;
+        else bad = middle;
+      }
+      // The text before the page's id was written into it (a file that came from the repository without one) is still the page's.
+      if ((await whoseAt(revisions[bad])) === 'unknown') last = end;
+    }
+    own.push(...deletions, ...revisions.slice(i, last + 1));
+    deletions = [];
+    if (last < end) break;
+    i = end + 1;
+  }
+  return max === undefined ? own : own.slice(0, max);
 }
 
+export async function getPageHistory(pageId: string, max = 100): Promise<PageHistoryEntry[]> {
+  const revisions = await ownRevisions(await openPageFile(pageId), max);
+  return revisions.map(({ sha, author, date, message }) => ({ sha, author, date, message }));
+}
+
+/** A commit as page history lists it. Nothing else a caller sends as a revision (a branch, `HEAD`, an option) reaches git. */
 const SHA_PATTERN = /^[0-9a-f]{7,64}$/i;
+
+/** The commit `sha` (full or abbreviated) of the page's own history, with the path its file had then. */
+async function findOwnRevision(file: PageFile, sha: string): Promise<git.FileRevision | undefined> {
+  const wanted = sha.toLowerCase();
+  return (await ownRevisions(file)).find((revision) => revision.sha.startsWith(wanted));
+}
 
 export interface FilePageRevisionInfo {
   /** Space-relative path the file had at that revision (differs from today's after an extension change). */
@@ -745,17 +854,14 @@ export interface FilePageRevisionInfo {
 /** Where a file page's revision lives in the repo: its path then (renames followed) relative to the repo root. Throws 404 when `sha` is not in the page's history. */
 async function locateFilePageRevision(pageId: string, sha: string) {
   if (!SHA_PATTERN.test(sha)) throw badRequest('invalid revision');
-  const entry = await storageMod.requireEntry(pageId);
+  const file = await openPageFile(pageId);
+  const { entry, dir, askpass, rootPath } = file;
   if (entry.kind !== 'pdf' && entry.kind !== 'office') throw badRequest('page is not a pdf/office file');
-  const dir = storageMod.getRepoDir(entry.space);
-  const rootPath = storageMod.getRootPath(entry.space);
-  const toRepo = (rel: string) => (rootPath ? `${rootPath}/${rel}` : rel);
-  const askpass = (await hasSpaceToken(entry.space)) ? await ensureAskpassScript() : undefined;
-  const fullSha = (await git.pathAtRevisionSha(dir, toRepo(entry.relPath), sha, askpass, entry.space)) ?? null;
-  if (!fullSha) throw notFound('revision');
-  const repoPath = fullSha.path;
+  const revision = await findOwnRevision(file, sha);
+  if (!revision) throw notFound('revision');
+  const repoPath = revision.path;
   const relPath = rootPath && repoPath.startsWith(`${rootPath}/`) ? repoPath.slice(rootPath.length + 1) : repoPath;
-  return { entry, dir, askpass, repoPath, relPath, sha: fullSha.sha };
+  return { entry, dir, askpass, repoPath, relPath, sha: revision.sha };
 }
 
 /** Path, extension and size of a file page at a revision, without reading the bytes. */
@@ -804,6 +910,7 @@ export async function getFilePageRevisionBytes(pageId: string, sha: string): Pro
  * every other kind-dependent response in this codebase already does.
  */
 export async function getPageAtSha(pageId: string, sha: string): Promise<PageAtShaResponse> {
+  if (!SHA_PATTERN.test(sha)) throw badRequest('invalid revision');
   const entry = await storageMod.requireEntry(pageId);
   // A pdf/office's bytes are never read as text (see server/storage.ts's
   // Binary page files module doc comment): the answer describes the file
@@ -812,17 +919,13 @@ export async function getPageAtSha(pageId: string, sha: string): Promise<PageAtS
     const info = await getFilePageRevisionInfo(pageId, sha);
     return { file: { path: info.path, ext: info.ext, size: info.size } };
   }
-  const dir = storageMod.getRepoDir(entry.space);
-  const rootPath = storageMod.getRootPath(entry.space);
-  const relToRepo = rootPath ? `${rootPath}/${entry.relPath}` : entry.relPath;
-  // Same partial-clone lazy-fetch story as getPageHistory above: `git show
-  // sha:path` for an old revision may need a blob the clone never fetched.
-  const askpass = (await hasSpaceToken(entry.space)) ? await ensureAskpassScript() : undefined;
-  let raw: string;
-  try {
-    raw = await git.showFileAt(dir, sha, relToRepo, askpass, entry.space);
-  } catch {
-    throw notFound('revision');
+  const file = await openPageFile(pageId);
+  // Text that carries the page's id is the page's; any other has to be in its own history (where it may have had another path).
+  let raw = file.carriesId ? await file.textAt(sha, file.repoPath).catch(() => undefined) : undefined;
+  if (raw === undefined || file.whose(raw) !== 'page') {
+    const revision = await findOwnRevision(file, sha);
+    raw = revision ? await file.textAt(revision.sha, revision.path).catch(() => undefined) : undefined;
+    if (raw === undefined || file.whose(raw) === 'other') throw notFound('revision');
   }
   if (entry.kind === 'board') return { svg: raw };
   // A canvas: the file as it was (JSON), never restored through Folio (POST restore refuses it).

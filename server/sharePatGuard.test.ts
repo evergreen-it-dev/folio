@@ -145,6 +145,28 @@ describe('F-03: share links are cookie-only — a PAT never sees or mints a shar
     expect((await liveShares()).map((s) => s.id)).toEqual([editLink.id]);
   });
 
+  it('a creator who lost the editor role cannot widen their link nor read the other links; they can still revoke their own', async () => {
+    const former = await authStore.createUser({ email: `share-former-${Date.now()}@example.com`, name: 'Former editor', passwordHash: 'x', isAdmin: false });
+    await authStore.setMembership(space, former.id, 'editor');
+    const headers = { cookie: `${session.SESSION_COOKIE_NAME}=${(await authStore.createSession(former.id)).token}` };
+    const own = (await app.inject({ method: 'POST', url: `/api/pages/${pageId}/shares`, headers, payload: { mode: 'view' } })).json() as ShareLinkInfo;
+    const patch = () => app.inject({ method: 'PATCH', url: `/api/shares/${own.id}`, headers, payload: { includeChildren: true } });
+
+    for (const [change, status] of [
+      [() => authStore.setMembership(space, former.id, 'viewer'), 403],
+      [() => authStore.removeMembership(space, former.id), 404],
+    ] as const) {
+      await change();
+      const res = await patch();
+      expect(res.statusCode).toBe(status);
+      expect(res.body).not.toContain(editToken);
+      expect((await shares.resolveShareToken(own.url.split('/share/')[1]))?.includeChildren).toBe(false);
+    }
+
+    expect((await app.inject({ method: 'DELETE', url: `/api/shares/${own.id}`, headers })).statusCode).toBe(200);
+    expect((await liveShares()).map((s) => s.id)).toEqual([editLink.id]);
+  });
+
   it('a read PAT still reads the page itself — only the share-management surface is closed', async () => {
     const res = await app.inject({ method: 'GET', url: `/api/pages/${pageId}`, headers: auth('read') });
     expect(res.statusCode).toBe(200);

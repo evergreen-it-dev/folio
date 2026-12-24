@@ -398,6 +398,11 @@ export function loadSpaceFiles(space: string): Promise<FileLookup> {
   return loadFiles(space, null, []);
 }
 
+/** Every page and file of the space as the link resolver sees them - for a text the index does not hold (being edited, or of a page out of the index). */
+export function loadLinkTargets(space: string): Promise<PageLookup> {
+  return loadPages(space, null);
+}
+
 /** Phase 2 — see the module comment. Never throws for a single odd row; a database failure propagates. */
 export async function resolveLinks(space: string, scope: ResolveScope): Promise<void> {
   let rows: LinkRow[];

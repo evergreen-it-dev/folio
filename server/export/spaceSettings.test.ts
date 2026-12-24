@@ -104,7 +104,7 @@ describe('R23 tail — space export settings (real PG, fastify inject)', () => {
 
   it('the saved templates actually reach the PDF path (print.ts reads the same file)', async () => {
     await put({ headerHtml: '<b>HDR {{space}}</b>', footerHtml: '<i>FTR {{page}}</i>' }, adminCookie);
-    const doc = await buildPrintDocument({ markdown: '# Front Page\n\nBody.\n', entry: rootEntry, baseUrl: 'https://folio.test' });
+    const doc = await buildPrintDocument({ markdown: '# Front Page\n\nBody.\n', entry: rootEntry, baseUrl: 'https://folio.test', mayReadFile: async () => true });
     expect(doc.headerTemplate).toContain('HDR');
     expect(doc.footerTemplate).toContain('FTR');
     expect(doc.footerTemplate).toContain('pageNumber'); // {{page}} became chromium's own span

@@ -102,6 +102,13 @@ export async function queryOne<T extends object = Record<string, unknown>>(text:
   return rows[0];
 }
 
+/** `query`, or the same on a transaction's connection (queryOn). */
+export type Query = <T extends object = Record<string, unknown>>(text: string, params?: unknown[]) => Promise<T[]>;
+
+export function queryOn(client: PoolClient): Query {
+  return async <T extends object>(text: string, params?: unknown[]) => (await client.query(text, params)).rows as T[];
+}
+
 /** Runs `fn` inside a BEGIN/COMMIT, ROLLBACK on throw. */
 export async function withTransaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
   const client = await getPool().connect();

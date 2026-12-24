@@ -48,7 +48,7 @@ describe('R23 export — print document + PDF', () => {
     const entry = await storage.requireEntry(meta.id);
 
     const { markdown } = await assembleMarkdown(singlePage(entry), { baseUrl: BASE });
-    const doc = await buildPrintDocument({ markdown, entry, baseUrl: BASE });
+    const doc = await buildPrintDocument({ markdown, entry, baseUrl: BASE, mayReadFile: async () => true });
 
     expect(doc.html).toContain('<table>');
     expect(doc.html).toContain('<thead>');
@@ -65,7 +65,7 @@ describe('R23 export — print document + PDF', () => {
 
     const meta = await storage.createPage({ space, parentPath: '', title: `Print Status ${Date.now()}`, kind: 'doc' });
     const entry = await storage.requireEntry(meta.id);
-    const doc = await buildPrintDocument({ markdown: '# T\n\n:status[x]{color=blue}\n', entry, baseUrl: BASE });
+    const doc = await buildPrintDocument({ markdown: '# T\n\n:status[x]{color=blue}\n', entry, baseUrl: BASE, mayReadFile: async () => true });
     expect(doc.html).toContain('.folio-status--blue { background-color: #deebff; color: #0747a6; }');
     await storage.deletePage(meta.id, null, allowDelete);
   });
@@ -79,7 +79,7 @@ describe('R23 export — print document + PDF', () => {
     const meta = await storage.createPage({ space, parentPath: '', title: `Wide ${Date.now()}`, kind: 'doc' });
     await storage.writeDocBody(meta.id, `# Wide\n\n${header}\n${sep}\n| 1 | 2 | 3 | 4 | 5 | 6 | 7 |\n`);
     const entry = await storage.requireEntry(meta.id);
-    const doc = await buildPrintDocument({ markdown: (await assembleMarkdown(singlePage(entry), { baseUrl: BASE })).markdown, entry, baseUrl: BASE });
+    const doc = await buildPrintDocument({ markdown: (await assembleMarkdown(singlePage(entry), { baseUrl: BASE })).markdown, entry, baseUrl: BASE, mayReadFile: async () => true });
     expect(doc.html).toContain('<table class="folio-wide">');
     await storage.deletePage(meta.id, null, allowDelete);
   });
@@ -102,7 +102,7 @@ describe('R23 export — print document + PDF', () => {
     const entry = await storage.requireEntry(board.id);
 
     const { markdown } = await assembleMarkdown(singlePage(entry), { baseUrl: BASE });
-    const doc = await buildPrintDocument({ markdown, entry, baseUrl: BASE });
+    const doc = await buildPrintDocument({ markdown, entry, baseUrl: BASE, mayReadFile: async () => true });
 
     expect(doc.html).toContain('<figure class="folio-board">');
     expect(doc.html).toContain('<svg'); // real vector markup, not a data: URI or a remote <img>
@@ -114,7 +114,7 @@ describe('R23 export — print document + PDF', () => {
   it('always emits running headers/footers, with page numbers by default', async () => {
     const meta = await storage.createPage({ space, parentPath: '', title: `Footer ${Date.now()}`, kind: 'doc' });
     const entry = await storage.requireEntry(meta.id);
-    const doc = await buildPrintDocument({ markdown: '# Footer\n\nbody\n', entry, baseUrl: BASE });
+    const doc = await buildPrintDocument({ markdown: '# Footer\n\nbody\n', entry, baseUrl: BASE, mayReadFile: async () => true });
     expect(doc.footerTemplate).toContain('<span class="pageNumber"></span>');
     expect(doc.footerTemplate).toContain('<span class="totalPages"></span>');
     await storage.deletePage(meta.id, null, allowDelete);
@@ -124,7 +124,7 @@ describe('R23 export — print document + PDF', () => {
     const meta = await storage.createPage({ space, parentPath: '', title: `Exec ${Date.now()}`, kind: 'doc' });
     await storage.writeDocBody(meta.id, '# Exec\n\n<script>fetch("https://evil.example")</script>\n\n<div onload="x()">hi</div>\n');
     const entry = await storage.requireEntry(meta.id);
-    const doc = await buildPrintDocument({ markdown: (await assembleMarkdown(singlePage(entry), { baseUrl: BASE })).markdown, entry, baseUrl: BASE });
+    const doc = await buildPrintDocument({ markdown: (await assembleMarkdown(singlePage(entry), { baseUrl: BASE })).markdown, entry, baseUrl: BASE, mayReadFile: async () => true });
     expect(doc.html).not.toContain('evil.example');
     expect(doc.html).not.toContain('onload');
     expect(doc.html).toContain('hi');
@@ -157,7 +157,7 @@ describe('R23 export — print document + PDF', () => {
       const entry = await storage.requireEntry(meta.id);
       const { markdown } = await assembleMarkdown(singlePage(entry), { baseUrl: BASE });
 
-      const pdf = await renderPdf({ markdown, entry, baseUrl: BASE });
+      const pdf = await renderPdf({ markdown, entry, baseUrl: BASE, mayReadFile: async () => true });
       expect(pdf.subarray(0, 5).toString('latin1')).toBe('%PDF-');
       expect(pdf.length).toBeGreaterThan(1000);
       expect(pdf.subarray(-1024).toString('latin1')).toContain('%%EOF');
@@ -194,7 +194,7 @@ describe('R23 export — print document + PDF', () => {
           '',
         ].join('\n');
 
-        const locked = await renderPdf({ markdown, entry, baseUrl: BASE });
+        const locked = await renderPdf({ markdown, entry, baseUrl: BASE, mayReadFile: async () => true });
         expect(locked.subarray(0, 5).toString('latin1')).toBe('%PDF-');
         await new Promise((resolve) => setTimeout(resolve, 150));
         expect(requests).toEqual([]);
@@ -202,7 +202,7 @@ describe('R23 export — print document + PDF', () => {
 
         // The operator's explicit opt-in is unchanged: the print document may then fetch what it links to.
         process.env.EXPORT_ALLOW_REMOTE_ASSETS = '1';
-        await renderPdf({ markdown, entry, baseUrl: BASE });
+        await renderPdf({ markdown, entry, baseUrl: BASE, mayReadFile: async () => true });
         expect(requests).toContain('/pdf-img.png');
       } finally {
         delete process.env.EXPORT_ALLOW_REMOTE_ASSETS;

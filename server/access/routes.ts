@@ -132,23 +132,7 @@ export async function applyAccessBulk(actor: User, body: AccessBulkBody): Promis
         continue;
       }
 
-      // spec §2: an instance-admin granting THEMSELVES access is allowed —
-      // it's an unavoidable consequence of controlling memberships — but
-      // must never happen silently. Detected purely off `actor.isAdmin` +
-      // `actor.id === change.userId`, regardless of the space or the actor's
-      // own membership there (a space-admin acting only within a space they
-      // already administer isn't the scenario this event exists to flag).
-      const isSelfGrant = actor.isAdmin && actor.id === change.userId && change.role !== null;
-
-      if (change.role === null) {
-        await store.removeMembership(change.space, change.userId);
-        recordAudit(actor.id, 'access.revoke', change.space, { targetUserId: change.userId, previousRole: currentRole ?? null });
-      } else {
-        await store.setMembership(change.space, change.userId, change.role);
-        const meta: Record<string, unknown> = { targetUserId: change.userId, role: change.role, previousRole: currentRole ?? null };
-        if (isSelfGrant && body.reason) meta.reason = body.reason;
-        recordAudit(actor.id, isSelfGrant ? 'access.self_grant' : 'access.grant', change.space, meta);
-      }
+      await store.changeMembership(actor, { space: change.space, userId: change.userId, role: change.role, previousRole: currentRole, reason: body.reason });
       applied.push({ userId: change.userId, space: change.space, role: change.role });
       // The caller changed their OWN role: what the cached gate says about them in this space is stale now, so the next
       // row of the batch is judged on the role they have after this one (as when each row was its own request).

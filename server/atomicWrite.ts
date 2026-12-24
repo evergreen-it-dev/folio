@@ -1,11 +1,12 @@
 /**
  * Crash-safe file writes, shared by the page store (storage.ts) and the
- * content-addressed asset store (assets.ts). Dependency-free on purpose:
- * assets.ts never touches space repos and must not import storage.ts.
+ * content-addressed asset store (assets.ts). Only the leaf reposDir.ts is
+ * imported: assets.ts never touches space repos and must not import storage.ts.
  */
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { assertInsideOwnRepo } from './repoBoundary.js';
 
 /** The name writeFileAtomic gives its temp files: `.<file>.<pid>.<random>.tmp`. */
 const ATOMIC_TEMP_RE = /^\..+\.\d+\.[0-9a-z]+\.tmp$/;
@@ -79,6 +80,7 @@ export function registerRepoWriteHook(hook: RepoWriteHook | null): void {
 
 /** writeFileAtomic without the cluster hook: for the hook itself. */
 export async function rawWriteFileAtomic(abs: string, content: string | Buffer): Promise<void> {
+  await assertInsideOwnRepo(path.dirname(abs)); // the file itself is replaced by the rename, never followed
   const tmp = tempPathFor(path.dirname(abs), path.basename(abs));
   try {
     // The replaced file keeps its mode: a doc committed as 100755 used to come
@@ -104,6 +106,7 @@ export async function rawWriteFileAtomic(abs: string, content: string | Buffer):
  * name is taken, so two concurrent writers never claim the same name.
  */
 export async function writeFileAtomicExclusive(dir: string, stem: string, ext: string, content: Buffer): Promise<{ name: string; absPath: string }> {
+  await assertInsideOwnRepo(dir);
   const baseStem = stem || 'asset';
   const tmp = tempPathFor(dir, `${baseStem}${ext}`);
   try {

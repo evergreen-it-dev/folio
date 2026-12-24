@@ -1,0 +1,731 @@
+/**
+ * An interrupted trash restore keeps the access rules: whatever step a process
+ * stops at, the next start (or the next scan) finds the restored content as
+ * restricted as it was when it was deleted.
+ *
+ * A "stopped process" is a restore that never returns from the step it was in:
+ * nothing of it runs afterwards, and its in-process locks are forgotten
+ * (`sim.epoch`), as after a real restart.
+ */
+import { execFile } from 'node:child_process';
+import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
+import { promisify } from 'node:util';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { User } from '../../shared/contracts.js';
+import * as authStore from '../auth/store.js';
+import * as session from '../auth/session.js';
+import { PodRegistry } from '../cluster/registry.js';
+import { acquireAllSpaces } from '../cluster/recovery.js';
+import { query, queryOne } from '../db/pool.js';
+import { allowDelete, deleteTestSpace, setUpTestSchema } from '../db/testSchema.js';
+import { requireUnindexedFileAccess } from '../fileAccess.js';
+import * as git from '../git.js';
+import * as gitSync from '../gitSync.js';
+import * as spaceFiles from '../spaceFiles.js';
+import * as storage from '../storage.js';
+import { withRestoreLock } from './restoreLock.js';
+import { __setTrashRootForTests } from './paths.js';
+import * as service from './service.js';
+
+const sim = vi.hoisted(() => ({
+  epoch: 0,
+  onRename: undefined as undefined | ((from: string, to: string) => 'before' | 'after' | 'fail' | undefined),
+  reached: undefined as undefined | (() => void),
+  hung: [] as Array<() => void>,
+  stop(): Promise<never> {
+    return new Promise((_, reject) => {
+      this.hung.push(() => reject(new Error('process stopped')));
+      this.reached?.();
+    });
+  },
+}));
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  const rename: typeof actual.rename = async (from, to) => {
+    const stop = sim.onRename?.(String(from), String(to));
+    if (!stop) return actual.rename(from, to);
+    sim.onRename = undefined;
+    if (stop === 'fail') throw new Error('rename refused');
+    if (stop === 'after') await actual.rename(from, to);
+    return sim.stop();
+  };
+  return { ...actual, rename, default: { ...actual, rename } };
+});
+vi.mock('../spaceLock.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../spaceLock.js')>();
+  return { withLocalSpaceMutex: <T>(space: string, fn: () => Promise<T>, waitMs?: number) => actual.withLocalSpaceMutex(`${space}#${sim.epoch}`, fn, waitMs) };
+});
+vi.mock('./restoreLock.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./restoreLock.js')>();
+  return { withRestoreLock: <T>(id: string, busy: () => T, fn: () => Promise<T>) => actual.withRestoreLock(`${id}#${sim.epoch}`, busy, fn) };
+});
+
+let teardownSchema: () => Promise<void>;
+let trashRoot: string;
+let owner: User;
+let member: User;
+let count = 0;
+const slugs: string[] = [];
+
+beforeAll(async () => {
+  teardownSchema = await setUpTestSchema();
+  await fs.mkdir(path.dirname(storage.REPOS_DIR), { recursive: true });
+  trashRoot = await fs.mkdtemp(path.join(path.dirname(storage.REPOS_DIR), '.trash-test-'));
+  __setTrashRootForTests(trashRoot);
+  const mkUser = (name: string) => authStore.createUser({ email: `interrupted-${name}-${Date.now()}@example.com`, name, passwordHash: 'x', isAdmin: false });
+  owner = await mkUser('owner');
+  member = await mkUser('member');
+});
+
+afterEach(async () => {
+  sim.onRename = undefined;
+  sim.reached = undefined;
+  vi.restoreAllMocks();
+  for (const release of sim.hung.splice(0)) release();
+  await new Promise((resolve) => setTimeout(resolve, 300));
+});
+
+afterAll(async () => {
+  await gitSync.flushAllPendingSyncs();
+  for (const slug of slugs) await deleteTestSpace(slug).catch(() => {});
+  await teardownSchema();
+  __setTrashRootForTests(null);
+  await fs.rm(trashRoot, { recursive: true, force: true }).catch(() => {});
+});
+
+async function makeSpace(): Promise<string> {
+  const slug = (await storage.createSpace(`Interrupted ${Date.now()} ${count++}`, owner.id)).slug;
+  slugs.push(slug, `${slug}-restored`);
+  await authStore.setMembership(slug, owner.id, 'admin');
+  await authStore.setMembership(slug, member.id, 'editor');
+  return slug;
+}
+
+async function doc(space: string, parentPath: string, title: string): Promise<storage.PageIndexEntry> {
+  const meta = await storage.createPage({ space, parentPath, title, kind: 'doc' });
+  await storage.writeDocBody(meta.id, `# ${title}\n\nsecret words of ${title}\n`);
+  return storage.requireEntry(meta.id);
+}
+
+const restrict = (pageId: string) => query('INSERT INTO page_access (page_id, owner_id) VALUES ($1, $2)', [pageId, owner.id]);
+
+async function trashPage(pageId: string): Promise<string> {
+  await storage.deletePage(pageId, owner.id, allowDelete);
+  return (await queryOne<{ id: string }>('SELECT id FROM trash_items WHERE page_id = $1 ORDER BY deleted_at DESC', [pageId]))!.id;
+}
+
+async function trashSpace(slug: string): Promise<string> {
+  await storage.deleteSpace(slug, owner.id);
+  return (await queryOne<{ id: string }>(`SELECT id FROM trash_items WHERE space_slug = $1 AND kind = 'space'`, [slug]))!.id;
+}
+
+/** The role of the plain member and of the owner on an indexed page. */
+async function roles(pageId: string): Promise<{ member: string | undefined; owner: string | undefined }> {
+  const entry = await storage.getEntry(pageId);
+  if (!entry) return { member: 'not indexed', owner: 'not indexed' };
+  return { member: await session.effectivePageRole(member, entry), owner: await session.effectivePageRole(owner, entry) };
+}
+const RESTRICTED = { member: undefined, owner: 'editor' };
+
+const rowOf = (id: string) => queryOne('SELECT * FROM trash_items WHERE id = $1', [id]);
+const ruleOf = (pageId: string) => queryOne('SELECT 1 FROM page_access WHERE page_id = $1', [pageId]);
+const exists = (abs: string) => fs.access(abs).then(() => true, () => false);
+const inSpace = (space: string, rel: string) => path.join(storage.getSpaceDir(space), rel);
+const fromTrash = (from: string) => from.startsWith(trashRoot + path.sep);
+
+/** Restores until `sim.stop()` is reached, then "restarts". */
+async function restoreAndStop(itemId: string): Promise<void> {
+  const reached = new Promise<void>((resolve) => (sim.reached = resolve));
+  const run = service.restoreTrashItem(owner, itemId, false);
+  run.catch(() => undefined);
+  await Promise.race([reached, run.then(() => Promise.reject(new Error('the restore finished: nothing stopped it')))]);
+  sim.epoch++;
+}
+
+/** The start path: settle, adopt repositories, index. */
+async function start(...spaces: string[]): Promise<void> {
+  await (service as Partial<typeof service>).settlePendingRestores?.();
+  await storage.registerReposOnBoot(spaces);
+  for (const space of spaces) if (await storage.spaceExists(space)) await storage.scanSpaceForBoot(space);
+}
+
+describe('an interrupted restore keeps the access rules', { timeout: 30_000 }, () => {
+  it('a) stopped right after the file moved', async () => {
+    const space = await makeSpace();
+    const page = await doc(space, '', 'Plan');
+    await restrict(page.id);
+    const item = await trashPage(page.id);
+    sim.onRename = (from) => (fromTrash(from) ? 'after' : undefined);
+    await restoreAndStop(item);
+
+    await start(space);
+
+    expect(await roles(page.id)).toEqual(RESTRICTED);
+    expect(await rowOf(item)).toBeUndefined();
+  });
+
+  it('b) stopped before the children folder moved', async () => {
+    const space = await makeSpace();
+    const parent = await doc(space, '', 'Parent');
+    const child = await doc(space, 'parent', 'Child');
+    await restrict(parent.id);
+    await restrict(child.id);
+    const item = await trashPage(parent.id);
+    sim.onRename = (from) => (fromTrash(from) ? 'after' : undefined);
+    await restoreAndStop(item);
+    expect(await exists(inSpace(space, child.relPath))).toBe(false);
+
+    await start(space);
+
+    expect(await exists(inSpace(space, child.relPath))).toBe(true);
+    expect(await roles(parent.id)).toEqual(RESTRICTED);
+    expect(await roles(child.id)).toEqual(RESTRICTED);
+    expect(await rowOf(item)).toBeUndefined();
+  });
+
+  it('c) a pdf restored under a new name, also not served raw before it is indexed', async () => {
+    const space = await makeSpace();
+    await fs.writeFile(inSpace(space, 'deck.pdf'), '%PDF-1.4 secret');
+    await storage.scanSpace(space);
+    const pageId = (await storage.getEntryIdByExactPath(space, 'deck.pdf'))!;
+    await restrict(pageId);
+    const item = await trashPage(pageId);
+    await fs.writeFile(inSpace(space, 'deck.pdf'), '%PDF-1.4 another file');
+    sim.onRename = (from) => (fromTrash(from) ? 'after' : undefined);
+    await restoreAndStop(item);
+    await expect(requireUnindexedFileAccess(member, space, 'deck-restored.pdf')).rejects.toThrow();
+
+    await start(space);
+
+    const restored = (await storage.getEntryIdByExactPath(space, 'deck-restored.pdf'))!;
+    expect(await roles(restored)).toEqual(RESTRICTED);
+    expect((await roles((await storage.getEntryIdByExactPath(space, 'deck.pdf'))!)).member).toBe('editor');
+    expect(await rowOf(item)).toBeUndefined();
+  });
+
+  it('d) a light-footprint document, whose id is not in the file', async () => {
+    const space = await makeSpace();
+    await query('UPDATE spaces SET light_footprint = true WHERE slug = $1', [space]);
+    await storage.setSpaceRootPathCache(space, '', true);
+    const page = await doc(space, '', 'Light');
+    expect(await fs.readFile(inSpace(space, page.relPath), 'utf8')).not.toContain(page.id);
+    await restrict(page.id);
+    const item = await trashPage(page.id);
+    sim.onRename = (from) => (fromTrash(from) ? 'after' : undefined);
+    await restoreAndStop(item);
+
+    await start(space);
+
+    expect(await roles(page.id)).toEqual(RESTRICTED);
+    expect(await rowOf(item)).toBeUndefined();
+  });
+
+  it('e) stopped before anything moved: no rule stays behind, and the restore works again', async () => {
+    const space = await makeSpace();
+    const page = await doc(space, '', 'Waiting');
+    await restrict(page.id);
+    const item = await trashPage(page.id);
+    sim.onRename = (from) => (fromTrash(from) ? 'before' : undefined);
+    await restoreAndStop(item);
+
+    await start(space);
+
+    expect(await ruleOf(page.id)).toBeUndefined();
+    expect(await rowOf(item)).toMatchObject({ restoring: null });
+    expect(await exists(inSpace(space, page.relPath))).toBe(false);
+    await service.restoreTrashItem(owner, item, false);
+    expect(await roles(page.id)).toEqual(RESTRICTED);
+  });
+
+  /** A restore in a live process whose scan fails. */
+  async function failScan(): Promise<{ space: string; page: storage.PageIndexEntry; item: string }> {
+    const space = await makeSpace();
+    const page = await doc(space, '', 'Broken scan');
+    await restrict(page.id);
+    const item = await trashPage(page.id);
+    const spy = vi.spyOn(storage, 'scanSpace').mockRejectedValueOnce(new Error('scan broke'));
+    await expect(service.restoreTrashItem(owner, item, false)).rejects.toThrow('scan broke');
+    spy.mockRestore();
+    return { space, page, item };
+  }
+
+  it('f) the scan fails: an ordinary scan restricts the page and completes the restore', async () => {
+    const { space, page, item } = await failScan();
+
+    await storage.scanSpace(space);
+
+    expect(await roles(page.id)).toEqual(RESTRICTED);
+    expect(await rowOf(item)).toBeUndefined();
+  });
+
+  it('f) the scan fails: a second click completes', async () => {
+    const { page, item } = await failScan();
+
+    await expect(service.restoreTrashItem(owner, item, false)).resolves.toMatchObject({ pageId: page.id, restoredPath: page.relPath });
+
+    expect(await rowOf(item)).toBeUndefined();
+    expect(await roles(page.id)).toEqual(RESTRICTED);
+  });
+
+  it.each([
+    ['under its own slug', false],
+    ['under a -restored slug', true],
+  ])('g) a space stopped before its row was written, %s: moved back, not adopted, restores again', async (_label, taken) => {
+    const space = await makeSpace();
+    const page = await doc(space, '', 'Inside');
+    await restrict(page.id);
+    const item = await trashSpace(space);
+    const target = taken ? `${space}-restored` : space;
+    if (taken) {
+      await fs.mkdir(storage.getRepoDir(space));
+      await fs.writeFile(path.join(storage.getRepoDir(space), 'keep.txt'), 'x');
+    }
+    sim.onRename = (from) => (fromTrash(from) ? 'after' : undefined);
+    await restoreAndStop(item);
+
+    await start(target);
+
+    expect(await storage.spaceExists(target)).toBe(false);
+    await expect(service.restoreTrashItem(owner, item, false)).resolves.toMatchObject({ space: target });
+    expect(await roles(page.id)).toEqual(RESTRICTED);
+    expect(await rowOf(item)).toBeUndefined();
+    if (taken) await fs.rm(storage.getRepoDir(space), { recursive: true, force: true });
+  });
+
+  it('g) a space stopped between its row and the scan', async () => {
+    const space = await makeSpace();
+    const page = await doc(space, '', 'Inside');
+    await restrict(page.id);
+    const item = await trashSpace(space);
+    vi.spyOn(storage, 'scanSpace').mockImplementation(() => sim.stop());
+    await restoreAndStop(item);
+    vi.restoreAllMocks();
+
+    await start(space);
+
+    expect(await roles(page.id)).toEqual(RESTRICTED);
+    expect(await rowOf(item)).toBeUndefined();
+  });
+
+  it('h) purge and empty leave an arrived item alone', async () => {
+    const { space, page, item } = await failScan();
+
+    await expect(service.purgeTrashItem(owner, item, false)).rejects.toMatchObject({ status: 409 });
+    expect(await service.emptyTrash(owner, false, space)).toEqual({ removed: 0 });
+
+    expect(await rowOf(item)).toBeDefined();
+    expect(await ruleOf(page.id)).toBeDefined();
+    expect(await exists(inSpace(space, page.relPath))).toBe(true);
+  });
+
+  it('h) deleting a folder around an arrived page finishes the restore first, so the rule goes along', async () => {
+    const space = await makeSpace();
+    const parent = await doc(space, '', 'Box');
+    const child = await doc(space, 'box', 'Kept');
+    await restrict(child.id);
+    const item = await trashPage(child.id);
+    const spy = vi.spyOn(storage, 'scanSpace').mockRejectedValueOnce(new Error('scan broke'));
+    await expect(service.restoreTrashItem(owner, item, false)).rejects.toThrow('scan broke');
+    spy.mockRestore();
+
+    const again = await trashPage(parent.id);
+
+    expect(await rowOf(item)).toBeUndefined();
+    expect((await rowOf(again)) as { payload: unknown }).toMatchObject({ payload: { access: [{ pageId: child.id }] } });
+  });
+
+  it('i) a new leader settles before it recovers and scans', async () => {
+    const space = await makeSpace();
+    // Only the settling step moves a children folder: a scan alone would leave it in the trash.
+    const page = await doc(space, '', 'Parent');
+    const child = await doc(space, 'parent', 'Child');
+    await restrict(page.id);
+    const item = await trashPage(page.id);
+    sim.onRename = (from) => (fromTrash(from) ? 'after' : undefined);
+    await restoreAndStop(item);
+    vi.spyOn(storage, 'prepareSpacesRegistry').mockResolvedValue([space]);
+    const registry = new PodRegistry();
+    const real = git.recoverHeld;
+    const atRecovery: boolean[] = [];
+    vi.spyOn(git, 'recoverHeld').mockImplementation(async (...args) => {
+      atRecovery.push(await exists(inSpace(space, child.relPath)));
+      return real(...args);
+    });
+
+    await acquireAllSpaces(
+      { podId: 'p', term: 1n, generation: 1, signal: new AbortController().signal, isStillAcquiring: () => true },
+      { registry, sweepIntervalMs: 60_000 },
+    );
+    await registry.drainAll();
+
+    expect(atRecovery).toEqual([true]);
+    expect(await roles(page.id)).toEqual(RESTRICTED);
+    expect(await roles(child.id)).toEqual(RESTRICTED);
+    expect(await rowOf(item)).toBeUndefined();
+  });
+
+  it('j) a folder somebody else put at the destination: the item goes back to the trash and restores under a free name', async () => {
+    const space = await makeSpace();
+    const parent = await doc(space, '', 'Parent');
+    const child = await doc(space, 'parent', 'Child');
+    await restrict(parent.id);
+    const item = await trashPage(parent.id);
+    sim.onRename = (from) => (fromTrash(from) ? 'after' : undefined);
+    await restoreAndStop(item);
+    await fs.mkdir(inSpace(space, 'parent'));
+    await fs.writeFile(inSpace(space, 'parent/child.md'), '# Somebody else\n');
+
+    await start(space);
+
+    expect(await fs.readFile(inSpace(space, 'parent/child.md'), 'utf8')).toContain('Somebody else');
+    expect(await exists(inSpace(space, parent.relPath))).toBe(false);
+    expect(await rowOf(item)).toMatchObject({ restoring: null });
+
+    await expect(service.restoreTrashItem(owner, item, false)).resolves.toMatchObject({ restoredPath: 'parent-restored.md' });
+    expect(await roles(parent.id)).toEqual(RESTRICTED);
+    expect(await roles(child.id)).toEqual(RESTRICTED);
+  });
+
+  it('k) a commit between the stop and the start leaves the restricted file out', async () => {
+    const space = await makeSpace();
+    const page = await doc(space, '', 'Private');
+    await restrict(page.id);
+    const item = await trashPage(page.id);
+    sim.onRename = (from) => (fromTrash(from) ? 'after' : undefined);
+    await restoreAndStop(item);
+    await fs.writeFile(inSpace(space, 'open.md'), '# Open\n');
+    // Restricted pages are left out only of a repository that can leave the server.
+    await promisify(execFile)('git', ['remote', 'add', 'origin', path.join(trashRoot, 'remote.git')], { cwd: storage.getRepoDir(space) });
+
+    await git.commitAll(storage.getRepoDir(space), 'sync', { name: 'Test', email: 'test@example.com' });
+
+    const tracked = (await promisify(execFile)('git', ['ls-files'], { cwd: storage.getRepoDir(space) })).stdout.split('\n');
+    expect(tracked).toContain('open.md');
+    expect(tracked).not.toContain(page.relPath);
+  });
+
+  /** A restricted pdf whose restore stopped at a failed scan. */
+  async function failedPdf(): Promise<{ space: string; pageId: string }> {
+    const space = await makeSpace();
+    await fs.writeFile(inSpace(space, 'deck.pdf'), '%PDF-1.4 secret');
+    await storage.scanSpace(space);
+    const pageId = (await storage.getEntryIdByExactPath(space, 'deck.pdf'))!;
+    await restrict(pageId);
+    const item = await trashPage(pageId);
+    const spy = vi.spyOn(storage, 'scanSpace').mockRejectedValueOnce(new Error('scan broke'));
+    await expect(service.restoreTrashItem(owner, item, false)).rejects.toThrow('scan broke');
+    spy.mockRestore();
+    return { space, pageId };
+  }
+
+  it('a honoured rule is not applied to another file later: moved page stays restricted, a new file at the old path is open', async () => {
+    const { space, pageId } = await failedPdf();
+    await storage.scanSpace(space);
+    await doc(space, '', 'Box');
+    await fs.mkdir(inSpace(space, 'box'), { recursive: true });
+    await storage.movePage(pageId, 'box');
+    await fs.writeFile(inSpace(space, 'deck.pdf'), '%PDF-1.4 new');
+    await storage.scanSpace(space);
+
+    expect(await roles(pageId)).toEqual(RESTRICTED);
+    expect((await storage.getEntry(pageId))!.relPath).toBe('box/deck.pdf');
+    expect((await roles((await storage.getEntryIdByExactPath(space, 'deck.pdf'))!)).member).toBe('editor');
+  });
+
+  it('a page its owner opened after the restore stays open on the next scan', async () => {
+    const { space, pageId } = await failedPdf();
+    await storage.scanSpace(space);
+    expect(await roles(pageId)).toEqual(RESTRICTED);
+
+    await query('DELETE FROM page_access WHERE page_id = $1', [pageId]);
+    await storage.scanSpace(space);
+
+    expect((await roles(pageId)).member).toBe('editor');
+  });
+
+  it('an item that cannot complete keeps only the rules still to apply', async () => {
+    const space = await makeSpace();
+    const parent = await doc(space, '', 'Parent');
+    const fine = await doc(space, 'parent', 'Fine');
+    const broken = await doc(space, 'parent', 'Broken');
+    await restrict(fine.id);
+    await restrict(broken.id);
+    const item = await trashPage(parent.id);
+    await query(`CREATE FUNCTION refuse_broken() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no index'; END $$`);
+    await query(`CREATE TRIGGER refuse_broken BEFORE INSERT ON pages_index FOR EACH ROW WHEN (NEW.id = '${broken.id}') EXECUTE PROCEDURE refuse_broken()`);
+    try {
+      await service.restoreTrashItem(owner, item, false);
+      expect((await rowOf(item)) as object).toMatchObject({ restoring: { rules: [{ pageId: broken.id }] } });
+      await query('DELETE FROM page_access WHERE page_id = $1', [fine.id]);
+      await storage.scanSpace(space);
+      expect((await roles(fine.id)).member).toBe('editor');
+      expect(await ruleOf(broken.id)).toBeDefined();
+    } finally {
+      await query('DROP TRIGGER refuse_broken ON pages_index');
+      await query('DROP FUNCTION refuse_broken()');
+    }
+    await storage.scanSpace(space);
+    expect(await roles(broken.id)).toEqual(RESTRICTED);
+    expect(await rowOf(item)).toBeUndefined();
+  });
+
+  it('moving the folder around an unfinished restore finishes it first', async () => {
+    const space = await makeSpace();
+    const parent = await doc(space, '', 'Box');
+    const child = await doc(space, 'box', 'Kept');
+    const other = await doc(space, '', 'Other');
+    await fs.mkdir(inSpace(space, 'other'), { recursive: true });
+    await restrict(child.id);
+    const item = await trashPage(child.id);
+    const spy = vi.spyOn(storage, 'scanSpace').mockRejectedValueOnce(new Error('scan broke'));
+    await expect(service.restoreTrashItem(owner, item, false)).rejects.toThrow('scan broke');
+    spy.mockRestore();
+
+    await storage.movePage(parent.id, other.relPath.replace(/\.md$/, ''));
+
+    expect(await rowOf(item)).toBeUndefined();
+    expect((await storage.getEntry(child.id))!.relPath).toBe('other/box/kept.md');
+    expect(await roles(child.id)).toEqual(RESTRICTED);
+  });
+
+  it('a delete that finishes a restore asks for permission again', async () => {
+    const space = await makeSpace();
+    const parent = await doc(space, '', 'Box');
+    const child = await doc(space, 'box', 'Kept');
+    const item = await trashPage(child.id);
+    const spy = vi.spyOn(storage, 'scanSpace').mockRejectedValueOnce(new Error('scan broke'));
+    await expect(service.restoreTrashItem(owner, item, false)).rejects.toThrow('scan broke');
+    spy.mockRestore();
+    const asked = vi.fn(async () => {});
+
+    await storage.deletePage(parent.id, owner.id, asked);
+
+    expect(asked).toHaveBeenCalledTimes(2);
+    expect(asked.mock.calls[1]).toMatchObject([{ id: parent.id, relPath: 'box.md' }]);
+  });
+
+  it('an unreadable marker does not stop the start or another space', async () => {
+    const bad = await makeSpace();
+    const good = await makeSpace();
+    const badPage = await doc(bad, '', 'Bad');
+    const nullPage = await doc(bad, '', 'Null');
+    const page = await doc(good, '', 'Good');
+    await restrict(page.id);
+    const badItem = await trashPage(badPage.id);
+    const nullItem = await trashPage(nullPage.id);
+    await query(`UPDATE trash_items SET restoring = jsonb_build_object('version', 9, 'space', $2::text) WHERE id = $1`, [badItem, bad]);
+    await query(`UPDATE trash_items SET restoring = 'null'::jsonb WHERE id = $1`, [nullItem]);
+    const item = await trashPage(page.id);
+    sim.onRename = (from) => (fromTrash(from) ? 'after' : undefined);
+    await restoreAndStop(item);
+
+    await start(good);
+
+    expect(await roles(page.id)).toEqual(RESTRICTED);
+    await expect(storage.scanSpace(bad)).rejects.toThrow('unreadable restore marker');
+    await query('UPDATE trash_items SET restoring = NULL WHERE id = ANY($1::uuid[])', [[badItem, nullItem]]);
+  });
+
+  async function withId(space: string, rel: string, id: string): Promise<void> {
+    await fs.writeFile(inSpace(space, rel), `---\nid: ${id}\n---\n# Live copy\n`);
+    await storage.scanSpace(space);
+  }
+
+  it('an id another page of the space holds meanwhile: that page stays open, the restored copy is restricted', async () => {
+    const space = await makeSpace();
+    const page = await doc(space, '', 'Plan');
+    await restrict(page.id);
+    const item = await trashPage(page.id);
+    await withId(space, 'plan.md', page.id);
+
+    await service.restoreTrashItem(owner, item, false);
+
+    expect((await roles(page.id)).member).toBe('editor');
+    expect(await roles((await storage.getEntryIdByExactPath(space, 'plan-restored.md'))!)).toEqual(RESTRICTED);
+    expect(await rowOf(item)).toBeUndefined();
+    expect(await query("SELECT 1 FROM page_access WHERE page_id LIKE 'restoring-%'")).toEqual([]);
+  });
+
+  it('a space restore: an id a page of another space holds meanwhile stays open there', async () => {
+    const space = await makeSpace();
+    const elsewhere = await makeSpace();
+    const page = await doc(space, '', 'Inside');
+    await restrict(page.id);
+    const item = await trashSpace(space);
+    await withId(elsewhere, 'copy.md', page.id);
+
+    await service.restoreTrashItem(owner, item, false);
+
+    expect((await roles(page.id)).member).toBe('editor');
+    expect(await roles((await storage.getEntryIdByExactPath(space, page.relPath))!)).toEqual(RESTRICTED);
+  });
+
+  it('undoing a restore keeps the rule of a page that is indexed meanwhile', async () => {
+    const space = await makeSpace();
+    const page = await doc(space, '', 'Plan');
+    await restrict(page.id);
+    const item = await trashPage(page.id);
+    sim.onRename = (from) => (fromTrash(from) ? 'before' : undefined);
+    await restoreAndStop(item);
+    await withId(space, 'live.md', page.id);
+
+    await start(space);
+
+    expect(await roles(page.id)).toEqual(RESTRICTED);
+  });
+
+  it('a scan-ignored destination completes, and deleting the space keeps the rule', async () => {
+    const space = await makeSpace();
+    await fs.mkdir(inSpace(space, 'skip'));
+    await fs.writeFile(inSpace(space, 'skip/note.md'), '# Note\n');
+    await storage.scanSpace(space);
+    const pageId = (await storage.getEntryIdByExactPath(space, 'skip/note.md'))!;
+    await restrict(pageId);
+    const item = await trashPage(pageId);
+    await query(`UPDATE spaces SET scan_ignore = ARRAY['skip/'] WHERE slug = $1`, [space]);
+
+    await service.restoreTrashItem(owner, item, false);
+
+    expect(await rowOf(item)).toBeUndefined();
+    await expect(requireUnindexedFileAccess(member, space, 'skip/note.md')).rejects.toThrow();
+    const spaceItem = await trashSpace(space);
+    expect((await rowOf(spaceItem)) as object).toMatchObject({ payload: { access: [{ pageId, relPath: 'skip/note.md' }] } });
+  });
+
+  it('a raw file is closed by every rule over it, without regard to case; other attachments stay open', async () => {
+    const space = await makeSpace();
+    const secret = await doc(space, '', 'Secret');
+    await doc(space, '', 'Open');
+    await restrict(secret.id);
+    const rule = async (id: string, last: string, user: User) => query('INSERT INTO page_access (page_id, owner_id, space_slug, last_path) VALUES ($1,$2,$3,$4)', [id, user.id, space, last]);
+    await rule(`gone-${space}`, 'gone/index.md', owner);
+    await rule(`mine-${space}`, 'two.pdf', member);
+    await rule(`theirs-${space}`, 'two.pdf', owner);
+    await rule(`table-${space}`, 'week.table.md', owner);
+    const put = async (rel: string) => {
+      await fs.mkdir(path.dirname(inSpace(space, rel)), { recursive: true });
+      await fs.writeFile(inSpace(space, rel), 'x');
+    };
+    for (const rel of ['gone/child.png', 'GONE/Child.png', 'two.pdf', 'secret/below.pdf', 'week/cell.png', 'picture.png', 'plain/picture.png']) await put(rel);
+
+    for (const rel of ['gone/child.png', 'GONE/Child.png', 'two.pdf', 'secret/below.pdf', 'week/cell.png']) {
+      await expect(requireUnindexedFileAccess(member, space, rel), rel).rejects.toThrow();
+      await expect(requireUnindexedFileAccess(owner, space, rel), rel)[rel === 'two.pdf' ? 'rejects' : 'resolves'][rel === 'two.pdf' ? 'toThrow' : 'toBeUndefined']();
+    }
+    await put('secret/shown.png');
+    for (const rel of ['picture.png', 'plain/picture.png', 'secret/shown.png']) await expect(requireUnindexedFileAccess(member, space, rel), rel).resolves.toBeUndefined();
+  });
+
+  it('a restore another process is working on is still ruled by the scan', async () => {
+    const space = await makeSpace();
+    const page = await doc(space, '', 'Busy');
+    await restrict(page.id);
+    const item = await trashPage(page.id);
+    sim.onRename = (from) => (fromTrash(from) ? 'after' : undefined);
+    await restoreAndStop(item);
+
+    await withRestoreLock(
+      item,
+      () => Promise.reject(new Error('lock not taken')),
+      () => start(space),
+    );
+
+    expect(await roles(page.id)).toEqual(RESTRICTED);
+  });
+
+  it('a space restore that cannot be settled is not adopted', async () => {
+    const space = await makeSpace();
+    await restrict((await doc(space, '', 'Inside')).id);
+    const item = await trashSpace(space);
+    await fs.mkdir(storage.getRepoDir(space));
+    await fs.writeFile(path.join(storage.getRepoDir(space), 'keep.txt'), 'x');
+    sim.onRename = (from) => (fromTrash(from) ? 'after' : undefined);
+    await restoreAndStop(item);
+    // The move back to the trash fails.
+    sim.onRename = () => 'fail';
+
+    await start(`${space}-restored`);
+
+    expect(await rowOf(item)).toMatchObject({ restoring: { committed: false } });
+    expect(await exists(path.join(storage.getRepoDir(`${space}-restored`), 'index.md'))).toBe(true);
+    expect(await storage.spaceExists(`${space}-restored`)).toBe(false);
+    await fs.rm(storage.getRepoDir(space), { recursive: true, force: true });
+  });
+
+  it('a scan that began before the files moved completes nothing', async () => {
+    const space = await makeSpace();
+    await fs.writeFile(inSpace(space, 'deck.pdf'), '%PDF-1.4 secret');
+    await storage.scanSpace(space);
+    const pageId = (await storage.getEntryIdByExactPath(space, 'deck.pdf'))!;
+    await restrict(pageId);
+    const item = await trashPage(pageId);
+    await fs.writeFile(inSpace(space, 'deck.pdf'), '%PDF-1.4 another file');
+    // An earlier scan that has walked the space and not finished yet.
+    let release!: () => void;
+    let walked!: () => void;
+    const paused = new Promise<void>((resolve) => (walked = resolve));
+    const real = spaceFiles.syncScannedFiles;
+    vi.spyOn(spaceFiles, 'syncScannedFiles').mockImplementationOnce(async (...args) => {
+      walked();
+      await new Promise<void>((resolve) => (release = resolve));
+      return real(...args);
+    });
+    const earlier = storage.scanSpace(space);
+    await paused;
+    const spy = vi.spyOn(storage, 'scanSpace').mockRejectedValueOnce(new Error('scan broke'));
+    await expect(service.restoreTrashItem(owner, item, false)).rejects.toThrow('scan broke');
+    spy.mockRestore();
+
+    release();
+    await earlier;
+
+    expect(await rowOf(item)).toBeDefined();
+    await storage.scanSpace(space);
+    expect(await roles((await storage.getEntryIdByExactPath(space, 'deck-restored.pdf'))!)).toEqual(RESTRICTED);
+  });
+
+  it('a leftover rule at a path another page holds now hides nothing, also after the space went through the trash', async () => {
+    const space = await makeSpace();
+    const old = await doc(space, '', 'Box');
+    await restrict(old.id);
+    await fs.rm(inSpace(space, 'box.md'));
+    await storage.scanSpace(space);
+    await withId(space, 'box.md', `new-${space}`);
+    await fs.mkdir(inSpace(space, 'box'));
+    await fs.writeFile(inSpace(space, 'box/pic.png'), 'x');
+
+    await expect(requireUnindexedFileAccess(member, space, 'box/pic.png')).resolves.toBeUndefined();
+
+    await service.restoreTrashItem(owner, await trashSpace(space), false);
+    expect((await roles(`new-${space}`)).member).toBe('editor');
+  });
+
+  it('a copy of a restricted page in another space is as closed as the page', async () => {
+    const space = await makeSpace();
+    const elsewhere = await makeSpace();
+    const page = await doc(space, '', 'Original');
+    await restrict(page.id);
+    await fs.writeFile(inSpace(elsewhere, 'copy.md'), `---\nid: ${page.id}\n---\n# Copy\n`);
+
+    await expect(requireUnindexedFileAccess(member, elsewhere, 'copy.md')).rejects.toThrow();
+  });
+
+  it('a slug rename is not held back by an unfinished restore of a neighbour', async () => {
+    const space = await makeSpace();
+    const page = await doc(space, '', 'Gone');
+    const other = await doc(space, '', 'Neighbour');
+    const item = await trashPage(page.id);
+    sim.onRename = (from) => (fromTrash(from) ? 'after' : undefined);
+    await restoreAndStop(item);
+
+    await withRestoreLock(
+      item,
+      () => Promise.reject(new Error('lock not taken')),
+      async () => {
+        await expect(storage.renamePageSlug(other.id, 'renamed')).resolves.toBeDefined();
+      },
+    );
+  });
+});

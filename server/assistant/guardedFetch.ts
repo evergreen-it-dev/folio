@@ -6,7 +6,7 @@
  * connection (DNS rebinding). This client uses node:http / node:https with a `lookup` hook that runs the scope
  * policy (endpointGuard.assertAllowedAddress) on every address the name resolves to, so the socket can only be
  * opened to an address that passed. A literal IP is checked before connecting. Redirects are never followed (a
- * 3xx is an error), TLS verification is the Node default, and the answer is a web Response whose body streams.
+ * 3xx is an error, or the caller's with `returnRedirects`), TLS verification is the Node default, and the answer is a web Response whose body streams.
  */
 import * as dns from 'node:dns';
 import * as http from 'node:http';
@@ -18,6 +18,8 @@ import { assertAllowedAddress, EndpointGuardError, type EndpointScope } from './
 export interface GuardedFetchOptions {
   /** Resolves a name to every address; tests inject a fake. Defaults to dns.lookup with `all: true`. */
   resolve?: (host: string) => Promise<Array<{ address: string; family: number }>>;
+  /** Hands a 3xx to the caller, who checks the next address itself. Default: a 3xx is an error. */
+  returnRedirects?: boolean;
   /** Idle limit of the socket in ms. */
   socketTimeoutMs?: number;
 }
@@ -54,6 +56,9 @@ function makeLookup(scope: EndpointScope, resolve: NonNullable<GuardedFetchOptio
 /** A `fetch` for one URL policy: POST/GET with string bodies, streaming responses, no redirects. */
 export function createGuardedFetch(scope: EndpointScope, options: GuardedFetchOptions = {}): typeof fetch {
   const lookup = makeLookup(scope, options.resolve ?? defaultResolve);
+  // Its own connection pools: a socket somebody else opened to the same host (the global agent) never passed this
+  // policy's lookup, and must not be reused for it.
+  const agents = { http: new http.Agent({ keepAlive: true }), https: new https.Agent({ keepAlive: true }) };
   return ((input: string | URL | Request, init: RequestInit = {}): Promise<Response> =>
     new Promise<Response>((resolve, reject) => {
       let url: URL;
@@ -75,9 +80,9 @@ export function createGuardedFetch(scope: EndpointScope, options: GuardedFetchOp
       if (init.body !== undefined && init.body !== null && body === undefined) return reject(new TypeError('The guarded fetch sends string bodies only'));
       if (body !== undefined) headers['content-length'] = String(Buffer.byteLength(body));
       const mod = url.protocol === 'https:' ? https : http;
-      const req = mod.request(url, { method: init.method ?? 'GET', headers, lookup, signal, timeout: options.socketTimeoutMs ?? 120_000 }, (res) => {
+      const req = mod.request(url, { agent: url.protocol === 'https:' ? agents.https : agents.http, method: init.method ?? 'GET', headers, lookup, signal, timeout: options.socketTimeoutMs ?? 120_000 }, (res) => {
         const status = res.statusCode ?? 0;
-        if (status >= 300 && status < 400) {
+        if (status >= 300 && status < 400 && !options.returnRedirects) {
           res.resume();
           return reject(new TypeError('The server answered with a redirect, which is not followed'));
         }
@@ -86,7 +91,7 @@ export function createGuardedFetch(scope: EndpointScope, options: GuardedFetchOp
           if (Array.isArray(value)) for (const item of value) responseHeaders.append(key, item);
           else if (value !== undefined) responseHeaders.set(key, value);
         }
-        const empty = status === 204 || status === 205 || req.method === 'HEAD';
+        const empty = status === 204 || status === 205 || status === 304 || req.method === 'HEAD';
         if (empty) res.resume();
         resolve(new Response(empty ? null : (Readable.toWeb(res) as unknown as ReadableStream<Uint8Array>), { status, statusText: res.statusMessage ?? '', headers: responseHeaders }));
       });

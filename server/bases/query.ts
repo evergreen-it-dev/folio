@@ -28,6 +28,7 @@ import { buildPagePathIndex, resolveWikilinkPath } from '../wikilinks.js';
 import { readDeclaredTypes } from '../propertyTypes.js';
 import * as storage from '../storage.js';
 import { prefilterSql } from './sql.js';
+import { runWithRegexLimit } from './regexLimit.js';
 
 export interface BaseQueryOptions {
   space: string;
@@ -212,20 +213,23 @@ export async function queryBase(opts: BaseQueryOptions): Promise<BaseQueryRespon
   const declared = (await readDeclaredTypes(space)).types;
   const dateKeys = new Set(Object.entries(declared).filter(([, t]) => t === 'date' || t === 'datetime').map(([k]) => k));
 
-  const result = runBase({
-    config,
-    viewName: opts.viewName,
-    rows,
-    env: { dateKeys, thisRow, lookupFile, nowMs: opts.nowMs ?? Date.now(), budget: makeBudget() },
-    canEditRow: (r) => editable.has(r.id),
-    folderLabel: folderTitles ? (dir) => (dir === '/' ? null : folderDisplay(dir, folderTitles)) : undefined,
-    resolveLink: (target) => {
-      const p = resolvePath(target);
-      return p ? { path: p, pageId: idByPath.get(p) } : null;
-    },
-    offset: opts.offset,
-    limit: opts.limit,
-  });
+  // Synchronous from here: a base with a regular expression is under a time limit (regexLimit.ts).
+  const result = runWithRegexLimit(config, () =>
+    runBase({
+      config,
+      viewName: opts.viewName,
+      rows,
+      env: { dateKeys, thisRow, lookupFile, nowMs: opts.nowMs ?? Date.now(), budget: makeBudget() },
+      canEditRow: (r) => editable.has(r.id),
+      folderLabel: folderTitles ? (dir) => (dir === '/' ? null : folderDisplay(dir, folderTitles)) : undefined,
+      resolveLink: (target) => {
+        const p = resolvePath(target);
+        return p ? { path: p, pageId: idByPath.get(p) } : null;
+      },
+      offset: opts.offset,
+      limit: opts.limit,
+    }),
+  );
 
   // Card covers: a URL or a colour as they are; a link to a file of the space → its /files/ URL.
   const { coverTargets, ...response } = result;

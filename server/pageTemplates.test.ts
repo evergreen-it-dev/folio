@@ -11,6 +11,7 @@ import * as authStore from './auth/store.js';
 import * as session from './auth/session.js';
 import { setUpTestSchema, deleteTestSpace } from './db/testSchema.js';
 import { HttpError } from './errors.js';
+import * as pageAccess from './pageAccess.js';
 import { registerRoutes } from './routes.js';
 import * as storage from './storage.js';
 import { starterTemplates } from './starterTemplates.js';
@@ -63,6 +64,20 @@ describe('page templates (real PG + real files, fastify inject)', () => {
     await app?.close();
     await deleteTestSpace(space);
     await teardownSchema();
+  });
+
+  it('a restricted template is listed only for those let in', async () => {
+    const owner = await authStore.createUser({ email: `tpl-owner-${Date.now()}@test.local`, name: 'Owner', passwordHash: 'x', isAdmin: false });
+    await authStore.setMembership(space, owner.id, 'editor');
+    const ownerCookie = `${session.SESSION_COOKIE_NAME}=${(await authStore.createSession(owner.id)).token}`;
+    const closed = await storage.createPage({ space, parentPath: '_templates', title: 'Closed Template', kind: 'doc' });
+    const ids = async (cookie: string) => ((await get(`/api/spaces/${space}/templates`, cookie)).json() as { templates: Array<{ id: string }> }).templates.map((t) => t.id);
+    expect(await ids(viewerCookie)).toContain(closed.id);
+    await pageAccess.setAccess(owner, await storage.requireEntry(closed.id), 'restricted', []);
+    expect(await ids(viewerCookie)).not.toContain(closed.id);
+    expect(await ids(editorCookie)).not.toContain(closed.id);
+    expect(await ids(ownerCookie)).toContain(closed.id);
+    await storage.deletePage(closed.id, null, async () => {});
   });
 
   it('lists only top-level templates (children are not templates) and nests them in /templates/tree', async () => {

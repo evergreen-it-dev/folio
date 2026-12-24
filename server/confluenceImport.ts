@@ -34,7 +34,7 @@ import TurndownService from 'turndown';
 import { gfm } from 'turndown-plugin-gfm';
 import { JSDOM, type DomDocument, type DomElement, type DomNode, type DomTableElement } from 'jsdom';
 import { ulid } from 'ulidx';
-import * as matterNS from 'gray-matter';
+import { matter } from '../shared/frontMatter.js';
 import { confluenceTargetSpaceModeSchema, type ConfluenceSource, type ImportJob } from '../shared/contracts.js';
 import { translitSlug } from './translit.js';
 import {
@@ -59,13 +59,12 @@ import * as git from './git.js';
 import * as authStore from './auth/store.js';
 import * as userConfluenceCredentials from './userConfluenceCredentials.js';
 import * as whiteboard from './confluenceWhiteboard.js';
-import { badRequest, notFound } from './errors.js';
+import { ConfluenceAddressError, confluenceFetch } from './confluenceFetch.js';
+import { badRequest, forbidden, notFound } from './errors.js';
 import { serverText } from './serverText.js';
 import { writeFileAtomic } from './atomicWrite.js';
+import { mkdirInRepo } from './repoBoundary.js';
 import * as lateWrite from './cluster/lateWrite.js';
-
-// gray-matter is CJS (`export =`) — same interop pattern as storage.ts.
-const matter = (typeof matterNS === 'function' ? matterNS : (matterNS as unknown as { default: typeof matterNS }).default) as typeof matterNS;
 
 // ---------------------------------------------------------------------------
 // Confluence REST types (only the fields we actually read)
@@ -113,7 +112,7 @@ async function confluenceGet(base: string, restPath: string, auth: ConfluenceAut
   let lastErr: unknown;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      const res = await fetch(url, { headers: { Authorization: auth.header, Accept: 'application/json' }, signal: AbortSignal.timeout(30_000) });
+      const res = await confluenceFetch(url, { base, authHeader: auth.header, headers: { Accept: 'application/json' }, timeoutMs: 30_000 });
       if (!res.ok) {
         // Never include the URL's query string verbatim in a thrown message if it
         // somehow carried anything sensitive -- it doesn't here (REST paths only),
@@ -122,6 +121,7 @@ async function confluenceGet(base: string, restPath: string, auth: ConfluenceAut
       }
       return await res.json();
     } catch (err) {
+      if (err instanceof ConfluenceAddressError) throw err; // refused, not transient
       lastErr = err instanceof ConfluenceApiError ? err : new ConfluenceNetworkError(err instanceof Error ? err.message : String(err));
       if (attempt < 2) await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
     }
@@ -130,8 +130,8 @@ async function confluenceGet(base: string, restPath: string, auth: ConfluenceAut
 }
 
 async function confluenceGetBinary(base: string, restPath: string, auth: ConfluenceAuth): Promise<Buffer> {
-  const url = restPath.startsWith('http') ? restPath : `${base}${restPath}`;
-  const res = await fetch(url, { headers: { Authorization: auth.header }, signal: AbortSignal.timeout(30_000) });
+  const url = /^https?:\/\//i.test(restPath) ? restPath : `${base}${restPath.startsWith('/') ? '' : '/'}${restPath}`;
+  const res = await confluenceFetch(url, { base, authHeader: auth.header, timeoutMs: 30_000 });
   if (!res.ok) throw new ConfluenceApiError(res.status, `Confluence download ${res.status} ${res.statusText}`);
   return Buffer.from(await res.arrayBuffer());
 }
@@ -2601,6 +2601,12 @@ export function getJobOwner(id: string): string | undefined {
   return jobs.get(id)?.userId;
 }
 
+/** The import works on after the request that started it: it stops when the account behind it has been deactivated. */
+async function assertImporterActive(jobId: string): Promise<void> {
+  const user = await authStore.findUserById(getJobOwner(jobId) ?? '');
+  if (!user || user.disabled) throw forbidden('the account that started this import is deactivated');
+}
+
 function setJob(id: string, patch: Partial<JobInternal>): void {
   const current = jobs.get(id);
   if (current) jobs.set(id, { ...current, ...patch });
@@ -2835,6 +2841,7 @@ async function runWhiteboardImportJob(
   setJob(jobId, { total: 1 });
   const { metadata, document } = await whiteboard.fetchWhiteboard(target, auth.header);
   setJob(jobId, { currentTitle: metadata.title });
+  await assertImporterActive(jobId);
 
   // The target space is resolved BEFORE conversion (it used to be after):
   // link resolution below needs the space's persisted Confluence map and its
@@ -2875,7 +2882,7 @@ async function runWhiteboardImportJob(
   const relPath = `${dir ? `${dir}/` : ''}${translitSlug(metadata.title)}.excalidraw.svg`;
   const boardId = (await storage.getEntryIdByExactPath(spaceSlug, relPath)) ?? ulid();
   const absPath = path.join(storage.getSpaceDir(spaceSlug), relPath);
-  await fs.mkdir(path.dirname(absPath), { recursive: true });
+  await mkdirInRepo(path.dirname(absPath));
   await storage.writeFileAtomic(absPath, storage.withBoardId(converted.svg, boardId));
 
   await mergeConfluenceMap(spaceSlug, { [target.whiteboardId]: relPath });
@@ -2907,6 +2914,7 @@ async function runImportJob(jobId: string, source: ConfluenceSource, editorIdent
 
   let doneCount = 0;
   for (const id of ids) {
+    await assertImporterActive(jobId);
     const raw = await fetchPageContent(parsed.base, id, auth, tree.get(id) ?? []);
     pages.set(id, raw);
     setJob(jobId, { currentTitle: raw.title });
@@ -2936,6 +2944,7 @@ async function runImportJob(jobId: string, source: ConfluenceSource, editorIdent
 
   const root = pages.get(rootId);
   if (!root) throw new Error('root page fetch failed');
+  await assertImporterActive(jobId);
 
   // ---- resolve/create the target space --------------------------------
   let spaceSlug = source.targetSpace;
@@ -3029,7 +3038,8 @@ async function runImportJob(jobId: string, source: ConfluenceSource, editorIdent
     const body = composePageBody(page.title, md, editorIdentity.lang);
     const out = matter.stringify(body, fm);
     const absPath = path.join(spaceDir, relPath);
-    await fs.mkdir(path.dirname(absPath), { recursive: true });
+    await mkdirInRepo(path.dirname(absPath));
+    await assertImporterActive(jobId); // the write phase of a large tree takes time too
     await writeFileAtomic(absPath, out);
     void myDir; // computed for parity with the hands-run script's per-page asset dir; assets themselves already live in the global store, not alongside the page.
   }

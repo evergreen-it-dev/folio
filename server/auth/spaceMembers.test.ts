@@ -4,7 +4,7 @@
  */
 import Fastify, { type FastifyInstance } from 'fastify';
 import * as fastifyCookieModule from '@fastify/cookie';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { setUpTestSchema } from '../db/testSchema.js';
 import { query } from '../db/pool.js';
 import { HttpError } from '../errors.js';
@@ -25,7 +25,7 @@ describe('space members API', () => {
     const { token } = await store.createSession(user.id);
     return { user, cookie: `${session.SESSION_COOKIE_NAME}=${token}` };
   }
-  const call = (method: 'GET' | 'PUT' | 'DELETE', url: string, headers: Record<string, string>, payload?: unknown) =>
+  const call = (method: 'GET' | 'PUT' | 'DELETE' | 'POST' | 'PATCH', url: string, headers: Record<string, string>, payload?: unknown) =>
     app.inject({ method, url, headers, ...(payload ? { payload } : {}) });
 
   beforeAll(async () => {
@@ -105,5 +105,78 @@ describe('space members API', () => {
     const pat = await store.createApiToken(boss.user.id, 'ci', ['read', 'write']);
     const res = await call('GET', `/api/spaces/${space}/members`, { authorization: `Bearer ${pat.token}` });
     expect(res.statusCode).toBe(403);
+  });
+
+  /** Audit rows are written fire-and-forget: wait until `count` rows about this person are there, oldest first. */
+  async function auditAbout(userId: string, count: number) {
+    const read = () =>
+      query<{ actor_id: string | null; action: string; target: string; meta: Record<string, unknown> }>(
+        "SELECT actor_id, action, target, meta FROM audit_log WHERE meta ->> 'targetUserId' = $1 ORDER BY id",
+        [userId],
+      );
+    await vi.waitFor(async () => expect((await read()).length).toBeGreaterThanOrEqual(count), { timeout: 3000 });
+    return read();
+  }
+
+  it('every role change of a single member is in the audit log, an instance admin letting themselves in as such', async () => {
+    const boss = await newUser('boss5', true);
+    const keeper = await newUser('keeper');
+    const person = await newUser('person');
+    await store.setMembership(space, keeper.user.id, 'admin');
+    const url = (id: string) => `/api/spaces/${space}/members/${id}`;
+
+    await call('PUT', url(person.user.id), { cookie: keeper.cookie }, { role: 'viewer' });
+    await auditAbout(person.user.id, 1);
+    await call('PUT', url(person.user.id), { cookie: boss.cookie }, { role: 'editor' });
+    await auditAbout(person.user.id, 2);
+    await call('DELETE', url(person.user.id), { cookie: boss.cookie });
+    expect(await auditAbout(person.user.id, 3)).toEqual([
+      { actor_id: keeper.user.id, action: 'access.grant', target: space, meta: { targetUserId: person.user.id, role: 'viewer', previousRole: null } },
+      { actor_id: boss.user.id, action: 'access.grant', target: space, meta: { targetUserId: person.user.id, role: 'editor', previousRole: 'viewer' } },
+      { actor_id: boss.user.id, action: 'access.revoke', target: space, meta: { targetUserId: person.user.id, previousRole: 'editor' } },
+    ]);
+
+    await call('PUT', url(boss.user.id), { cookie: boss.cookie }, { role: 'viewer' });
+    expect(await auditAbout(boss.user.id, 1)).toEqual([
+      { actor_id: boss.user.id, action: 'access.self_grant', target: space, meta: { targetUserId: boss.user.id, role: 'viewer', previousRole: null } },
+    ]);
+    // The space's own feed names the event too.
+    expect((await store.listAccessLogForSpace(space)).some((e) => e.action === 'access.self_grant' && e.actorId === boss.user.id)).toBe(true);
+
+    // A refused change leaves no record.
+    const outsider = await newUser('outsider2');
+    expect((await call('PUT', url(person.user.id), { cookie: outsider.cookie }, { role: 'admin' })).statusCode).toBe(404);
+    expect(await auditAbout(person.user.id, 3)).toHaveLength(3);
+  });
+
+  it('a new account with roles, instance-admin changes and a set password are recorded, the password itself never', async () => {
+    const boss = await newUser('boss6', true);
+    const password = 'marker-password-one';
+    const created = await call('POST', '/api/users', { cookie: boss.cookie }, {
+      email: 'new-person@example.com', name: 'New Person', password, isAdmin: true, memberships: [{ space, role: 'editor' }],
+    });
+    expect(created.statusCode).toBe(201);
+    const id = created.json().id as string;
+    const first = await auditAbout(id, 2);
+    expect(first.map((e) => e.action).sort()).toEqual(['access.grant', 'user.admin_grant']);
+    expect(first.find((e) => e.action === 'access.grant')).toMatchObject({ actor_id: boss.user.id, target: space, meta: { role: 'editor', previousRole: null } });
+
+    const patch = (payload: unknown) => call('PATCH', `/api/users/${id}`, { cookie: boss.cookie }, payload);
+    expect((await patch({ isAdmin: false })).statusCode).toBe(200);
+    await auditAbout(id, 3);
+    expect((await patch({ password: 'marker-password-two' })).statusCode).toBe(200);
+    await auditAbout(id, 4);
+    // Nothing changes: no record. The last patch is the marker that the one before it had its time.
+    expect((await patch({ isAdmin: false, name: 'New Name' })).statusCode).toBe(200);
+    expect((await patch({ isAdmin: true })).statusCode).toBe(200);
+    const all = await auditAbout(id, 5);
+    expect(all.slice(2).map((e) => [e.action, e.actor_id, e.target])).toEqual([
+      ['user.admin_revoke', boss.user.id, id],
+      ['user.password_set', boss.user.id, id],
+      ['user.admin_grant', boss.user.id, id],
+    ]);
+    const stored = JSON.stringify(all);
+    expect(stored).not.toContain('marker-password');
+    expect(stored).not.toContain((await store.findStoredUserById(id))!.passwordHash!);
   });
 });

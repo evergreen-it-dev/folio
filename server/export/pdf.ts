@@ -24,6 +24,7 @@ import fs from 'node:fs/promises';
 import type { Browser, Page } from 'puppeteer-core';
 import { HttpError } from '../errors.js';
 import type { PageIndexEntry } from '../storage.js';
+import type { MayReadFile } from '../fileAccess.js';
 import { buildPrintDocument } from './print.js';
 
 const LINUX_CANDIDATES = [
@@ -227,6 +228,7 @@ export interface RenderPdfOptions {
   markdown: string;
   entry: PageIndexEntry;
   baseUrl: string;
+  mayReadFile: MayReadFile;
   landscape?: boolean;
 }
 

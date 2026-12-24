@@ -40,16 +40,13 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { Dirent } from 'node:fs';
-import * as matterNS from 'gray-matter';
+import { matter } from '../../shared/frontMatter.js';
 import { extractBoardId, extractH1, relPathStem } from '../storage.js';
 import { officeFormat } from '../../shared/contracts.js';
 import { isDirIndexName } from '../../shared/mdx.js';
 import { artifactStem, isArtifactDirName } from '../artifact/manifest.js';
 import { query, queryOne } from '../db/pool.js';
 import { getTrashRoot } from './paths.js';
-
-// Same CJS interop fallback storage.ts documents for gray-matter.
-const matter = (typeof matterNS === 'function' ? matterNS : (matterNS as unknown as { default: typeof matterNS }).default) as typeof matterNS;
 
 const STAMP_RE = /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z$/;
 

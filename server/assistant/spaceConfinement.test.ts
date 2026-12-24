@@ -11,7 +11,7 @@ const { setUpTestSchema, deleteTestSpace } = await import('../db/testSchema.js')
 const authStore = await import('../auth/store.js');
 const storage = await import('../storage.js');
 const { buildAssistantTools } = await import('./tools.js');
-const { confinementOf } = await import('./runtime/harness.js');
+const { confinementOf } = await import('./runtime/confinement.js');
 
 type Tools = Awaited<ReturnType<typeof buildAssistantTools>>;
 

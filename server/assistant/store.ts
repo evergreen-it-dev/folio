@@ -237,13 +237,22 @@ export async function listMessages(conversationId: string, limit = 80): Promise<
   return rows.map(toMessageRow);
 }
 
-/** The newest `limit` messages of a conversation, oldest first (listMessages keeps the oldest ones when it hits its limit). */
-export async function listRecentMessages(conversationId: string, limit: number): Promise<AssistantMessageRow[]> {
+/** SQL condition: message `m` is a turn (question or answer) of a run that was confined to the space `$n`. A message without such a run on record does not pass. */
+const confinedTurnSql = (space: string) =>
+  `EXISTS (SELECT 1 FROM ai_runs r WHERE r.conversation_id = m.conversation_id AND r.confined_space = ${space} AND m.id IN (r.user_message_id, r.message_id))`;
+
+/** The newest `limit` messages of a conversation, oldest first (listMessages keeps the oldest ones when it hits its limit). `confinedTo`: only the turns of runs confined to that space (runtime/confinement.ts). */
+export async function listRecentMessages(conversationId: string, limit: number, confinedTo: string | null = null): Promise<AssistantMessageRow[]> {
   const rows = await query<RawMessageRow>(
-    'SELECT * FROM ai_messages WHERE conversation_id = $1 ORDER BY created_at DESC LIMIT $2',
-    [conversationId, Math.max(1, Math.min(limit, 200))],
+    `SELECT m.* FROM ai_messages m WHERE m.conversation_id = $1 AND ($3::text IS NULL OR ${confinedTurnSql('$3')}) ORDER BY m.created_at DESC LIMIT $2`,
+    [conversationId, Math.max(1, Math.min(limit, 200)), confinedTo],
   );
   return rows.map(toMessageRow).reverse();
+}
+
+/** Whether the conversation has messages that listRecentMessages leaves out for a run confined to `space`. */
+export async function hasMessagesOutside(conversationId: string, space: string): Promise<boolean> {
+  return (await queryOne(`SELECT 1 FROM ai_messages m WHERE m.conversation_id = $1 AND NOT ${confinedTurnSql('$2')} LIMIT 1`, [conversationId, space])) !== undefined;
 }
 
 /** runs.ts's loadTerminalFromDb: rebuilds the `complete` event for a run whose in-memory buffer is gone (evicted or lost to a restart) but whose ai_runs row still points at a saved message. */

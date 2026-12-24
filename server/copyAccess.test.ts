@@ -196,14 +196,16 @@ describe('copy and duplicate leave out what page access and .agent hide from the
 
     // Leaf shape: handbook.md + the folder handbook/ holding its children.
     handbook = await doc('', 'Handbook', 'LEAF-ROOT-BODY');
-    await doc('handbook', 'Onboarding', 'LEAF-OPEN-BODY\n\n![a](img/open.png) ![b](img/both.png)');
+    await doc('handbook', 'Onboarding', 'LEAF-OPEN-BODY\n\n![a](img/open.png) ![b](img/both.png)\n\n![[team.png]]');
     await doc('handbook/onboarding', 'First Week', 'LEAF-DEEP-OPEN-BODY');
-    salaries = await doc('handbook', 'Salaries', 'LEAF-SECRET-SALARIES\n\n![s](img/salary.png) ![b](img/both.png)');
+    salaries = await doc('handbook', 'Salaries', 'LEAF-SECRET-SALARIES\n\n![s](img/salary.png) ![b](img/both.png)\n\n![[payroll.png]] ![[team.png]]');
     await doc('handbook/salaries', 'Bonus', 'LEAF-SECRET-BONUS');
     await putFile('handbook/img/open.png', 'LEAF-OPEN-IMG');
     await putFile('handbook/img/both.png', 'LEAF-BOTH-IMG');
     await putFile('handbook/img/salary.png', 'LEAF-SECRET-SALARY-IMG');
     await putFile('handbook/img/orphan.png', 'LEAF-ORPHAN-IMG');
+    await putFile('handbook/img/payroll.png', 'LEAF-SECRET-PAYROLL-IMG'); // named by ![[...]] on the hidden page only
+    await putFile('handbook/img/team.png', 'LEAF-TEAM-IMG'); // and this one on an open page too
     await putFile('handbook/salaries/chart.png', 'LEAF-SECRET-CHART');
     await putFile('handbook/.private/dot.txt', 'DOT-SECRET-HANDBOOK');
 
@@ -245,7 +247,7 @@ describe('copy and duplicate leave out what page access and .agent hide from the
     label: 'leaf page with a children folder',
     rootId: () => handbook.id,
     forbidden: ['LEAF-SECRET', 'DOT-SECRET', 'salar', 'bonus'],
-    expected: ['LEAF-ROOT-BODY', 'LEAF-OPEN-BODY', 'LEAF-DEEP-OPEN-BODY', 'LEAF-OPEN-IMG', 'LEAF-BOTH-IMG', 'LEAF-ORPHAN-IMG'],
+    expected: ['LEAF-ROOT-BODY', 'LEAF-OPEN-BODY', 'LEAF-DEEP-OPEN-BODY', 'LEAF-OPEN-IMG', 'LEAF-BOTH-IMG', 'LEAF-TEAM-IMG', 'LEAF-ORPHAN-IMG'],
     descendantTitles: ['First Week', 'Onboarding'],
   };
   const index: Shape = {

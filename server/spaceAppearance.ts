@@ -56,6 +56,7 @@ import * as gitSync from './gitSync.js';
 import { classifyForServing, contentDisposition, SANDBOX_CSP } from './safeServe.js';
 import * as storage from './storage.js';
 import { readRepoBytes, readRepoTextFile, removeRepoPath } from './cluster/lateWrite.js';
+import { assertInsideOwnRepo, isInsideOwnRepo } from './repoBoundary.js';
 
 export const APPEARANCE_FILES: readonly AppearanceFile[] = ['site.json', 'site.css', 'export.css', 'pdf-header.html', 'pdf-footer.html'];
 const PDF_FILES: ReadonlySet<AppearanceFile> = new Set(['export.css', 'pdf-header.html', 'pdf-footer.html']);
@@ -95,6 +96,7 @@ type Kind = 'file' | 'dir';
 /** lstat that answers null for "missing" and for anything that is not a plain file/dir of the expected kind (symlinks included). */
 async function plainStat(abs: string, kind: Kind): Promise<import('node:fs').Stats | null> {
   try {
+    await assertInsideOwnRepo(abs);
     const st = await fs.lstat(abs);
     if (st.isSymbolicLink()) return null;
     if (kind === 'file' ? !st.isFile() : !st.isDirectory()) return null;
@@ -106,6 +108,7 @@ async function plainStat(abs: string, kind: Kind): Promise<import('node:fs').Sta
 
 /** True when `.folio` (and `.folio/assets` for an asset) are real directories — or absent. A symlinked one is refused. */
 async function dirIsSafe(abs: string): Promise<boolean> {
+  if (!(await isInsideOwnRepo(abs))) return false;
   try {
     const st = await fs.lstat(abs);
     return st.isDirectory() && !st.isSymbolicLink();

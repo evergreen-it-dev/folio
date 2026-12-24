@@ -141,6 +141,7 @@ describe('QA-3 P1: admin endpoints are unreachable via a PAT, whatever its scope
   const cases: Case[] = [
     // --- server/routes.ts -------------------------------------------------
     { name: 'GET /api/admin/spaces', method: 'GET', url: () => '/api/admin/spaces', cookieStatus: 200 },
+    { name: 'GET /api/admin/boot-scan', method: 'GET', url: () => '/api/admin/boot-scan', cookieStatus: 200 },
     { name: 'GET /api/invites', method: 'GET', url: () => '/api/invites', cookieStatus: 200 },
     {
       name: 'POST /api/invites',

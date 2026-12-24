@@ -28,6 +28,7 @@ import type { User } from '../../shared/contracts.js';
 import { reportUnansweredQuestionInputSchema } from '../../shared/contracts.js';
 import { MCP_WRITE_TOOL_NAMES, buildFolioMcpServer } from '../mcp.js';
 import { isSystemUser } from '../auth/session.js';
+import { findUserById } from '../auth/store.js';
 import { MAX_UNANSWERED_REPORTS_PER_RUN, insertUnanswered } from './analytics.js';
 import { listAssistantSkillNames, readAssistantSkill } from './workspace.js';
 import type { ToolTiming } from './runTiming.js';
@@ -240,6 +241,19 @@ export async function buildAssistantTools(user: User, runMode: AssistantRunMode,
   // Built-in, in both modes, and deliberately not registered in the public MCP server (mcp.ts).
   tools[REPORT_UNANSWERED_TOOL] = buildReportUnansweredTool(user, context);
   tools[READ_SKILL_TOOL] = await buildReadSkillTool();
+
+  // `user` is a snapshot from the start of the run, which can outlive the rights it had. Roles are read live by the
+  // tools themselves; what only the account carries is asked again before every call.
+  for (const tool of Object.values(tools)) {
+    const execute = tool.execute;
+    tool.execute = async (args, toolContext) => {
+      const account = await findUserById(user.id);
+      if (!account || account.disabled || (user.isAdmin && !account.isAdmin)) {
+        return { content: [{ type: 'text' as const, text: 'The account of this run no longer has the rights it was started with. Stop here.' }], isError: true };
+      }
+      return execute(args, toolContext);
+    };
+  }
 
   const onToolFinished = context.onToolFinished;
   if (onToolFinished) {

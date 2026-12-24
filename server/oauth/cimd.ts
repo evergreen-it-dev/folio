@@ -64,9 +64,17 @@ export function isPublicAddress(address: string): boolean {
       const lo = parseInt(mappedHex[2], 16);
       return isPublicAddress(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
     }
-    if (lower === '::' || lower === '::1') return false;
+    // ::, ::1 and the deprecated IPv4-compatible form (::a.b.c.d); mapped addresses were decided above.
+    if (lower.startsWith('::')) return false;
+    // 6to4 carries an IPv4 address in its second and third group.
+    const sixToFour = lower.match(/^2002:([0-9a-f]{1,4}):([0-9a-f]{0,4})/);
+    if (sixToFour) {
+      const hi = parseInt(sixToFour[1], 16);
+      const lo = parseInt(sixToFour[2] || '0', 16);
+      return isPublicAddress(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
+    }
     if (/^f[cd]/.test(lower)) return false; // unique local fc00::/7
-    if (/^fe[89ab]/.test(lower)) return false; // link-local fe80::/10
+    if (/^fe[89a-f]/.test(lower)) return false; // link-local fe80::/10 and site-local fec0::/10
     if (lower.startsWith('ff')) return false; // multicast
     if (lower.startsWith('64:ff9b:') || lower.startsWith('2001:db8')) return false; // NAT64 / documentation
     return true;

@@ -631,10 +631,12 @@ Data tables, forms, file uploads and templates need a connection.
   recorded grant (`access.self_grant`, with the page) in the space access log.
 - **Deactivating a person cuts off all access.** A disabled account at once loses
   its browser sessions, personal API tokens, OAuth connections of apps (Claude,
-  ChatGPT, chat previews) and the open editor and notification connections. The
+  ChatGPT, chat previews) and the open editor and notification connections;
+  their running assistant answers and Confluence imports stop too. The
   audit log records `user.disable` with the number of things revoked, and
   `user.enable` when the account is switched back on; revoked credentials do not
-  come back.
+  come back. Role changes in a space, the instance administrator right and a
+  password set by an administrator are recorded as well.
 - **Sign-in sessions.** Everyone sees their own sessions (device, address, last
   activity) in Settings and can sign out their other devices. An instance
   administrator sees any person's sessions in the edit-user dialog and can end
@@ -1087,7 +1089,9 @@ of a space or of the instance. Instance administrators may use any http or
 https address, local ones included; space administrators and personal connections only
 public https addresses; cloud metadata addresses are refused for everyone, at
 save time and before every request. A run through a space's connection can
-see only that space, and the panel shows "model · via host" next to the reply.
+see only that space, including in its conversation history (only earlier turns
+that ran on that space's connection are sent), and the panel shows
+"model · via host" next to the reply.
 The model picker groups models by provider. Claude remembers only the text of
 earlier messages, not earlier tool results. A reply is produced by the
 selected provider, so the pages the assistant reads go to it (to the address

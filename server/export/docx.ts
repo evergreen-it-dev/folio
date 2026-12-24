@@ -18,8 +18,6 @@
  *    page's title as a caption. If chromium is unavailable the board
  *    degrades to its caption plus a link — the DOCX still builds.
  */
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import type {
   Image,
   Node,
@@ -56,7 +54,7 @@ import {
   WidthType,
   convertInchesToTwip,
 } from 'docx';
-import * as storage from '../storage.js';
+import { readFileForExport, type MayReadFile } from '../fileAccess.js';
 import type { PageIndexEntry } from '../storage.js';
 import { rasterizeSvg } from './pdf.js';
 import { fitImage, probeImage, splitAltSize } from './imageSize.js';
@@ -132,7 +130,8 @@ const DOCX_HIGHLIGHT_BY_TOKEN: Record<HighlightColor, DocxHighlightName> = {
 interface DocxContext {
   space: string;
   baseUrl: string;
-  /** Images already read/rasterized, keyed by their resolved absolute path. */
+  mayReadFile: MayReadFile;
+  /** Images already read/rasterized, keyed by their path in the space. */
   imageCache: Map<string, LoadedImage | null>;
 }
 
@@ -300,11 +299,6 @@ function plainText(node: Node): string {
 // images
 // ---------------------------------------------------------------------------
 
-function insideSpace(spaceDir: string, candidate: string): boolean {
-  const rel = path.relative(spaceDir, candidate);
-  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
-}
-
 interface LoadedImage {
   data: Buffer;
   /** What docx embeds it as — the library takes png, jpg, gif, bmp (WebP and SVG are converted to PNG first). */
@@ -328,26 +322,24 @@ async function loadImage(ctx: DocxContext, url: string): Promise<LoadedImage | n
   } catch {
     return null;
   }
-  const spaceDir = storage.getSpaceDir(ctx.space);
-  const abs = path.resolve(spaceDir, relPath);
-  if (!insideSpace(spaceDir, abs)) return null;
-
-  const cached = ctx.imageCache.get(abs);
+  const cached = ctx.imageCache.get(relPath);
   if (cached !== undefined) return cached;
 
   let result: LoadedImage | null = null;
   try {
-    if (/\.svg$/i.test(relPath)) {
+    const data = await readFileForExport(ctx.space, relPath, ctx.mayReadFile);
+    if (!data) {
+      // Left out like a missing file: the reader cannot open it, or it is behind a symlink.
+    } else if (/\.svg$/i.test(relPath)) {
       // R23 addendum 3: SVG in DOCX is unreliable, so the board goes through
       // the same chromium the PDF path already needs, at 2x for legible labels.
-      const svg = await fs.readFile(abs, 'utf8');
+      const svg = data.toString('utf8');
       const png = await rasterizeSvg(svg.replace(/^(?:\s*<!--\s*folio-[a-z-]+:[^>]*-->)+\s*/i, ''));
       if (png) {
         const size = probeImage(png) ?? { width: CONTENT_WIDTH_PX, height: 400 };
         result = { data: png, type: 'png', width: size.width, height: size.height };
       }
     } else {
-      const data = await fs.readFile(abs);
       const probe = probeImage(data);
       if (probe && probe.type !== 'webp') {
         result = { data, type: probe.type, width: probe.width, height: probe.height };
@@ -367,7 +359,7 @@ async function loadImage(ctx: DocxContext, url: string): Promise<LoadedImage | n
     result = null;
   }
 
-  ctx.imageCache.set(abs, result);
+  ctx.imageCache.set(relPath, result);
   return result;
 }
 
@@ -553,11 +545,12 @@ export interface RenderDocxOptions {
   markdown: string;
   entry: PageIndexEntry;
   baseUrl: string;
+  mayReadFile: MayReadFile;
 }
 
 export async function renderDocx(opts: RenderDocxOptions): Promise<Buffer> {
   const tree = (await parser.run(parser.parse(opts.markdown), opts.markdown)) as Root;
-  const ctx: DocxContext = { space: opts.entry.space, baseUrl: opts.baseUrl, imageCache: new Map() };
+  const ctx: DocxContext = { space: opts.entry.space, baseUrl: opts.baseUrl, mayReadFile: opts.mayReadFile, imageCache: new Map() };
   await prepareImages(tree, ctx);
 
   const children: (Paragraph | Table)[] = [];

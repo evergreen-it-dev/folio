@@ -8,6 +8,7 @@
  */
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { InviteInfo, SpaceRole } from '../shared/contracts.js';
+import { spacesWithRoleSql } from './access/roleSql.js';
 import { query, queryOne } from './db/pool.js';
 import { publicUrlOrOrigin } from './publicUrl.js';
 
@@ -34,6 +35,38 @@ interface InviteRow {
   revoked_at: string | null;
   created_at: string;
 }
+
+/**
+ * SQL: the memberships of the invite row `alias` that can still be given, as a
+ * set of `m` (jsonb): a space deleted since is left out, and so is one created
+ * after the invite under the slug of a deleted one — that is another space.
+ */
+function liveMembershipsSql(alias: string): string {
+  return `SELECT m.value AS m FROM jsonb_array_elements(${alias}.memberships) WITH ORDINALITY m
+      JOIN spaces s ON s.slug = m.value->>'space' AND s.created_at <= ${alias}.created_at ORDER BY m.ordinality`;
+}
+
+/**
+ * SQL condition: the creator of the invite row `alias` could issue it TODAY —
+ * the rules of POST /api/invites (server/routes.ts) asked of their current
+ * account. An invite is their authority on loan: it ends when they are
+ * disabled, demoted or removed, and only what it would still give counts (a
+ * space or group that is gone needs nobody's permission).
+ */
+function creatorMayInviteSql(alias: string): string {
+  const adminSpaces = spacesWithRoleSql('c.id', 'admin');
+  const managedGroups = `SELECT gm.group_id FROM group_members gm JOIN groups mg ON mg.id = gm.group_id AND mg.archived_at IS NULL WHERE gm.user_id = c.id AND gm.is_manager`;
+  return `EXISTS (
+    SELECT 1 FROM users c
+     WHERE c.id = ${alias}.created_by AND NOT c.disabled
+       AND (c.is_admin
+            OR (NOT ${alias}.is_admin
+                AND (EXISTS (${adminSpaces}) OR EXISTS (${managedGroups}))
+                AND NOT EXISTS (SELECT 1 FROM (${liveMembershipsSql(alias)}) live WHERE live.m->>'space' NOT IN (${adminSpaces}))
+                AND NOT EXISTS (SELECT 1 FROM groups g WHERE g.id = ANY(${alias}.group_ids) AND g.archived_at IS NULL AND g.id NOT IN (${managedGroups})))))`;
+}
+
+const liveMembershipsColumn = (alias: string): string => `COALESCE((SELECT jsonb_agg(live.m) FROM (${liveMembershipsSql(alias)}) live), '[]'::jsonb) AS live_memberships`;
 
 /** PUBLIC_URL (scheme-normalized — see publicUrl.ts) if set; otherwise the caller-supplied request origin (same fallback shares.ts uses). */
 function inviteUrl(token: string, originFallback: string): string {
@@ -133,19 +166,22 @@ export interface RawInvite {
   maxUses: number;
   uses: number;
   revokedAt: string | null;
+  /** The creator could still issue this invite today (creatorMayInviteSql). */
+  creatorMayInvite: boolean;
 }
 
-function rowToRaw(row: InviteRow): RawInvite {
+function rowToRaw(row: InviteRow & { live_memberships: InviteMembership[]; creator_may_invite: boolean }): RawInvite {
   return {
     id: row.id,
     createdByName: row.created_by_name,
     isAdmin: row.is_admin,
-    memberships: row.memberships,
+    memberships: row.live_memberships,
     email: row.email,
     expiresAt: new Date(row.expires_at).toISOString(),
     maxUses: row.max_uses,
     uses: row.uses,
     revokedAt: row.revoked_at ? new Date(row.revoked_at).toISOString() : null,
+    creatorMayInvite: row.creator_may_invite,
   };
 }
 
@@ -156,7 +192,12 @@ function rowToRaw(row: InviteRow): RawInvite {
  * just collapse everything to "no".
  */
 export async function getInviteByToken(token: string): Promise<RawInvite | undefined> {
-  const row = await queryOne<InviteRow>(`${INVITE_SELECT} WHERE i.token = $1`, [token]);
+  const row = await queryOne<InviteRow & { live_memberships: InviteMembership[]; creator_may_invite: boolean }>(
+    `SELECT i.*, u.name AS created_by_name, ${liveMembershipsColumn('i')}, ${creatorMayInviteSql('i')} AS creator_may_invite
+       FROM invites i JOIN users u ON u.id = i.created_by
+      WHERE i.token = $1`,
+    [token],
+  );
   return row ? rowToRaw(row) : undefined;
 }
 
@@ -165,7 +206,7 @@ export type InviteInvalidReason = 'expired' | 'revoked' | 'exhausted' | 'not_fou
 /** Pure check, no DB access — shared by the public GET (for its `reason` field) and the accept route (for its 410 case). */
 export function invalidReason(invite: RawInvite | undefined): InviteInvalidReason | undefined {
   if (!invite) return 'not_found';
-  if (invite.revokedAt) return 'revoked';
+  if (invite.revokedAt || !invite.creatorMayInvite) return 'revoked';
   if (new Date(invite.expiresAt).getTime() < Date.now()) return 'expired';
   if (invite.maxUses !== 0 && invite.uses >= invite.maxUses) return 'exhausted';
   return undefined;
@@ -174,6 +215,7 @@ export function invalidReason(invite: RawInvite | undefined): InviteInvalidReaso
 export interface ClaimedInvite {
   id: string;
   isAdmin: boolean;
+  /** Only the spaces that still exist (liveMembershipsSql). */
   memberships: InviteMembership[];
   /** Migration 053: groups to join on acceptance (the acceptor skips any deleted or archived since). */
   groupIds: string[];
@@ -189,15 +231,16 @@ export interface ClaimedInvite {
  * BOTH claim it: exactly one UPDATE matches a row and returns it; the other
  * matches zero rows and gets undefined back. Revocation/expiry are
  * re-checked here too (not just by the caller's earlier getInviteByToken),
- * closing the same race for those.
+ * closing the same race for those — and so is the creator's own authority.
  */
 export async function claimInviteUse(token: string): Promise<ClaimedInvite | undefined> {
-  const row = await queryOne<InviteRow>(
-    `UPDATE invites SET uses = uses + 1
+  const row = await queryOne<InviteRow & { live_memberships: InviteMembership[] }>(
+    `UPDATE invites i SET uses = uses + 1
      WHERE token = $1 AND revoked_at IS NULL AND expires_at > now() AND (max_uses = 0 OR uses < max_uses)
-     RETURNING *`,
+       AND ${creatorMayInviteSql('i')}
+     RETURNING i.*, ${liveMembershipsColumn('i')}`,
     [token],
   );
   if (!row) return undefined;
-  return { id: row.id, isAdmin: row.is_admin, memberships: row.memberships, groupIds: row.group_ids ?? [], email: row.email };
+  return { id: row.id, isAdmin: row.is_admin, memberships: row.live_memberships, groupIds: row.group_ids ?? [], email: row.email };
 }

@@ -14,6 +14,7 @@ import JSZip from 'jszip';
 import { ARTIFACT_LIMITS, type ArtifactManifest } from '../../shared/contracts.js';
 import { ARTIFACT_MANIFEST_FILE, htmlVisibleText, parseArtifactManifest, type ParsedArtifactManifest } from './manifest.js';
 import { writeFileAtomic } from '../atomicWrite.js';
+import { isInsideOwnRepo, mkdirInRepo } from '../repoBoundary.js';
 import { readRepoBytes, readRepoTextFile, repairIfStaleLateWrite, replaceRepoDir } from '../cluster/lateWrite.js';
 
 /**
@@ -53,6 +54,7 @@ export async function listBundleFiles(dirAbs: string, limit = ARTIFACT_LIMITS.ma
   const files: BundleFile[] = [];
   let dirMtimeMs = 0;
   let truncated = false;
+  if (!(await isInsideOwnRepo(dirAbs))) return { files, dirMtimeMs, truncated };
   async function walk(abs: string, rel: string, depth: number): Promise<void> {
     if (depth > 32 || truncated) return;
     let st;
@@ -116,6 +118,7 @@ export interface BundleInfo extends ParsedArtifactManifest {
 /** Text of the bundle's artifact.yaml, null without one (or when it is not a regular file / too large). */
 export async function readManifestText(dirAbs: string): Promise<string | null> {
   const abs = path.join(dirAbs, ARTIFACT_MANIFEST_FILE);
+  if (!(await isInsideOwnRepo(abs))) return null;
   // Repair stale late-writes (including a stale unlink or oversized write) before lstat, and let DB/lease errors propagate.
   await repairIfStaleLateWrite(abs);
   let st;
@@ -158,6 +161,7 @@ export async function resolveBundleFile(dirAbs: string, rel: string): Promise<st
   if (!rel || rel.split('/').some((p) => p === '' || p === '.' || p === '..' || p.startsWith('.'))) return null;
   if (/[\u0000\\]/.test(rel)) return null;
   try {
+    if (!(await isInsideOwnRepo(dirAbs))) return null;
     const realDir = await fs.realpath(dirAbs);
     const wanted = path.join(realDir, ...rel.split('/'));
     const real = await fs.realpath(wanted);
@@ -198,7 +202,7 @@ export async function writeBundleDir(targetAbs: string, files: ReadonlyMap<strin
   const tag = randomBytes(6).toString('hex');
   const tmp = path.join(parent, `.${name}.${process.pid}.${tag}.tmp`);
   const old = path.join(parent, `.${name}.${process.pid}.${tag}o.tmp`);
-  await fs.mkdir(parent, { recursive: true });
+  await mkdirInRepo(parent);
   await fs.mkdir(tmp);
   try {
     for (const [rel, bytes] of files) {

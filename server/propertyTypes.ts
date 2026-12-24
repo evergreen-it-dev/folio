@@ -39,6 +39,7 @@ import { query } from './db/pool.js';
 import type { GitIdentity } from './git.js';
 import { readFolioSettingsFile, writeFolioSettingsFile } from './spaceAppearance.js';
 import * as storage from './storage.js';
+import { assertInsideOwnRepo } from './repoBoundary.js';
 
 export const PROPERTY_TYPES_FILE = 'properties.json';
 const OBSIDIAN_TYPES_FILE = path.join('.obsidian', 'types.json');
@@ -79,6 +80,7 @@ export function parseTypesFile(content: string): { types: Record<string, Propert
 async function readObsidianTypes(space: string): Promise<string | null> {
   const root = storage.getSpaceDir(space);
   try {
+    await assertInsideOwnRepo(path.join(root, '.obsidian'));
     const dir = await fs.lstat(path.join(root, '.obsidian'));
     if (!dir.isDirectory() || dir.isSymbolicLink()) return null;
     const abs = path.join(root, OBSIDIAN_TYPES_FILE);

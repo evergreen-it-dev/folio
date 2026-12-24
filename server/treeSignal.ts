@@ -28,7 +28,9 @@
  *      out to ITS OWN sockets, so N processes behind a load balancer work as is.
  *      The same connection also LISTENs on the page-properties channel
  *      (migration 049, propertiesSignal.ts — "the properties of this page
- *      changed", page-ACL filtered): one listener, one reconnect loop.
+ *      changed", page-ACL filtered) and on the access channel (migration 082,
+ *      collabAccess.ts — "who may open what changed": the open collaboration
+ *      sockets are judged again): one listener, one reconnect loop.
  *   3. COALESCING — notes arrive per ROW (an import of 200 pages is 200+
  *      notes) and must become few refetches WITHOUT ever making a lone change
  *      wait for them. `createCoalescer` keeps two promises:
@@ -73,12 +75,16 @@
  */
 import type { Client, Notification } from 'pg';
 import * as authStore from './auth/store.js';
+import { recheckOpenSockets } from './collabAccess.js';
 import { newListenClient, query } from './db/pool.js';
 import * as notificationSocket from './notifications/socket.js';
 import * as propertiesSignal from './propertiesSignal.js';
 
 /** The NOTIFY channel the triggers in migration 031 write to. */
 export const TREE_SIGNAL_CHANNEL = 'folio_tree_changed';
+
+/** The NOTIFY channel the triggers in migration 082 write to. */
+export const ACCESS_SIGNAL_CHANNEL = 'folio_access_changed';
 
 /**
  * The production timings. Exported so the tests (and anything that wants the
@@ -97,6 +103,11 @@ export const COALESCER_DEFAULTS = {
   /** No flush for this long ends a run (the space is calm again: 0.25 s quiet window, pacing starts over). Longer than `maxGapMs`, so a paced run never looks calm in between. */
   calmMs: 15_000,
 } as const;
+
+/** Withdrawing access is not a matter of taste like a sidebar refresh: a short window that folds a bulk change, and no pacing. */
+const ACCESS_COALESCING = { quietMs: 250, maxWaitMs: 2000 } as const;
+/** The backstop for what no trigger sees: an expired session, a lost LISTEN connection. */
+const ACCESS_RECHECK_MS = 60_000;
 
 const HEARTBEAT_MS = 30_000;
 const HEARTBEAT_TIMEOUT_MS = 10_000;
@@ -182,6 +193,9 @@ interface Running {
   coalescer: Coalescer;
   /** Per space, for propertiesSignal.ts (the page ids themselves wait there). */
   propertiesCoalescer: Coalescer;
+  /** One key: a change of access re-checks every open collaboration socket (collabAccess.ts). */
+  accessCoalescer: Coalescer;
+  accessTimer: ReturnType<typeof setInterval>;
   client: Client | null;
   schema: string;
   stopped: boolean;
@@ -215,6 +229,10 @@ function onNotification(state: Running, message: Notification): void {
     onPropertiesNotification(state, message);
     return;
   }
+  if (message.channel === ACCESS_SIGNAL_CHANNEL) {
+    onAccessNotification(state, message);
+    return;
+  }
   if (message.channel !== TREE_SIGNAL_CHANNEL || !message.payload) return;
   let parsed: unknown;
   try {
@@ -242,6 +260,17 @@ function onPropertiesNotification(state: Running, message: Notification): void {
   if (typeof schema !== 'string' || typeof space !== 'string' || typeof id !== 'string' || schema !== state.schema) return;
   propertiesSignal.recordChange(space, id);
   state.propertiesCoalescer.note(space);
+}
+
+/** `{schema}` from migration 082. */
+function onAccessNotification(state: Running, message: Notification): void {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(message.payload ?? '');
+  } catch {
+    return;
+  }
+  if ((parsed as { schema?: unknown } | null)?.schema === state.schema) state.accessCoalescer.note(ACCESS_SIGNAL_CHANNEL);
 }
 
 function scheduleReconnect(state: Running): void {
@@ -299,6 +328,7 @@ async function connect(state: Running): Promise<void> {
     state.schema = rows[0].schema;
     await client.query(`LISTEN ${TREE_SIGNAL_CHANNEL}`);
     await client.query(`LISTEN ${propertiesSignal.PROPERTIES_SIGNAL_CHANNEL}`);
+    await client.query(`LISTEN ${ACCESS_SIGNAL_CHANNEL}`);
   } catch (err) {
     // eslint-disable-next-line no-console
     console.warn(`[tree-signal] cannot listen yet, the sidebar falls back to refetch on focus and the poll: ${(err as Error).message}`);
@@ -328,6 +358,8 @@ async function connect(state: Running): Promise<void> {
   }, HEARTBEAT_MS);
   state.heartbeatTimer.unref?.();
 
+  // Changes from before this connection were not heard; the sockets may already be open.
+  state.accessCoalescer.note(ACCESS_SIGNAL_CHANNEL);
   if (reconnected) await resync(state);
 }
 
@@ -352,6 +384,8 @@ export async function startTreeSignal(options: TreeSignalOptions = {}): Promise<
         if (!state.stopped) void propertiesSignal.flushSpace(space);
       },
     }),
+    accessCoalescer: createCoalescer({ ...ACCESS_COALESCING, onFlush: () => void recheckOpenSockets() }),
+    accessTimer: setInterval(() => void recheckOpenSockets(), ACCESS_RECHECK_MS),
     client: null,
     schema: 'public',
     stopped: false,
@@ -361,6 +395,7 @@ export async function startTreeSignal(options: TreeSignalOptions = {}): Promise<
     heartbeatTimer: null,
     versions: new Map(),
   };
+  state.accessTimer.unref?.();
   running = state;
   await connect(state);
 }
@@ -372,6 +407,8 @@ export async function stopTreeSignal(): Promise<void> {
   state.stopped = true;
   state.coalescer.cancelAll();
   state.propertiesCoalescer.cancelAll();
+  state.accessCoalescer.cancelAll();
+  clearInterval(state.accessTimer);
   propertiesSignal.clearPending();
   if (state.reconnectTimer) clearTimeout(state.reconnectTimer);
   if (state.heartbeatTimer) clearInterval(state.heartbeatTimer);

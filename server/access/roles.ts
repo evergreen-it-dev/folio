@@ -13,7 +13,7 @@
  */
 import { spaceOpenToInstance } from '../../shared/contracts.js';
 import type { PageAccessGrantRole, SpaceRole, SpaceVisibility, User } from '../../shared/contracts.js';
-import { query } from '../db/pool.js';
+import { query, type Query } from '../db/pool.js';
 import { effectiveRolesSql, restrictionChainSql } from './roleSql.js';
 
 export const ROLE_RANK: Record<SpaceRole, number> = { viewer: 0, editor: 1, admin: 2 };
@@ -116,8 +116,8 @@ export async function spaceRolesForUser(subject: RoleSubject): Promise<Record<st
  * role in `space` — page-access candidates, the trash's "active members".
  * Built on roleSql.ts (the set form of the same rule).
  */
-export async function spaceMemberRoles(space: string): Promise<Map<string, SpaceRole>> {
-  const rows = await query<{ user_id: string; role: SpaceRole }>(
+export async function spaceMemberRoles(space: string, run: Query = query): Promise<Map<string, SpaceRole>> {
+  const rows = await run<{ user_id: string; role: SpaceRole }>(
     `SELECT r.user_id, r.role
        FROM (${effectiveRolesSql({ space: '$1' })}) r
        JOIN users u ON u.id = r.user_id

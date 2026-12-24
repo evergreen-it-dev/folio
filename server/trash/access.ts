@@ -22,7 +22,8 @@
  * was restricted) restores as it always did: no rule is invented.
  */
 import type { User } from '../../shared/contracts.js';
-import { query } from '../db/pool.js';
+import { query, type Query } from '../db/pool.js';
+import * as roles from '../access/roles.js';
 import * as pageAccess from '../pageAccess.js';
 import { groupInSpaceSql } from '../access/roleSql.js';
 import { dropPageAccessRules, intersectAccessRules } from '../storage.js';
@@ -95,6 +96,30 @@ export async function canReadTrashedTarget(actor: User, row: TrashRow, members: 
 }
 
 /**
+ * The rules page `pageId` was under when it went to the trash of `space`; undefined when no trash item knows the page.
+ * A page taken along by the deletion of another one is known only by a rule of its own; every rule of that item then
+ * counts, because the item does not say which of them stood above the page.
+ */
+export async function rulesOfTrashedPage(space: string, pageId: string): Promise<TrashAccessEntry[] | undefined> {
+  const rows = await query<TrashRow>(
+    `SELECT * FROM trash_items
+      WHERE space_slug = $1 AND kind <> 'space' AND (page_id = $2 OR payload->'access' @> jsonb_build_array(jsonb_build_object('pageId', $2::text)))`,
+    [space, pageId],
+  );
+  if (rows.length === 0) return undefined;
+  return rows.flatMap((row) => (row.page_id === pageId ? targetRulesOf(row) : accessEntriesOf(row)));
+}
+
+/** The rules of the restricted pages in the trash of `space` that the folder `dir` belonged to. */
+export async function trashedRulesAbove(space: string, dir: string): Promise<TrashAccessEntry[]> {
+  if (!dir) return [];
+  const rows = await query<TrashRow>("SELECT * FROM trash_items WHERE space_slug = $1 AND kind <> 'space' AND payload->'access' IS NOT NULL", [space]);
+  // The record has no page kind: what is left of the file name without its extension is the folder of its children (access/pageTree.ts).
+  const folderOf = (relPath: string) => relPath.replace(/(\/index\.mdx?|\.excalidraw\.svg|\.(table|form)\.md|\.[^./]+)$/i, '');
+  return rows.flatMap(accessEntriesOf).filter((entry) => `${dir}/`.startsWith(`${folderOf(entry.relPath)}/`));
+}
+
+/**
  * The rules to give back with the item's pages, checked against the space as
  * it is now. `mapPath` turns a space-relative path at deletion time into the
  * path the file has after the restore (undefined = not part of this restore).
@@ -105,15 +130,17 @@ export async function resolveRestoredAccess(
   space: string,
   actor: User,
   mapPath: (oldRelPath: string) => string | undefined,
+  run: Query = query,
 ): Promise<RestoredAccess | undefined> {
-  const entries = await withInheritance(accessEntriesOf(row), space, mapPath);
+  const entries = await withInheritance(accessEntriesOf(row), space, mapPath, run);
   if (entries.length === 0) return undefined;
-  const members = await pageAccess.activeMemberIds(space);
+  // The same set as pageAccess.activeMemberIds, read on the caller's connection: a space restore asks before its members are committed.
+  const members = new Set((await roles.spaceMemberRoles(space, run)).keys());
   // A group grant comes back only for a group that still exists, is active and is in the space (the same rule as granting it).
   const groupsInSpace = new Set(
-    (await query<{ id: string }>(`SELECT g.id FROM groups g WHERE g.archived_at IS NULL AND ${groupInSpaceSql('g.id', '$1')}`, [space])).map((g) => g.id),
+    (await run<{ id: string }>(`SELECT g.id FROM groups g WHERE g.archived_at IS NULL AND ${groupInSpaceSql('g.id', '$1')}`, [space])).map((g) => g.id),
   );
-  const owners = await query<{ id: string }>('SELECT id FROM users WHERE id = ANY($1::uuid[])', [[...new Set(entries.map((entry) => entry.ownerId))]]);
+  const owners = await run<{ id: string }>('SELECT id FROM users WHERE id = ANY($1::uuid[])', [[...new Set(entries.map((entry) => entry.ownerId))]]);
   const existing = new Set(owners.map((owner) => owner.id));
 
   const byId = new Map<string, PageAccessRule>();
@@ -145,14 +172,14 @@ export async function resolveRestoredAccess(
  * the page's own recorded rule — so the page never comes back more open than it
  * was.
  */
-async function withInheritance(entries: TrashAccessEntry[], space: string, mapPath: (oldRelPath: string) => string | undefined): Promise<TrashAccessEntry[]> {
+async function withInheritance(entries: TrashAccessEntry[], space: string, mapPath: (oldRelPath: string) => string | undefined, run: Query): Promise<TrashAccessEntry[]> {
   const inherited = entries.filter((entry) => entry.inheritedFrom?.length);
   if (inherited.length === 0) return entries;
   const own = entries.filter((entry) => !entry.inheritedFrom?.length);
   const ancestorIds = [...new Set(inherited.flatMap((entry) => entry.inheritedFrom!))];
   const live = new Map(
     (
-      await query<{ id: string; path: string; kind: string; is_index: boolean }>(
+      await run<{ id: string; path: string; kind: string; is_index: boolean }>(
         `SELECT p.id, p.path, p.kind, p.is_index FROM page_access a JOIN pages_index p ON p.id = a.page_id WHERE p.space_slug = $1 AND p.id = ANY($2::text[])`,
         [space, ancestorIds],
       )

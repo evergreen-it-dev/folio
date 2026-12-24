@@ -144,6 +144,140 @@ describe('git-native spaces (round 3, real git + real PG)', () => {
     await deleteTestSpace(space.slug);
   });
 
+  it('getPageAtSha takes a commit and nothing else: an option for git, a branch or HEAD is refused and writes no file', async () => {
+    const space = await storage.createSpace(`Revision Arg ${Date.now()}`, null);
+    const dir = storage.getRepoDir(space.slug);
+    const open = await storage.createPage({ space: space.slug, parentPath: '', title: 'Open', kind: 'doc' });
+    const other = await storage.createPage({ space: space.slug, parentPath: '', title: 'Other', kind: 'doc' });
+    await git.commitAll(dir, 'docs: both pages', { name: 'Tester', email: 't@example.test' });
+    await storage.writeDocBody(other.id, '# Other\n\nother-page-marker\n');
+    await git.commitAll(dir, 'docs: other page', { name: 'Tester', email: 't@example.test' });
+
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'folio-test-revision-'));
+    for (const sha of ['--format=%s', `--output=${outside}/x`, 'HEAD', 'main', '']) {
+      await expect(gitSync.getPageAtSha(open.id, sha), sha).rejects.toMatchObject({ status: 400 });
+    }
+    await expect(git.showFileAt(dir, '--format=%s', open.path)).rejects.toThrow(/invalid revision/);
+    expect(await fs.readdir(outside)).toEqual([]);
+
+    await fs.rm(outside, { recursive: true, force: true });
+    await deleteTestSpace(space.slug);
+  });
+
+  describe('page history ends where the page began', () => {
+    const ME = { name: 'Tester', email: 't@example.test' };
+    const slugs: string[] = [];
+    const commit = async (space: string, message: string) => {
+      const dir = storage.getRepoDir(space);
+      await git.commitAll(dir, message, ME);
+      return git.headSha(dir);
+    };
+    const messages = async (id: string) => (await gitSync.getPageHistory(id)).map((h) => h.message);
+    const make = async (space: string, title: string, text: string) => {
+      const page = await storage.createPage({ space, parentPath: '', title, kind: 'doc' });
+      await storage.writeDocBody(page.id, `# ${title}\n\n${text}\n`);
+      return page;
+    };
+    const newSpace = async (label: string) => {
+      const { slug } = await storage.createSpace(`${label} ${Date.now()}`, null);
+      slugs.push(slug);
+      return slug;
+    };
+    const remove = (id: string) => storage.deletePage(id, null, async () => {});
+    afterAll(async () => {
+      for (const slug of slugs) await deleteTestSpace(slug).catch(() => {});
+    });
+
+    it('a new page at a used path shows nothing of the page that was there: deleted before, or replaced within one commit', async () => {
+      const space = await newSpace('Reused path');
+      const first = await make(space, 'Plan', 'FIRST-PAGE-TEXT');
+      const oldSha = await commit(space, 'first page');
+      await remove(first.id);
+      await commit(space, 'first page deleted');
+      const second = await make(space, 'Plan', 'second page');
+      expect(second.path).toBe(first.path);
+      expect(await messages(second.id)).toEqual([]); // nothing of it is committed yet
+      await commit(space, 'second page');
+      await storage.writeDocBody(second.id, '# Plan\n\nsecond page, edited\n');
+      await commit(space, 'second page edited');
+      expect(await messages(second.id)).toEqual(['second page edited', 'second page']);
+      await expect(gitSync.getPageAtSha(second.id, oldSha)).rejects.toMatchObject({ status: 404 });
+
+      await remove(second.id);
+      const third = await make(space, 'Plan', 'third page');
+      await commit(space, 'third page'); // git sees one edited file
+      await storage.writeDocBody(third.id, '# Plan\n\nthird page, edited\n');
+      const newest = await commit(space, 'third page edited');
+      expect(await messages(third.id)).toEqual(['third page edited', 'third page']);
+      await expect(gitSync.getPageAtSha(third.id, oldSha)).rejects.toMatchObject({ status: 404 });
+      expect((await gitSync.getPageAtSha(third.id, newest)).markdown).toContain('third page, edited');
+    });
+
+    it('a page that was copied from another one, or looks like it, does not get its history', async () => {
+      const space = await newSpace('Copied page');
+      const source = await make(space, 'Source', 'line one of a longer text\nline two of a longer text\nline three of a longer text\n');
+      await commit(space, 'source page');
+      const copy = await storage.duplicatePage(source.id, undefined, 'Copy');
+      await commit(space, 'copy made');
+      expect(await messages(copy.id)).toEqual(['copy made']);
+    });
+
+    it('a renamed page keeps its history and its old versions, also when its old path is taken in the same commit', async () => {
+      const space = await newSpace('Renamed page');
+      const page = await make(space, 'Notes', 'NOTES-V1 with a line of text\nand another line of text\n');
+      const v1 = await commit(space, 'notes v1');
+      await storage.renamePageSlug(page.id, 'moved-notes');
+      await make(space, 'Notes', 'somebody else');
+      await commit(space, 'notes moved');
+      expect((await storage.requireEntry(page.id)).relPath).toBe('moved-notes.md');
+      expect(await messages(page.id)).toEqual(['notes moved', 'notes v1']);
+      expect((await gitSync.getPageAtSha(page.id, v1)).markdown).toContain('NOTES-V1');
+    });
+
+    it('a page deleted and brought back keeps its history; so does a file that got its id later', async () => {
+      const space = await newSpace('Back again');
+      const dir = storage.getSpaceDir(space);
+      await fs.writeFile(path.join(dir, 'imported.md'), '# Imported\n\nBEFORE-THE-ID\n');
+      const before = await commit(space, 'imported');
+      await storage.scanSpace(space);
+      const entry = (await storage.listEntries(space)).find((e) => e.relPath === 'imported.md')!;
+      await storage.writeDocBody(entry.id, '# Imported\n\nwith an id\n');
+      await commit(space, 'got its id');
+      const text = await fs.readFile(entry.absPath);
+      await fs.rm(entry.absPath);
+      await commit(space, 'deleted');
+      await fs.writeFile(entry.absPath, text);
+      await commit(space, 'restored');
+      await storage.scanSpace(space);
+      expect(await messages(entry.id)).toEqual(['restored', 'deleted', 'got its id', 'imported']);
+      expect((await gitSync.getPageAtSha(entry.id, before)).markdown).toContain('BEFORE-THE-ID');
+    });
+
+    it('a file without an id of its own ends at the commit that created it', async () => {
+      const space = await newSpace('No id');
+      const abs = path.join(storage.getSpaceDir(space), 'data.canvas');
+      const canvas = (text: string) => JSON.stringify({ nodes: [{ id: 'n', type: 'text', text, x: 0, y: 0, width: 100, height: 100 }], edges: [] });
+      await fs.writeFile(abs, canvas('FIRST-CANVAS'));
+      const old = await commit(space, 'first canvas');
+      await fs.rm(abs);
+      await commit(space, 'canvas deleted');
+      await fs.writeFile(abs, canvas('second'));
+      const sha = await commit(space, 'second canvas');
+      await storage.scanSpace(space);
+      const entry = (await storage.listEntries(space)).find((e) => e.relPath === 'data.canvas')!;
+      expect(await messages(entry.id)).toEqual(['second canvas']);
+      await expect(gitSync.getPageAtSha(entry.id, old)).rejects.toMatchObject({ status: 404 });
+      expect((await gitSync.getPageAtSha(entry.id, sha)).markdown).toContain('second');
+    });
+
+    it('takes nothing but a commit id for a revision', async () => {
+      const space = await newSpace('Revision names');
+      const page = await make(space, 'Named', 'text');
+      await commit(space, 'named');
+      for (const name of ['HEAD', 'main', '--stat', 'refs/heads/main']) await expect(gitSync.getPageAtSha(page.id, name)).rejects.toMatchObject({ status: 400 });
+    });
+  });
+
   it('conflict detection: a diverged merge lands with markers and status=conflict, clearing once resolved', async () => {
     const bareDir = path.join(os.tmpdir(), `folio-test-bare-${Date.now()}.git`);
     const { execFile } = await import('node:child_process');

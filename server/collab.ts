@@ -35,9 +35,7 @@ import * as pageIndex from './indexV2/store.js';
 import { dirOf as wikiDirOf } from './wikilinks.js';
 import { movedCanvasPath, rewriteCanvasStrings } from '../shared/canvas/index.js';
 import { resolveRelative } from './indexV2/resolve.js';
-import * as shares from './shares.js';
-import { shareGrantsPage } from './export/shareScope.js';
-import { isPublicPage } from './publicSites.js';
+import { accessMark, resolveCollabAccess, trackCollabSocket, type CollabCredentials } from './collabAccess.js';
 import { query, queryOne } from './db/pool.js';
 import type { GitIdentity } from './git.js';
 import { pauseSpaceWrites, resumeSpaceWrites, withSpaceWrite } from './spaceWrites.js';
@@ -4867,6 +4865,8 @@ export function attachToServer(httpServer: HttpServer): void {
       // session is a browser-only concept with no equivalent "scope" story for
       // an open-ended real-time stream, so it stays cookie-only.
       const cookieToken = session.upgradeSessionToken(req);
+      // Before anything about access is read: a change from here on is judged again once the socket is open.
+      const mark = accessMark();
       const user = await session.userForToken(cookieToken);
       // An unknown page and one the caller may not open answer alike (401 anonymous, 404 signed in), so the
       // room name is no existence probe. 'dir:' ids are synthetic folder nodes, never a room.
@@ -4877,94 +4877,17 @@ export function attachToServer(httpServer: HttpServer): void {
         return;
       }
 
-      let role: Awaited<ReturnType<typeof session.effectiveRole>>;
-      let guestIdentity: { name: string; email: string } | undefined;
-      /** Anonymous visitor of a public site: read-only AND silent (makeSilentViewer). */
-      let publicVisitor = false;
-
-      // Fix/share-identity: the SESSION wins whenever it grants this user any
-      // real access (viewer+) to THIS page — own name/colour in presence, own
-      // git commit authorship (gitSync.recordEditor below), own role, full
-      // stop, regardless of any `?share=` token also sitting in the query
-      // string. A share link only ever falls back into play for the other
-      // two cases: no session at all, or a session that grants NOTHING on
-      // this specific page (checked via sessionRole below) — previously that
-      // second case fell straight through to the unconditional 403 a few
-      // lines down, stranding a logged-in visitor a share link would have
-      // let straight in. This does NOT let a share token upgrade a session's
-      // own (lower) role — a session viewer stays a viewer even through an
-      // edit link, exactly as a share link "must not silently upgrade an
-      // anonymous guest" already held for the token-only case below.
-      const sessionRole = user ? await session.effectivePageRole(user, entry) : undefined;
-
-      /** Set only when the SESSION (not a share link / public visit) is what opened this socket: such a socket is closed when the session is revoked or the account deactivated (liveConnections.ts). */
-      let sessionAuthorized = false;
-      if (user && session.roleAtLeast(sessionRole, 'viewer')) {
-        role = sessionRole;
-        sessionAuthorized = true;
-      } else {
-        // No cookie session, OR a session with no access to this page at all
-        // — round 8: a share-link token in the query string is the only
-        // other way in, and it grants access to exactly THIS page (the one
-        // it was created for), never a whole space. Wrong page, wrong/
-        // unknown/revoked token, or no token at all all fail the same way
-        // — no distinguishing "valid token, wrong page" from "no token" for
-        // an unauthenticated caller (404 instead of 401 only when there IS a
-        // session, just one this page doesn't recognize — the same answer as
-        // an unknown page id, see deny above).
-        //
-        // R23 tail (child navigation in the public share): an includeChildren
-        // token ALSO opens the rooms of the pages it collates — as VIEWER
-        // only, whatever the token's mode. That is what lets a shared child
-        // TABLE render live for a guest (the read-only table surface is the
-        // same WS-backed component the root uses); editing stays exactly
-        // where it was — the token's own page. Membership is shareGrantsPage
-        // (export/shareScope.ts): the index-based subtree set, never a path
-        // prefix, so `foo-bar` does not open under a share of `foo`; a
-        // single-page token's set holds only its own page, so this branch
-        // grants it nothing new. Revocation already killed resolveShareToken
-        // above; shareGrantsPage re-resolves and dies just as instantly for
-        // connections that race it.
-        const shareToken = url.searchParams.get('share');
-        const share = shareToken ? await shares.resolveShareToken(shareToken) : undefined;
-        let granted = false;
-        if (share) {
-          if (share.pageId === docName) {
-            role = share.mode === 'edit' ? 'editor' : 'viewer';
-            granted = true;
-          } else if (await shareGrantsPage(shareToken!, docName)) {
-            role = 'viewer';
-            granted = true;
-          }
-          if (granted) guestIdentity = { name: `Guest via share ${share.id.slice(0, 8)}`, email: 'guest@folio.local' };
-        }
-        // Public sites: a page of a PUBLISHED space (not restricted, not
-        // `.agent/**`, not a template) opens, read-only, for anybody — that is
-        // what lets a table render live on the public site. Never an editor, and
-        // never a restricted page: isPublicPage answers false for those.
-        if (!granted && (await isPublicPage(entry))) {
-          role = 'viewer';
-          guestIdentity = { name: 'Public visitor', email: 'guest@folio.local' };
-          publicVisitor = true;
-          granted = true;
-        }
-        if (!granted) {
-          deny();
-          return;
-        }
-      }
-
-      if (!session.roleAtLeast(role, 'viewer')) {
+      const credentials: CollabCredentials = {
+        sessionToken: cookieToken,
+        shareToken: url.searchParams.get('share'),
+        expectedOwner: url.searchParams.get('offlineOwner'),
+      };
+      const access = await resolveCollabAccess(user, credentials, entry);
+      if (!access) {
         deny();
         return;
       }
-      // A reconnect may carry a different cookie after another tab signs in.
-      // The expected account narrows access only. It never authenticates the socket.
-      const expectedOwner = url.searchParams.get('offlineOwner');
-      if (expectedOwner !== null && (!sessionAuthorized || expectedOwner !== user?.id)) {
-        deny();
-        return;
-      }
+      const { role, guestIdentity } = access;
       // A pdf/office/canvas/base/artifact page is never a Yjs document: nothing for a room to hold. Checked only
       // once access is established, so the kind of a page the caller cannot open is not revealed either.
       if (entry.kind === 'pdf' || entry.kind === 'office' || entry.kind === 'canvas' || entry.kind === 'base' || entry.kind === 'artifact') {
@@ -4994,10 +4917,11 @@ export function attachToServer(httpServer: HttpServer): void {
       }
 
       if (!admitted()) return rejectUpgrade(socket, 503, 'Service Unavailable');
-      const sessionToken = cookieToken;
       wss.handleUpgrade(req, socket, head, (conn) => {
-        if (sessionAuthorized && user && sessionToken) trackConnection(user.id, sessionToken, conn);
-        if (publicVisitor) makeSilentViewer(conn);
+        // Only a socket the SESSION opened (not a share link / public visit) is closed when the session is revoked or the account deactivated.
+        if (access.via === 'session' && user && cookieToken) trackConnection(user.id, cookieToken, conn);
+        // Anonymous visitor of a public site: read-only AND silent.
+        if (access.via === 'public') makeSilentViewer(conn);
         else if (role === 'viewer' || staleTableClient) makeReadOnly(conn);
         setupWSConnection(conn, req, { docName });
         // After setupWSConnection, so our listener runs alongside its own.
@@ -5005,6 +4929,7 @@ export function attachToServer(httpServer: HttpServer): void {
           const raw = args[0] as ArrayBuffer | Uint8Array;
           if (isSyncStep1Frame(raw)) replyWithOwnStateVector(conn, docName);
         });
+        trackCollabSocket({ socket: conn, credentials, entry, granted: access }, mark);
       });
     })();
   });

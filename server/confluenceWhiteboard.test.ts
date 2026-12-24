@@ -43,6 +43,9 @@ import {
 } from './confluenceWhiteboard.js';
 import { getJob, resolveImportTarget, resolveOrCreateTargetSpace, startImportJob } from './confluenceImport.js';
 
+// The mock sites below listen on loopback, which the importer refuses unless the operator lists the host.
+process.env.FOLIO_CONFLUENCE_PRIVATE_HOSTS = '127.0.0.1';
+
 /** Confluence stores node text as an embedded ADF document, JSON-encoded. */
 function adf(...paragraphs: string[]): string {
   return JSON.stringify({

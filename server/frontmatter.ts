@@ -17,10 +17,7 @@
  * writeFrontmatterKeys (wave 3, the properties panel) is the same line editor
  * for ANY top-level key: set, add, remove — see its own comment.
  */
-import * as matterNS from 'gray-matter';
-
-// Same CJS interop fallback as storage.ts.
-const matter = (typeof matterNS === 'function' ? matterNS : (matterNS as unknown as { default: typeof matterNS }).default) as typeof matterNS;
+import { matter } from '../shared/frontMatter.js';
 
 /** Whether a file that starts with `text` starts with front matter, as gray-matter sees it: it skips a byte-order mark, and four dashes are none. */
 export const opensFrontMatter = (text: string): boolean => /^\uFEFF?---(?!-)/.test(text);

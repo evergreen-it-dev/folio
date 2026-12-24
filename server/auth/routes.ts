@@ -154,8 +154,10 @@ export function registerProtectedAuthRoutes(app: FastifyInstance): void {
     if (enforced) throw ssoRequired(enforced, 'this email domain signs in with single sign-on: invite the person, or let them sign in through it');
     const passwordHash = await hashPassword(body.password);
     const user = await store.createUser({ email: body.email, name: body.name, passwordHash, isAdmin: body.isAdmin });
+    const caller = request.authUser!;
+    if (user.isAdmin) recordAudit(caller.id, 'user.admin_grant', user.id, { targetUserId: user.id, email: user.email, name: user.name });
     for (const m of body.memberships ?? []) {
-      await store.setMembership(m.space, user.id, m.role);
+      await store.changeMembership(caller, { space: m.space, userId: user.id, role: m.role, previousRole: undefined });
     }
     reply.status(201);
     return user;
@@ -214,7 +216,7 @@ export function registerProtectedAuthRoutes(app: FastifyInstance): void {
     const wouldOrphanSpace = currentRole === 'admin' && body.role !== 'admin' && (await store.countSpaceAdmins(space, userId)) === 0;
     if (wouldOrphanSpace) throw conflict('cannot demote the last admin of this space');
 
-    await store.setMembership(space, userId, body.role);
+    await store.changeMembership(request.authUser!, { space, userId, role: body.role, previousRole: currentRole });
     const { passwordHash: _passwordHash, ...user } = stored;
     const info: SpaceMemberInfo = { user, role: body.role };
     return info;
@@ -232,7 +234,7 @@ export function registerProtectedAuthRoutes(app: FastifyInstance): void {
       throw conflict('cannot remove the last admin of this space');
     }
 
-    await store.removeMembership(space, userId);
+    await store.changeMembership(request.authUser!, { space, userId, role: null, previousRole: currentRole });
     return { ok: true };
   });
 

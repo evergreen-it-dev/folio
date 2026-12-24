@@ -11,6 +11,7 @@ import { getPublicSpace, isPublicPage } from './publicSites.js';
 import { previewBlocks, previewTableRows, previewText } from './linkPreviewMarkdown.js';
 import { escapeHtmlAttr } from './shareMeta.js';
 import { getEntry, type PageIndexEntry } from './storage.js';
+import { assertInsideOwnRepo } from './repoBoundary.js';
 
 const PREVIEW_ROUTE = '/api/link-preview/image.png';
 const RENDERER_VERSION = '3';
@@ -167,6 +168,7 @@ function docDrawing(entry: PageIndexEntry): string {
 }
 
 async function boardDrawing(entry: PageIndexEntry): Promise<string | undefined> {
+  await assertInsideOwnRepo(entry.absPath);
   const file = await fs.open(entry.absPath, 'r');
   try {
     const stat = await file.stat();

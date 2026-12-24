@@ -44,7 +44,7 @@ import { readManifestText, writeManifestFile } from './artifact/bundle.js';
 import { ARTIFACT_MANIFEST_FILE } from './artifact/manifest.js';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import * as matterNS from 'gray-matter';
+import { matter } from '../shared/frontMatter.js';
 import type { Nodes, Root, Text } from 'mdast';
 import type { RenameTagResult, TagPagesResponse, User } from '../shared/contracts.js';
 import { normalizeSearchTag } from '../shared/searchQuery.js';
@@ -64,9 +64,6 @@ import { parseMarkdownAstChunked } from './markdownAst.js';
 import { parseSidecar, putSidecarText, readSidecarText, sidecarRelPath, unwrapSidecar, usesSidecar, wrapSidecar } from './propsSidecar.js';
 import { ownProperties } from './reservedPropertyKeys.js';
 import * as storage from './storage.js';
-
-// Same CJS interop fallback as storage.ts / frontmatter.ts.
-const matter = (typeof matterNS === 'function' ? matterNS : (matterNS as unknown as { default: typeof matterNS }).default) as typeof matterNS;
 
 const escapeLike = (s: string): string => s.replace(/[\\%_]/g, '\\$&');
 

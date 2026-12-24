@@ -25,7 +25,7 @@ const url = (n: string): string => `${BASE}/files/s/${n}`;
 const entry = { space: 's', title: 'T' } as never;
 
 async function docx(markdown: string): Promise<{ xml: string; media: string[] }> {
-  const zip = await JSZip.loadAsync(await renderDocx({ markdown, entry, baseUrl: BASE }));
+  const zip = await JSZip.loadAsync(await renderDocx({ markdown, entry, baseUrl: BASE, mayReadFile: async () => true }));
   return {
     xml: await zip.file('word/document.xml')!.async('string'),
     media: Object.keys(zip.files).filter((n) => n.startsWith('word/media/') && !n.endsWith('/')),

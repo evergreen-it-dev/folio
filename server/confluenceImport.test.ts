@@ -44,6 +44,9 @@ import {
   type PathAssignable,
 } from './confluenceImport.js';
 
+// The mock servers below listen on loopback, which the importer refuses unless the operator lists the host.
+process.env.FOLIO_CONFLUENCE_PRIVATE_HOSTS = '127.0.0.1';
+
 /** A no-op context for tests that don't care about link/image resolution. */
 const NOOP_CTX: PageConversionContext = { resolveLink: () => undefined, resolveImage: () => undefined };
 
@@ -1022,6 +1025,34 @@ describe('confluenceImport.ts: targetSpace bug fix (real PG + a real local mock 
     // Real PG + git init + a mock HTTP server: under a full parallel suite this
     // brushes against the default 5s (seen at 5006ms) while passing comfortably
     // in isolation.
+  }, 15_000);
+
+  it('stops when the account that started it is deactivated: nothing is written', async () => {
+    const user = await authStore.createUser({ email: 'deactivated@confimport-test.local', name: 'Owner', passwordHash: 'x', isAdmin: false });
+    const { base, server } = await startMockConfluence('43', 'Late Page', '<p>Late.</p>');
+    const { slug } = await resolveOrCreateTargetSpace(`Deactivated Import ${Date.now()}`, user.id);
+    try {
+      // The account goes while the page is being fetched.
+      let disabled: Promise<unknown> | undefined;
+      const answer = server.listeners('request')[0] as http.RequestListener;
+      server.removeAllListeners('request');
+      server.on('request', (req, res) => {
+        disabled ??= authStore.updateUser(user.id, { disabled: true });
+        void disabled.then(() => answer(req, res));
+      });
+      const before = (await storage.listEntryMetadata(slug)).length;
+      const job = startImportJob(
+        { pageUrl: `${base}/wiki/spaces/ENG/pages/43/Late`, auth: { kind: 'pat', token: 'mock-token' }, targetPath: '', includeChildren: false, targetSpace: slug },
+        user.id,
+        { name: user.name, email: user.email },
+      );
+      await pollUntil(() => ['done', 'error'].includes(getJob(job.id)!.status), 10_000);
+      expect(getJob(job.id)).toMatchObject({ status: 'error', error: 'the account that started this import is deactivated' });
+      expect(await storage.listEntryMetadata(slug)).toHaveLength(before);
+    } finally {
+      server.close();
+      await deleteTestSpace(slug);
+    }
   }, 15_000);
 
   it('HAPPY PATH end-to-end against a real local mock Confluence server: new space created, page imported, content correct, job reaches done', async () => {

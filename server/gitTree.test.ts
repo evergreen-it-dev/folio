@@ -182,6 +182,23 @@ describe('gitTree.ts (round 19 point 6-api, real local bare repo, no network)', 
     }
   }, 20_000);
 
+  it('a cached listing answers only the person who fetched it, with the credential they used', async () => {
+    const { bareDir, sourceDir } = await makeBareRepoWithTree();
+    try {
+      expect(await listRepoTreeDirs(bareDir, 'main', '', 'token-one', 'user-a')).toEqual(['assets', 'docs']);
+      await fs.rm(bareDir, { recursive: true, force: true }); // from here on only the cache can answer
+
+      expect(await listRepoTreeDirs(bareDir, 'main', 'docs', 'token-one', 'user-a')).toEqual(['api', 'guide']);
+      await expect(listRepoTreeDirs(bareDir, 'main', '', undefined, 'user-b')).rejects.toThrow(GitError);
+      await expect(listRepoTreeDirs(bareDir, 'main', '', 'token-one', 'user-b')).rejects.toThrow(GitError);
+      await expect(listRepoTreeDirs(bareDir, 'main', '', 'token-two', 'user-a')).rejects.toThrow(GitError);
+      await expect(listRepoTreeDirs(bareDir, 'main', '', undefined, 'user-a')).rejects.toThrow(GitError);
+    } finally {
+      invalidateGitTreeCache(bareDir, 'main');
+      await cleanup(bareDir, sourceDir);
+    }
+  }, 20_000);
+
   it('CONCURRENCY: parallel calls for the same (repoUrl, branch) all resolve correctly (share the one in-flight clone rather than racing)', async () => {
     const { bareDir, sourceDir } = await makeBareRepoWithTree();
     try {
@@ -203,7 +220,7 @@ describe('gitTree.ts (round 19 point 6-api, real local bare repo, no network)', 
     const { bareDir, sourceDir } = await makeBareRepoWithTree();
     try {
       const before = await tmpGitTreeEntries();
-      await listRepoTreeDirs(bareDir, 'main', '', undefined, 150); // 150ms TTL, test-only override
+      await listRepoTreeDirs(bareDir, 'main', '', undefined, undefined, 150); // 150ms TTL, test-only override
       const during = await tmpGitTreeEntries();
       const created = [...during].filter((d) => !before.has(d));
       expect(created.length).toBe(1);

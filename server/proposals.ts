@@ -27,9 +27,13 @@ import { query, queryOne } from './db/pool.js';
 import { badRequest, conflict, forbidden, HttpError, notFound } from './errors.js';
 import * as gitSync from './gitSync.js';
 import * as notifications from './notifications/dispatch.js';
+import { isBelow } from './access/pageTree.js';
+import { loadUnindexedRuleSources, resolvePageRole } from './access/roles.js';
 import { spaceRoleSql } from './access/roleSql.js';
 import { parseOwner } from '../shared/verification.js';
+import * as pageAccess from './pageAccess.js';
 import * as storage from './storage.js';
+import { rulesOfTrashedPage, trashedRulesAbove } from './trash/access.js';
 import { journalDayAt } from './journal.js';
 import type { PageIndexEntry } from './storage.js';
 
@@ -158,8 +162,8 @@ export interface SubmitResult {
   currentMarkdown?: string;
 }
 
-function newPageKey(parentPath: string, title: string): string {
-  return `new:${storage.normalizeDirParam(parentPath)}/${title.trim().toLowerCase()}`;
+function newPageKey(space: string, parentPath: string, title: string): string {
+  return `new:${space}:${storage.normalizeDirParam(parentPath)}/${title.trim().toLowerCase()}`;
 }
 
 /**
@@ -171,7 +175,7 @@ export async function submitProposal(input: Submission): Promise<SubmitResult> {
   // Nothing could be stored: 400 here, not an error from the database.
   storage.requireStorableText(input.title, 'title');
   storage.requireStorableMarkdown(input.markdown);
-  const key = input.pageId ?? newPageKey(input.parentPath ?? '', input.title ?? '');
+  const key = input.pageId ?? newPageKey(input.space, input.parentPath ?? '', input.title ?? '');
   return withProposalLock(key, () => submitLocked(input));
 }
 
@@ -202,7 +206,7 @@ async function submitLocked(input: Submission): Promise<SubmitResult> {
     dedupeKey = entry.id;
   } else {
     if (!title.trim()) throw badRequest('title is required');
-    dedupeKey = newPageKey(input.parentPath ?? '', title);
+    dedupeKey = newPageKey(input.space, input.parentPath ?? '', title);
   }
 
   const rows = await query<{ id: string; inserted: boolean }>(
@@ -309,7 +313,12 @@ async function announce(proposalId: string, input: Submission): Promise<void> {
   // A page that does not exist yet has no page to check the reader against: the
   // space is the unit (deliverToSpace), so a proposal to create a page is not lost.
   if (!input.pageId) {
-    await notifications.deliverToSpace(await spaceAdminsOf(input.space), 'proposal_pending', input.space, { ...payload, pageTitle: input.title });
+    // Below a restricted page the proposed title is as private as that page: only an admin let in there hears of it.
+    const admins: string[] = [];
+    for (const id of await spaceAdminsOf(input.space)) {
+      if (await mayReviewBelow(id, input.space, storage.normalizeDirParam(input.parentPath ?? ''))) admins.push(id);
+    }
+    await notifications.deliverToSpace(admins, 'proposal_pending', input.space, { ...payload, pageTitle: input.title });
     return;
   }
   // The owner first; an owner who is gone or can no longer read the page leaves the proposal with the space's admins.
@@ -321,19 +330,47 @@ async function announce(proposalId: string, input: Submission): Promise<void> {
 // Reading
 // ---------------------------------------------------------------------------
 
+/** Is the user let in as an editor by every one of these rules of trashed pages: as its owner or by name, like the trash itself decides (trash/access.ts canReadTrashedTarget). */
+function passesTrashedRules(userId: string, rules: ReadonlyArray<storage.TrashAccessEntry>): boolean {
+  const restrictions = rules.map((rule) => ({ pageId: rule.pageId, ownerId: rule.ownerId, userGrant: rule.grants.find((grant) => grant.userId === userId)?.role }));
+  return session.roleAtLeast(resolvePageRole(userId, 'editor', { restrictions }), 'editor');
+}
+
+/**
+ * The page of a proposal is not in the index any more. Its restriction still decides who may read the proposed text:
+ * the rule the trash keeps, or the row that outlives the index (a file a sync took away). When neither knows the
+ * page (deleted for good), nothing says who was let in, so nobody is.
+ */
+async function mayReviewGonePage(user: User, space: string, pageId: string): Promise<boolean> {
+  const kept = await loadUnindexedRuleSources(user.id, pageId, space);
+  if (!session.roleAtLeast(resolvePageRole(user.id, 'editor', kept), 'editor')) return false;
+  const trashed = await rulesOfTrashedPage(space, pageId);
+  return trashed ? passesTrashedRules(user.id, trashed) : kept.restrictions.length > 0;
+}
+
+/** A page proposed for `parentPath` would inherit the restrictions of the pages above it: may the user edit there. */
+async function mayReviewBelow(userId: string, space: string, parentPath: string): Promise<boolean> {
+  if (!parentPath) return true;
+  const closed = await pageAccess.closedPageIds(userId, space, 'editor');
+  if (closed.size > 0) {
+    const child = `${parentPath}/new.md`;
+    const above = (await storage.listEntryMetadata(space)).some((e) => closed.has(e.id) && isBelow({ path: e.relPath, kind: e.kind, isIndex: e.isIndex }, child));
+    if (above) return false;
+  }
+  return passesTrashedRules(userId, await trashedRulesAbove(space, parentPath));
+}
+
 /** May `user` review (see, accept, reject) this proposal. Page-level restrictions and `.agent/**` apply. */
 async function mayReview(user: User, row: ProposalRow): Promise<boolean> {
   if (session.isSystemUser(user)) return false;
   if (!session.roleAtLeast(await session.effectiveRole(user, row.space_slug), 'editor')) return false;
   const pageId = row.page_id ?? row.result_page_id;
-  const entry = pageId ? await storage.getEntry(pageId) : undefined;
-  if (row.page_id) {
-    // The page may be gone (trashed): a space editor can still reject the proposal.
-    if (!entry) return true;
-    return session.roleAtLeast(await session.effectivePageRole(user, entry), 'editor');
-  }
   if (isAgentPath(row.parent_path) && !(await session.canAdministerSpace(user, row.space_slug))) return false;
-  return true;
+  if (!pageId) return mayReviewBelow(user.id, row.space_slug, row.parent_path);
+  const entry = await storage.getEntry(pageId);
+  // Gone (trashed): whoever could edit the page can still reject the proposal.
+  if (!entry) return mayReviewGonePage(user, row.space_slug, pageId);
+  return session.roleAtLeast(await session.effectivePageRole(user, entry), 'editor');
 }
 
 async function currentHashOf(row: ProposalRow): Promise<string | null | undefined> {

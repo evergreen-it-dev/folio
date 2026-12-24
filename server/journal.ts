@@ -14,7 +14,7 @@ import type { User } from '../shared/contracts.js';
 import { DEFAULT_JOURNAL_FOLDER, MAX_JOURNAL_FOLDER_LENGTH, MAX_JOURNAL_RANGE_DAYS, isJournalDate, type JournalDay, type JournalSettings } from '../shared/journal.js';
 import { isAgentPath } from './agentPath.js';
 import * as session from './auth/session.js';
-import { query, queryOne } from './db/pool.js';
+import { query, queryOne, type Query } from './db/pool.js';
 import { HttpError, badRequest, conflict, notFound } from './errors.js';
 import { liveCopyContent } from './copyScope.js';
 import { compileScanIgnore } from './scanIgnore.js';
@@ -95,7 +95,7 @@ export async function setJournal(space: string, input: { folder: string | null; 
 }
 
 /** Restores the columns from a trash snapshot (see trash/service.ts). */
-export async function restoreJournal(space: string, snapshot: { folder: string | null; template: string | null } | undefined): Promise<void> {
+export async function restoreJournal(space: string, snapshot: { folder: string | null; template: string | null } | undefined, run: Query = query): Promise<void> {
   if (!snapshot?.folder) return;
   let folder: string;
   try {
@@ -103,7 +103,7 @@ export async function restoreJournal(space: string, snapshot: { folder: string |
   } catch {
     return;
   }
-  await query('UPDATE spaces SET journal_folder = $2, journal_template = $3 WHERE slug = $1', [space, folder, snapshot.template || null]);
+  await run('UPDATE spaces SET journal_folder = $2, journal_template = $3 WHERE slug = $1', [space, folder, snapshot.template || null]);
 }
 
 /** The journal is on, or 400. */

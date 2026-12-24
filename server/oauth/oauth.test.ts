@@ -692,10 +692,10 @@ describe('pure helpers', () => {
   });
 
   it('isPublicAddress refuses loopback, private, link-local, metadata-service and mapped addresses', () => {
-    for (const bad of ['127.0.0.1', '10.1.2.3', '172.16.0.1', '172.31.255.255', '192.168.1.1', '169.254.169.254', '100.64.0.1', '0.0.0.0', '224.0.0.1', '::1', '::', 'fe80::1', 'fd00::1', '::ffff:127.0.0.1', '::ffff:7f00:1', '::ffff:10.0.0.1', 'ff02::1']) {
+    for (const bad of ['127.0.0.1', '10.1.2.3', '172.16.0.1', '172.31.255.255', '192.168.1.1', '169.254.169.254', '100.64.0.1', '0.0.0.0', '224.0.0.1', '::1', '::', 'fe80::1', 'fd00::1', '::ffff:127.0.0.1', '::ffff:7f00:1', '::ffff:10.0.0.1', 'ff02::1', '::7f00:1', 'fec0::1', '2002:7f00:1::1', '2002:a9fe:a9fe::']) {
       expect(isPublicAddress(bad), bad).toBe(false);
     }
-    for (const good of ['8.8.8.8', '1.1.1.1', '172.32.0.1', '2606:4700:4700::1111', '::ffff:8.8.8.8']) expect(isPublicAddress(good), good).toBe(true);
+    for (const good of ['8.8.8.8', '1.1.1.1', '172.32.0.1', '2606:4700:4700::1111', '::ffff:8.8.8.8', '2002:808:808::1']) expect(isPublicAddress(good), good).toBe(true);
     expect(isPublicAddress('not-an-ip')).toBe(false);
   });
 

@@ -38,16 +38,6 @@ export function spaceOfRepoDir(dir: string): string | null {
   return path.dirname(resolved) === path.resolve(storage.REPOS_DIR) ? path.basename(resolved) : null;
 }
 
-/** The folder whose contents are the children of the page at `pagePath` when the index does not know it (an orphan rule). */
-function orphanPrefixes(pagePath: string): string[] {
-  const out: string[] = [];
-  const base = path.posix.basename(pagePath);
-  const dir = path.posix.dirname(pagePath);
-  if (/^(index|readme)\.mdx?$/i.test(base) && dir !== '.') out.push(`${dir}/`);
-  out.push(`${pagePath.replace(/\.[^./]+$/, '')}/`);
-  return out;
-}
-
 /** `restrictedSetFor`'s result is in REPOSITORY paths (rootPath prepended); this keeps the content-relative twin for callers that need it. */
 export interface RestrictedPlan {
   set: RestrictedSet;
@@ -80,7 +70,7 @@ export async function restrictedPlanFor(space: string): Promise<RestrictedPlan> 
     addFile(sidecarRelPath(pagePath));
     addPrefix(pagePath); // an artifact bundle is a folder
     addPrefix(`${SIDECAR_DIR}/${pagePath}`);
-    const prefixes = rule.indexed ? (rule.prefix ? [rule.prefix] : []) : orphanPrefixes(pagePath);
+    const prefixes = rule.indexed ? (rule.prefix ? [rule.prefix] : []) : storage.orphanPrefixes(pagePath);
     for (const prefix of prefixes) {
       addPrefix(prefix);
       addPrefix(`${SIDECAR_DIR}/${prefix}`);

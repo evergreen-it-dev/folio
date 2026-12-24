@@ -9,6 +9,7 @@ import { getPool } from '../db/pool.js';
 import { REPOS_DIR } from '../reposDir.js';
 import * as git from '../git.js';
 import * as gitRestricted from '../gitRestricted.js';
+import { lockFilesUnder, quarantineLock } from '../gitLocks.js';
 import * as storage from '../storage.js';
 import { clearSpaceAppearanceCache } from '../spaceAppearance.js';
 import * as gitSync from '../gitSync.js';
@@ -18,6 +19,7 @@ import { cleanupCodexRunRoot } from '../assistant/codexHome.js';
 import { ensureAskpassScript } from '../gitCredentials.js';
 import { importJsonIfNeeded } from '../auth/importJson.js';
 import { backfillTrashFromDisk } from '../trash/backfill.js';
+import { settlePendingRestores } from '../trash/service.js';
 import { runBootScan } from '../bootScan.js';
 import { startReviewReminders, stopReviewReminders } from '../verification.js';
 import { startTreeSignal, stopTreeSignal } from '../treeSignal.js';
@@ -31,28 +33,6 @@ export class AcquisitionAborted extends Error {
   constructor() {
     super('acquisition aborted: the pod no longer holds the lease for this term');
   }
-}
-
-/** Lock files under these parts of a git dir; objects/ is skipped (huge, and git never leaves a .lock there that matters). */
-async function staleLockFiles(gitDir: string): Promise<string[]> {
-  const out: string[] = [];
-  const walk = async (abs: string, depth: number): Promise<void> => {
-    const entries = await fs.readdir(abs, { withFileTypes: true }).catch((err) => {
-      if (err.code === 'ENOENT') return [];
-      throw err;
-    });
-    for (const e of entries) {
-      const p = path.join(abs, e.name);
-      if (e.isDirectory()) {
-        if (depth === 0 && (e.name === 'objects' || e.name === 'folio-stale-locks' || e.name === 'folio-held')) continue;
-        if (depth < 16) await walk(p, depth + 1);
-      } else if (e.name.endsWith('.lock')) {
-        out.push(p);
-      }
-    }
-  };
-  await walk(gitDir, 0);
-  return out;
 }
 
 /**
@@ -90,22 +70,17 @@ export async function recoverSpaceGit(slug: string, ctx?: AcquireContext): Promi
     return { initialized, locks: 0, mergeAborted: false, restored: 0, collisions: 0 };
   }
   const gitDir = (await runGit(dir, ['rev-parse', '--absolute-git-dir'], ctx?.signal)).trim();
-  const locks = await staleLockFiles(gitDir);
+  // The lease makes this pod the only writer, so every lock goes, whatever its age.
+  const locks = await lockFilesUnder(gitDir, ['objects', 'folio-stale-locks', 'folio-held']);
   if (locks.length > 0) {
-    const quarantine = path.join(gitDir, 'folio-stale-locks');
-    check();
-    await fs.mkdir(quarantine, { recursive: true });
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     for (const lock of locks) {
-      const flat = path.relative(gitDir, lock).split(path.sep).join('__');
       // .git internals: never a page file, so not a tracked repo mutation.
       check();
-      await fs.rename(lock, path.join(quarantine, `${flat}.${stamp}`)).catch((err) => {
-        if (err.code !== 'ENOENT') throw err;
-      });
+      await quarantineLock(gitDir, lock, stamp);
     }
     // eslint-disable-next-line no-console
-    console.warn(`[cluster] ${slug}: quarantined ${locks.length} stale git lock(s) under ${quarantine}`);
+    console.warn(`[cluster] ${slug}: quarantined ${locks.length} stale git lock(s) under ${path.join(gitDir, 'folio-stale-locks')}`);
   }
   let mergeAborted = false;
   if (await fs.stat(path.join(gitDir, 'MERGE_HEAD')).then(() => true, (err) => {
@@ -172,6 +147,9 @@ export async function acquireAllSpaces(ctx: AcquireContext, o: AcquireOptions): 
     // eslint-disable-next-line no-console
     console.log(`[cluster] in-flight writes of earlier terms: ${rec.deleted} settled, ${rec.adopted} adopted, ${rec.kept} kept for late detection`);
   }
+  check();
+  // Restores an earlier term left half done, before git recovery commits or a scan indexes their content.
+  await settlePendingRestores();
   check();
   // A broken Git recovery must stop acquisition. Only indexing errors are isolated per space.
   for (const slug of slugs) await recoverSpaceGit(slug, ctx);

@@ -120,8 +120,8 @@ export async function getShareForRevoke(id: string): Promise<ShareForRevoke | un
  * fetched `/share/<token>.md`, got one page.
  *
  * Widening a token's scope this way is a real access change (the link is
- * already in someone's hands), so the route gates it the same as revoke:
- * creator or space admin only.
+ * already in someone's hands), so the route asks for a current editor role on
+ * the page, like creating a link does.
  */
 export async function setShareIncludeChildren(id: string, includeChildren: boolean): Promise<void> {
   await query('UPDATE share_links SET include_children = $2 WHERE id = $1 AND revoked_at IS NULL', [id, includeChildren]);

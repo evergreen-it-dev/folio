@@ -16,7 +16,9 @@
  *    set the JSON payload, the Markdown link and the collab admission use)
  *    for a share token;
  *  - any other file BELONGS TO THE PAGES THAT REFERENCE IT: the pages whose
- *    source links to it or embeds it (see `referencedFiles`). Chosen over
+ *    source links to it or embeds it (see `referencedFiles`), by path or by
+ *    name the way the page index resolves it (`![[diagram.png]]`, see
+ *    `namedFiles`). Chosen over
  *    "the nearest page whose directory contains it" because in repo asset
  *    mode every upload lands in the space-wide `assets/` folder, and git
  *    repositories commonly keep images in a shared `img/` next to many pages
@@ -61,9 +63,10 @@ import * as fastifyStaticModule from '@fastify/static';
 import type { User } from '../shared/contracts.js';
 import * as session from './auth/session.js';
 import * as roles from './access/roles.js';
-import * as matterNS from 'gray-matter';
+import { matter } from '../shared/frontMatter.js';
 import * as collab from './collab.js';
 import { query } from './db/pool.js';
+import { childPrefixSql } from './access/roleSql.js';
 import { HttpError, notFound } from './errors.js';
 import { resolveShareScope, type ShareScope } from './export/shareScope.js';
 import { artifactBundleOf } from './artifact/manifest.js';
@@ -72,15 +75,16 @@ import { getPublicSpace, publicReadablePageIds } from './publicSites.js';
 import { serveHeadersForPath } from './safeServe.js';
 import * as storage from './storage.js';
 import { readRepoTextFile } from './cluster/lateWrite.js';
+import { parsePageMetaAsync } from './indexV2/parse.js';
+import { classifyLinkTarget, type PageLookup } from './indexV2/resolve.js';
+import { loadLinkTargets } from './indexV2/store.js';
 import type { PageIndexEntry } from './storage.js';
 import { queryString } from './validate.js';
 import { setSentryUser } from './sentry.js';
 import { CANVAS_MAX_BYTES, parseJsonCanvas } from '../shared/canvas/index.js';
+import { assertInsideOwnRepo } from './repoBoundary.js';
 
 const fastifyStatic = fastifyStaticModule.default;
-// gray-matter is CJS: see the same fallback in storage.ts.
-const matter = (typeof matterNS === 'function' ? matterNS : (matterNS as unknown as { default: typeof matterNS }).default) as typeof matterNS;
-
 /**
  * The safe-serving headers the handler decided for the file it is about to
  * send, by request. Applied in the route's `onSend` hook, never before
@@ -211,8 +215,39 @@ export function canvasReferencedFiles(text: string, pagePath: string, space: str
 const referenceCache = new Map<string, { key: string; refs: Set<string> }>();
 const REFERENCE_CACHE_MAX = 5000;
 
-/** The files a page references right now: its file on disk, plus the live collab text of a doc being edited (not flushed yet). */
-async function pageReferences(page: PageSource): Promise<Set<string>> {
+/** The pages and files of a space, loaded once and only when a text has to be resolved outside the index. */
+type LinkTargets = () => Promise<PageLookup>;
+
+function linkTargetsOf(space: string): LinkTargets {
+  let loaded: Promise<PageLookup> | undefined;
+  return () => (loaded ??= loadLinkTargets(space));
+}
+
+/** The files `text` of the page at `pagePath` means by the rules of the page index: wikilinks and embeds, and Markdown links that name a file kept in another folder. */
+async function namedFiles(text: string, pagePath: string, targets: LinkTargets): Promise<string[]> {
+  const { links } = await parsePageMetaAsync(text);
+  if (links.length === 0) return [];
+  const lookup = await targets();
+  const dir = pagePath.includes('/') ? pagePath.slice(0, pagePath.lastIndexOf('/')) : '';
+  return links.flatMap((link) => {
+    const target = classifyLinkTarget(link.syntax, link.linkPath, dir, lookup);
+    return target.kind === 'asset' && lookup.files?.has(target.targetPath) ? [target.targetPath] : [];
+  });
+}
+
+/** Does the index hold a link from one of the pages `ids` to the file `relPath`, however it was written? */
+async function indexedReference(ids: readonly string[], relPath: string): Promise<boolean> {
+  if (ids.length === 0) return false;
+  const rows = await query("SELECT 1 FROM page_links WHERE source_page_id = ANY($1::text[]) AND target_path = $2 AND kind = 'asset' LIMIT 1", [ids, relPath]);
+  return rows.length > 0;
+}
+
+/**
+ * The files a page references right now: its file on disk, plus the live collab text of a doc being edited (not
+ * flushed yet). What the file on disk references by NAME is in the index (page_links), which the callers ask;
+ * `unindexed` = the page has no rows there, so its file is resolved here.
+ */
+async function pageReferences(page: PageSource, targets: LinkTargets, unindexed = false): Promise<Set<string>> {
   if (!REFERENCING_KINDS.has(page.kind)) return new Set();
   let refs = new Set<string>();
   const stat = await fs.stat(page.absPath).catch(() => null);
@@ -230,11 +265,13 @@ async function pageReferences(page: PageSource): Promise<Set<string>> {
     }
   }
   const live = page.kind === 'doc' && collab.isDocLive(page.id) ? collab.getLiveText(page.id) : undefined;
-  return live ? new Set([...refs, ...referencedFiles(live, page.relPath, page.space)]) : refs;
+  if (!live && !unindexed) return refs;
+  const text = live ?? (page.kind === 'doc' ? await readRepoTextFile(page.absPath).catch(() => '') : '');
+  return new Set([...refs, ...referencedFiles(text, page.relPath, page.space), ...(await namedFiles(text, page.relPath, targets))]);
 }
 
-async function anyReferences(pages: Iterable<PageSource>, relPath: string): Promise<boolean> {
-  for (const page of pages) if ((await pageReferences(page)).has(relPath)) return true;
+async function anyReferences(pages: Iterable<PageSource>, relPath: string, targets: LinkTargets): Promise<boolean> {
+  for (const page of pages) if ((await pageReferences(page, targets)).has(relPath)) return true;
   return false;
 }
 
@@ -280,16 +317,17 @@ async function mayReadFromPageSet(
   sourceBatches: ReadonlyArray<() => Promise<Iterable<PageSource>> | Iterable<PageSource>>,
 ): Promise<boolean> {
   const pages = await pagesAt(space, relPath);
-  // A page file out of the index whose restriction lives on (see unindexedRestrictedId) is never part of a share or a public site.
-  if (pages.length === 0 && (await unindexedRestrictedId(space, relPath))) return false;
+  // A file out of the index that a restriction still closes (see unindexedRestrictedIds) is never part of a share or a public site.
+  if (pages.length === 0 && (await unindexedRestrictedIds(space, relPath))) return false;
   if (pages.length > 0 && pages.every((page) => allowedIds.has(page.id))) return true;
   if (pages.length > 0) {
     if (!pages.every((page) => FILE_LIKE_KINDS.has(page.kind))) return false;
     const restricted = await pageAccess.restrictedPageIds(space);
     if (pages.some((page) => restricted.has(page.id))) return false;
   }
+  const targets = linkTargetsOf(space);
   for (const batch of sourceBatches) {
-    if (await anyReferences(await batch(), relPath)) return true;
+    if (await anyReferences(await batch(), relPath, targets)) return true;
   }
   // A file the index resolved BY NAME (`![[diagram.png]]` found in `attachments/`) is not the path as written in the
   // page, yet the page does reference it: the index's resolved target of a page of the set counts too.
@@ -335,6 +373,21 @@ export async function publicMayReadFile(space: string, relPath: string): Promise
   return mayReadFromPageSet(space, relPath, allowed, [sources]);
 }
 
+/** Whether the reader an export is made for may have this file of the space. */
+export type MayReadFile = (relPath: string) => Promise<boolean>;
+
+/** `requireSessionFileAccess` as a yes/no answer, for a file an export leaves out instead of failing. */
+export function sessionMayReadFile(request: FastifyRequest, space: string): MayReadFile {
+  return (relPath) =>
+    requireSessionFileAccess(request, space, relPath).then(
+      () => true,
+      (err) => {
+        if (err instanceof HttpError) return false;
+        throw err;
+      },
+    );
+}
+
 /** Session caller: throws (401/404) unless the user may read this file (module doc). */
 export async function requireSessionFileAccess(request: FastifyRequest, space: string, relPath: string): Promise<void> {
   await session.requireSpaceRole(request, space, 'viewer');
@@ -354,45 +407,79 @@ export async function requireSessionFileAccess(request: FastifyRequest, space: s
   await requireUnindexedFileAccess(request.authUser!, space, relPath);
 }
 
+/** A file that would be a page if it were indexed. */
+const PAGE_FILE_RE = /\.(mdx?|excalidraw\.svg|pdf|docx|xlsx|pptx|canvas|base)$|\.artifact\//;
+
 /**
- * The page id a Markdown file out of the index carries in its front matter, when `page_access` holds a rule for it
- * (a page on the scan-ignore list, or one a sync took away: its restriction outlives the index row, migration 076).
- * Undefined for any other file. Light-footprint pages keep their id in the index only, so they cannot be matched here.
+ * The rules (page ids) that close a file out of the index, though none of them is indexed with it (restrictions outlive
+ * the index row, migration 076); undefined when none does. Every one of them has to let the reader in. A rule closes:
+ *  - the file it remembers as its page (077; covers a file that carries no id, as after an interrupted restore) and
+ *    what is below that page; an indexed restricted page closes the unindexed page files below it too (its attachments
+ *    follow the pages that show them, as usual);
+ *  - a Markdown file that carries its id in its front matter.
+ * Light-footprint pages keep their id in the index only. Paths are compared without regard to case.
  */
-export async function unindexedRestrictedId(space: string, relPath: string): Promise<string | undefined> {
+export async function unindexedRestrictedIds(space: string, relPath: string): Promise<string[] | undefined> {
+  const rules = await query<{ page_id: string; indexed: boolean; last_path: string | null; prefix: string | null }>(
+    `SELECT a.page_id, p.id IS NOT NULL AS indexed,
+            -- A leftover rule whose path another page holds now says nothing about that place.
+            CASE WHEN p.id IS NULL AND EXISTS (SELECT 1 FROM pages_index h WHERE h.space_slug = a.space_slug AND h.path = a.last_path)
+                 THEN NULL ELSE a.last_path END AS last_path,
+            ${childPrefixSql('p')} AS prefix
+       FROM page_access a LEFT JOIN pages_index p ON p.id = a.page_id
+      WHERE a.space_slug = $1`,
+    [space],
+  );
+  const rel = relPath.toLowerCase();
+  const below = (prefix: string): boolean => rel.startsWith(prefix.toLowerCase());
+  const pageFile = PAGE_FILE_RE.test(rel) && !/(^|\/)assets\//.test(rel);
+  const ids = new Set<string>();
+  for (const rule of rules) {
+    const own = rule.indexed ? undefined : rule.last_path;
+    if (rule.indexed ? pageFile && rule.prefix !== null && below(rule.prefix) : !!own && (rel === own.toLowerCase() || below(`${own}/`) || storage.orphanPrefixes(own).some(below))) {
+      ids.add(rule.page_id);
+    }
+  }
+  const carried = await frontmatterId(space, relPath);
+  // By id in any space: a copy of a restricted page is as closed as the page.
+  if (carried && (await query('SELECT 1 FROM page_access WHERE page_id = $1', [carried])).length > 0) ids.add(carried);
+  return ids.size > 0 ? [...ids] : undefined;
+}
+
+async function frontmatterId(space: string, relPath: string): Promise<string | undefined> {
   if (!/\.mdx?$/i.test(relPath)) return undefined;
   const abs = path.join(storage.getSpaceDir(space), relPath);
   const stat = await fs.stat(abs).catch(() => null);
   if (!stat?.isFile() || stat.size > 4 * 1024 * 1024) return undefined;
-  let id: unknown;
   try {
-    id = matter(await readRepoTextFile(abs), {}).data.id;
+    const id: unknown = matter(await readRepoTextFile(abs), {}).data.id;
+    return typeof id === 'string' && id ? id : undefined;
   } catch {
     return undefined;
   }
-  if (typeof id !== 'string' || !id) return undefined;
-  const rule = await query<{ page_id: string }>('SELECT page_id FROM page_access WHERE page_id = $1', [id]);
-  return rule.length > 0 ? id : undefined;
 }
 
 export async function requireUnindexedFileAccess(user: User, space: string, relPath: string): Promise<void> {
-  // An unindexed page file whose id still carries a restriction is read only by those the rule lets in.
-  const restrictedId = await unindexedRestrictedId(space, relPath);
-  if (restrictedId) {
+  // A file out of the index that restrictions still close is read only by those every one of them lets in.
+  const restrictedIds = await unindexedRestrictedIds(space, relPath);
+  if (restrictedIds) {
     const spaceRole = await session.effectiveRole(user, space);
-    const role = spaceRole && !user.disabled ? roles.resolvePageRole(user.id, spaceRole, await roles.loadUnindexedRuleSources(user.id, restrictedId, space)) : undefined;
-    if (!role) throw notFound('file');
+    if (!spaceRole || user.disabled) throw notFound('file');
+    for (const id of restrictedIds) {
+      if (!roles.resolvePageRole(user.id, spaceRole, await roles.loadUnindexedRuleSources(user.id, id, space))) throw notFound('file');
+    }
   }
   const hidden = await pageAccess.hiddenPages(user.id, space, await session.canAdministerSpace(user, space));
   if (hidden.length === 0) return;
   const root = storage.getSpaceDir(space);
   const hiddenSources = hidden.map((page) => ({ ...page, space, relPath: page.path, absPath: path.join(root, page.path) }));
-  if (!(await anyReferences(hiddenSources, relPath))) return;
+  const targets = linkTargetsOf(space);
+  if (!(await indexedReference(hidden.map((page) => page.id), relPath)) && !(await anyReferences(hiddenSources, relPath, targets))) return;
 
   // Also shown on a page this user CAN open? Then it is theirs as well.
   const hiddenIds = new Set(hidden.map((page) => page.id));
   const readable = (await storage.listEntryMetadata(space)).filter((e) => !hiddenIds.has(e.id));
-  if (await anyReferences(readable, relPath)) return;
+  if ((await indexedReference(readable.map((e) => e.id), relPath)) || (await anyReferences(readable, relPath, targets))) return;
   // 404, not 403: a 403 would confirm the hidden page references this file.
   throw notFound('file');
 }
@@ -409,16 +496,33 @@ export async function filesOfHiddenPagesOnly(space: string, hidden: ReadonlyArra
   const only = new Set<string>();
   if (hidden.length === 0) return only;
   const root = storage.getSpaceDir(space);
+  const targets = linkTargetsOf(space);
+  const entries = await storage.listEntryMetadata(space);
+  const indexed = new Set(entries.map((entry) => entry.id));
+  const hiddenIds = new Set(hidden.map((page) => page.id));
   for (const page of hidden) {
     const source: PageSource = { ...page, space, relPath: page.path, absPath: path.join(root, page.path) };
-    for (const ref of await pageReferences(source)) only.add(ref);
+    for (const ref of await pageReferences(source, targets, !indexed.has(page.id))) only.add(ref);
   }
+  // Joined with the files: a link to a folder is an 'asset' row too, and the folder is not the page's.
+  const named = await query<{ path: string }>(
+    `SELECT DISTINCT f.path FROM page_links l JOIN space_files f ON f.space_slug = $1 AND f.path = l.target_path
+      WHERE l.kind = 'asset' AND l.source_page_id = ANY($2::text[])`,
+    [space, [...hiddenIds]],
+  );
+  for (const row of named) only.add(row.path);
   if (only.size === 0) return only;
 
-  const hiddenIds = new Set(hidden.map((page) => page.id));
-  for (const entry of await storage.listEntryMetadata(space)) {
+  const shown = await query<{ path: string }>(
+    `SELECT DISTINCT l.target_path AS path FROM page_links l JOIN pages_index p ON p.id = l.source_page_id
+      WHERE l.kind = 'asset' AND l.target_path = ANY($1::text[]) AND p.space_slug = $2 AND NOT (p.id = ANY($3::text[]))`,
+    [[...only], space, [...hiddenIds]],
+  );
+  for (const row of shown) only.delete(row.path);
+  for (const entry of entries) {
+    if (only.size === 0) break;
     if (hiddenIds.has(entry.id)) continue;
-    for (const ref of await pageReferences(entry)) only.delete(ref);
+    for (const ref of await pageReferences(entry, targets)) only.delete(ref);
     if (only.size === 0) break;
   }
   return only;
@@ -427,12 +531,25 @@ export async function filesOfHiddenPagesOnly(space: string, hidden: ReadonlyArra
 /** True when `relPath` under `root` is a regular file reached without crossing a symlink. */
 async function isPlainFileInside(root: string, relPath: string): Promise<boolean> {
   try {
+    await assertInsideOwnRepo(root); // realpath below would follow a content root that became a link
     const [realRoot, realFile] = await Promise.all([fs.realpath(root), fs.realpath(path.join(root, relPath))]);
     if (realFile !== path.join(realRoot, relPath)) return false;
     return (await fs.stat(realFile)).isFile();
   } catch {
     return false;
   }
+}
+
+/**
+ * The bytes of a file an exported page shows, by the rules of `/files`: never a dot segment or a `*.folio` file, never
+ * through a symlink, and only when `mayRead` (the caller's own access rule) lets this reader have it.
+ */
+export async function readFileForExport(space: string, rawPath: string, mayRead: MayReadFile): Promise<Buffer | undefined> {
+  const relPath = normalizeFilePath(rawPath);
+  if (!relPath || !(await mayRead(relPath))) return undefined;
+  const root = storage.getSpaceDir(space);
+  if (!(await isPlainFileInside(root, relPath))) return undefined;
+  return fs.readFile(path.join(root, relPath));
 }
 
 /** Read a page's repository cover for a viewer who can open both the page and the file. */

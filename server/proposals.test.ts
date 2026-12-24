@@ -642,4 +642,118 @@ describe('agent write mode and the review queue (real PG)', () => {
     expect((await detail(first!.proposalId)).markdown).toBe('# Added\n\nText.\nOne.\nTwo.\n');
     await expect(proposals.submitPageEdit({ ...target, tokenId: 'other' }, async (text) => text + '\0')).rejects.toThrow('NUL');
   });
+
+  describe('a restricted page keeps its proposals to itself', () => {
+    const propose = async (tool: 'update_page' | 'create_page', args: Record<string, unknown>) => {
+      let id = '';
+      await withMcp(agentOwner, `tok-closed-${Math.random()}`, async (call) => {
+        const res = await call(tool, args);
+        id = String(res.structured?.proposalId);
+      });
+      expect(id).toMatch(/^[0-9a-f-]{36}$/);
+      return id;
+    };
+    const status = async (who: keyof typeof cookies, id: string) => (await app.inject({ method: 'GET', url: `/api/proposals/${id}`, headers: cookies[who] })).statusCode;
+    const listed = async (who: keyof typeof cookies, id: string) =>
+      ((await app.inject({ method: 'GET', url: `/api/spaces/${space}/proposals`, headers: cookies[who] })).json() as ProposalListResponse).items.some((i) => i.id === id);
+    const newPage = async (title: string, parentPath = '') => storage.requireEntry((await storage.createPage({ space, parentPath, title, kind: 'doc' })).id);
+    const trash = (id: string) => storage.deletePage(id, admin.id, async () => {});
+
+    beforeAll(async () => {
+      await setMode('review');
+    });
+
+    it('after the page went to the trash: only who could edit it sees the text, and can still reject it', async () => {
+      const page = await newPage('Closed plan');
+      await pageAccess.setAccess(admin, page, 'restricted', [{ userId: agentOwner.id, role: 'editor' }]);
+      const id = await propose('update_page', { id: page.id, markdown: '# Closed plan\n\nCLOSED-TEXT\n' });
+      expect(await status('editor', id)).toBe(404);
+      await trash(page.id);
+      expect(await status('editor', id)).toBe(404);
+      expect(await listed('editor', id)).toBe(false);
+      expect((await decide('editor', id, { decision: 'reject' })).statusCode).toBe(404);
+      expect(await status('agentOwner', id)).toBe(200);
+      expect(await listed('admin', id)).toBe(true);
+      expect((await decide('admin', id, { decision: 'reject' })).statusCode).toBe(200);
+    });
+
+    it('the same for a page that inherited its restriction, and once the trash is emptied for nobody', async () => {
+      const parent = await newPage('Closed folder');
+      const child = await newPage('Inner', 'closed-folder');
+      await pageAccess.setAccess(admin, parent, 'restricted', [{ userId: agentOwner.id, role: 'editor' }]);
+      const id = await propose('update_page', { id: child.id, markdown: '# Inner\n\nCLOSED-TEXT\n' });
+      await trash(child.id);
+      expect(await status('editor', id)).toBe(404);
+      expect(await status('admin', id)).toBe(200);
+      await query('DELETE FROM trash_items WHERE page_id = $1', [child.id]);
+      expect(await status('editor', id)).toBe(404);
+    });
+
+    it('a trashed page that was open can still be rejected by every editor', async () => {
+      const page = await newPage('Open plan');
+      const id = await propose('update_page', { id: page.id, markdown: '# Open plan\n\nnew\n' });
+      await trash(page.id);
+      expect(await status('editor', id)).toBe(200);
+      expect((await decide('editor', id, { decision: 'reject' })).statusCode).toBe(200);
+    });
+
+    it('new pages of the same name in two spaces are two proposals, each with its own text', async () => {
+      const other = (await storage.createSpace(`Other ${Date.now()}`, null)).slug;
+      const send = (slug: string, markdown: string) =>
+        proposals.submitProposal({ space: slug, parentPath: '', title: 'Same name', markdown, author: agentOwner, tokenId: 'tok-two-spaces', source: 'mcp' });
+      const here = await send(space, 'HERE-TEXT');
+      const there = await send(other, 'THERE-TEXT');
+      expect(there.proposalId).not.toBe(here.proposalId);
+      expect(await query('SELECT space_slug, markdown FROM page_proposals WHERE id = ANY($1) ORDER BY markdown', [[here.proposalId, there.proposalId]]))
+        .toEqual([{ space_slug: space, markdown: 'HERE-TEXT' }, { space_slug: other, markdown: 'THERE-TEXT' }]);
+      expect((await send(space, 'HERE-TEXT 2')).proposalId).toBe(here.proposalId);
+      await deleteTestSpace(other);
+    });
+
+    it('an open proposal for a new page from before the key named its space is renamed and still replaced', async () => {
+      const send = (markdown: string) =>
+        proposals.submitProposal({ space, parentPath: '', title: 'Old key', markdown, author: agentOwner, tokenId: 'tok-old-key', source: 'mcp' });
+      const before = await send('v1');
+      await query("UPDATE page_proposals SET dedupe_key = 'new:/old key' WHERE id = $1", [before.proposalId]);
+      const sql = await fs.readFile(new URL('../db/migrations/082_access_change_notify.sql', import.meta.url), 'utf8');
+      await query(sql);
+      await query(sql);
+      expect((await send('v2')).proposalId).toBe(before.proposalId);
+    });
+
+    it('the title of a page proposed below a restricted one is announced only to admins let in there', async () => {
+      const outsider = await authStore.createUser({ email: `outsider-admin-${Date.now()}@test.local`, name: 'Outsider admin', passwordHash: 'x', isAdmin: false });
+      await authStore.setMembership(space, outsider.id, 'admin');
+      const parent = await newPage('Quiet area');
+      await pageAccess.setAccess(admin, parent, 'restricted', [{ userId: agentOwner.id, role: 'editor' }]);
+      await propose('create_page', { space, parentPath: 'quiet-area', title: 'QUIET-TITLE', markdown: 'x' });
+      const heard = async (id: string) => (await query("SELECT 1 FROM notifications WHERE user_id = $1 AND payload->>'pageTitle' = 'QUIET-TITLE'", [id])).length;
+      expect(await heard(outsider.id)).toBe(0);
+      expect(await heard(admin.id)).toBe(1);
+      await authStore.removeMembership(space, outsider.id);
+    });
+
+    it('a new page proposed below a restricted one follows that restriction, also after the parent was deleted', async () => {
+      const parent = await newPage('Closed area');
+      await newPage('Existing', 'closed-area');
+      await pageAccess.setAccess(admin, parent, 'restricted', [{ userId: agentOwner.id, role: 'editor' }]);
+      const inside = await propose('create_page', { space, parentPath: 'closed-area', title: 'Inside', markdown: 'CLOSED-TEXT' });
+      const deeper = await propose('create_page', { space, parentPath: 'closed-area/existing', title: 'Deeper', markdown: 'CLOSED-TEXT' });
+      const beside = await propose('create_page', { space, parentPath: 'closed-area-2', title: 'Beside', markdown: 'open' });
+      for (const id of [inside, deeper]) {
+        expect(await status('editor', id)).toBe(404);
+        expect(await status('admin', id)).toBe(200);
+      }
+      expect(await status('editor', beside)).toBe(200);
+      const accepted = await decide('admin', deeper, { decision: 'accept' });
+      expect(accepted.statusCode).toBe(200);
+      expect(await status('editor', deeper)).toBe(404);
+
+      await trash(parent.id);
+      expect(await status('editor', inside)).toBe(404);
+      expect(await status('editor', deeper)).toBe(404);
+      expect(await status('editor', beside)).toBe(200);
+      expect((await decide('admin', inside, { decision: 'reject' })).statusCode).toBe(200);
+    });
+  });
 });

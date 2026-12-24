@@ -9,6 +9,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { badRequest, notFound } from '../errors.js';
 import { publicUrlOrOrigin, requestOrigin } from '../publicUrl.js';
 import * as session from '../auth/session.js';
+import { publicMayReadFile, sessionMayReadFile } from '../fileAccess.js';
 import * as storage from '../storage.js';
 import type { PageIndexEntry } from '../storage.js';
 import { getPublicSpace, isPublicPage, publicReadablePageIds } from '../publicSites.js';
@@ -20,7 +21,7 @@ import { collectForExport, singlePage } from './collect.js';
 import { inlineTemplateImages, readSpaceExportSettings, validateExportSettingsBody, writeSpaceExportSettings } from './spaceSettings.js';
 import type { ExportTruncation } from './limits.js';
 import { assembleMarkdown, type AssembledExport } from './markdown.js';
-import { buildPrintHtml, consumePrintTicket, issuePrintTicket, PRINT_TICKET_TTL_MS } from './print.js';
+import { buildPrintHtml, consumePrintTicket, issuePrintTicket, printHeaders, PRINT_TICKET_TTL_MS } from './print.js';
 import { isChromiumAvailable, renderPdf } from './pdf.js';
 import { resolveShareScope } from './shareScope.js';
 import { assembleYaml } from './yaml.js';
@@ -166,6 +167,7 @@ export function registerExportRoutes(app: FastifyInstance): void {
       markdown: assembled.markdown,
       entry,
       baseUrl: requestBaseUrl(request),
+      mayReadFile: sessionMayReadFile(request, entry.space),
       landscape: boolParam(request, 'landscape', false),
     });
 
@@ -183,7 +185,7 @@ export function registerExportRoutes(app: FastifyInstance): void {
     // Lazily imported: the `docx` library is only needed by this one route, and
     // a Stage-1-only deployment should not pay for it at boot.
     const { renderDocx } = await import('./docx.js');
-    const docx = await renderDocx({ markdown: assembled.markdown, entry, baseUrl: requestBaseUrl(request) });
+    const docx = await renderDocx({ markdown: assembled.markdown, entry, baseUrl: requestBaseUrl(request), mayReadFile: sessionMayReadFile(request, entry.space) });
 
     reply.header('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
     reply.header('Content-Disposition', contentDisposition('attachment', `${slugOf(entry)}.docx`));
@@ -226,15 +228,14 @@ export function registerExportRoutes(app: FastifyInstance): void {
     const { id } = request.params as { id: string };
     const entry = await session.requirePageRole(request, id, 'viewer');
     const { assembled } = await buildExport(request, entry, AUTHENTICATED_CHILDREN);
-    const html = await buildPrintHtml({ markdown: assembled.markdown, entry, baseUrl: requestBaseUrl(request) });
+    const html = await buildPrintHtml({ markdown: assembled.markdown, entry, baseUrl: requestBaseUrl(request), mayReadFile: sessionMayReadFile(request, entry.space) });
 
     if (boolParam(request, 'ticket', false)) {
       const ticket = issuePrintTicket(html);
       return { url: `${requestBaseUrl(request)}/api/export/print/${ticket}`, expiresInSeconds: PRINT_TICKET_TTL_MS / 1000 };
     }
 
-    reply.header('Content-Type', 'text/html; charset=utf-8');
-    reply.header('X-Robots-Tag', 'noindex');
+    reply.headers(printHeaders(requestBaseUrl(request)));
     return reply.send(html);
   });
 
@@ -318,8 +319,7 @@ export function registerPublicExportRoutes(app: FastifyInstance): void {
     const { ticket } = request.params as { ticket: string };
     const html = consumePrintTicket(ticket);
     if (!html) throw notFound('print ticket');
-    reply.header('Content-Type', 'text/html; charset=utf-8');
-    reply.header('X-Robots-Tag', 'noindex');
+    reply.headers(printHeaders(requestBaseUrl(request)));
     reply.header('Cache-Control', 'no-store');
     return reply.send(html);
   });
@@ -379,6 +379,7 @@ export function registerPublicSiteExportRoutes(app: FastifyInstance): void {
       markdown: assembled.markdown,
       entry,
       baseUrl: requestBaseUrl(request),
+      mayReadFile: (file) => publicMayReadFile(entry.space, file),
       landscape: boolParam(request, 'landscape', false),
     });
     reply.header('Content-Type', 'application/pdf');
@@ -392,7 +393,7 @@ export function registerPublicSiteExportRoutes(app: FastifyInstance): void {
     if (exportThrottled(request, reply)) return reply;
     const { assembled } = await buildExport(request, entry, AUTHENTICATED_CHILDREN, undefined, true, allowed);
     const { renderDocx } = await import('./docx.js');
-    const docx = await renderDocx({ markdown: assembled.markdown, entry, baseUrl: requestBaseUrl(request) });
+    const docx = await renderDocx({ markdown: assembled.markdown, entry, baseUrl: requestBaseUrl(request), mayReadFile: (file) => publicMayReadFile(entry.space, file) });
     reply.header('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
     reply.header('Content-Disposition', contentDisposition('attachment', `${slugOf(entry)}.docx`));
     setExportHeaders(reply, assembled.pageCount, assembled.truncation);

@@ -55,6 +55,8 @@ import { createApprovalStore, type ApprovalStore, type DecideResult } from './ru
 import { createRunTiming, type RunTiming, type RunTimingSnapshot } from './runTiming.js';
 import { reconcileFinalText, withParagraphGap } from './runText.js';
 import * as cluster from '../cluster/index.js';
+import { trackAccountWork } from '../accountWork.js';
+import { confinementOf } from './runtime/confinement.js';
 
 /** After a distributive Omit — plain `Omit<Union, K>` collapses a discriminated union to its common-key intersection, silently dropping the per-variant fields (`message`, `text`, `code`, …). This distributes over each member first. */
 type DistributiveOmit<T, K extends keyof T> = T extends unknown ? Omit<T, K> : never;
@@ -102,6 +104,8 @@ interface RunState {
   /** runsFenceGeneration when the run started: a fence since then makes every later write of this run a no-op. */
   fenceGen: number;
   fenced: boolean;
+  /** Takes the run off the account's list (accountWork.ts): deactivating the account aborts what is on it. */
+  untrackAccount?: () => void;
 }
 
 /** Bumped by fenceAllRuns (cluster fence / step-down). */
@@ -202,11 +206,12 @@ async function dbInsertRun(client: PoolClient, row: {
   pageId: string | null;
   userMessageId: string;
   podId: string | null;
+  confinedSpace: string | null;
 }): Promise<void> {
   await client.query(
-    `INSERT INTO ai_runs (id, conversation_id, user_id, run_mode, status, space, page_id, user_message_id, pod_id)
-     VALUES ($1, $2, $3, $4, 'running', $5, $6, $7, $8)`,
-    [row.id, row.conversationId, row.userId, row.runMode, row.space, row.pageId, row.userMessageId, row.podId],
+    `INSERT INTO ai_runs (id, conversation_id, user_id, run_mode, status, space, page_id, user_message_id, pod_id, confined_space)
+     VALUES ($1, $2, $3, $4, 'running', $5, $6, $7, $8, $9)`,
+    [row.id, row.conversationId, row.userId, row.runMode, row.space, row.pageId, row.userMessageId, row.podId, row.confinedSpace],
   );
 }
 
@@ -542,6 +547,7 @@ export async function startRun(input: StartRunInput): Promise<{ runId: string; c
   await authorizeAssistantNavigation(input.user, input);
   checkStartNotFenced();
   if (input.publicSpace && input.runMode !== 'ask') throw conflict('a public-site assistant run is Ask-only');
+  const confinedSpace = confinementOf(input);
   const conversationId = input.conversation.id;
   if (activeByConversation.has(conversationId)) throw conflict(RUN_IN_PROGRESS_MESSAGE);
 
@@ -567,6 +573,7 @@ export async function startRun(input: StartRunInput): Promise<{ runId: string; c
             pageId: input.pageId ?? null,
             userMessageId: userMessage.id,
             podId,
+            confinedSpace,
           });
           checkStartNotFenced();
         });
@@ -634,6 +641,7 @@ export async function startRun(input: StartRunInput): Promise<{ runId: string; c
     fenced: false,
   };
   runsById.set(runId, run);
+  run.untrackAccount = trackAccountWork(run.userId, () => abortRun(run));
   run.pingTimer = setInterval(() => pingAll(run), PING_INTERVAL_MS);
   run.pingTimer.unref?.();
   ensureMaintenanceTimer();
@@ -935,6 +943,7 @@ function settle(run: RunState): void {
   settled.add(run);
   // Whatever ended the run (done, error, timeout, stop), a request still waiting for the user is denied and can no longer be answered.
   run.approvals.close();
+  run.untrackAccount?.();
   if (run.pingTimer) clearInterval(run.pingTimer);
   if (run.heartbeatTimer) clearInterval(run.heartbeatTimer);
   run.deltaBatcher.dispose(); // each finish* already flushed; this only guards a path that somehow didn't

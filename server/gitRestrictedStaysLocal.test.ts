@@ -220,6 +220,29 @@ describe('restricted pages stay on the Folio server (GHSA-f4q8 B)', () => {
     expect(await remoteTree(s.bare)).toContain('collide.md');
     expect(await remoteTree(s.bare)).not.toContain(entry.relPath);
     expect(await remoteEverything(s.bare)).not.toContain('LOCAL-RESTRICTED-BODY');
+    expect((await gitSync.performSync(s.slug)).status).toBe('clean');
+    expect(await fs.readFile((await storage.requireEntry(page.id)).absPath, 'utf8')).toContain('LOCAL-RESTRICTED-BODY');
+  });
+
+  it('4b. a set-aside copy that a failed sync left behind is never overwritten by the next one', async () => {
+    const s = await connectedSpace('RL held');
+    const page = await newPage(s.slug, 'Kept', '# Kept\n\nNEWER-LOCAL\n');
+    await restrict(page.id);
+    const first = await newPage(s.slug, 'Earlier', '# Earlier\n\nEARLIER-LOCAL\n');
+    await restrict(first.id);
+    expect((await gitSync.performSync(s.slug)).status).toBe('clean');
+    const held = path.join(await git.heldRootFor(s.dir), 'kept.md');
+    await fs.mkdir(path.dirname(held), { recursive: true });
+    await fs.writeFile(held, 'ONLY-COPY');
+    await fs.writeFile(path.join(s.other, 'kept.md'), '# Incoming\n');
+    await fs.writeFile(path.join(s.other, 'earlier.md'), '# Incoming\n');
+    await git.commitAll(s.other, 'incoming', ME);
+    await git.push(s.other, 'main');
+    const result = await gitSync.performSync(s.slug).catch((err: Error) => ({ status: 'error', lastError: err.message }));
+    expect(result.status).toBe('error');
+    expect(await fs.readFile(held, 'utf8')).toBe('ONLY-COPY');
+    expect(await fs.readFile(path.join(s.dir, 'kept.md'), 'utf8')).toContain('NEWER-LOCAL');
+    expect(await fs.readFile(path.join(s.dir, 'earlier.md'), 'utf8')).toContain('EARLIER-LOCAL'); // nothing was moved
   });
 
   it('5. the remote edits the path of a page that became restricted: nothing restricted is pushed, the local file is untouched', async () => {
@@ -288,5 +311,28 @@ describe('restricted pages stay on the Folio server (GHSA-f4q8 B)', () => {
     expect(await remoteTree(s.bare)).not.toContain('guarded.md');
     expect(await remoteEverything(s.bare)).not.toContain('GUARDED-SECRET');
     expect(await fs.readFile(page.absPath, 'utf8')).toContain('GUARDED-SECRET');
+  });
+
+  it('9. a file only a restricted page names by ![[wikilink]] is not committed; one an open page shows too is', async () => {
+    const s = await connectedSpace('RL wikilink');
+    await fs.mkdir(path.join(s.dir, 'assets'), { recursive: true });
+    await fs.writeFile(path.join(s.dir, 'assets', 'wiki-only.png'), 'WIKI-ONLY-ATTACHMENT');
+    await fs.writeFile(path.join(s.dir, 'assets', 'wiki-both.png'), 'WIKI-BOTH-ATTACHMENT');
+    await fs.writeFile(path.join(s.dir, 'assets', 'wiki-ignored.png'), 'WIKI-IGNORED-ATTACHMENT');
+    const page = await newPage(s.slug, 'Closed', '# Closed\n\n![[wiki-only.png]] ![[wiki-both.png]]\n');
+    const ignored = await newPage(s.slug, 'Ignored', '# Ignored\n\n![[wiki-ignored.png]]\n');
+    await newPage(s.slug, 'Shown', '# Shown\n\n![[wiki-both.png]]\n');
+    await restrict(page.id);
+    await restrict(ignored.id);
+    await query('UPDATE spaces SET scan_ignore = $2 WHERE slug = $1', [s.slug, [ignored.relPath]]); // out of the index, its rule stays
+    await storage.scanSpace(s.slug);
+    expect(await storage.getEntry(ignored.id)).toBeUndefined();
+    expect((await gitSync.performSync(s.slug)).status).toBe('clean');
+    const tree = await remoteTree(s.bare);
+    expect(tree).toContain('assets/wiki-both.png');
+    expect(tree).not.toContain('assets/wiki-only.png');
+    expect(tree).not.toContain('assets/wiki-ignored.png');
+    expect(await remoteEverything(s.bare)).not.toMatch(/WIKI-(ONLY|IGNORED)-ATTACHMENT/);
+    expect(await fs.readFile(path.join(s.dir, 'assets', 'wiki-only.png'), 'utf8')).toBe('WIKI-ONLY-ATTACHMENT');
   });
 });

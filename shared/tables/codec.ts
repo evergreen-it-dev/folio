@@ -39,7 +39,7 @@
  * next read. That's what the round-trip test actually asserts: structural
  * (deep-equal) fidelity of the table, byte fidelity of the prose around it.
  */
-import * as matterNS from 'gray-matter';
+import { matter } from '../frontMatter.js';
 import { ulid } from 'ulidx';
 import {
   tableColumnSchema,
@@ -50,11 +50,6 @@ import {
   type TableRow,
 } from '../contracts.js';
 import { decodeCell, encodeCell } from './values.js';
-
-// gray-matter is CJS (`export =`); same interop fallback as server/storage.ts,
-// needed because Vite/Vitest's esbuild-based CJS interop can land the
-// callable on `.default` instead of the namespace object itself.
-const matter = (typeof matterNS === 'function' ? matterNS : (matterNS as unknown as { default: typeof matterNS }).default) as typeof matterNS;
 
 const BEGIN_MARKER = '<!-- folio:table:begin -->';
 const END_MARKER = '<!-- folio:table:end -->';

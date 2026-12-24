@@ -84,7 +84,7 @@ describe('export: OFM through the print (PDF) processor', () => {
 
 describe('export: OFM through the DOCX processor', () => {
   it('prints the same words into the document', async () => {
-    const buf = await renderDocx({ markdown: FIXTURE, entry: { space: 'x', title: 'Notes' } as never, baseUrl: 'https://folio.example.com' });
+    const buf = await renderDocx({ markdown: FIXTURE, entry: { space: 'x', title: 'Notes' } as never, baseUrl: 'https://folio.example.com', mayReadFile: async () => true });
     const xml = await (await JSZip.loadAsync(buf)).file('word/document.xml')!.async('string');
     const text = xml.replace(/<[^>]+>/g, '').replace(/&gt;/g, '>');
     expect(text).toContain('See Target note, the alias and Target note > Some Heading.');

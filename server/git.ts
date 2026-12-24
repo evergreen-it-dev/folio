@@ -6,7 +6,7 @@
  * called from inside that space's Redis advisory lock (server/db/redis.ts's
  * withSpaceLock) by the caller (server/storage.ts / server/gitSync.ts).
  */
-import { execFile } from 'node:child_process';
+import { execFile, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { appendFile, lstat, mkdir, readdir, stat, readFile, writeFile, rm } from 'node:fs/promises';
@@ -50,6 +50,33 @@ export class GitError extends Error {
   }
 }
 
+/** Git processes started here that may hold lock files. */
+const runningGit = new Set<ChildProcess>();
+
+function trackGit(child: ChildProcess): void {
+  runningGit.add(child);
+  const done = () => runningGit.delete(child);
+  child.once('exit', done).once('error', done);
+}
+
+/**
+ * Shutdown: a git still running when the process exits is SIGKILLed by the container and leaves its lock files.
+ * Waits up to `waitMs`, then sends SIGTERM, on which git removes them itself.
+ */
+export async function finishRunningGit(waitMs: number): Promise<void> {
+  const exited = (ms: number) => {
+    let timer: NodeJS.Timeout | undefined;
+    return Promise.race([
+      Promise.all([...runningGit].map((child) => new Promise((resolve) => child.once('exit', resolve).once('error', resolve)))),
+      new Promise((resolve) => (timer = setTimeout(resolve, ms))),
+    ]).finally(() => clearTimeout(timer));
+  };
+  await exited(waitMs);
+  if (runningGit.size === 0) return;
+  for (const child of runningGit) child.kill('SIGTERM');
+  await exited(1_000);
+}
+
 async function execGit(
   cwd: string,
   args: string[],
@@ -59,13 +86,15 @@ async function execGit(
 ): Promise<{ stdout: string; stderr: string }> {
   signal?.throwIfAborted();
   try {
-    const { stdout, stderr } = await execFileAsync('git', args, {
+    const running = execFileAsync('git', args, {
       cwd,
       timeout: timeoutMs,
       signal,
       maxBuffer: MAX_BUFFER,
       env: { ...process.env, ...env },
     });
+    trackGit(running.child);
+    const { stdout, stderr } = await running;
     return { stdout, stderr };
   } catch (err) {
     signal?.throwIfAborted();
@@ -499,6 +528,7 @@ export async function clone(
       if (err) reject(new GitError(args, stderr.trim() || err.message));
       else resolve();
     });
+    trackGit(child);
     child.stderr?.on('data', (chunk: Buffer | string) => {
       const text = String(chunk);
       stderr += text;
@@ -916,35 +946,72 @@ export async function currentBranch(dir: string): Promise<string> {
   return stdout.trim() || 'main';
 }
 
+/** One commit of `git log --follow`: what it did to the file (A/M/D/R/C/T, git's status letter) and the path the file had in it. */
+export interface FileRevision extends PageHistoryEntry {
+  status: string;
+  path: string;
+}
+
 /**
- * `git log --follow` for one file, mapped to PageHistoryEntry. Newest first,
- * capped at `max`. `askpassScript`/`spaceSlug`: in a partial clone,
- * `--follow`'s rename detection needs the historical blobs to diff against,
- * so it can lazily fetch from the promisor remote same as `mergeFetchedRemote`
- * above — pass the same credentials or it fails the same way.
+ * `git log --follow` for one file, newest first, capped at `max`. For a folder
+ * (an artifact) the path stays `relPath` and the status is `D` only when the
+ * commit did nothing but delete. `--follow` goes past the commit that created
+ * the file: to whatever was at the path before, and to a file it was copied
+ * from or merely resembles - which of the commits are a PAGE's own is decided
+ * by gitSync.ts. `askpassScript`/`spaceSlug`: in a partial clone, `--follow`'s
+ * rename detection needs the historical blobs to diff against, so it can
+ * lazily fetch from the promisor remote same as `mergeFetchedRemote` above -
+ * pass the same credentials or it fails the same way.
  */
-export async function fileHistory(
+export async function fileRevisions(
   dir: string,
   relPath: string,
-  max = 100,
+  max?: number,
   askpassScript?: string,
   spaceSlug?: string,
-): Promise<PageHistoryEntry[]> {
+): Promise<FileRevision[]> {
+  const mark = `\x1e${randomUUID()}\x1e`; // a commit subject or author cannot guess it
   const sep = '\x1f'; // unit separator: won't appear in a commit subject
-  const format = `%H${sep}%an${sep}%aI${sep}%s`;
+  const format = `${mark}%H${sep}%an${sep}%aI${sep}%s${mark}`;
   const { stdout } = await execGit(
     dir,
-    ['log', `--max-count=${max}`, `--pretty=format:${format}`, '--follow', '--', relPath],
+    ['log', '-z', ...(max === undefined ? [] : [`--max-count=${max}`]), `--pretty=format:${format}`, '--name-status', '--follow', '--', relPath],
     remoteAuthEnv(askpassScript, spaceSlug),
   );
-  if (!stdout.trim()) return [];
-  return stdout
-    .split('\n')
-    .filter(Boolean)
-    .map((line) => {
-      const [sha, author, date, ...rest] = line.split(sep);
-      return { sha, author, date, message: rest.join(sep) };
+  // <mark>header<mark>changes, again and again; changes = `<status> NUL <path> [NUL <path>] NUL ...` (-z leaves every path as it is).
+  const records = stdout.split(mark).slice(1);
+  return records
+    .filter((_, i) => i % 2 === 0)
+    .map((header, n) => {
+      const [sha, author, date, ...rest] = header.split(sep);
+      const fields = (records[2 * n + 1] ?? '').replace(/^[\0\n]+/, '').split('\0');
+      const changes: Array<{ status: string; path: string }> = [];
+      for (let i = 0; fields[i]; ) {
+        const status = fields[i][0];
+        const paths = status === 'R' || status === 'C' ? 2 : 1;
+        changes.push({ status, path: fields[i + paths] ?? relPath });
+        i += paths + 1;
+      }
+      const one = changes.length === 1 && !changes[0].path.startsWith(`${relPath}/`) ? changes[0] : undefined;
+      const status = one?.status ?? (changes.length > 0 && changes.every((change) => change.status === 'D') ? 'D' : 'M');
+      return { sha, author, date, message: rest.join(sep), status, path: one?.path ?? relPath };
     });
+}
+
+/** `<sha>:<path>`, one argument to git: a revision that starts with a dash would be read as an option instead. */
+function fileAt(sha: string, relPath: string): string {
+  if (sha.startsWith('-')) throw new GitError(['show'], 'invalid revision');
+  return `${sha}:${relPath}`;
+}
+
+/** `fileRevisions` as the plain list of commits. */
+export async function fileHistory(dir: string, relPath: string, max = 100, askpassScript?: string, spaceSlug?: string): Promise<PageHistoryEntry[]> {
+  return (await fileRevisions(dir, relPath, max, askpassScript, spaceSlug)).map(({ sha, author, date, message }) => ({ sha, author, date, message }));
+}
+
+/** Does `relPath` (a file or a folder) exist in commit `sha`? */
+export async function pathExistsAt(dir: string, sha: string, relPath: string): Promise<boolean> {
+  return (await execGit(dir, ['ls-tree', '--name-only', sha, '--', relPath])).stdout.trim() !== '';
 }
 
 /**
@@ -960,7 +1027,7 @@ export async function showFileAt(
   askpassScript?: string,
   spaceSlug?: string,
 ): Promise<string> {
-  const { stdout } = await execGit(dir, ['show', `${sha}:${relPath}`], remoteAuthEnv(askpassScript, spaceSlug));
+  const { stdout } = await execGit(dir, ['show', fileAt(sha, relPath)], remoteAuthEnv(askpassScript, spaceSlug));
   return stdout;
 }
 
@@ -976,8 +1043,9 @@ export async function showFileBytesAt(
   askpassScript?: string,
   spaceSlug?: string,
 ): Promise<Buffer> {
+  const object = fileAt(sha, relPath);
   try {
-    const { stdout } = await execFileAsync('git', ['show', `${sha}:${relPath}`], {
+    const { stdout } = await execFileAsync('git', ['show', object], {
       cwd: dir,
       timeout: GIT_TIMEOUT_MS,
       maxBuffer: MAX_BUFFER,
@@ -987,41 +1055,13 @@ export async function showFileBytesAt(
     return stdout;
   } catch (err) {
     const e = err as { stderr?: Buffer | string; message: string };
-    throw new GitError(['show', `${sha}:${relPath}`], e.stderr ? e.stderr.toString() : e.message);
+    throw new GitError(['show', object], e.stderr ? e.stderr.toString() : e.message);
   }
-}
-
-/**
- * Finds `sha` (full or abbreviated) in the history of the file now at `relPath`,
- * following renames, and returns the full sha with the path the file had in
- * that commit. A file page whose extension was replaced (deck.pptx -> deck.pdf)
- * lives under a different name in its older commits. Null when `sha` is not in
- * the file's history.
- */
-export async function pathAtRevisionSha(
-  dir: string,
-  relPath: string,
-  sha: string,
-  askpassScript?: string,
-  spaceSlug?: string,
-): Promise<{ sha: string; path: string } | null> {
-  const mark = '\x1e';
-  const { stdout } = await execGit(
-    dir,
-    ['-c', 'core.quotepath=false', 'log', '--follow', '--name-only', `--pretty=format:${mark}%H`, '--', relPath],
-    remoteAuthEnv(askpassScript, spaceSlug),
-  );
-  const wanted = sha.toLowerCase();
-  for (const record of stdout.split(mark)) {
-    const [head, ...names] = record.split('\n').filter((line) => line.length > 0);
-    if (head && head.toLowerCase().startsWith(wanted) && names.length > 0) return { sha: head, path: names[0] };
-  }
-  return null;
 }
 
 /** Size in bytes of the blob at `sha:path` (`git cat-file -s`), without reading it. */
 export async function fileSizeAt(dir: string, sha: string, relPath: string, askpassScript?: string, spaceSlug?: string): Promise<number> {
-  const { stdout } = await execGit(dir, ['cat-file', '-s', `${sha}:${relPath}`], remoteAuthEnv(askpassScript, spaceSlug));
+  const { stdout } = await execGit(dir, ['cat-file', '-s', fileAt(sha, relPath)], remoteAuthEnv(askpassScript, spaceSlug));
   return Number.parseInt(stdout.trim(), 10);
 }
 
@@ -1474,15 +1514,23 @@ async function holdRestricted(dir: string, set: RestrictedSet | null, incoming: 
   if (!set || isEmptySet(set)) return [];
   const { mkdir, rename, lstat } = await import('node:fs/promises');
   const heldRoot = await heldRootOf(dir);
-  const held: string[] = [];
+  const local: string[] = [];
   for (const p of incoming) {
-    if (!isRestrictedPath(set, p)) continue;
-    const st = await lstat(path.join(dir, p)).catch(() => null);
-    if (!st?.isFile()) continue;
-    const target = path.join(heldRoot, p);
-    await mkdir(path.dirname(target), { recursive: true });
-    await rename(path.join(dir, p), target);
-    held.push(p);
+    if (!isRestrictedPath(set, p) || !(await lstat(path.join(dir, p)).catch(() => null))?.isFile()) continue;
+    // A copy an earlier, failed sync could not put back is the only one there is: never replace it. Checked before anything moves.
+    if (await lstat(path.join(heldRoot, p)).then(() => true, () => false)) throw new Error(`a local copy of the restricted file "${p}" is still set aside in .git/folio-held; restore it before syncing`);
+    local.push(p);
+  }
+  const held: string[] = [];
+  try {
+    for (const p of local) {
+      await mkdir(path.dirname(path.join(heldRoot, p)), { recursive: true });
+      await rename(path.join(dir, p), path.join(heldRoot, p));
+      held.push(p);
+    }
+  } catch (err) {
+    for (const p of held) await rename(path.join(heldRoot, p), path.join(dir, p)).catch(() => undefined);
+    throw err;
   }
   return held;
 }

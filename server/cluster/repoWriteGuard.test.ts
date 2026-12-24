@@ -13,9 +13,10 @@ const SERVER = path.resolve(import.meta.dirname, '..');
 const ALLOWLIST: Array<{ file: string; why: string; only?: RegExp }> = [
   { file: 'atomicWrite.ts', why: 'the write primitive itself (temp file + rename); repo targets go through its hook' },
   { file: 'cluster/lateWrite.ts', why: 'the late-write protocol: every raw call is inside a fenced, recorded mutation' },
-  { file: 'cluster/recovery.ts', why: '.git internals only (stale lock quarantine)' },
+  { file: 'gitLocks.ts', why: '.git internals only (stale lock quarantine and the volume clock probe)' },
   { file: 'git.ts', why: 'git internals and .git/folio-held parking, owned by git operations' },
   { file: 'trash/service.ts', why: 'restore paths belong to Stage 1 item 8 (pending); scans adopt restored files' },
+  { file: 'trash/restoring.ts', why: 'the moves of an interrupted restore, split out of trash/service.ts: same reason' },
   { file: 'artifact/bundle.ts', why: 'temp staging directory and orphan temp cleanup only; the swap is replaceRepoDir' },
   { file: 'storage.ts', why: 'legacy data/spaces migration at boot, and cleanup of a space whose creation failed', only: /fs\.rename\(from, to\)|fs\.rm\(repoDir\(slug\)/ },
   { file: 'gitCredentials.ts', why: 'data/system (tokens, askpass), never a space repository' },

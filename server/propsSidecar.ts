@@ -28,6 +28,7 @@ import type { PageKind } from '../shared/contracts.js';
 import { readFrontmatterBlock, writeFrontmatterKeys, type FrontmatterKeyEdit } from './frontmatter.js';
 import { writeFileAtomic } from './atomicWrite.js';
 import { readRepoTextFile, removeRepoPath, repairIfStaleLateWrite } from './cluster/lateWrite.js';
+import { isInsideOwnRepo } from './repoBoundary.js';
 
 export const SIDECAR_DIR = '.folio';
 export const SIDECAR_SUFFIX = '.props.yaml';
@@ -64,6 +65,8 @@ function absOf(contentRoot: string, rel: string): string {
 
 /** Every directory from `.folio` down to `relDir` is a real directory (true when one is missing: nothing to read, mkdir makes real ones). */
 async function dirsAreSafe(contentRoot: string, relDir: string): Promise<boolean> {
+  // lstat below sees links under the content root, not a content root that is one itself.
+  if (!(await isInsideOwnRepo(path.join(contentRoot, relDir)))) return false;
   let abs = contentRoot;
   for (const part of relDir.split('/')) {
     abs = path.join(abs, part);

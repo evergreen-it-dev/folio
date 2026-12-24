@@ -274,6 +274,17 @@ describe('bases: a view over the pages the reader may open (real PG)', () => {
     expect(await fs.readFile(path.join(storage.getSpaceDir(slug), 'Broken.base'), 'utf8')).toBe(before);
   });
 
+  it('a regular expression that backtracks for ever is cut off instead of holding the server', async () => {
+    const page = ids['projects/beta.md'];
+    const source = `views:\n  - type: table\n    name: T\n    order: [file.name, formula.slow]\nformulas:\n  slow: '/(a|a)*b/.matches("${'a'.repeat(27)}")'\n`;
+    const started = Date.now();
+    const r = await send<BaseQueryResponse>('POST', `/api/spaces/${slug}/base/preview`, 'viewer', { source, pageId: page });
+    expect(r.status).toBe(200);
+    expect(r.body.rows).toEqual([]);
+    expect(JSON.stringify(r.body)).toContain('too expensive');
+    expect(Date.now() - started).toBeLessThan(5000);
+  }, 120_000);
+
   it('a ```base block preview sees `this` = the embedding page', async () => {
     const source = 'filters: file.hasLink(this.file)\nviews:\n  - type: list\n    name: Links here\n';
     const r = await send<BaseQueryResponse>('POST', `/api/spaces/${slug}/base/preview`, 'viewer', { source, pageId: ids['projects/beta.md'] });

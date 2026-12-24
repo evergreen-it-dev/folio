@@ -27,6 +27,9 @@ const entries = new Set<Entry>();
 /** WebSocket close code for "your session ended" (private-use range 4000-4999). */
 export const SESSION_ENDED_CLOSE_CODE = 4401;
 
+/** How long a closed socket may take to answer the close handshake before it is cut. */
+export const SOCKET_TERMINATE_MS = 2000;
+
 export function hashSessionToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
@@ -51,7 +54,7 @@ function closeMatching(match: (entry: Entry) => boolean): number {
     try {
       entry.socket.close(SESSION_ENDED_CLOSE_CODE, 'session ended');
       // A peer that never answers the close handshake must not keep the connection alive.
-      setTimeout(() => entry.socket.terminate?.(), 2000).unref?.();
+      setTimeout(() => entry.socket.terminate?.(), SOCKET_TERMINATE_MS).unref?.();
     } catch {
       entry.socket.terminate?.();
     }

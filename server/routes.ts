@@ -131,6 +131,7 @@ import { recordPageChange, snapshotPageChange } from './pageChanges.js';
 import * as bootScan from './bootScan.js';
 import { isGitHubConnectEnabled } from './auth/githubConnect.js';
 import { parseBaseConfig } from '../shared/bases/parse.js';
+import { assertInsideOwnRepo } from './repoBoundary.js';
 
 /**
  * Round 29: the shape every board write on this file funnels through — the
@@ -292,7 +293,7 @@ export function registerRoutes(app: FastifyInstance): void {
     if (!claimed) throw gone('this invite is no longer valid (exhausted, revoked, or expired)');
 
     let user = current;
-    if (claimed.isAdmin && !user.isAdmin) user = await authStore.updateUser(user.id, { isAdmin: true });
+    if (claimed.isAdmin && !user.isAdmin) user = await authStore.updateUser(user.id, { isAdmin: true }, { actorId: user.id });
     for (const membership of claimed.memberships) {
       const existing = await authStore.getMembershipRole(membership.space, user.id);
       if (!session.roleAtLeast(existing, membership.role)) {
@@ -392,7 +393,7 @@ export function registerRoutes(app: FastifyInstance): void {
     }
 
     try {
-      const dirs = await gitTree.listRepoTreeDirs(repoUrl, branch, path, token);
+      const dirs = await gitTree.listRepoTreeDirs(repoUrl, branch, path, token, request.authUser!.id);
       // `.obsidian/` among the folders = this path is an Obsidian vault (the create-space dialog turns light footprint on for it).
       return dirs.includes('.obsidian') ? { dirs, vault: true } : { dirs };
     } catch (err) {
@@ -460,6 +461,8 @@ export function registerRoutes(app: FastifyInstance): void {
   // this is how an instance admin sees which space, if any, failed to index — the
   // host's own logs aren't reachable from here.
   app.get('/api/admin/boot-scan', async (request) => {
+    // Cookie-only, like every other admin endpoint: scan errors name spaces and files.
+    session.requireCookieAuth(request);
     session.requireInstanceAdmin(request);
     return bootScan.getBootScanStatus();
   });
@@ -649,8 +652,9 @@ export function registerRoutes(app: FastifyInstance): void {
 
   app.get('/api/spaces/:space/templates', async (request) => {
     const { space } = request.params as { space: string };
-    await session.requireSpaceRole(request, space, 'viewer');
-    const templates: TemplateListItem[] = await storage.listTemplates(space);
+    const role = await session.requireSpaceRole(request, space, 'viewer');
+    const allowed = await session.readablePageIds(request.authUser!, space, role);
+    const templates: TemplateListItem[] = (await storage.listTemplates(space)).filter((template) => allowed.has(template.id));
     return { templates };
   });
 
@@ -1134,6 +1138,7 @@ export function registerRoutes(app: FastifyInstance): void {
     // @fastify/static registered (unlike the separate /files/ scope in
     // server/fileAccess.ts), so a plain read stream is the simplest way to
     // avoid holding a 50MB+ file in memory.
+    await assertInsideOwnRepo(entry.absPath);
     return reply.send(fsSync.createReadStream(entry.absPath));
   });
 
@@ -1757,7 +1762,11 @@ export function registerRoutes(app: FastifyInstance): void {
     return created;
   });
 
-  /** Round 23 follow-up: flip includeChildren on an existing link — same creator-or-space-admin gate as revoke below (it can WIDEN what an already-distributed link exposes). */
+  /**
+   * Round 23 follow-up: flip includeChildren on an existing link. It can WIDEN what an already-distributed link exposes,
+   * and it answers with the live URL of every link of the page, so it needs what listing and creating need: a CURRENT
+   * editor role. Having created the link once is not enough (revoking one's own link, below, only takes access away).
+   */
   app.patch('/api/shares/:id', async (request) => {
     const { id } = request.params as { id: string };
     session.requireCookieAuth(request);
@@ -1765,15 +1774,9 @@ export function registerRoutes(app: FastifyInstance): void {
     session.requireWriteScope(request);
     const share = await shares.getShareForRevoke(id);
     if (!share) throw notFound('share link');
-    const entry = await storage.requireEntry(share.pageId);
-    const user = request.authUser!;
-    const isCreator = share.createdBy === user.id;
-    const role = await session.effectivePageRole(user, entry);
-    if (!isCreator && !session.roleAtLeast(role, 'editor')) {
-      throw forbidden('only the link creator or a page editor can change it');
-    }
+    await session.requirePageRole(request, share.pageId, 'editor');
     await shares.setShareIncludeChildren(id, body.includeChildren);
-    recordAudit(user.id, 'share.updated', id, { includeChildren: body.includeChildren });
+    recordAudit(request.authUser!.id, 'share.updated', id, { includeChildren: body.includeChildren });
     const list: ShareLinkInfo[] = await shares.listSharesForPage(share.pageId, requestOrigin(request));
     return { shares: list };
   });
