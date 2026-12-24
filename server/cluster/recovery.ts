@@ -56,7 +56,7 @@ async function staleLockFiles(gitDir: string): Promise<string[]> {
 }
 
 /**
- * One space's git working tree made usable again: initialized if missing, stale locks moved aside (not deleted: a
+ * One space's git working tree made usable again: initialized if local and missing, stale locks moved aside (not deleted: a
  * remote kernel may still hold one), an interrupted merge aborted, parked restricted files put back.
  */
 export async function recoverSpaceGit(slug: string, ctx?: AcquireContext): Promise<{ initialized: boolean; locks: number; mergeAborted: boolean; restored: number; collisions: number }> {
@@ -66,14 +66,28 @@ export async function recoverSpaceGit(slug: string, ctx?: AcquireContext): Promi
   check();
   const dir = path.join(REPOS_DIR, slug);
   // A transient volume error is not an invitation to initialize a new repository.
-  const hasRepo = await fs.stat(path.join(dir, '.git')).then(() => true, (err) => {
+  // An unfinished `.git` counts as none: git would skip it and work on an enclosing repository.
+  const hasRepo = await fs.stat(path.join(dir, '.git')).then(async () => !(await git.isUnfinishedRepository(dir)), (err) => {
     if (err.code === 'ENOENT') return false;
     throw err;
   });
   if (!hasRepo) {
     check();
-    await git.initWithCommit(dir, 'folio: initialize repository');
-    return { initialized: true, locks: 0, mergeAborted: false, restored: 0, collisions: 0 };
+    const local = await storage.canInitializeSpaceRepository(slug);
+    check();
+    if (!local) return { initialized: false, locks: 0, mergeAborted: false, restored: 0, collisions: 0 };
+    // Nothing was interrupted here, so a folder git cannot take in (an unreadable file) does not stop the acquisition:
+    // the scan tries once more and the space is served without history, as in single-instance mode.
+    const initialized = await git.ensureRepository(dir, 'folio: initialize repository', ctx?.signal).then(
+      (r) => r.created,
+      (err) => {
+        check();
+        // eslint-disable-next-line no-console
+        console.error(`[cluster] ${slug}: could not create a git repository:`, err);
+        return false;
+      },
+    );
+    return { initialized, locks: 0, mergeAborted: false, restored: 0, collisions: 0 };
   }
   const gitDir = (await runGit(dir, ['rev-parse', '--absolute-git-dir'], ctx?.signal)).trim();
   const locks = await staleLockFiles(gitDir);

@@ -14,6 +14,14 @@ import { AcquisitionAborted, acquireAllSpaces, recoverSpaceGit } from './recover
 import { runSweeperOnce } from './sweeper.js';
 import { runGit } from './gitExec.js';
 
+// A temporary REPOS_DIR: no real data/repos is touched.
+vi.mock('../reposDir.js', async () => {
+  const { mkdtemp, realpath } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  return { REPOS_DIR: await realpath(await mkdtemp(join(tmpdir(), 'folio-recovery-'))) };
+});
+
 /** AC7: a space left by a leader killed mid-merge, with stale locks and parked restricted files, plus the sweeper. */
 let teardown: () => Promise<void>;
 const slugs: string[] = [];
@@ -25,6 +33,7 @@ beforeAll(async () => {
 afterAll(async () => {
   for (const s of slugs) await fs.rm(path.join(REPOS_DIR, s), { recursive: true, force: true });
   await teardown();
+  await fs.rm(REPOS_DIR, { recursive: true, force: true });
 });
 
 async function space(): Promise<string> {
@@ -86,12 +95,44 @@ describe('recoverSpaceGit (AC7)', () => {
     expect(await fs.readFile(lock, 'utf8')).toBe('new owner');
   });
 
+  it('leaves a missing checkout of a remote space for sync to report', async () => {
+    const dir = await space();
+    const slug = path.basename(dir);
+    await query("INSERT INTO spaces (slug, name, repo_url, branch, status) VALUES ($1, 'Remote', 'https://git.example.com/acme/docs.git', 'main', 'clean')", [slug]);
+    expect((await recoverSpaceGit(slug)).initialized).toBe(false);
+    await expect(fs.stat(path.join(dir, '.git'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('initializes a space directory that has no repository', async () => {
     const dir = await space();
+    await query("INSERT INTO spaces (slug, name, branch, status) VALUES ($1, 'Local', 'main', 'local')", [path.basename(dir)]);
     await fs.writeFile(path.join(dir, 'docs', 'x.md'), 'x\n');
     const r = await recoverSpaceGit(path.basename(dir));
     expect(r.initialized).toBe(true);
     expect((await runGit(dir, ['log', '--format=%s'])).trim()).toBe('folio: initialize repository');
+  });
+
+  it('finishes a repository an earlier start left without HEAD', async () => {
+    const dir = await space();
+    await query("INSERT INTO spaces (slug, name, branch, status) VALUES ($1, 'Local', 'main', 'local')", [path.basename(dir)]);
+    await fs.writeFile(path.join(dir, 'docs', 'x.md'), 'x\n');
+    await fs.mkdir(path.join(dir, '.git'));
+    await fs.writeFile(path.join(dir, '.git', 'folio-first-commit'), '');
+    expect((await recoverSpaceGit(path.basename(dir))).initialized).toBe(true);
+    expect((await runGit(dir, ['log', '--format=%s'])).trim()).toBe('folio: initialize repository');
+  });
+
+  it('does not stop on a folder without a repository that git cannot take in', async () => {
+    const dir = await space();
+    await query("INSERT INTO spaces (slug, name, branch, status) VALUES ($1, 'Local', 'main', 'local')", [path.basename(dir)]);
+    await fs.writeFile(path.join(dir, 'docs', 'x.md'), 'x\n', { mode: 0o000 });
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect((await recoverSpaceGit(path.basename(dir))).initialized).toBe(false);
+      expect(String(error.mock.calls[0]![0])).toContain('could not create a git repository');
+    } finally {
+      error.mockRestore();
+    }
   });
 });
 
