@@ -98,12 +98,14 @@ import * as gitTree from './gitTree.js';
 import { GitTreePathNotFoundError } from './gitTree.js';
 import * as shares from './shares.js';
 import { resolveShareScope } from './export/shareScope.js';
-import { shareMayReadFile } from './fileAccess.js';
+import { mayReadFile } from './fileAccess.js';
+import { adoptSpace, failedUpgrades } from './fileAdoption.js';
+import * as fileOwners from './fileOwners.js';
 import { subtreeFromCollected } from './export/collect.js';
 import * as invites from './invites.js';
 import * as confluenceImport from './confluenceImport.js';
 import { recordAudit } from './audit.js';
-import { badRequest, conflict, forbidden, gone, notFound, tooManyRequests } from './errors.js';
+import { HttpError, badRequest, conflict, forbidden, gone, notFound, tooManyRequests } from './errors.js';
 import { resolveTextLanguage } from './serverText.js';
 import { createStarterWritingRules } from './writingRules.js';
 import { parseBody, queryString } from './validate.js';
@@ -173,6 +175,8 @@ export interface AdminSpaceMember {
 
 /** One space as GET /api/admin/spaces reports it. The route returns a BARE ARRAY of these (no {spaces:...} wrapper) — matches what the SHELL-side admin/spaces page was already built against. */
 export interface AdminSpaceInfo {
+  /** The upgrade to file owners failed here: the space follows the older rule until a retry. */
+  fileUpgradeFailed?: boolean;
   slug: string;
   name: string;
   /** 'remote' iff the space has an `origin` configured (SpaceInfo.git.repoUrl is set) — matches gitSync's own "has a remote at all" notion, not the current sync status. */
@@ -189,6 +193,7 @@ export interface AdminSpaceInfo {
 /** Exported (not just inline in the route below) so it's directly unit-testable without a Fastify app/HTTP layer — see server/routes.test.ts. */
 export async function buildAdminSpacesList(viewer: User): Promise<AdminSpaceInfo[]> {
   const spaces = await storage.listSpaces();
+  const upgradeFailed = await failedUpgrades();
   const result: AdminSpaceInfo[] = [];
   for (const s of spaces) {
     const members = await authStore.listMembersWithDetails(s.slug);
@@ -214,6 +219,7 @@ export async function buildAdminSpacesList(viewer: User): Promise<AdminSpaceInfo
       visibility: s.visibility ?? 'private',
       adminCount: flatMembers.filter((m) => m.role === 'admin').length,
       git: gitInfo,
+      ...(upgradeFailed.has(s.slug) ? { fileUpgradeFailed: true } : {}),
     });
   }
   return result;
@@ -475,6 +481,19 @@ export function registerRoutes(app: FastifyInstance): void {
     session.requireCookieAuth(request);
     session.requireInstanceAdmin(request);
     return buildAdminSpacesList(request.authUser!);
+  });
+
+  /** Retry of the upgrade to file owners for one space (fileAdoption.ts) where it failed. */
+  app.post('/api/admin/spaces/:space/file-upgrade', async (request) => {
+    assertNotDemoAccount(request.authUser!, 'Retrying a file upgrade');
+    session.requireCookieAuth(request);
+    session.requireWriteScope(request);
+    const admin = session.requireInstanceAdmin(request);
+    const { space } = request.params as { space: string };
+    if (!(await storage.spaceExists(space))) throw notFound('space');
+    const result = await adoptSpace(space);
+    recordAudit(admin.id, 'space.file_upgrade', space, { files: result.files, ...(result.error ? { error: result.error } : {}) });
+    return result.error ? { ok: false, error: result.error } : { ok: true };
   });
 
   app.get('/api/admin/spaces/:space/export.zip', async (request, reply) => {
@@ -891,7 +910,13 @@ export function registerRoutes(app: FastifyInstance): void {
     const info = await storage.getSpaceInfo(space);
     let result: UploadAssetResponse;
     if (info?.assetMode === 'repo') {
-      result = await storage.saveAssetIntoRepo(space, file.filename, buffer);
+      // The file belongs to a page from the moment it exists (docs/spec-file-owners.md). The field comes before the file.
+      const field = file.fields.pageId;
+      const pageId = !Array.isArray(field) && field?.type === 'field' && typeof field.value === 'string' ? field.value : '';
+      if (!pageId) throw new HttpError(400, 'this tab is out of date: reload the page and upload again', 'page_required');
+      const owner = await session.requirePageRole(request, pageId, 'editor');
+      if (owner.space !== space) throw notFound('page');
+      result = await storage.saveAssetIntoRepo(space, file.filename, buffer, fileOwners.uploadClaim(space, pageId, request.authUser!.id, buffer));
       // A new file in the working tree: attribute it to the uploader and let the
       // standard debounced auto-commit pick it up (commitAll stages everything,
       // so assets/ rides along with the page edit that references it).
@@ -937,6 +962,7 @@ export function registerRoutes(app: FastifyInstance): void {
     const parentPathField = file.fields.parentPath;
     const parentPathValue = !Array.isArray(parentPathField) && parentPathField?.type === 'field' ? parentPathField.value : undefined;
     const parentPath = typeof parentPathValue === 'string' ? parentPathValue : '';
+    await session.requireAgentWriteAllowed(request.authUser!, space, parentPath);
 
     // Name and magic-byte checks are shared with the replace route (filePages.ts).
     if (!/\.pdf$/i.test(file.filename) && !officeFormat(file.filename)) throw badRequest('expected a .pdf, .docx, .xlsx or .pptx file');
@@ -1423,7 +1449,7 @@ export function registerRoutes(app: FastifyInstance): void {
     const author = { name: request.authUser!.name, email: request.authUser!.email };
     gitSync.recordEditor(entry.space, author);
     // Rewrites links broken by the new location and commits the move as one unit (collab.movePage).
-    const result = await collab.movePage(id, body.toParentPath, author);
+    const result = await collab.movePage(id, body.toParentPath, author, request.authUser!);
     const after = snapshotPageChange(await storage.requireEntry(id));
     if (before.path !== after.path) await recordPageChange(request.authUser!.id, 'page.move', id, entry.space, before, after);
     gitSync.noteActivity(entry.space);
@@ -1441,7 +1467,7 @@ export function registerRoutes(app: FastifyInstance): void {
 
     gitSync.recordEditor(body.toSpace, { name: request.authUser!.name, email: request.authUser!.email });
     // What this caller may not take along (pages page access hides from them, their private files, .agent) and whose the restricted copies become.
-    const scope = await resolveCopyScope(request.authUser!, entry, body.includeChildren);
+    const scope = await resolveCopyScope(request.authUser!, entry, body.includeChildren, request.tokenScopes === undefined);
     const result = await storage.copyPage(id, body.toSpace, body.toParentPath, await liveCopyContent(entry), body.includeChildren, scope);
     const after = snapshotPageChange(await storage.requireEntry(result.id));
     await recordPageChange(request.authUser!.id, 'page.copy', result.id, body.toSpace, undefined, after);
@@ -1464,7 +1490,7 @@ export function registerRoutes(app: FastifyInstance): void {
     await session.requireAgentWriteAllowed(request.authUser!, entry.space, storage.duplicateParentPath(entry));
 
     gitSync.recordEditor(entry.space, { name: request.authUser!.name, email: request.authUser!.email });
-    const scope = await resolveCopyScope(request.authUser!, entry, true);
+    const scope = await resolveCopyScope(request.authUser!, entry, true, request.tokenScopes === undefined);
     const result = await storage.duplicatePage(id, await liveCopyContent(entry), body.title, scope);
     const after = snapshotPageChange(await storage.requireEntry(result.id));
     await recordPageChange(request.authUser!.id, 'page.copy', result.id, entry.space, undefined, after);
@@ -1491,7 +1517,7 @@ export function registerRoutes(app: FastifyInstance): void {
     await session.requireAgentWriteAllowed(user, body.space, parentPath);
 
     gitSync.recordEditor(body.space, { name: user.name, email: user.email });
-    const scope = await resolveCopyScope(user, template, true);
+    const scope = await resolveCopyScope(user, template, true, request.tokenScopes === undefined);
     const result = await storage.createFromTemplate(template.id, body.space, parentPath, {
       title: body.title,
       author: user.name,
@@ -1520,7 +1546,7 @@ export function registerRoutes(app: FastifyInstance): void {
     if (entry.isIndex && entry.dirPath === '') throw badRequest('the space root cannot be a template');
 
     gitSync.recordEditor(entry.space, { name: user.name, email: user.email });
-    const scope = await resolveCopyScope(user, entry, body.includeChildren);
+    const scope = await resolveCopyScope(user, entry, body.includeChildren, request.tokenScopes === undefined);
     const result = await storage.makeTemplate(id, { includeChildren: body.includeChildren, liveContent: await liveCopyContent(entry), scope, title: body.title });
     if (body.description) await setTemplateDescription(result.id, body.description, user);
     const after = snapshotPageChange(await storage.requireEntry(result.id));
@@ -1570,7 +1596,7 @@ export function registerRoutes(app: FastifyInstance): void {
     session.requireWriteScope(request);
     const author = { name: request.authUser!.name, email: request.authUser!.email };
     gitSync.recordEditor(entry.space, author);
-    const result = await collab.renamePageSlug(id, body.slug, author);
+    const result = await collab.renamePageSlug(id, body.slug, author, request.authUser!);
     const after = snapshotPageChange(await storage.requireEntry(id));
     if (before.path !== after.path) await recordPageChange(request.authUser!.id, 'page.slug', id, entry.space, before, after);
     return result;
@@ -1877,6 +1903,7 @@ export function registerRoutes(app: FastifyInstance): void {
     // Every refusal (403 on the target, 400 on the URL or the credential) comes before anything is created or saved.
     const mayImportInto = async (slug: string) => {
       await session.requireSpaceRole(request, slug, 'editor');
+      await session.requireAgentWriteAllowed(user, slug, body.targetPath);
       if (request.tokenScopes !== undefined) await proposals.assertTokenMayWriteDirect(slug, 'importing from Confluence');
     };
 
@@ -2096,7 +2123,7 @@ export function registerPublicShareRoutes(app: FastifyInstance): void {
     for (const link of all) {
       const isFile = link.kind === 'asset' || (link.kind === 'page' && !/\.mdx?$/i.test(link.targetPath) && /\.[a-z0-9]+$/i.test(link.targetPath));
       if (!isFile || !link.targetPath) continue;
-      if (!(await shareMayReadFile(scope, scope.root.space, link.targetPath))) continue;
+      if (!(await mayReadFile({ kind: 'share', scope }, scope.root.space, link.targetPath))) continue;
       links.push({ ...link, kind: 'asset', targetPageId: null, fragment: null, fragmentKind: null, fragmentResolved: null, displayText: null, context: '' });
     }
     return { links };

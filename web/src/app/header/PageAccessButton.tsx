@@ -57,6 +57,21 @@ export function PageAccessDialog({ pageId, space, onClose }: PageAccessButtonPro
   const [groupGrants, setGroupGrants] = useState<Record<string, PageAccessGrantRole | ''>>({});
   const [saving, setSaving] = useState(false);
   const { queryKey, data } = usePageAccess(pageId);
+  // Asked only when this dialog is about to close the page: what stays in sight elsewhere and what goes missing.
+  const restricting = !!data?.canManage && data.visibility === 'space' && mode !== 'space';
+  const files = useQuery({ queryKey: ['restrict-preview', pageId], queryFn: () => api.previewRestrict(pageId), enabled: restricting, staleTime: 0 });
+  // Always, not only while restricting: what of this page is in sight elsewhere, and the way to take it back.
+  const shown = useQuery({ queryKey: ['files-shown', pageId], queryFn: () => api.getShownFiles(pageId), enabled: !!data?.canManage, staleTime: 0 });
+  const staysVisible = Math.max(shown.data?.files ?? 0, restricting ? (files.data?.staysVisible ?? 0) : 0);
+
+  async function stopShowing(path: string, target: string) {
+    try {
+      await api.stopShowingFile(pageId, `/files/${encodeURIComponent(space)}/${path.split('/').map(encodeURIComponent).join('/')}`, target);
+      await Promise.all(['files-shown', 'restrict-preview'].map((key) => queryClient.invalidateQueries({ queryKey: [key, pageId] })));
+    } catch (error) {
+      showToast(error instanceof ApiError ? error.message : t('pageAccess.saveFailed'), 'error');
+    }
+  }
 
   useEffect(() => {
     if (!data) return;
@@ -129,6 +144,28 @@ export function PageAccessDialog({ pageId, space, onClose }: PageAccessButtonPro
         <AccessChoice checked={mode === 'me'} disabled={!data.canManage} onChange={() => setMode('me')} title={t('pageAccess.onlyMe')} detail={t('pageAccess.onlyMeHint')} />
         <AccessChoice checked={mode === 'custom'} disabled={!data.canManage} onChange={() => setMode('custom')} title={t('pageAccess.custom')} detail={t('pageAccess.customHint')} />
       </div>
+
+      {(staysVisible > 0 || (restricting && (files.data?.stopsShowing ?? 0) > 0)) && (
+        <div className="mt-4 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm dark:border-amber-700 dark:bg-amber-950" data-testid="page-access-files">
+          {staysVisible > 0 && <p>{t('pageAccess.filesStayVisible', { count: staysVisible })}</p>}
+          {(shown.data?.items.length ?? 0) > 0 && (
+            <ul className="mt-1 max-h-32 overflow-y-auto text-xs">
+              {shown.data!.items.map((item) => (
+                <li key={`${item.path} ${item.pageId}`} className="flex items-center justify-between gap-3 py-0.5">
+                  <span className="min-w-0 truncate">
+                    {item.path.split('/').pop()} · {item.title}
+                  </span>
+                  <button type="button" className="shrink-0 underline underline-offset-2" onClick={() => void stopShowing(item.path, item.pageId)}>
+                    {t('pageAccess.stopShowing')}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {(shown.data?.hiddenPages ?? 0) > 0 && <p className="mt-1 text-xs">{t('pageAccess.shownOnHidden', { count: shown.data!.hiddenPages })}</p>}
+          {restricting && (files.data?.stopsShowing ?? 0) > 0 && <p>{t('pageAccess.pagesStopShowing', { count: files.data!.stopsShowing })}</p>}
+        </div>
+      )}
 
       {mode === 'custom' && (
         <div className="mt-4 max-h-72 divide-y divide-neutral-200 overflow-y-auto rounded-lg border border-neutral-200 dark:divide-neutral-800 dark:border-neutral-700">

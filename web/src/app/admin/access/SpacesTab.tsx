@@ -87,6 +87,16 @@ export function SpacesTab({ matrix }: SpacesTabProps) {
     onError: (err) => showToast(errorText(err, 'admin.spaces.deleteFailed')),
   });
 
+  const fileUpgrade = useMutation({
+    mutationFn: (slug: string) => api.retryFileUpgrade(slug),
+    onSuccess: (result) => {
+      queryClient.invalidateQueries({ queryKey: ['admin', 'spaces'] });
+      if (result.ok) showToast(t('admin.spaces.fileUpgradeDone'), 'info');
+      else showToast(t('admin.spaces.fileUpgradeFailed'), 'error');
+    },
+    onError: (err) => showToast(errorText(err, 'admin.spaces.fileUpgradeFailed')),
+  });
+
   function toggleExpanded(slug: string) {
     setExpanded((prev) => {
       const next = new Set(prev);
@@ -132,6 +142,15 @@ export function SpacesTab({ matrix }: SpacesTabProps) {
                     <td className="px-3 py-2">
                       <div className="font-medium text-neutral-900 dark:text-neutral-100">{space.name}</div>
                       <div className="font-mono text-xs text-neutral-500 dark:text-neutral-400">{space.slug}</div>
+                      {space.fileUpgradeFailed && (
+                        <div className="mt-1 flex items-center gap-1.5 text-xs text-amber-600 dark:text-amber-400" data-testid="file-upgrade-failed">
+                          <AlertTriangle size={12} className="shrink-0" />
+                          <span>{t('admin.spaces.fileUpgradeFailed')}</span>
+                          <button type="button" className="underline underline-offset-2 disabled:opacity-50" disabled={fileUpgrade.isPending} onClick={() => fileUpgrade.mutate(space.slug)}>
+                            {t('admin.spaces.fileUpgradeRetry')}
+                          </button>
+                        </div>
+                      )}
                     </td>
                     <td className="px-3 py-2">
                       <button

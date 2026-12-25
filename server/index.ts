@@ -66,6 +66,7 @@ import { renderIndexHtml } from './pageMeta.js';
 import { appShellFramingCsp } from './appFraming.js';
 import { publicUrlOrOrigin, requestOrigin as originOf } from './publicUrl.js';
 import { runBootScan } from './bootScan.js';
+import { adoptSpaces } from './fileAdoption.js';
 import { demoMaxUploadBytes, isDemoMode } from './demo.js';
 import { parseTrustProxy } from './trustProxy.js';
 import { flushSentry } from './sentry.js';
@@ -443,7 +444,8 @@ async function main(): Promise<void> {
   await startTreeSignal();
 
   // Deliberately not awaited: the server is up and serving while this catches up.
-  void runBootScan(spacesToIndex);
+  // The upgrade to file owners reads the indexed pages: after the scan.
+  void runBootScan(spacesToIndex).then(() => adoptSpaces());
 }
 
 // --- hot standby (issue #39, stage 2: server/cluster) ---------------------------

@@ -57,6 +57,7 @@ const RULES: { test: RegExp; key: string; values?: (m: RegExpMatchArray) => Reco
   // A 503 with Retry-After from a page still saving (server/errors.ts pageSaving).
   { test: /^the page is still being saved\b/i, key: 'errors.pageSaving' },
   { test: /^the space is still recovering from a git sync\b/i, key: 'errors.spaceSettling' },
+  { test: /^this tab is out of date\b/i, key: 'errors.tabOutOfDate' },
 
   // --- roles / scopes -----------------------------------------------------
   { test: /^requires (\w+)\+ role in this space$/i, key: 'errors.requiresRole', values: (m) => ({ role: m[1] }) },

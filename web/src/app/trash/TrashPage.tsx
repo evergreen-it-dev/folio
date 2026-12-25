@@ -126,6 +126,8 @@ export function TrashPage() {
     onError: (err) => showToast(errorText(err, 'trash.restoreFailed')),
   });
 
+  const purgeFiles = useQuery({ queryKey: ['purge-preview', purging?.id], queryFn: () => api.previewPurge(purging!.id), enabled: !!purging, staleTime: 0 });
+
   const purge = useMutation({
     mutationFn: (item: TrashItemInfo) => api.purgeTrashItem(item.id),
     onSuccess: () => {
@@ -365,6 +367,7 @@ export function TrashPage() {
           onCancel={() => setPurging(null)}
         >
           <p className="text-sm text-neutral-600 dark:text-neutral-300">{t('trash.deleteForeverText', { title: purging.restricted ? t('trash.restrictedItem') : purging.title })}</p>
+          {(purgeFiles.data?.files ?? 0) > 0 && <p className="mt-2 text-sm font-medium">{t('trash.purgeFiles', { count: purgeFiles.data!.files })}</p>}
         </ConfirmDialog>
       )}
       {emptying && (

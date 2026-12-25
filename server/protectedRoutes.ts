@@ -16,6 +16,7 @@ import { registerSpaceAppearanceRoutes } from './spaceAppearanceRoutes.js';
 import { registerPageTimerRoutes } from './pageTimerRoutes.js';
 import { registerPropertiesRoutes } from './propertiesRoutes.js';
 import { registerBaseRoutes } from './bases/routes.js';
+import { registerFileOwnerRoutes } from './fileOwnerRoutes.js';
 import { registerSpaceFilesRoutes } from './spaceFilesRoutes.js';
 import { registerTrashRoutes } from './trash/routes.js';
 import { registerPageChangeRoutes } from './pageChangesRoutes.js';
@@ -68,6 +69,7 @@ export function registerProtectedRoutes(protectedScope: FastifyInstance, opts: {
   // 16.10.2026: the shared page timer — state in memory, fan-out over the /events socket (server/pageTimer.ts).
   registerPageTimerRoutes(protectedScope);
   registerSpaceFilesRoutes(protectedScope);
+  registerFileOwnerRoutes(protectedScope);
   registerTrashRoutes(protectedScope, opts);
   registerPageChangeRoutes(protectedScope);
   registerAssistantRoutes(protectedScope);

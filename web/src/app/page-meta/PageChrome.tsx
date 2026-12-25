@@ -89,7 +89,7 @@ export function PageChrome({ pageId, space, icon, cover, canEdit, verification, 
   });
 
   const uploadCover = useMutation({
-    mutationFn: (file: File) => api.uploadAsset(space, file),
+    mutationFn: (file: File) => api.uploadAsset(space, file, pageId),
     onSuccess: (result) => {
       setOptimisticCover(result.url);
       save.mutate({ cover: result.url });

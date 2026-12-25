@@ -38,6 +38,7 @@
  * restored is noticed at this space's next resolution (its rows keep pointing at
  * nothing meanwhile: FK SET NULL, read as unresolved).
  */
+import { adoptAfterChange, noteLinkChange } from '../fileAdoption.js';
 import type { CanvasDocument, LinkKind } from '../../shared/contracts.js';
 import { INDEX_META_VERSION } from '../../shared/contracts.js';
 import { query, withTransaction } from '../db/pool.js';
@@ -537,6 +538,19 @@ export async function notifyIndexResolved(space: string): Promise<void> {
   await query(`SELECT pg_notify($1, json_build_object('schema', current_schema(), 'space', $2::text)::text)`, [INDEX_RESOLVED_CHANNEL, space]).catch(() => {});
 }
 
+/** What the change of a page's links means for the owners of files (fileAdoption.ts). */
+async function followLinks(page: IndexedPage, before: string[]): Promise<void> {
+  const after = await fileTargets(page.id);
+  if (before.length === 0 && after.length === 0) return;
+  await noteLinkChange(page.space, page.id, before, after);
+  await adoptAfterChange(page.space, { candidates: after, keepPublished: true });
+}
+
+/** The files the index says page `pageId` links to. */
+async function fileTargets(pageId: string): Promise<string[]> {
+  return (await query<{ target_path: string }>("SELECT target_path FROM page_links WHERE source_page_id = $1 AND kind = 'asset'", [pageId])).map((r) => r.target_path);
+}
+
 /**
  * Phase 1 + the cheap phase 2 for one saved document: its own links, the
  * fragments of links into it. Errors are logged, never thrown into the save.
@@ -544,8 +558,10 @@ export async function notifyIndexResolved(space: string): Promise<void> {
 /** reindexSavedPage for a canvas page (its properties changed): its cards are indexed again with the new front matter. */
 export async function reindexSavedCanvas(page: IndexedPage, doc: CanvasDocument, frontmatter: Record<string, unknown> | null | undefined): Promise<void> {
   try {
+    const before = await fileTargets(page.id);
     await indexCanvasMeta(page, doc, frontmatter);
     await resolveLinks(page.space, { sourceIds: [page.id], targetIds: [page.id] });
+    await followLinks(page, before);
   } catch (err) {
     // eslint-disable-next-line no-console
     console.error(`[index] failed to index ${page.space}/${page.relPath}:`, err);
@@ -554,8 +570,10 @@ export async function reindexSavedCanvas(page: IndexedPage, doc: CanvasDocument,
 
 export async function reindexSavedPage(page: IndexedPage, body: string, frontmatter: Record<string, unknown> | null | undefined): Promise<void> {
   try {
+    const before = await fileTargets(page.id);
     await indexPageMeta(page, body, frontmatter);
     await resolveLinks(page.space, { sourceIds: [page.id], targetIds: [page.id] });
+    await followLinks(page, before);
   } catch (err) {
     // eslint-disable-next-line no-console
     console.error(`[index] failed to index ${page.space}/${page.relPath}:`, err);

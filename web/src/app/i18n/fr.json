@@ -178,6 +178,16 @@
     }
   },
   "pageAccess": {
+    "stopShowing": "Ne plus montrer",
+    "shownOnHidden_many": "Aussi sur {{count}} pages que vous ne pouvez pas ouvrir.",
+    "shownOnHidden_one": "Aussi sur {{count}} page que vous ne pouvez pas ouvrir.",
+    "shownOnHidden_other": "Aussi sur {{count}} pages que vous ne pouvez pas ouvrir.",
+    "filesStayVisible_many": "{{count}} fichiers restent visibles sur d’autres pages.",
+    "filesStayVisible_one": "{{count}} fichier reste visible sur d’autres pages.",
+    "filesStayVisible_other": "{{count}} fichiers restent visibles sur d’autres pages.",
+    "pagesStopShowing_many": "{{count}} pages n’afficheront plus les fichiers de cette page.",
+    "pagesStopShowing_one": "{{count}} page n’affichera plus les fichiers de cette page.",
+    "pagesStopShowing_other": "{{count}} pages n’afficheront plus les fichiers de cette page.",
     "button": "Accès à la page",
     "title": "Accès à la page",
     "description": "Choisissez quels membres de l’espace peuvent consulter et modifier cette page.",
@@ -267,6 +277,7 @@
     "unavailable": "Le serveur est temporairement indisponible (une mise à jour est peut-être en cours). Réessayez dans une minute.",
     "pageSaving": "La page est encore en cours d'enregistrement. Réessayez dans un instant.",
     "spaceSettling": "L'espace se remet encore d'une synchronisation git. Réessayez dans un instant.",
+    "tabOutOfDate": "Cet onglet n’est plus à jour. Rechargez la page et réessayez.",
     "status": {
       "badRequest": "Le serveur a rejeté la requête : {{detail}}",
       "unauthorized": "Veuillez vous connecter — votre session a expiré.",
@@ -315,6 +326,9 @@
       "local": "Espace local",
       "actions": "Actions de l’espace",
       "exportZip": "ZIP",
+      "fileUpgradeFailed": "Accès aux fichiers non mis à niveau : l’ancienne règle s’applique.",
+      "fileUpgradeRetry": "Réessayer",
+      "fileUpgradeDone": "Fichiers mis à niveau",
       "exportZipNeedsAccess": "Pour l’exporter, donnez-vous d’abord l’accès à cet espace",
       "syncNow": "Synchroniser maintenant",
       "syncComplete": "Synchronisation Git terminée",
@@ -1482,6 +1496,9 @@
     }
   },
   "trash": {
+    "purgeFiles_many": "{{count}} fichiers seront supprimés avec l’élément.",
+    "purgeFiles_one": "{{count}} fichier sera supprimé avec l’élément.",
+    "purgeFiles_other": "{{count}} fichiers seront supprimés avec l’élément.",
     "title": "Corbeille",
     "empty": "La corbeille est vide.",
     "loadFailed": "Échec du chargement de la corbeille.",

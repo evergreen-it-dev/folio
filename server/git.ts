@@ -1562,6 +1562,11 @@ async function localRestrictedFiles(dir: string, set: RestrictedSet): Promise<st
  * their page was open, or never the page's own). They are not secret: taking them out of git would only delete other
  * people's files, again after every push. Page files and property sidecars are never published: a restricted page leaves.
  */
+export async function publishedPaths(dir: string, repoPaths: readonly string[]): Promise<Set<string>> {
+  if (repoPaths.length === 0 || !(await hasRemote(dir))) return new Set();
+  return publishedFiles(dir, { files: new Set(repoPaths), prefixes: [] });
+}
+
 async function publishedFiles(dir: string, set: RestrictedSet, signal?: AbortSignal): Promise<Set<string>> {
   const published = new Set<string>();
   if (isEmptySet(set)) return published;

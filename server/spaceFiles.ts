@@ -196,7 +196,12 @@ export async function listSpaceFiles(space: string, viewer: PageViewer, options:
   if (q) conditions.push(`strpos(lower(f.path), lower(${sqlParam(params, q)})) > 0`);
   // A file only hidden pages reference is hidden too (fileAccess.ts would not serve it to this caller either).
   const anyVisible = visiblePagesSql('s', viewer, params);
-  conditions.push(`(NOT EXISTS (${referencingSources(null)}) OR EXISTS (${referencingSources(anyVisible)}))`);
+  // An owned file (fileOwners.ts) is listed for those who see its owner or a grant page, whatever links to it.
+  const record = 'SELECT 1 FROM page_files r WHERE r.space_slug = f.space_slug AND r.path_key = lower(normalize(f.path, NFC))';
+  const holder = `EXISTS (SELECT 1 FROM pages_index s WHERE s.space_slug = f.space_slug AND (s.id = r.owner_page_id
+      OR s.id IN (SELECT g.page_id FROM page_file_grants g WHERE g.file_id = r.id)) AND ${anyVisible})`;
+  conditions.push(`CASE WHEN EXISTS (${record}) THEN EXISTS (${record} AND ${holder})
+      ELSE (NOT EXISTS (${referencingSources(null)}) OR EXISTS (${referencingSources(anyVisible)})) END`);
   const where = conditions.join(' AND ');
 
   const total = await queryOne<{ n: number }>(`SELECT COUNT(*)::int AS n FROM space_files f WHERE ${where}`, params);

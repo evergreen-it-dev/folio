@@ -24,6 +24,7 @@ import * as trash from './trash/service.js';
 import { HttpError } from './errors.js';
 import { registerFileRoutes } from './fileAccess.js';
 import * as git from './git.js';
+import * as fileOwners from './fileOwners.js';
 import * as gitSync from './gitSync.js';
 import * as pageAccess from './pageAccess.js';
 import * as storage from './storage.js';
@@ -778,7 +779,10 @@ describe('a pushed file at the path of a restricted file', () => {
 
     await remove(page.id);
     await trash.purgeTrashItem(owner, await trashRow(s), false);
-    expect((await get(member, s, 'assets/secret.png')).statusCode).toBe(200);
+    // The picture was in the repository before the page took it: closed with the page gone, and kept
+    // (docs/spec-file-owners.md §4; only uploaded and copied files are deleted with their page).
+    expect((await get(member, s, 'assets/secret.png')).statusCode).toBe(404);
+    await fs.access(path.join(s.dir, 'assets/secret.png'));
   }, 60_000);
 
   it('a child taken along, and what it inherited, stay closed in the trash, relative links read from where the page was', async () => {
@@ -797,10 +801,14 @@ describe('a pushed file at the path of a restricted file', () => {
     await expectSafe(s, 'KID-PICTURE');
   }, 60_000);
 
-  it('a picture an open page also shows stays open after the restricted page is trashed', async () => {
+  it('a picture of a restricted page is opened by a grant, not by an open page naming it, also after the trash', async () => {
     const { s, page } = await secretSpace('RC trash shown');
-    await newPage(s, 'Open', '# Open\n\n![s](assets/secret.png)\n');
+    const shown = await newPage(s, 'Open', '# Open\n\n![s](assets/secret.png)\n');
     await remove(page.id);
+    await sync(s);
+    // Text never grants (docs/spec-file-owners.md §1); the trashed page's rule still holds the picture.
+    expect((await get(member, s, 'assets/secret.png')).statusCode).toBe(404);
+    await fileOwners.grant(owner, s.slug, shown.id, 'assets/secret.png', true);
     await sync(s);
     expect((await get(member, s, 'assets/secret.png')).statusCode).toBe(200);
     expect(await remoteTree(s.bare)).toContain('assets/secret.png');

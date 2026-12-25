@@ -3,7 +3,7 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import * as collab from '../collab.js';
 import type { User } from '../../shared/contracts.js';
-import { filesOfHiddenPagesOnly, unindexedRestrictedIds, requireUnindexedFileAccess } from '../fileAccess.js';
+import { filesLeftBehind, unindexedRestrictedIds, requireUnindexedFileAccess } from '../fileAccess.js';
 import { HttpError } from '../errors.js';
 import * as pageAccess from '../pageAccess.js';
 import { SIDECAR_DIR, sidecarRelPath } from '../propsSidecar.js';
@@ -33,7 +33,7 @@ export async function buildSpaceZip(space: string, viewer: User): Promise<SpaceZ
   const entries = await storage.listEntryMetadata(space);
   const hidden = await pageAccess.hiddenPages(viewer.id, space, true);
   const hiddenIds = new Set(hidden.map((page) => page.id));
-  const left = new Set<string>(await filesOfHiddenPagesOnly(space, hidden, viewer.id));
+  const left = new Set<string>(await filesLeftBehind(viewer, space, hidden));
   for (const entry of entries) {
     if (!hiddenIds.has(entry.id)) continue;
     left.add(entry.relPath);

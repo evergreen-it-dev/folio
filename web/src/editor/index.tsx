@@ -48,6 +48,7 @@ import { copyMarkdown } from './copy-markdown';
 import { markdownPasteChooser } from './paste-chooser';
 import { childPageDir } from './paths';
 import { clearMountedEditorView, setMountedEditorView } from './scroll-to-heading';
+import { fileGrants } from './file-grants';
 import { assetUploads } from './uploads';
 import { attachRemotePresenceExpiry } from './remote-presence';
 import { pageTitleRepair, protectPageTitle, selectNewPageTitle, selectTitleOnDoubleClick } from './protected-title';
@@ -778,6 +779,7 @@ function CodeMirrorHost({ session, live, space, pagePath, pageId, title, canRepa
           // handlers in this order and stops at the first `true`.
           markdownPasteChooser(),
           assetUploads(),
+          fileGrants(),
           // Live edit copy/cut: markdown (with the folded markers) + rendered HTML.
           copyMarkdown,
           i18nReload,

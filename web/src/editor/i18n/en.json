@@ -170,7 +170,19 @@
   "upload": {
     "placeholder": "Uploading {{name}}…",
     "failed": "Could not upload {{name}}",
-    "onlyImages": "Only images can be inserted"
+    "onlyImages": "Only images can be inserted",
+    "reload": "This tab is out of date: reload the page and upload again"
+  },
+  "fileGrant": {
+    "closed": "{{name}} is from a restricted page. Others see no picture here.",
+    "closedMany": "{{name}} are from restricted pages. Others see no pictures here.",
+    "stored": "The file will also be stored in the repository.",
+    "showSpace": "Show to everyone in this space",
+    "showPage": "Show to everyone who reads this page",
+    "showPublic": "Show to everyone, including the public site",
+    "shown": "{{name}} is now visible here.",
+    "undo": "Undo",
+    "failed": "Could not show the file here"
   },
   "pasteChooser": {
     "title": "Pasted a markdown document",

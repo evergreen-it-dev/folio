@@ -42,7 +42,8 @@ import { pauseSpaceWrites, resumeSpaceWrites, withSpaceWrite } from './spaceWrit
 import { badRequest, HttpError, pageSaving } from './errors.js';
 import { captureServerException } from './sentry.js';
 import { tableColumnSchema, tableViewSchema } from '../shared/contracts.js';
-import type { PageKind, PageMeta, RowMoveTarget, TableCellValue, TableColumn, TableDoc, TableRow, TableView } from '../shared/contracts.js';
+import type { PageKind, PageMeta, RowMoveTarget, TableCellValue, TableColumn, TableDoc, TableRow, TableView, User } from '../shared/contracts.js';
+import { isAgentPath } from './agentPath.js';
 import {
   RANK_RECONCILE_ANCHOR_LIMIT,
   ROW_RANK_KEY,
@@ -4521,12 +4522,12 @@ export async function flushDoc(id: string): Promise<void> {
  * simply keeps writing to whatever file scanSpace just pointed that id at.
  * Exactly the same reason movePage never needed to touch collab.ts either.
  */
-export async function renamePageSlug(id: string, newSlug: string, author: GitIdentity): Promise<PageMeta> {
+export async function renamePageSlug(id: string, newSlug: string, author: GitIdentity, by?: User): Promise<PageMeta> {
   const { meta, moved } = await storage.renamePageSlug(id, newSlug);
   await refreshRoomEntries(moved.map((m) => m.id));
   if (moved.length === 0) return meta; // same slug as before: nothing moved, nothing to relink or commit
 
-  await rewriteLinksAfterMove(moved);
+  await rewriteLinksAfterMove(moved, by);
 
   const primary = moved[0];
   await gitSync.commitNow(meta.space, `docs: rename ${primary.oldRelPath} -> ${primary.newRelPath}`, author);
@@ -4539,7 +4540,16 @@ export async function renamePageSlug(id: string, newSlug: string, author: GitIde
  * through the live-doc-aware editDocBody and flushed to disk, so the caller's
  * dedicated commit captures it. Does not commit.
  */
-export async function rewriteLinksAfterMove(moved: storage.SlugRenameMove[]): Promise<void> {
+/**
+ * Whether the change made by `by` may rewrite links in pages of `.agent`. The name of a page is text its editor chooses,
+ * and those pages are what the assistant is told: only an administrator's rename or move is carried into them. For
+ * anybody else, and when nobody is named, the link there stays as it was.
+ */
+async function agentPagesFor(space: string | undefined, by: User | undefined): Promise<boolean> {
+  return space !== undefined && by !== undefined && (await session.canAdministerSpace(by, space));
+}
+
+export async function rewriteLinksAfterMove(moved: storage.SlugRenameMove[], by?: User): Promise<void> {
   const rewritesBySource = new Map<string, Array<{ oldRelPath: string; newRelPath: string }>>();
   for (const m of moved) {
     for (const backlink of m.backlinks) {
@@ -4560,8 +4570,10 @@ export async function rewriteLinksAfterMove(moved: storage.SlugRenameMove[]): Pr
     }
   }
 
+  const agentPages = await agentPagesFor(space, by);
   for (const [sourceId, targets] of rewritesBySource) {
     const srcEntry = await storage.getEntry(sourceId);
+    if (srcEntry && !agentPages && isAgentPath(srcEntry.relPath)) continue;
     if (srcEntry?.kind === 'canvas') {
       const movedFiles = new Map(targets.map((t) => [t.oldRelPath, t.newRelPath] as const));
       await rewriteCanvasLinks(srcEntry, movedFiles, movedDirsOf(moved), (text) => {
@@ -4655,7 +4667,7 @@ async function resolveSpaceLinksAfterMove(space: string): Promise<void> {
  * form and pdf pages move as plain files (only docs carry markdown links) but
  * can still be link targets.
  */
-export async function movePage(id: string, toParentPath: string, author: GitIdentity): Promise<PageMeta> {
+export async function movePage(id: string, toParentPath: string, author: GitIdentity, by?: User): Promise<PageMeta> {
   const { meta, moved, movedDirs, assetLinkSources } = await storage.movePageTracked(id, toParentPath);
   await refreshRoomEntries(moved.map((m) => m.id));
   if (moved.length === 0) return meta; // already at the destination: nothing moved, nothing to relink or commit
@@ -4670,8 +4682,10 @@ export async function movePage(id: string, toParentPath: string, author: GitIden
   // Belt and braces: docs that merely mention a moved name even if the links table lags behind (rebase is a no-op where nothing resolves).
   for (const id of await links.findDocsMentioning(meta.space, moved.map((m) => m.oldRelPath), movedDirs.map((d) => d.from))) sourceIds.add(id);
 
+  const agentPages = await agentPagesFor(meta.space, by);
   for (const sourceId of sourceIds) {
     const srcEntry = await storage.getEntry(sourceId);
+    if (srcEntry && !agentPages && isAgentPath(srcEntry.relPath)) continue;
     if (srcEntry?.kind === 'canvas') {
       // Its file cards name paths from the root: only what moved changes. Its text cards' relative links start from its folder.
       const oldDir = oldDirOfMoved.get(sourceId) ?? srcEntry.dirPath;

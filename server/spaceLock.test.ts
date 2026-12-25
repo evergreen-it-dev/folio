@@ -41,10 +41,12 @@ describe('withSpaceLock without Redis', () => {
       running -= 1;
     }));
     await withSpaceLock('fifo-other', async () => { events.push('other'); });
+    // The other space did not wait for this one; which of the two started first is not promised.
+    expect([...events].sort()).toEqual(['first', 'other']);
     holder.open();
     await Promise.all([first, ...rest]);
     expect(most).toBe(1);
-    expect(events).toEqual(['first', 'other', 'start 2', 'end 2', 'start 3', 'end 3', 'start 4', 'end 4']);
+    expect(events.filter((e) => e !== 'other')).toEqual(['first', 'start 2', 'end 2', 'start 3', 'end 3', 'start 4', 'end 4']);
   });
 
   it('fails a caller that waited past waitMs with 503 and never runs it, without breaking the queue', async () => {

@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import { isInsideOwnRepo } from '../repoBoundary.js';
 import { query, queryOne, withTransaction } from '../db/pool.js';
 import * as propsSidecar from '../propsSidecar.js';
+import { renameWithRecords } from '../fileLifecycle.js';
 import { REPOS_DIR } from '../reposDir.js';
 import type { PageAccessRule } from '../storage.js';
 import { cleanupEmptyTrashDirs, getTrashRoot } from './paths.js';
@@ -147,7 +148,7 @@ async function takeBack(row: RestoringRow): Promise<SettleOutcome> {
   if (await exists(main)) return 'conflict';
   try {
     await fs.mkdir(path.dirname(main), { recursive: true });
-    await fs.rename(reposPath(row.restoring.item), main);
+    await renameWithRecords(reposPath(row.restoring.item), main, fs.rename);
   } catch (err) {
     // eslint-disable-next-line no-console
     console.error(`[trash] could not move ${row.restoring.item} back to the trash:`, err);
@@ -190,7 +191,7 @@ async function settleLocked(row: RestoringRow): Promise<SettleOutcome> {
       // Never overwrite, never through a link out of the space: the item goes back to the trash as a whole, to be restored under a free name.
       if ((await exists(to)) || !(await isInsideOwnRepo(to))) return takeBack(row);
       await fs.mkdir(path.dirname(to), { recursive: true });
-      await fs.rename(from, to);
+      await renameWithRecords(from, to, fs.rename);
     }
   }
   await writeSidecars(marker);

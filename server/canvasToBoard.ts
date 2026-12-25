@@ -59,7 +59,8 @@ import { resolveCanvasFiles, type CanvasReader } from './canvasView.js';
 import type { CanvasConvertBody, CanvasConvertResult } from '../shared/contracts.js';
 import { parseJsonCanvas } from '../shared/canvas/index.js';
 import { isInsideOwnRepo } from './repoBoundary.js';
-import { publicMayReadFile, userMayReadFile, type MayReadFile } from './fileAccess.js';
+import { boardAudienceMayRead } from './canvasAudience.js';
+import { mayReadFile, userMayReadFile, type MayReadFile } from './fileAccess.js';
 import { findUserById } from './auth/store.js';
 
 /** One picture larger than this stays a linked card (it would be carried twice in the board file: scene + preview). */
@@ -347,7 +348,7 @@ function fileCard(
 
 /** The reader's own rule for the bytes of a file (fileAccess.ts): a canvas may name any path of the space. */
 async function mayReadAs(reader: CanvasReader, space: string, canvasId: string): Promise<MayReadFile> {
-  if (reader.kind === 'public') return (file) => publicMayReadFile(space, file);
+  if (reader.kind === 'public') return (file) => mayReadFile({ kind: 'public' }, space, file);
   const user = reader.kind === 'user' ? await findUserById(reader.userId) : undefined;
   // The canvas's own cards do not count: whoever can edit a canvas could name any picture and get its bytes.
   return user ? userMayReadFile(user, space, canvasId) : async () => false;
@@ -394,13 +395,16 @@ export async function readCanvasPictures(
 // ---------------------------------------------------------------------------
 
 /** The canvas of `entry` resolved for `reader` (no excerpts), with the pictures that fit. Throws 400 for a canvas that cannot be read. */
-async function loadForConversion(entry: PageIndexEntry, reader: CanvasReader, baseUrl: string): Promise<CanvasConversion> {
+async function loadForConversion(entry: PageIndexEntry, reader: CanvasReader, baseUrl: string, destination = entry.dirPath): Promise<CanvasConversion> {
   const raw = await storage.readCanvasRaw(entry.id);
   if ('error' in raw) throw badRequest(raw.error);
   const parsed = parseJsonCanvas(raw.text);
   if (!parsed.ok) throw badRequest(parsed.error);
   const resolved = await resolveCanvasFiles(entry.space, parsed.document, reader, { excerpts: false });
-  const pictures = await readCanvasPictures(storage.getSpaceDir(entry.space), resolved.document, resolved.files, await mayReadAs(reader, entry.space, entry.id));
+  // The person has to read a picture, and so does everybody who will read the board that carries it.
+  const own = await mayReadAs(reader, entry.space, entry.id);
+  const audience = await boardAudienceMayRead(entry.space, destination, entry.id);
+  const pictures = await readCanvasPictures(storage.getSpaceDir(entry.space), resolved.document, resolved.files, async (file) => (await own(file)) && audience(file));
   const conversion = convertCanvasDocument({ space: entry.space, document: resolved.document, files: resolved.files, baseUrl, pictures });
   // Cards and connections the reader skipped (bad JSON entries) are lost too.
   if (parsed.warnings.length > 0) conversion.report.losses.push({ code: 'skippedInvalid', count: parsed.warnings.length });
@@ -426,7 +430,7 @@ export async function convertCanvasPage(
   baseUrl: string,
 ): Promise<CanvasConvertResult> {
   if (entry.kind !== 'canvas') throw badRequest('page is not a canvas');
-  const { scene, report } = await loadForConversion(entry, reader, baseUrl);
+  const { scene, report } = await loadForConversion(entry, reader, baseUrl, body.parentPath ?? entry.dirPath);
   const svg = renderSceneSvg(scene);
   try {
     selfcheckWhiteboardSvg(svg);

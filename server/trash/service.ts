@@ -50,6 +50,9 @@ import { restoreJournal } from '../journal.js';
 import { canReadTrashedTarget, dropRulesOfPurgedItem, MemberCache, resolveRestoredAccess } from './access.js';
 import { cleanupEmptyTrashDirs, getTrashRoot } from './paths.js';
 import * as restoring from './restoring.js';
+import { planPurge, purgeFiles, renameWithRecords, restoreFileRecords, wakeRestored } from '../fileLifecycle.js';
+import { adoptAfterChange } from '../fileAdoption.js';
+import { markRestrictedOwners } from '../fileOwners.js';
 import type { RestoringMarker, RestoringRule } from './restoring.js';
 import { withRestoreLock } from './restoreLock.js';
 
@@ -229,6 +232,7 @@ async function purgeDeletedSpaceLeftovers(spaceRow: TrashRow): Promise<number> {
       console.error(`[trash] purged space "${row.space_slug}": failed to remove ${row.trash_path}, keeping its row:`, err);
       continue;
     }
+    await purgeFiles(row);
     removed += (await query<{ id: string }>('DELETE FROM trash_items WHERE id = $1 RETURNING id', [row.id])).length;
     await dropRulesOfPurgedItem(row);
   }
@@ -257,6 +261,7 @@ async function purgeRows(rows: TrashRow[], label: string): Promise<number> {
         return 0;
       }
       await forgetPurgedSpaceToken(row);
+      await purgeFiles(row);
       const deleted = (await query<{ id: string }>('DELETE FROM trash_items WHERE id = $1 RETURNING id', [row.id])).length;
       if (deleted) await dropRulesOfPurgedItem(row);
       return deleted + (deleted ? await purgeDeletedSpaceLeftovers(row) : 0);
@@ -573,19 +578,19 @@ async function movePageItem(actor: User, row: TrashRow, space: string): Promise<
       console.error(`[trash] could not undo the restore of ${row.trash_path}, keeping its marker:`, err);
     });
   try {
-    await fs.rename(srcAbs, destAbs);
+    await renameWithRecords(srcAbs, destAbs, fs.rename);
   } catch (err) {
     await undo();
     throw err;
   }
   if (srcChildDirAbs) {
     try {
-      await fs.rename(srcChildDirAbs, destChildDirAbsFor(destAbs, destRel));
+      await renameWithRecords(srcChildDirAbs, destChildDirAbsFor(destAbs, destRel), fs.rename);
     } catch (err) {
       // Two renames are not atomic — put the file back in trash before
       // rethrowing so a partial restore never lands on disk (same
       // rollback shape as deletePage/movePage/renamePageSlug).
-      await fs.rename(destAbs, srcAbs);
+      await renameWithRecords(destAbs, srcAbs, fs.rename);
       await undo();
       throw err;
     }
@@ -622,6 +627,10 @@ async function restorePageItem(actor: User, staleRow: TrashRow): Promise<TrashRe
         const destRel = resumed ?? (await movePageItem(actor, row, space));
         // The scan reads the marker: the pages get their ids and rules in the step that indexes them, and it removes the row.
         await storage.scanSpace(space);
+        await wakeRestored(space);
+        // Restricted again, or an open page showing a restricted page's file again: owners are settled either way.
+        await adoptAfterChange(space, { keepDropped: true });
+        await markRestrictedOwners(space);
         // page_id survives inside the file itself (frontmatter id / board's
         // folio-id comment) or, for a PDF, via the claim in the marker, so old links and
         // live collab rooms — both keyed by id — keep working after the rescan.
@@ -842,6 +851,18 @@ async function restoreSpaceItem(actor: User, staleRow: TrashRow): Promise<TrashR
           );
         }
         // The members and the visibility are back, so the rules can be checked against them; the paths are relative to the content root and do not change.
+        await restoreFileRecords(slug, snapshot?.files, run);
+        // The pages deleted from this space before it was deleted itself are this space's, whatever it is called now:
+        // under the old name their rules would close nothing here, or close files of a new space that took it.
+        if (slug !== origSlug) {
+          await run(
+            `UPDATE trash_items SET space_slug = $1
+              WHERE space_slug = $2 AND kind <> 'space' AND deleted_at <= $3
+                AND deleted_at > COALESCE((SELECT max(o.deleted_at) FROM trash_items o
+                                            WHERE o.kind = 'space' AND COALESCE(o.page_id, o.space_slug) = $2 AND o.deleted_at < $3), '-infinity')`,
+            [slug, origSlug, item.deleted_at],
+          );
+        }
         marker.rules = markerRules(await resolveRestoredAccess(item, slug, actor, (oldRel) => oldRel, run));
         await insertMarkerRules(client, slug, marker);
         marker.committed = true;
@@ -937,6 +958,12 @@ export async function restoreTrashItem(actor: User, id: string, viaToken: boolea
 // DELETE /api/trash/:id (permanently) + DELETE /api/trash ("empty the trash")
 // ---------------------------------------------------------------------------
 
+/** How many files would be deleted with the item (the purge confirmation says so). */
+export async function previewPurge(actor: User, id: string, viaToken: boolean): Promise<{ files: number }> {
+  const row = await requireVisibleRow(actor, id, viaToken);
+  return { files: (await planPurge(row)).remove.length };
+}
+
 export async function purgeTrashItem(actor: User, id: string, viaToken: boolean): Promise<{ ok: true }> {
   const visible = await requireVisibleRow(actor, id, viaToken);
   if (viaToken) await proposals.assertTokenMayWriteDirect(visible.space_slug, 'deleting from the trash');
@@ -946,6 +973,7 @@ export async function purgeTrashItem(actor: User, id: string, viaToken: boolean)
     if (await restoreHasArrived(row)) throw conflict('a restore of this item is not finished: restore it first');
     await removeTrashFiles(row);
     await forgetPurgedSpaceToken(row);
+    await purgeFiles(row);
     await query('DELETE FROM trash_items WHERE id = $1', [row.id]);
     await dropRulesOfPurgedItem(row);
     await purgeDeletedSpaceLeftovers(row);

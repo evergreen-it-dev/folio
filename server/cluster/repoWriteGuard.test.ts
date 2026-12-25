@@ -24,6 +24,7 @@ const ALLOWLIST: Array<{ file: string; why: string; only?: RegExp }> = [
   { file: 'assistant/cursorCliConfig.ts', why: 'Cursor CLI config file outside data/repos' },
   { file: 'assistant/workspace.ts', why: 'assistant workspace outside data/repos' },
   { file: 'auth/importJson.ts', why: 'one-shot JSON import file in data/, never a space repository' },
+  { file: 'fileTestKit.ts', why: 'shared set-up of the file access tests, never imported by the server' },
   { file: 'gitTree.ts', why: 'shallow clones under os.tmpdir() for GET /api/git/tree' },
   { file: 'testGitHttp.ts', why: 'test helper' },
   { file: 'db/testSchema.ts', why: 'test helper' },

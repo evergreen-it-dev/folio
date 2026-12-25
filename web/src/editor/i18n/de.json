@@ -170,7 +170,19 @@
   "upload": {
     "placeholder": "{{name}} wird hochgeladen…",
     "failed": "{{name}} konnte nicht hochgeladen werden",
-    "onlyImages": "Nur Bilder können eingefügt werden"
+    "onlyImages": "Nur Bilder können eingefügt werden",
+    "reload": "Dieser Tab ist veraltet: Lade die Seite neu und lade die Datei erneut hoch"
+  },
+  "fileGrant": {
+    "closed": "{{name}} stammt von einer eingeschränkten Seite. Andere sehen hier kein Bild.",
+    "closedMany": "{{name}} stammen von eingeschränkten Seiten. Andere sehen hier keine Bilder.",
+    "stored": "Die Datei wird außerdem im Repository gespeichert.",
+    "showSpace": "Allen in diesem Bereich zeigen",
+    "showPage": "Allen Lesern dieser Seite zeigen",
+    "showPublic": "Allen zeigen, auch auf der öffentlichen Website",
+    "shown": "{{name}} ist jetzt hier sichtbar.",
+    "undo": "Rückgängig",
+    "failed": "Die Datei konnte hier nicht angezeigt werden"
   },
   "pasteChooser": {
     "title": "Markdown-Dokument eingefügt",

@@ -506,10 +506,15 @@ async function checkPageRole(actor: McpActor, id: string, min: SpaceRole): Promi
   return { entry };
 }
 
-/** Same shape as auth/session.ts's requireAgentWriteAllowed — every tool that lets the caller choose a destination directory (create_page, create_board, folio_table_create) checks this before writing, same reasoning as its doc comment: `.agent` content rides into the assistant's own system prompt. */
+/** auth/session.ts's requireAgentWriteAllowed as the error text of a tool result: asked by every tool that lets the caller choose a destination directory. */
 async function checkAgentWriteAllowed(user: User, space: string, parentPath: string): Promise<string | null> {
-  if (isAgentPath(storage.normalizeDirParam(parentPath)) && !(await session.canAdministerSpace(user, space))) return '.agent is admin-only';
-  return null;
+  try {
+    await session.requireAgentWriteAllowed(user, space, parentPath);
+    return null;
+  } catch (err) {
+    if (err instanceof HttpError) return err.message;
+    throw err;
+  }
 }
 
 /**
@@ -1374,7 +1379,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
         const before = snapshotPageChange(entry);
         const author = { name: actor.user.name, email: actor.user.email };
         gitSync.recordEditor(entry.space, author);
-        const result = await collab.movePage(id, dest, author);
+        const result = await collab.movePage(id, dest, author, actor.user);
         const after = snapshotPageChange(await storage.requireEntry(id));
         if (before.path !== after.path) await recordPageChange(actor.user.id, 'page.move', id, entry.space, before, after);
         gitSync.noteActivity(entry.space);
@@ -1480,7 +1485,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
         if (!slug!.trim()) return errorResult('slug must not be empty');
         if (entry.isIndex && entry.dirPath === '') return errorResult('cannot change the slug of the space root');
         gitSync.recordEditor(entry.space, author);
-        const result = await collab.renamePageSlug(id, slug!, author);
+        const result = await collab.renamePageSlug(id, slug!, author, actor.user);
         const after = snapshotPageChange(await storage.requireEntry(id));
         if (before.path !== after.path) {
           await recordPageChange(actor.user.id, 'page.slug', id, entry.space, before, after);

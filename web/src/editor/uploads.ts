@@ -14,7 +14,18 @@ import { isLive, pageContextFacet } from './live-preview';
 import { pastedImages, pastedTable, tablePasteEdit } from './block-paste';
 import { showToast } from './toast';
 import type { AssetUploader, TextEdit } from './upload-text';
-import { imageCaption, assetLinkTarget, markdownFor, placeholderFor, replacePlaceholderEdit, replaceClipboardImageEdit, lineInsertEdit, isImageFile } from './upload-text';
+import {
+  imageCaption,
+  assetLinkTarget,
+  markdownFor,
+  placeholderFor,
+  replacePlaceholderEdit,
+  replaceClipboardImageEdit,
+  lineInsertEdit,
+  isImageFile,
+  PageRequiredError,
+  uploadFailure,
+} from './upload-text';
 import {
   convertClipboardHtml,
   htmlHasRichFormatting,
@@ -26,8 +37,10 @@ import {
 export * from './upload-text';
 /* ---------------------------------------------------------------- upload -- */
 
-export const uploadAsset: AssetUploader = async (space, file) => {
+export const uploadAsset: AssetUploader = async (space, file, pageId) => {
   const body = new FormData();
+  // The file belongs to the page it is uploaded to; the server reads this field, so it goes before the file.
+  if (pageId) body.append('pageId', pageId);
   // Field name must stay "file" — see the multipart handler in server/routes.ts.
   body.append('file', file, file.name);
 
@@ -36,7 +49,11 @@ export const uploadAsset: AssetUploader = async (space, file) => {
     body,
     credentials: 'same-origin',
   });
-  if (!response.ok) throw new Error(`upload failed with ${response.status}`);
+  if (!response.ok) {
+    const failed = (await response.json().catch(() => ({}))) as { code?: unknown };
+    if (failed.code === 'page_required') throw new PageRequiredError('page_required');
+    throw new Error(`upload failed with ${response.status}`);
+  }
 
   const data = (await response.json()) as { url?: unknown; path?: unknown };
   if (typeof data.url !== 'string' || !data.url) throw new Error('upload response has no url');
@@ -52,7 +69,7 @@ export async function insertFiles(
   at: number,
   upload: AssetUploader,
 ): Promise<void> {
-  const { space, pagePath } = view.state.facet(pageContextFacet);
+  const { space, pagePath, pageId } = view.state.facet(pageContextFacet);
   let pos = at;
 
   for (const file of files) {
@@ -66,10 +83,10 @@ export async function insertFiles(
 
     let markdown = '';
     try {
-      const uploaded = await upload(space, file);
+      const uploaded = await upload(space, file, pageId);
       markdown = markdownFor(file.name, assetLinkTarget(uploaded, pagePath), isImageFile(file));
-    } catch {
-      if (view.dom.isConnected) showToast(view, t('upload.failed', { name: file.name }));
+    } catch (error) {
+      if (view.dom.isConnected) showToast(view, uploadFailure(error, file.name));
     }
 
     if (!view.dom.isConnected) return;
@@ -143,7 +160,7 @@ export async function insertConvertedHtml(
   upload: AssetUploader,
 ): Promise<void> {
   if (!converted.markdown) return;
-  const { space, pagePath } = view.state.facet(pageContextFacet);
+  const { space, pagePath, pageId } = view.state.facet(pageContextFacet);
   // Leave room for the cursor after the last block if it becomes a widget.
   const { markdown, block } = converted;
   const parts = markdown.split('\n\n');
@@ -165,9 +182,9 @@ export async function insertConvertedHtml(
     if (!view.dom.isConnected) return;
     let url = '';
     try {
-      url = assetLinkTarget(await upload(space, image.file), pagePath);
-    } catch {
-      showToast(view, t('upload.failed', { name: image.file.name }));
+      url = assetLinkTarget(await upload(space, image.file, pageId), pagePath);
+    } catch (error) {
+      showToast(view, uploadFailure(error, image.file.name));
     }
     if (!view.dom.isConnected) return;
     const edit = replaceClipboardImageEdit(view.state.doc.toString(), image.marker, url);

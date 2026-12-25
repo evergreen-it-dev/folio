@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomInt } from 'node:crypto';
 /**
  * File storage + PostgreSQL-backed page index for Folio (round 4 PG core;
  * round 3 git-native layout; round 5 folder/readme/icon/cover bits).
@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseError, type PoolClient } from 'pg';
 import { matter, type FrontMatterFile } from '../shared/frontMatter.js';
 import { ulid } from 'ulidx';
-import type { CanvasDocument, CreatePageBody, FormDoc, PageKind, PageMeta, PageStatus, SpaceAssetMode, SpaceGitStatus, SpaceInfo, SpaceVisibility, TableColumn, TableDoc, TableView, TemplateListItem, TreeNode } from '../shared/contracts.js';
+import type { CanvasDocument, CreatePageBody, FormDoc, PageKind, PageMeta, PageStatus, SpaceAssetMode, SpaceGitStatus, SpaceInfo, SpaceVisibility, TableColumn, TableDoc, TableView, TemplateListItem, TreeNode, User } from '../shared/contracts.js';
 import { effectiveNewPageMode } from './newPageMode.js';
 import { parseNewPageMode, type NewPageMode } from '../shared/newPageMode.js';
 import { INDEX_META_VERSION, officeFormat, TEMPLATE_DESCRIPTION_KEY, WRITING_RULES_PATH } from '../shared/contracts.js';
@@ -31,12 +31,16 @@ import { compileScanIgnore } from './scanIgnore.js';
 import { badRequest, conflict, forbidden, notFound, spaceSettling } from './errors.js';
 import { redactUrlUserinfo } from '../shared/redactUrl.js';
 import { translitSlug } from './translit.js';
-import { getPool, query, queryOne, withTransaction } from './db/pool.js';
-import { restrictionChainSql } from './access/roleSql.js';
+import { newListenClient, getPool, query, queryOne, withTransaction } from './db/pool.js';
+import { childPrefixOf } from './access/pageTree.js';
+import { childPrefixSql, closedPagesSql, restrictionChainSql } from './access/roleSql.js';
 import { withSpaceWrite } from './spaceWrites.js';
 import { isAtomicTempName, removeOrphanTempFile, writeFileAtomic, writeFileAtomicExclusive } from './atomicWrite.js';
 import * as lateWrite from './cluster/lateWrite.js';
-import { withSpaceLock } from './db/redis.js';
+import { adoptAfterChange, noteOpenPagesGone } from './fileAdoption.js';
+import { filesThatStayHome, noteTrashedOwners, recordCopies, renameWithRecords, snapshotFileRecords, type CopiedFile, type FileRecordSnapshot } from './fileLifecycle.js';
+import { forgetEarlierPage, markRestrictedOwners } from './fileOwners.js';
+import { onSpaceLocked, withSpaceLock } from './db/redis.js';
 import * as links from './links.js';
 import * as pageIndex from './indexV2/store.js';
 import * as git from './git.js';
@@ -269,7 +273,9 @@ function sanitizeFilenameStem(input: string): string {
 function sanitizeAssetFilename(original: string): string {
   const ext = path.extname(original).replace(/[^a-zA-Z0-9.]/g, '');
   const stemRaw = path.basename(original, path.extname(original));
-  const stem = sanitizeFilenameStem(stemRaw).replace(/\s+/g, '-');
+  // Control characters have no place in a name that goes to disk, to git and into page text.
+  // eslint-disable-next-line no-control-regex
+  const stem = sanitizeFilenameStem(stemRaw).replace(/\s+/g, '-').replace(/[\u0000-\u001f\u007f]/g, '');
   return `${stem || 'asset'}${ext}`;
 }
 
@@ -739,7 +745,86 @@ function rowToEntry(row: PagesIndexRow): PageIndexEntry {
   };
 }
 
-async function upsertPagesIndexRow(entry: PageIndexEntry, fileMtime: Date, fileSize: number, restoredRule?: PageAccessRule): Promise<void> {
+/** PostgreSQL holds no NUL, and a file from git or the disk may: left out of what is indexed, never out of the file. */
+function withoutNul(entry: PageIndexEntry): PageIndexEntry {
+  const text = <T,>(value: T): T => (typeof value === 'string' ? (value.replaceAll('\0', '') as T) : value);
+  const held = JSON.stringify(entry.frontmatter ?? {}).includes('\\u0000');
+  return {
+    ...entry,
+    title: text(entry.title),
+    body: text(entry.body),
+    icon: text(entry.icon),
+    cover: text(entry.cover),
+    frontmatter: held ? (JSON.parse(JSON.stringify(entry.frontmatter, (_key, value: unknown) => text(value))) as Record<string, unknown>) : entry.frontmatter,
+  };
+}
+
+/**
+ * Whether the page file at `relPath` that could not be indexed (with `id`, when it got that far) is or may be under a
+ * restriction: a rule of its id, one over its path, or — the id unknown — one whose own file is not where it was, which
+ * this may be.
+ */
+async function mayBeRestricted(space: string, relPath: string, id: string | undefined): Promise<boolean> {
+  const rules = await query<{ page_id: string; path: string | null; last_path: string | null; prefix: string | null }>(
+    `SELECT a.page_id, p.path, a.last_path, ${childPrefixSql('p')} AS prefix
+       FROM page_access a LEFT JOIN pages_index p ON p.id = a.page_id
+      WHERE COALESCE(p.space_slug, a.space_slug) = $1 OR a.page_id = $2`,
+    [space, id ?? null],
+  );
+  for (const rule of rules) {
+    if (rule.page_id === id || rule.path === relPath || rule.last_path === relPath) return true;
+    const own = rule.path ?? rule.last_path;
+    if (!own) continue;
+    const prefixes = rule.path ? (rule.prefix ? [rule.prefix] : []) : orphanPrefixes(own);
+    if (prefixes.some((prefix) => relPath.startsWith(prefix))) return true;
+    if (id === undefined && !(await pathExists(path.join(spaceDir(space), own)))) return true;
+  }
+  return false;
+}
+
+/** Ids of the restricted pages the space's trash items took (their own page and those listed with their rules). */
+async function restrictedPagesInTrash(space: string): Promise<Set<string>> {
+  const rows = await query<{ id: string | null }>(
+    `SELECT page_id AS id FROM trash_items WHERE space_slug = $1
+     UNION
+     SELECT e->>'pageId' FROM trash_items t, jsonb_array_elements(COALESCE(t.payload->'access', '[]'::jsonb)) e
+      WHERE t.space_slug = $1 AND NOT (e ? 'inheritedFrom')`,
+    [space],
+  );
+  return new Set(rows.flatMap((row) => (row.id ? [row.id] : [])));
+}
+
+/** Where an indexed restricted page was when the scan began, and the folder its rule closed there. */
+interface RuledPlace {
+  path: string;
+  prefix: string | null;
+}
+
+/**
+ * The indexed rows below a restricted page that went from `before` to `entry.relPath`, and whose files went with it.
+ * Their paths are rewritten in the transaction that moves the page's row: at no moment is one of them outside the rule.
+ */
+async function childrenMovedWith(entry: PageIndexEntry, before: RuledPlace): Promise<{ ids: string[]; paths: string[] }> {
+  const moved = { ids: [] as string[], paths: [] as string[] };
+  const from = before.prefix;
+  const to = childPrefixOf({ path: entry.relPath, kind: entry.kind, isIndex: entry.isIndex });
+  if (!from || !to || from === to) return moved;
+  const rows = await query<{ id: string; path: string }>(
+    `SELECT id, path FROM pages_index WHERE space_slug = $1 AND path COLLATE "C" >= $2 AND path COLLATE "C" < $3`,
+    [entry.space, from, `${from.slice(0, -1)}0`],
+  );
+  const abs = (rel: string): string => path.join(spaceDir(entry.space), ...rel.split('/'));
+  for (const row of rows) {
+    const next = `${to}${row.path.slice(from.length)}`;
+    if (!(await pathExists(abs(next)))) continue;
+    if ((await pathExists(abs(row.path))) && !(await isSameFile(abs(row.path), abs(next)))) continue;
+    moved.ids.push(row.id);
+    moved.paths.push(next);
+  }
+  return moved;
+}
+
+async function upsertPagesIndexRow(entry: PageIndexEntry, fileMtime: Date, fileSize: number, restoredRule?: PageAccessRule, before?: RuledPlace): Promise<void> {
   // Round 26: a table's `body` is populated (by indexTableFile/writeTableDoc) with its
   // denormalized "column: value" text, same slot docs use for their markdown — see
   // PageIndexEntry.body's doc comment. Boards still index as unsearchable (null).
@@ -799,7 +884,8 @@ async function upsertPagesIndexRow(entry: PageIndexEntry, fileMtime: Date, fileS
     params[15] = true;
     await exec(params);
   };
-  if (!restoredRule) {
+  const moved = before && before.path !== entry.relPath ? await childrenMovedWith(entry, before) : undefined;
+  if (!restoredRule && !moved?.ids.length) {
     await upsert((values) => query(sql, values));
     return;
   }
@@ -808,7 +894,14 @@ async function upsertPagesIndexRow(entry: PageIndexEntry, fileMtime: Date, fileS
   // rule is, so there is no moment at which a restored private page is open.
   await withTransaction(async (client) => {
     await upsert(async (values) => (await client.query(sql, values)).rows);
-    await insertPageAccess(client, entry.id, restoredRule);
+    if (restoredRule) await insertPageAccess(client, entry.id, restoredRule);
+    if (moved?.ids.length) {
+      await client.query(
+        `UPDATE pages_index p SET path = m.path FROM unnest($1::text[], $2::text[]) AS m(id, path)
+          WHERE p.id = m.id AND NOT EXISTS (SELECT 1 FROM pages_index h WHERE h.space_slug = p.space_slug AND h.path = m.path)`,
+        [moved.ids, moved.paths],
+      );
+    }
   });
 }
 
@@ -1952,6 +2045,30 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
       byPath: new Map([...pending.byPath, ...(restoredAccess?.byPath ?? [])]),
     };
   }
+  // A copy that stopped half way: the files it left get their rules (see holdCopyRules).
+  const held = await heldCopyRules(space);
+  if (held.size > 0) restoredAccess = { byId: restoredAccess?.byId ?? new Map(), byPath: new Map([...held, ...(restoredAccess?.byPath ?? [])]) };
+  const ruled = new Map(
+    (
+      await query<{ id: string; path: string; prefix: string | null }>(
+        `SELECT p.id, p.path, ${childPrefixSql('p')} AS prefix FROM page_access a JOIN pages_index p ON p.id = a.page_id WHERE p.space_slug = $1`,
+        [space],
+      )
+    ).map((row) => [row.id, row]),
+  );
+  // Folders of a page that could not be indexed and is, or may be, restricted: nothing new in them enters the index
+  // in this scan.
+  const closedFolders: string[] = [];
+  let withheldNew = false;
+  const closeBelow = async (relPath: string, id?: string): Promise<void> => {
+    if (await mayBeRestricted(space, relPath, id)) closedFolders.push(...orphanPrefixes(relPath));
+  };
+  const keptOut = (relPath: string): boolean => {
+    if (!closedFolders.some((folder) => relPath.startsWith(folder))) return false;
+    stillPresent.add(relPath);
+    withheldNew ||= !existingByPath.has(relPath);
+    return true;
+  };
   let visited = 0;
   const appliedRules = new Set<PageAccessRule>();
   const root = spaceDir(space);
@@ -2060,6 +2177,7 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
 
     // A step-down or fence during acquisition stops a long scan within 50 files.
     if (++visited % 50 === 0) signal?.throwIfAborted();
+    if (keptOut(relPath)) return;
     const reportProcessed = () => {
       processedFiles++;
       onProgress?.({ processedFiles, totalFiles });
@@ -2112,7 +2230,7 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
     // whatever an arbitrary external repository brings along). A skipped
     // file keeps its existing row: it was already added to `stillPresent`
     // above, so the cleanup below won't delete what it failed to refresh.
-    let entry: PageIndexEntry | null;
+    let entry: PageIndexEntry | null = null;
     const mark: RewriteMark = { rewritten: false };
     try {
       entry = isTable
@@ -2131,6 +2249,7 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
                   ? await indexBaseFile(space, relPath, abs, stat.mtime)
                   : await indexBoardFile(space, relPath, abs, stat.mtime, mark);
       if (entry) {
+        entry = withoutNul(entry);
         // Page access that travelled with a trash item (see RestoredAccess): by id first, then by the path the file landed on.
         const rule = restoredAccess ? (restoredAccess.byId.get(entry.id) ?? restoredAccess.byPath.get(entry.relPath)) : undefined;
         const give = rule && !appliedRules.has(rule) ? rule : undefined;
@@ -2141,7 +2260,7 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
           idsStamped++;
           indexedStat = (await fs.stat(abs).catch(() => null)) ?? stat;
         }
-        await upsertPagesIndexRow(entry, indexedStat.mtime, indexedStat.size, give);
+        await upsertPagesIndexRow(entry, indexedStat.mtime, indexedStat.size, give, ruled.get(entry.id));
         if (give) appliedRules.add(give);
         // Adopt legitimate external edits / trash restores into page_file_generations (cluster mode only; no-op in off mode).
         if (!mark.rewritten) await lateWrite.recordExternalFileGeneration(abs).catch(() => undefined);
@@ -2151,10 +2270,11 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
       lastFailure = err;
       // eslint-disable-next-line no-console
       console.warn(`[scan] ${space}/${relPath}: skipped, could not index:`, err instanceof Error ? err.message.split('\n')[0] : err);
+      await closeBelow(relPath, entry?.id);
       reportProcessed();
       return;
     }
-    if (!entry) return;
+    if (!entry) return closeBelow(relPath);
     readPaths.push(entry.relPath);
     if (entry.kind === 'doc') pendingMeta.push({ id: entry.id, relPath: entry.relPath, body: entry.body ?? '', frontmatter: entry.frontmatter });
     // A table's / form's own properties, a board's / file's sidecar: tags and `prop:` of the page (no body to parse).
@@ -2179,6 +2299,7 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
     const st = await fs.lstat(abs).catch(() => null);
     if (!st?.isDirectory()) return;
     const fingerprint = await artifactBundle.bundleFingerprint(abs);
+    if (keptOut(relPath)) return;
     stillPresent.add(relPath);
     const existing = existingByPath.get(relPath);
     const metaStale = existing !== undefined && Number(existing.meta_version) < INDEX_META_VERSION;
@@ -2197,13 +2318,13 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
       return;
     }
     filesRead++;
-    let entry: PageIndexEntry | null;
+    let entry: PageIndexEntry | null = null;
     try {
       entry = await indexArtifactDir(space, relPath, abs, fingerprint);
       if (entry) {
         const rule = restoredAccess ? (restoredAccess.byId.get(entry.id) ?? restoredAccess.byPath.get(entry.relPath)) : undefined;
         const give = rule && !appliedRules.has(rule) ? rule : undefined;
-        await upsertPagesIndexRow(entry, fingerprint.mtime, fingerprint.size, give);
+        await upsertPagesIndexRow(entry, fingerprint.mtime, fingerprint.size, give, ruled.get(entry.id));
         if (give) appliedRules.add(give);
       }
     } catch (err) {
@@ -2211,6 +2332,7 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
       lastFailure = err;
       // eslint-disable-next-line no-console
       console.warn(`[scan] ${space}/${relPath}: skipped, could not index:`, err instanceof Error ? err.message.split('\n')[0] : err);
+      await closeBelow(relPath, entry?.id);
       processedFiles++;
       onProgress?.({ processedFiles, totalFiles });
       return;
@@ -2238,6 +2360,12 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
     }
     const names = new Set(dirents.map((d) => d.name));
     const hasIndexMd = names.has('index.md') || names.has('index.mdx');
+
+    // A page before what is below it: the folder's index page, then its other pages (artifact bundles among them),
+    // then the folders. A page closed only through its parent is never indexed before that parent.
+    const rank = (d: (typeof dirents)[number]): number =>
+      isStrongIndexName(d.name) ? 0 : /^README\.mdx?$/.test(d.name) ? 1 : d.isDirectory() && !isArtifactDirName(d.name) ? 3 : 2;
+    dirents.sort((a, b) => rank(a) - rank(b));
 
     for (const dirent of dirents) {
       const name = dirent.name;
@@ -2286,11 +2414,7 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
   }
 
   if (scope) {
-    for (const dir of scope.dirs ?? []) {
-      // A copied bundle named as a folder of the scope is still one page.
-      if (isArtifactDirName(path.posix.basename(dir))) await visitArtifactDir(path.join(root, ...dir.split('/')), dir);
-      else await walk(path.join(root, ...dir.split('/')), dir);
-    }
+    // The named files first: a copy's root page before the folder of its children.
     for (const rel of scope.files ?? []) {
       const abs = path.join(root, ...rel.split('/'));
       if (isArtifactDirName(path.posix.basename(rel))) {
@@ -2299,6 +2423,11 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
       }
       const dirNames = await fs.readdir(path.dirname(abs)).catch(() => [] as string[]);
       await visitPageFile(abs, rel, path.basename(rel), dirNames.includes('index.md') || dirNames.includes('index.mdx'), 'pages');
+    }
+    for (const dir of scope.dirs ?? []) {
+      // A copied bundle named as a folder of the scope is still one page.
+      if (isArtifactDirName(path.posix.basename(dir))) await visitArtifactDir(path.join(root, ...dir.split('/')), dir);
+      else await walk(path.join(root, ...dir.split('/')), dir);
     }
   } else {
     await walk(root, '');
@@ -2314,6 +2443,20 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
 
   // A restored page whose file the loop above skipped as unchanged (somebody else's scan indexed it first) still gets its rule.
   if (restoredAccess) await reconcileRestoredAccess(space, restoredAccess, appliedRules);
+
+  // A full scan has seen the whole space; a scoped one only drops the rules it has just honoured.
+  if (!scope || held.size > 0) await sweepCopyRules(space);
+
+  // New files were withheld, so a restricted page that seems gone may only have moved: its rows, and what hangs off
+  // them, stay (closed as they are) for a scan that can move them.
+  if (withheldNew) {
+    const trashed = await restrictedPagesInTrash(space);
+    for (const [id, { path: at, prefix }] of ruled) {
+      if (stillPresent.has(at) || trashed.has(id)) continue;
+      stillPresent.add(at);
+      for (const row of existingRows) if (prefix && row.path.startsWith(prefix)) stillPresent.add(row.path);
+    }
+  }
 
   // Paths whose page went away (or moved: its row now carries the new path): links that meant them are re-resolved.
   // (A scoped scan has not seen the rest of the space, so it removes nothing.)
@@ -2335,15 +2478,18 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
   // The files index (wave 3), before the resolution below: a file that appeared resolves the links waiting for it,
   // one that went away turns its links unresolved.
   let filePaths: string[] = [];
+  /** Files this scan met for the first time. */
+  let arrived: string[] = [];
   let indexedFiles = 0;
   try {
     if (scope) {
       // Only the files the scoped walk met (a copied folder's attachments): written, never mirrored against the whole space.
-      if (scannedFiles.length > 0) filePaths = (await spaceFiles.addScannedFiles(space, scannedFiles)).added;
+      if (scannedFiles.length > 0) filePaths = arrived = (await spaceFiles.addScannedFiles(space, scannedFiles)).added;
       indexedFiles = scannedFiles.length;
     } else {
       const synced = await spaceFiles.syncScannedFiles(space, scannedFiles);
       filePaths = [...synced.added, ...synced.removed];
+      arrived = synced.added;
       indexedFiles = synced.total;
     }
   } catch (err) {
@@ -2411,6 +2557,8 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
       console.error(`[index] failed to resolve the links of ${space}:`, err);
     });
   }
+  // A file that arrives where only a restricted page shows or holds it is that page's from the start.
+  if (arrived.length > 0) await adoptAfterChange(space, { candidates: arrived, keepPublished: true });
 
   // A full scan has indexed what it could: the restores it finished leave the trash, the others keep only what is left to
   // apply. Only those it saw arrived at its start: a restore that moved its files meanwhile may be unseen by the walk.
@@ -3222,6 +3370,13 @@ export function assertCreatableBody(body: Pick<CreatePageBody, 'kind' | 'fileSte
 
 /** `language` decides the language of the default names written INTO a new file (the first view of a data table, the first field of a form's table). */
 export async function createPage(body: CreatePageBody, initial?: CreatePageInitial, language?: string): Promise<PageMeta> {
+  const meta = await writeNewPage(body, initial, language);
+  // An id can come again (chosen by a client, or derived from the path): a new page takes nothing of an earlier one.
+  await forgetEarlierPage(meta.space, meta.id);
+  return meta;
+}
+
+async function writeNewPage(body: CreatePageBody, initial?: CreatePageInitial, language?: string): Promise<PageMeta> {
   let title = singleLine(body.title).trim();
   if (!title) throw badRequest('title is required');
   // An OFFLINE-created doc names itself the way any doc does — by its H1 — and the
@@ -5014,17 +5169,17 @@ export async function movePageTracked(id: string, toParentPathRaw: string): Prom
     await claimIdsForMove(space, srcAbs, destAbs);
     if (childDirSrcAbs && childDirDestAbs) await claimIdsForMove(space, childDirSrcAbs, childDirDestAbs);
     // The index row can outlive the file (a delete or move that has not been rescanned yet): a conflict, not a server fault.
-    await lateWrite.renameRepoPath(srcAbs, destAbs).catch((err: NodeJS.ErrnoException) => {
+    await renameWithRecords(srcAbs, destAbs).catch((err: NodeJS.ErrnoException) => {
       if (err.code === 'ENOENT') throw conflict('the page was moved or deleted meanwhile, reload and try again');
       throw err;
     });
     if (childDirSrcAbs && childDirDestAbs) {
       try {
-        await lateWrite.renameRepoPath(childDirSrcAbs, childDirDestAbs);
+        await renameWithRecords(childDirSrcAbs, childDirDestAbs);
       } catch (err) {
         // Two renames are not atomic — restore the file before rethrowing so
         // a partial move never lands on disk.
-        await lateWrite.renameRepoPath(destAbs, srcAbs);
+        await renameWithRecords(destAbs, srcAbs);
         throw err;
       }
     }
@@ -5033,6 +5188,9 @@ export async function movePageTracked(id: string, toParentPathRaw: string): Prom
       ...(childDirSrcAbs && childDirDestAbs ? [[toRel(childDirSrcAbs), toRel(childDirDestAbs), true] as [string, string, boolean]] : []),
     ]);
     await scanSpace(space);
+    // A move under a restriction closes what only those pages show (fileAdoption.ts).
+    await adoptAfterChange(space, { keepDropped: true });
+    await markRestrictedOwners(space);
     return { meta: toPageMeta(await requireEntry(id)), moved, movedDirs: movedDir ? [movedDir] : [], assetLinkSources };
   });
 }
@@ -5206,6 +5364,8 @@ async function rewritePageFileId(space: string, abs: string, kind: PageKind, new
 export interface CopyScope {
   /** Who makes the copy: the sole owner of the copy of every restricted page. */
   actorId: string;
+  /** Set for a person's own copy (never a tool's): the copied pages are granted the files their sources showed. */
+  grantTo?: User;
   /** Pages of the SOURCE space the caller cannot open. */
   hiddenPageIds: ReadonlySet<string>;
   /** Space-relative paths of the source space's non-page files that only hidden pages use. */
@@ -5245,26 +5405,139 @@ function copyFilter(sourceSpace: string, srcDirAbs: string, sourceEntries: PageI
 }
 
 /**
+ * A copy writes files first and learns their ids on the way. Before the first byte, every place a restricted source
+ * page (by its own rule or an inherited one) is going to gets a temporary rule, owned by the copier, by path. A copy
+ * that completes replaces them with restrictCopies' rules and removes them; after one that stopped, the next scan gives
+ * each file it finds there its own rule (heldCopyRules), so no half of a copy is ever open.
+ *
+ * A rule's id is `copying-<copy>-<n>`. While the copy runs it holds a PostgreSQL session lock named after `<copy>`
+ * (lockCopy): every pod sees it, and it goes away with its holder. A rule nobody holds is a stopped copy's.
+ */
+const COPY_RULE = 'copying-';
+/** `<copy>` of the rule id in column `page_id`. */
+const COPY_OF = `split_part(page_id, '-', 2)`;
+const copyLockKey = (copy: string): string => `hashtextextended('folio:copy:' || ${copy} || ':' || COALESCE(current_schema(), ''), 0)`;
+
+/** Marks the copy `copy` as running until the returned function is called (or this process dies). */
+export async function lockCopy(copy: string): Promise<() => Promise<void>> {
+  const client = newListenClient();
+  client.on('error', () => undefined);
+  await client.connect();
+  // Closing the session releases the lock.
+  const release = (): Promise<void> => client.end().catch(() => undefined);
+  try {
+    await client.query(`SELECT pg_advisory_lock(${copyLockKey('$1::text')})`, [copy]);
+  } catch (err) {
+    await release();
+    throw err;
+  }
+  return release;
+}
+
+/** The temporary rules of `space` whose copy is not running any more. */
+async function deadCopyRules(space: string): Promise<Array<{ page_id: string; owner_id: string; last_path: string }>> {
+  const copies = await query<{ copy: string }>(`SELECT DISTINCT ${COPY_OF} AS copy FROM page_access WHERE space_slug = $1 AND starts_with(page_id, $2)`, [space, COPY_RULE]);
+  if (copies.length === 0) return [];
+  return withTransaction(async (client) => {
+    const dead: string[] = [];
+    for (const { copy } of copies) {
+      // Shared: two readers never take each other for a running copy.
+      const { rows } = await client.query<{ ok: boolean }>(`SELECT pg_try_advisory_xact_lock_shared(${copyLockKey('$1::text')}) AS ok`, [copy]);
+      if (rows[0]?.ok) dead.push(copy);
+    }
+    // Read after the locks: a copy that finished meanwhile has removed its rules.
+    const { rows } = await client.query<{ page_id: string; owner_id: string; last_path: string }>(
+      `SELECT page_id, owner_id, last_path FROM page_access
+        WHERE space_slug = $1 AND starts_with(page_id, $2) AND ${COPY_OF} = ANY($3::text[]) AND last_path IS NOT NULL`,
+      [space, COPY_RULE, dead],
+    );
+    return rows;
+  });
+}
+
+async function holdCopyRules(
+  toSpace: string,
+  places: ReadonlyArray<{ source: PageIndexEntry; path: string }>,
+  actorId: string,
+): Promise<{ ids: string[]; release: () => Promise<void> }> {
+  const none = { ids: [], release: async () => {} };
+  if (places.length === 0) return none;
+  const closed = await query<{ id: string }>(closedPagesSql({ space: '$1' }), [places[0].source.space]);
+  const restricted = new Set(closed.map((row) => row.id));
+  const held = places.filter((place) => restricted.has(place.source.id));
+  if (held.length === 0) return none;
+  const copy = ulid();
+  const ids = held.map((_, n) => `${COPY_RULE}${copy}-${n}`);
+  const release = await lockCopy(copy);
+  try {
+    await query(
+      `INSERT INTO page_access (page_id, owner_id, space_slug, last_path)
+       SELECT m.id, $3::uuid, $4, m.path FROM unnest($1::text[], $2::text[]) AS m(id, path)`,
+      [ids, held.map((place) => place.path), actorId, toSpace],
+    );
+  } catch (err) {
+    await release();
+    throw err;
+  }
+  return { ids, release };
+}
+
+/** By content-relative path, the temporary rules a stopped copy left in `space`. */
+async function heldCopyRules(space: string): Promise<Map<string, PageAccessRule>> {
+  return new Map((await deadCopyRules(space)).map((row) => [row.last_path, { ownerId: row.owner_id, grants: [] }]));
+}
+
+/**
+ * Drops a stopped copy's rules that are done with: no file is at the path (so a page made there later is not the
+ * copier's), or its page is indexed and carries a rule under its own id.
+ */
+async function sweepCopyRules(space: string): Promise<void> {
+  const dead = await deadCopyRules(space);
+  if (dead.length === 0) return;
+  // While a sync has files set aside, their absence says nothing.
+  const { readyToScan } = await import('./gitRestricted.js');
+  const settled = await readyToScan(space);
+  const gone: string[] = [];
+  for (const row of dead) {
+    // Only a confirmed absence: an unreadable path keeps its rule.
+    const absent = await fs.lstat(path.join(spaceDir(space), row.last_path)).then(
+      () => false,
+      (err: NodeJS.ErrnoException) => err.code === 'ENOENT' || err.code === 'ENOTDIR',
+    );
+    if (settled && absent) gone.push(row.page_id);
+  }
+  await query(
+    `DELETE FROM page_access a
+      WHERE a.page_id = ANY($1::text[])
+        AND (a.page_id = ANY($2::text[])
+             OR EXISTS (SELECT 1 FROM pages_index p JOIN page_access b ON b.page_id = p.id WHERE p.space_slug = $3 AND p.path = a.last_path))`,
+    [dead.map((row) => row.page_id), gone, space],
+  );
+}
+// Before anything is created under a lock, so that a new file never meets the rule of a file that was not written.
+onSpaceLocked(sweepCopyRules);
+
+/**
  * Gives every copied page that has a `page_access` row its own row in the
- * copy, owned by `actorId` and with no grants (see CopyScope). Run after the
- * destination has been scanned: the row references the copy's index row.
+ * copy, owned by `actorId` and with no grants (see CopyScope). Run BEFORE the
+ * destination is scanned, so that a copy is closed from its first index row.
  */
 async function restrictCopies(
   sourceEntries: PageIndexEntry[],
   copied: Array<{ sourceAbs: string; copyId: string }>,
   actorId: string,
-  root: { sourceId: string; copyId: string },
+  toSpace: string,
+  root: { sourceId: string; copyId: string; path: string },
 ): Promise<void> {
   // Restricted through an ancestor the copy is not under (a duplicate next to the original keeps its parents and
   // needs nothing): the copy's root takes the restriction along (see CopyScope).
   await query(
-    `INSERT INTO page_access (page_id, owner_id)
-     SELECT c.id, $2::uuid FROM pages_index c
-      WHERE c.id = $1
-        AND EXISTS (SELECT 1 FROM (${restrictionChainSql('$3')}) r
-                     WHERE r.page_id <> $3 AND r.page_id NOT IN (SELECT k.page_id FROM (${restrictionChainSql('$1')}) k))
+    `INSERT INTO page_access (page_id, owner_id, space_slug, last_path)
+     SELECT $1, $2::uuid, $4, $5
+      WHERE EXISTS (SELECT 1 FROM (${restrictionChainSql('$3')}) r JOIN pages_index x ON x.id = r.page_id
+                     WHERE r.page_id <> $3 AND NOT (x.space_slug = $4 AND starts_with($5, ${childPrefixSql('x')})))
      ON CONFLICT (page_id) DO NOTHING`,
-    [root.copyId, actorId, root.sourceId],
+    [root.copyId, actorId, root.sourceId, toSpace, root.path],
   );
   const idByAbs = new Map(sourceEntries.map((e) => [e.absPath, e.id]));
   const sourceIds: string[] = [];
@@ -5277,13 +5550,12 @@ async function restrictCopies(
   }
   if (sourceIds.length === 0) return;
   await query(
-    `INSERT INTO page_access (page_id, owner_id)
-     SELECT m.copy_id, $3::uuid
+    `INSERT INTO page_access (page_id, owner_id, space_slug)
+     SELECT m.copy_id, $3::uuid, $4
        FROM unnest($1::text[], $2::text[]) AS m(source_id, copy_id)
        JOIN page_access a ON a.page_id = m.source_id
-       JOIN pages_index c ON c.id = m.copy_id
      ON CONFLICT (page_id) DO NOTHING`,
-    [sourceIds, copyIds, actorId],
+    [sourceIds, copyIds, actorId, toSpace],
   );
 }
 
@@ -5397,9 +5669,17 @@ async function copyPageInternal(
   if (!(await spaceExists(toSpace))) throw notFound('space');
   const sourceEntries = scope ? await listEntryMetadata(source.space) : [];
 
+  const releases: Array<() => Promise<void>> = [];
   return withSpaceLock(toSpace, async () => {
     await requireSettled(source.space);
     if (toSpace !== source.space) await requireSettled(toSpace);
+    // In another space the old owner means nothing: a file of a restricted or purged owner that does not travel with
+    // its owner stays behind.
+    if (scope && toSpace !== source.space) {
+      const travelling = new Set((await listEntryMetadata(source.space)).filter((e) => e.id === source.id || (includeChildren && isBelow(source, e.relPath))).map((e) => e.id));
+      scope = { ...scope, privateFiles: new Set([...scope.privateFiles, ...(await filesThatStayHome(source.space, travelling))]) };
+    }
+    const filesCopied: CopiedFile[] = [];
     const toParentPath = normalizePageParentDir(toParentPathRaw);
     const destParentDirAbs = path.join(spaceDir(toSpace), toParentPath);
     await mkdirInRepo(destParentDirAbs);
@@ -5413,6 +5693,12 @@ async function copyPageInternal(
       const stem = translitSlug(stemTitle && source.kind !== 'pdf' && source.kind !== 'office' ? stemTitle : copyStemFor(source));
       const uniqueDirRel = await uniqueRelPath(toSpace, toParentPath, stem, '');
       const destDirAbs = path.join(spaceDir(toSpace), uniqueDirRel);
+      const inCopy = (abs: string): string => `${uniqueDirRel}/${path.relative(srcDirAbs, abs).split(path.sep).join('/')}`;
+      const hidden = scope?.hiddenPageIds;
+      const holds = scope
+        ? await holdCopyRules(toSpace, sourceEntries.filter((e) => e.absPath.startsWith(srcDirAbs + path.sep) && !hidden?.has(e.id)).map((e) => ({ source: e, path: inCopy(e.absPath) })), scope.actorId)
+        : undefined;
+      if (holds) releases.push(holds.release);
 
       const { rootId: copiedId, copied } = await copySubtreeAssigningFreshIds(
         toSpace,
@@ -5423,8 +5709,11 @@ async function copyPageInternal(
         liveContent,
       );
       await copySubtreeSidecars(source.space, srcDirAbs, toSpace, destDirAbs, copied);
+      filesCopied.push(...(await filesInCopy(source.space, srcDirAbs, toSpace, destDirAbs)));
+      if (scope) await restrictCopies(sourceEntries, copied, scope.actorId, toSpace, { sourceId: source.id, copyId: copiedId, path: inCopy(source.absPath) });
       await scanPathsOrAll(toSpace, { dirs: [uniqueDirRel] }, copiedId);
-      if (scope) await restrictCopies(sourceEntries, copied, scope.actorId, { sourceId: source.id, copyId: copiedId });
+      await dropRules(holds?.ids ?? []);
+      await recordCopiedFiles(source.space, toSpace, copied, filesCopied, scope);
       return { meta: toPageMeta(await requireEntry(copiedId)), copiedIds: copied.map((c) => c.copyId) };
     }
 
@@ -5453,6 +5742,18 @@ async function copyPageInternal(
                   : docExtOf(source.relPath) || '.md'; // a copy of an `.mdx` page is an `.mdx` page
     const relPath = await uniqueRelPath(toSpace, toParentPath, stem, ext);
     const destAbs = path.join(spaceDir(toSpace), relPath);
+    let holds: string[] = [];
+    if (scope) {
+      const hidden = scope.hiddenPageIds;
+      const below = includeChildren && !source.isIndex ? path.join(path.dirname(source.absPath), relPathStem(source.relPath, source.kind)) + path.sep : undefined;
+      const destBelow = relPath.slice(0, relPath.length - ext.length);
+      const places = sourceEntries
+        .filter((e) => below !== undefined && e.absPath.startsWith(below) && !hidden.has(e.id))
+        .map((e) => ({ source: e, path: `${destBelow}/${e.absPath.slice(below!.length).split(path.sep).join('/')}` }));
+      const held = await holdCopyRules(toSpace, [{ source, path: relPath }, ...places], scope.actorId);
+      releases.push(held.release);
+      holds = held.ids;
+    }
 
     if (source.kind === 'doc') {
       const body = liveContent ?? (await readFreshDocBody(id));
@@ -5512,15 +5813,54 @@ async function copyPageInternal(
         const destChildDirAbs = path.join(path.dirname(destAbs), destStem);
         const swept = await copySubtreeAssigningFreshIds(toSpace, childSrcDirAbs, destChildDirAbs, copyFilter(source.space, childSrcDirAbs, sourceEntries, scope));
         await copySubtreeSidecars(source.space, childSrcDirAbs, toSpace, destChildDirAbs, swept.copied);
+        filesCopied.push(...(await filesInCopy(source.space, childSrcDirAbs, toSpace, destChildDirAbs)));
         copied.push(...swept.copied);
         copiedChildDirRel = path.relative(spaceDir(toSpace), destChildDirAbs).split(path.sep).join('/');
       }
     }
 
+    if (scope) await restrictCopies(sourceEntries, copied, scope.actorId, toSpace, { sourceId: source.id, copyId: copiedId, path: relPath });
     await scanPathsOrAll(toSpace, { files: [relPath], dirs: copiedChildDirRel ? [copiedChildDirRel] : [] }, copiedId);
-    if (scope) await restrictCopies(sourceEntries, copied, scope.actorId, { sourceId: source.id, copyId: copiedId });
+    await dropRules(holds);
+    await recordCopiedFiles(source.space, toSpace, copied, filesCopied, scope);
     return { meta: toPageMeta(await requireEntry(copiedId)), copiedIds: copied.map((c) => c.copyId) };
+  }).finally(async () => {
+    // A copy that failed leaves its temporary rules: the next scan applies them.
+    for (const release of releases) await release();
   });
+}
+
+/** Whether the page file at `relPath` is below `page` (its folder). */
+function isBelow(page: PageIndexEntry, relPath: string): boolean {
+  const folder = page.isIndex ? page.dirPath : `${page.dirPath ? `${page.dirPath}/` : ''}${relPathStem(page.relPath, page.kind)}`;
+  return folder === '' || relPath.startsWith(`${folder}/`);
+}
+
+/** The recorded files a folder copy took: where each was and where it is now. */
+async function filesInCopy(fromSpace: string, srcDirAbs: string, toSpace: string, destDirAbs: string): Promise<CopiedFile[]> {
+  const rel = (space: string, abs: string) => path.relative(spaceDir(space), abs).split(path.sep).join('/');
+  const fromDir = rel(fromSpace, srcDirAbs);
+  const toDir = rel(toSpace, destDirAbs);
+  const rows = await query<{ path: string }>('SELECT path FROM page_files WHERE space_slug = $1 AND left(path, length($2)) = $2', [fromSpace, fromDir ? `${fromDir}/` : '']);
+  const copied: CopiedFile[] = [];
+  for (const row of rows) {
+    const to = `${toDir ? `${toDir}/` : ''}${row.path.slice(fromDir ? fromDir.length + 1 : 0)}`;
+    if (await fs.stat(path.join(spaceDir(toSpace), to)).then((s) => s.isFile(), () => false)) copied.push({ from: row.path, to });
+  }
+  return copied;
+}
+
+/** The records and grants of a copy (fileLifecycle.recordCopies): which page each copy was made from is read off its file. */
+async function recordCopiedFiles(fromSpace: string, toSpace: string, copied: CopiedSubtree['copied'], files: readonly CopiedFile[], scope: CopyScope | undefined): Promise<void> {
+  const sources = new Map((await listEntryMetadata(fromSpace)).map((e) => [e.absPath, e.id]));
+  const pages = copied.map((c) => ({ sourceId: sources.get(c.sourceAbs), copyId: c.copyId }));
+  await recordCopies(fromSpace, toSpace, pages, files, scope?.grantTo);
+  await adoptAfterChange(toSpace, { keepPublished: true });
+  await markRestrictedOwners(toSpace);
+}
+
+async function dropRules(pageIds: string[]): Promise<void> {
+  if (pageIds.length > 0) await query('DELETE FROM page_access WHERE page_id = ANY($1::text[])', [pageIds]);
 }
 
 /** scanPaths for a write that created the page `expectId`; when the scoped pass left it out of the index, the whole space is scanned after all. */
@@ -5812,17 +6152,17 @@ export async function renamePageSlug(id: string, rawSlug: string): Promise<SlugR
     await mkdirInRepo(path.dirname(destAbs));
     await claimIdsForMove(space, srcAbs, destAbs);
     if (childDirSrcAbs && childDirDestAbs) await claimIdsForMove(space, childDirSrcAbs, childDirDestAbs);
-    await lateWrite.renameRepoPath(srcAbs, destAbs).catch((err: NodeJS.ErrnoException) => {
+    await renameWithRecords(srcAbs, destAbs).catch((err: NodeJS.ErrnoException) => {
       if (err.code === 'ENOENT') throw conflict('the page was moved or deleted meanwhile, reload and try again');
       throw err;
     });
     if (childDirSrcAbs && childDirDestAbs) {
       try {
-        await lateWrite.renameRepoPath(childDirSrcAbs, childDirDestAbs);
+        await renameWithRecords(childDirSrcAbs, childDirDestAbs);
       } catch (err) {
         // Two renames are not atomic — restore the file before rethrowing so
         // a partial rename never lands on disk.
-        await lateWrite.renameRepoPath(destAbs, srcAbs);
+        await renameWithRecords(destAbs, srcAbs);
         throw err;
       }
     }
@@ -5936,6 +6276,8 @@ export interface TrashIdEntry {
 
 /** trash_items.payload for kind='space' — everything the `DELETE FROM spaces` cascade destroys that files alone can't bring back. Read back by server/trash/service.ts's space restore. */
 export interface TrashSpaceSnapshot extends TrashPagePayload {
+  /** The file owners of the space (fileLifecycle.ts). */
+  files?: FileRecordSnapshot[];
   name: string;
   repoUrl: string | null;
   branch: string;
@@ -6206,10 +6548,13 @@ async function buildSpaceSnapshot(space: string): Promise<TrashSpaceSnapshot | n
   // The `DELETE FROM spaces` below cascades to pages_index and, through page_access.space_slug (migration 076), to every page-access rule of the space.
   const access = await snapshotPageAccess(space, { all: true });
   const ids = await snapshotIndexOnlyIds(space, { all: true });
+  // `DELETE FROM spaces` cascades to the file records too.
+  const files = await snapshotFileRecords(space);
   return {
     v: 1,
     ...(access.length > 0 ? { access } : {}),
     ...(ids.length > 0 ? { ids } : {}),
+    ...(files.length > 0 ? { files } : {}),
     name: row.name,
     repoUrl: row.repo_url,
     branch: row.branch,
@@ -6336,21 +6681,29 @@ export async function deletePage(id: string, deletedBy: string | null, assertMay
     // removed from `.folio/` only once the files moved (the same commit as the deletion).
     if (props.length > 0) record.payload = { ...((record.payload as TrashPagePayload | null) ?? { v: 1 }), props };
 
+    // Before anything moves and while its rules are there: what only restricted pages show gets its owner (live text
+    // included), and the files of the pages that go are noted as going with this deletion.
+    await adoptAfterChange(space, { keepDropped: true });
+    await markRestrictedOwners(space);
     const trashId = await insertTrashRow(record, deletedBy);
+    const goingPrefix = entry.isIndex ? `${posixParent(entry.relPath)}/` : childDirRelPath ? `${childDirRelPath}/` : undefined;
+    const going = await query<{ id: string }>('SELECT id FROM pages_index WHERE space_slug = $1 AND (id = $2 OR left(path, length($3)) = $3)', [space, entry.id, goingPrefix ?? '\u0001']);
+    await noteTrashedOwners(space, going.map((page) => page.id), trashId);
+    await noteOpenPagesGone(space, going.map((page) => page.id));
     const moved: Array<[from: string, to: string]> = [];
     try {
       await mkdirInRepo(path.dirname(destAbs));
-      await lateWrite.renameRepoPath(srcAbs, destAbs);
+      await renameWithRecords(srcAbs, destAbs);
       moved.push([srcAbs, destAbs]);
       if (childDirSrcAbs && childDirDestAbs) {
-        await lateWrite.renameRepoPath(childDirSrcAbs, childDirDestAbs);
+        await renameWithRecords(childDirSrcAbs, childDirDestAbs);
         moved.push([childDirSrcAbs, childDirDestAbs]);
       }
     } catch (err) {
       // Two renames are not atomic: put back what moved; the row goes only when nothing it owns is left in the trash.
       for (const [from, to] of moved.reverse()) {
         try {
-          await lateWrite.renameRepoPath(to, from);
+          await renameWithRecords(to, from);
         } catch (backErr) {
           // eslint-disable-next-line no-console
           console.error(`[trash] could not move ${to} back to ${from}; keeping trash row ${trashId}:`, backErr);
@@ -6367,6 +6720,8 @@ export async function deletePage(id: string, deletedBy: string | null, assertMay
     await scanSpace(space);
     // Rules no longer die with the index row (migration 076): the deletion removes them itself, once the trash item holds a copy.
     await dropPageAccessRules(((record.payload as TrashPagePayload | null)?.access ?? []).filter((e) => !e.inheritedFrom?.length).map((e) => e.pageId));
+    // An open page that was the only one showing a restricted page's file is gone.
+    await adoptAfterChange(space, { keepPublished: true });
     return trashId;
   });
 }
@@ -6589,11 +6944,20 @@ async function resolveNormalized(space: string, normalized: string): Promise<Pag
  * never indexes anything under `assets` as a page; the file is indexed as a
  * FILE (space_files, wave 3) here and by every scan.
  */
-export async function saveAssetIntoRepo(space: string, originalName: string, data: Buffer): Promise<{ url: string; path: string }> {
-  return withSpaceWrite(space, () => writeRepoAsset(space, originalName, data));
+export async function saveAssetIntoRepo(space: string, originalName: string, data: Buffer, record?: AssetRecord): Promise<{ url: string; path: string }> {
+  return withSpaceWrite(space, () => writeRepoAsset(space, originalName, data, record));
 }
 
-async function writeRepoAsset(space: string, originalName: string, data: Buffer): Promise<{ url: string; path: string }> {
+/** The owner record of an upload (fileOwners.uploadClaim): made before the file appears under its name. */
+export interface AssetRecord {
+  claim(relPath: string): Promise<boolean>;
+  release(relPath: string): Promise<void>;
+}
+
+/** Four characters nobody can guess ahead of the upload, without vowels so that they spell nothing. */
+const nameSuffix = (): string => Array.from({ length: 4 }, () => 'bcdfghjkmnpqrstvwxz23456789'[randomInt(27)]).join('');
+
+async function writeRepoAsset(space: string, originalName: string, data: Buffer, record?: AssetRecord): Promise<{ url: string; path: string }> {
   if (!(await spaceExists(space))) throw notFound('space');
   const assetsDir = path.join(spaceDir(space), 'assets');
   await mkdirInRepo(assetsDir);
@@ -6602,7 +6966,13 @@ async function writeRepoAsset(space: string, originalName: string, data: Buffer)
   const ext = path.extname(safeName);
   const stem = safeName.slice(0, safeName.length - ext.length) || 'asset';
   // withSpaceWrite is not a mutex: the name is claimed atomically, so two same-name uploads never overwrite each other.
-  const { name: finalName, absPath } = await writeFileAtomicExclusive(assetsDir, stem, ext, data);
+  const { name: finalName, absPath } = await writeFileAtomicExclusive(
+    assetsDir,
+    record ? `${stem}-${nameSuffix()}` : stem,
+    ext,
+    data,
+    record && { claim: (name) => record.claim(`assets/${name}`), release: (name) => record.release(`assets/${name}`) },
+  );
   // Indexed as a file right away (wave 3): the embed the editor inserts next resolves to it without waiting for a scan.
   await spaceFiles.recordFile(space, `assets/${finalName}`, absPath);
   return { url: `/files/${space}/assets/${finalName}`, path: `assets/${finalName}` };

@@ -9,7 +9,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { badRequest, notFound } from '../errors.js';
 import { publicUrlOrOrigin, requestOrigin } from '../publicUrl.js';
 import * as session from '../auth/session.js';
-import { publicMayReadFile, sessionMayReadFile } from '../fileAccess.js';
+import { mayReadFile, sessionMayReadFile } from '../fileAccess.js';
 import * as storage from '../storage.js';
 import type { PageIndexEntry } from '../storage.js';
 import { getPublicSpace, isPublicPage, publicReadablePageIds } from '../publicSites.js';
@@ -379,7 +379,7 @@ export function registerPublicSiteExportRoutes(app: FastifyInstance): void {
       markdown: assembled.markdown,
       entry,
       baseUrl: requestBaseUrl(request),
-      mayReadFile: (file) => publicMayReadFile(entry.space, file),
+      mayReadFile: (file) => mayReadFile({ kind: 'public' }, entry.space, file),
       landscape: boolParam(request, 'landscape', false),
     });
     reply.header('Content-Type', 'application/pdf');
@@ -393,7 +393,7 @@ export function registerPublicSiteExportRoutes(app: FastifyInstance): void {
     if (exportThrottled(request, reply)) return reply;
     const { assembled } = await buildExport(request, entry, AUTHENTICATED_CHILDREN, undefined, true, allowed);
     const { renderDocx } = await import('./docx.js');
-    const docx = await renderDocx({ markdown: assembled.markdown, entry, baseUrl: requestBaseUrl(request), mayReadFile: (file) => publicMayReadFile(entry.space, file) });
+    const docx = await renderDocx({ markdown: assembled.markdown, entry, baseUrl: requestBaseUrl(request), mayReadFile: (file) => mayReadFile({ kind: 'public' }, entry.space, file) });
     reply.header('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
     reply.header('Content-Disposition', contentDisposition('attachment', `${slugOf(entry)}.docx`));
     setExportHeaders(reply, assembled.pageCount, assembled.truncation);

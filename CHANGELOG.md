@@ -4,6 +4,37 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ## [Unreleased]
 
+## [0.4.17] - 2026-12-25
+
+Security release, please update. It closes ways in which people who may edit a space could change what its assistant is told, or read pages and files they were not let into. Migration 084 runs on start.
+
+### Security
+
+- **Only space administrators can write into `.agent`.** The folder holds what the assistant is told in every run of the space. Uploading a PDF or Office page, converting a canvas and duplicating a page could put a page there for an editor who is not an administrator; so could an import from Confluence. Links inside the repository that lead into `.agent` count as well, and renaming or moving a page as an editor no longer changes the links in the `.agent` pages ([GHSA-p25m-gr5r-m8jx](https://github.com/evergreen-it-dev/folio/security/advisories/GHSA-p25m-gr5r-m8jx), reported by [@babs](https://github.com/babs)).
+- **Pages restricted through a page above them stay closed while they are indexed.** During a restore from the trash, a copy, a move, a rename or a Git sync, pages below a restricted page could be read by other members of the space for a moment.
+- **A copy of restricted pages that is cut short stays restricted.** It could leave copies open to the whole space (also reported by [@babs](https://github.com/babs)).
+- **A file in a space's repository belongs to a page.** Before, naming a file of a restricted page on another page was enough to open it. Now a file uploaded to a page is readable by whoever can read that page, from the moment it is uploaded, and the text of another page changes nothing. This concerns spaces that store images in the repository and files that came with Git; files in Folio's own store are not affected.
+
+### Added
+
+- Pasting a picture of a restricted page into a page with more readers asks first whether to show it there, and can be undone. The access dialog of a page lists where its files are shown, with "Stop showing" for each.
+- Space administrators can take a file from the repository back from a restricted page that took it over (`POST /api/spaces/:space/files/release`).
+
+### Changed
+
+- **Uploads into a space that stores images in the repository need the page.** `POST /api/spaces/:space/assets` answers `400 page_required` without the `pageId` field. A browser tab opened before the update has to be reloaded before it can upload there. Spaces that use Folio's own store are not affected.
+- Such an upload also needs the right to edit that page, not only the space.
+- A share link of one page shows a file uploaded to another page only if it was inserted there through the editor or allowed in its question; a link that was only typed shows no picture to guests.
+- Converting a canvas to a board leaves out pictures that not every reader of the board may see.
+- New uploads into a repository get a short suffix in their name (`plan-k3fx.png`).
+- Deleting a page for good also deletes the files uploaded to it that are shown nowhere else. The dialog says how many.
+- After the update each space's existing files are gone through once in the background. A space where this failed is marked in the administration, with a retry.
+- Copying restricted pages takes a PostgreSQL session lock: a transaction-pooling proxy in front of the database is not supported.
+
+### Fixed
+
+- A page file with a NUL character that came from Git no longer stops the indexing of that page.
+
 ## [0.4.16] - 2026-12-24
 
 Security release, please update. It fixes several ways in which files of restricted pages could reach people who are not let in, or a space's Git remote.

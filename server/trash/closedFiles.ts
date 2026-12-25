@@ -7,11 +7,11 @@
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { query } from '../db/pool.js';
+import { query, queryOne } from '../db/pool.js';
 import * as pageAccess from '../pageAccess.js';
 import * as storage from '../storage.js';
 import type { TrashAccessEntry } from '../storage.js';
-import { sourceReferences } from '../fileAccess.js';
+import { linkTargetsOf, sourceReferences, type LinkTargets } from '../fileAccess.js';
 import { accessEntriesOf } from './access.js';
 import { getTrashRoot } from './paths.js';
 import type { TrashRow } from './service.js';
@@ -54,13 +54,13 @@ async function walk(abs: string, rel: string, out: Set<string>): Promise<void> {
   }
 }
 
-async function referencesOf(abs: string, rel: string, space: string): Promise<Set<string>> {
+async function referencesOf(abs: string, rel: string, space: string, targets: LinkTargets): Promise<Set<string>> {
   const stat = await fs.lstat(abs).catch(() => null);
   if (!stat?.isFile() || stat.size > SOURCE_MAX_BYTES) return new Set();
   const key = `${rel}\0${stat.mtimeMs}\0${stat.size}`;
   const cached = cache.get(abs);
   if (cached?.key === key) return cached.refs;
-  const refs = await sourceReferences(await fs.readFile(abs, 'utf8'), rel, space);
+  const refs = await sourceReferences(await fs.readFile(abs, 'utf8'), rel, space, targets);
   cache.set(abs, { key, refs });
   if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value!);
   return refs;
@@ -70,10 +70,35 @@ async function referencesOf(abs: string, rel: string, space: string): Promise<Se
  * File path -> one rule set per trashed restricted page that references it: a reader of that page passes every rule
  * of its set. Without restricted items in the trash this is one query.
  */
-export async function trashedRefs(space: string): Promise<Map<string, TrashAccessEntry[][]>> {
+export async function trashedRefs(space: string, except?: string): Promise<Map<string, TrashAccessEntry[][]>> {
+  if (except) return buildTrashedRefs(space, except);
+  // A read of /files asks this each time: the answer is rebuilt only when the trash or the names links resolve against
+  // have changed, which one query tells.
+  const seen = await queryOne<{ trash: string | null; files: string }>(
+    `SELECT (SELECT string_agg(id::text || (restoring IS NOT NULL)::text, ',' ORDER BY id) FROM trash_items
+              WHERE space_slug = $1 AND kind <> 'space' AND jsonb_typeof(payload->'access') = 'array') AS trash,
+            (SELECT count(*)::text || ':' || coalesce(sum(hashtext(path)::bigint), 0)::text FROM space_files WHERE space_slug = $1) AS files`,
+    [space],
+  );
+  if (!seen?.trash) return new Map();
+  const state = `${storage.getSpaceDir(space)}\0${seen.trash}\0${seen.files}`;
+  const known = built.get(space);
+  if (known?.state === state) return known.refs;
+  const refs = await buildTrashedRefs(space);
+  built.set(space, { state, refs });
+  return refs;
+}
+
+/** space -> what trashedRefs last built. */
+const built = new Map<string, { state: string; refs: Map<string, TrashAccessEntry[][]> }>();
+
+async function buildTrashedRefs(space: string, except?: string): Promise<Map<string, TrashAccessEntry[][]>> {
   const out = new Map<string, TrashAccessEntry[][]>();
   const rows = await query<TrashRow>("SELECT * FROM trash_items WHERE space_slug = $1 AND kind <> 'space' AND jsonb_typeof(payload->'access') = 'array'", [space]);
+  // The pages and files of the space are loaded once for all of them, not once per trashed page.
+  const targets = linkTargetsOf(space);
   for (const row of rows) {
+    if (row.id === except) continue;
     const entries = accessEntriesOf(row);
     if (entries.length === 0) continue;
     const whereIs = await locate(row);
@@ -90,7 +115,7 @@ export async function trashedRefs(space: string): Promise<Map<string, TrashAcces
       const abs = SOURCE_RE.test(page) ? whereIs(page) : undefined;
       if (!abs) continue;
       const rules = entries.filter((entry) => entry.relPath === page || storage.orphanPrefixes(entry.relPath).some((prefix) => page.startsWith(prefix)));
-      for (const file of await referencesOf(abs, page, space)) out.set(file, [...(out.get(file) ?? []), rules]);
+      for (const file of await referencesOf(abs, page, space, targets)) out.set(file, [...(out.get(file) ?? []), rules]);
     }
   }
   return out;

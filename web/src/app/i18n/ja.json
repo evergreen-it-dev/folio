@@ -174,6 +174,13 @@
     }
   },
   "pageAccess": {
+    "stopShowing": "表示をやめる",
+    "shownOnHidden_one": "開けないページ {{count}} 件にも表示されています。",
+    "shownOnHidden_other": "開けないページ {{count}} 件にも表示されています。",
+    "filesStayVisible_one": "{{count}} 個のファイルは他のページで引き続き表示されます。",
+    "filesStayVisible_other": "{{count}} 個のファイルは他のページで引き続き表示されます。",
+    "pagesStopShowing_one": "{{count}} 件のページで、このページのファイルが表示されなくなります。",
+    "pagesStopShowing_other": "{{count}} 件のページで、このページのファイルが表示されなくなります。",
     "button": "ページの権限",
     "title": "ページの権限",
     "description": "このページを閲覧・編集できるスペースメンバーを選択します。",
@@ -262,6 +269,7 @@
     "unavailable": "サーバーが一時的に利用できません（更新中の可能性があります）。1分後にもう一度お試しください。",
     "pageSaving": "ページはまだ保存中です。少し待ってから、もう一度お試しください。",
     "spaceSettling": "スペースは git 同期の復旧中です。少し待ってからもう一度お試しください。",
+    "tabOutOfDate": "このタブは古くなっています。ページを再読み込みして、もう一度お試しください。",
     "status": {
       "badRequest": "サーバーがリクエストを拒否しました：{{detail}}",
       "unauthorized": "セッションが終了しました。サインインしてください。",
@@ -310,6 +318,9 @@
       "local": "ローカルスペース",
       "actions": "スペースの操作",
       "exportZip": "ZIP",
+      "fileUpgradeFailed": "ファイルアクセスは移行されていません。以前のルールが適用されます。",
+      "fileUpgradeRetry": "再試行",
+      "fileUpgradeDone": "ファイルを移行しました",
       "exportZipNeedsAccess": "エクスポートするには、先にこのスペースへのアクセス権を自分に付与してください",
       "syncNow": "今すぐ同期",
       "syncComplete": "Git同期が完了しました",
@@ -1473,6 +1484,8 @@
     }
   },
   "trash": {
+    "purgeFiles_one": "{{count}} 個のファイルも削除されます。",
+    "purgeFiles_other": "{{count}} 個のファイルも削除されます。",
     "title": "ゴミ箱",
     "empty": "ゴミ箱は空です。",
     "loadFailed": "ゴミ箱を読み込めませんでした。",

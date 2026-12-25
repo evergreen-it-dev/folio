@@ -148,8 +148,8 @@ export function cmTableHost(view: EditorView): TableHost {
 
     chooseImages: (onPicked, onCancel) => chooseImageFiles(view, onPicked, onCancel),
     uploader() {
-      const { space, pagePath } = view.state.facet(pageContextFacet);
-      return async (file) => assetLinkTarget(await uploadAsset(space, file), pagePath);
+      const { space, pagePath, pageId } = view.state.facet(pageContextFacet);
+      return async (file) => assetLinkTarget(await uploadAsset(space, file, pageId), pagePath);
     },
   };
   hosts.set(view, host);

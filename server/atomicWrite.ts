@@ -105,7 +105,13 @@ export async function rawWriteFileAtomic(abs: string, content: string | Buffer):
  * `link` then publishes it under a candidate name and fails with EEXIST if that
  * name is taken, so two concurrent writers never claim the same name.
  */
-export async function writeFileAtomicExclusive(dir: string, stem: string, ext: string, content: Buffer): Promise<{ name: string; absPath: string }> {
+export async function writeFileAtomicExclusive(
+  dir: string,
+  stem: string,
+  ext: string,
+  content: Buffer,
+  reserve?: { claim(name: string): Promise<boolean>; release(name: string): Promise<void> },
+): Promise<{ name: string; absPath: string }> {
   await assertInsideOwnRepo(dir);
   const baseStem = stem || 'asset';
   const tmp = tempPathFor(dir, `${baseStem}${ext}`);
@@ -115,39 +121,49 @@ export async function writeFileAtomicExclusive(dir: string, stem: string, ext: s
     for (let n = 1; ; n++) {
       const name = n === 1 ? `${baseStem}${ext}` : `${baseStem}-${n}${ext}`;
       const absPath = path.join(dir, name);
-      const publish = (op: () => Promise<void>) => (repoWriteHook?.tracks(absPath) ? repoWriteHook.write(absPath, content, op, { exclusive: true }) : op());
-      if (linksWork) {
+      // `reserve` takes the name (and writes what has to exist before the file does). A name it refuses is passed over;
+      // one that is taken and then not published is given back.
+      if (reserve && ((await fs.lstat(absPath).then(() => true, () => false)) || !(await reserve.claim(name)))) continue;
+      let published = false;
+      try {
+        const publish = (op: () => Promise<void>) => (repoWriteHook?.tracks(absPath) ? repoWriteHook.write(absPath, content, op, { exclusive: true }) : op());
+        if (linksWork) {
+          try {
+            await publish(() => fs.link(tmp, absPath));
+            published = true;
+            return { name, absPath };
+          } catch (err) {
+            const code = (err as NodeJS.ErrnoException).code;
+            if (code === 'EEXIST') continue;
+            if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'EOPNOTSUPP' && code !== 'ENOSYS') throw err;
+            linksWork = false;
+          }
+        }
+        // Without hard links, reserve the candidate across processes before checking it.
+        // Empty directories are invisible to Git. A crash only skips that candidate.
+        const key = createHash('sha256').update(name.normalize().toLowerCase()).digest('hex');
+        const claim = path.join(dir, `.upload-${key}`);
         try {
-          await publish(() => fs.link(tmp, absPath));
+          await fs.mkdir(claim);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === 'EEXIST') continue;
+          throw err;
+        }
+        try {
+          try {
+            await fs.lstat(absPath);
+            continue;
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+          }
+          await publish(() => fs.rename(tmp, absPath));
+          published = true;
           return { name, absPath };
-        } catch (err) {
-          const code = (err as NodeJS.ErrnoException).code;
-          if (code === 'EEXIST') continue;
-          if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'EOPNOTSUPP' && code !== 'ENOSYS') throw err;
-          linksWork = false;
+        } finally {
+          await fs.rmdir(claim).catch(() => undefined);
         }
-      }
-      // Without hard links, reserve the candidate across processes before checking it.
-      // Empty directories are invisible to Git. A crash only skips that candidate.
-      const key = createHash('sha256').update(name.normalize().toLowerCase()).digest('hex');
-      const claim = path.join(dir, `.upload-${key}`);
-      try {
-        await fs.mkdir(claim);
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === 'EEXIST') continue;
-        throw err;
-      }
-      try {
-        try {
-          await fs.lstat(absPath);
-          continue;
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-        }
-        await publish(() => fs.rename(tmp, absPath));
-        return { name, absPath };
       } finally {
-        await fs.rmdir(claim).catch(() => undefined);
+        if (!published) await reserve?.release(name);
       }
     }
   } finally {

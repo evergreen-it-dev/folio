@@ -23,7 +23,8 @@ import * as session from '../auth/session.js';
 import { parseBody, queryString } from '../validate.js';
 import { assertNotDemoAccount } from '../demo.js';
 import { backfillTrashFromDisk } from './backfill.js';
-import { emptyTrash, getTrashSettings, listTrash, purgeTrashItem, restoreTrashItem, setTrashRetention } from './service.js';
+import { emptyTrash, getTrashSettings, listTrash, previewPurge,
+  purgeTrashItem, restoreTrashItem, setTrashRetention } from './service.js';
 
 /** PUT /api/trash/settings body. Local to the route (shared/contracts.ts carries only the domain types for this round); null = no auto-purge, ever. */
 const trashSettingsBodySchema = z.object({
@@ -67,6 +68,13 @@ export function registerTrashRoutes(app: FastifyInstance, opts: { skipBootBackfi
     const { id } = request.params as { id: string };
     session.requireWriteScope(request);
     return restoreTrashItem(request.authUser!, id, request.tokenScopes !== undefined);
+  });
+
+  app.get('/api/trash/:id/purge-preview', async (request) => {
+    assertNotDemoAccount(request.authUser!, 'Purging the trash');
+    const { id } = request.params as { id: string };
+    session.requireWriteScope(request);
+    return previewPurge(request.authUser!, id, request.tokenScopes !== undefined);
   });
 
   app.delete('/api/trash/:id', async (request) => {

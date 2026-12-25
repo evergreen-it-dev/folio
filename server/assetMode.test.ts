@@ -33,9 +33,10 @@ const execFileAsync = promisify(execFile);
 
 const PNG_BYTES = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
 
-function multipartBody(filename: string, mime: string, content: Buffer): { payload: Buffer; headers: Record<string, string> } {
+function multipartBody(filename: string, mime: string, content: Buffer, pageId?: string): { payload: Buffer; headers: Record<string, string> } {
   const boundary = '----folio-asset-mode-test';
-  const head = Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: ${mime}\r\n\r\n`);
+  const field = pageId ? `--${boundary}\r\nContent-Disposition: form-data; name="pageId"\r\n\r\n${pageId}\r\n` : '';
+  const head = Buffer.from(`${field}--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: ${mime}\r\n\r\n`);
   const tail = Buffer.from(`\r\n--${boundary}--\r\n`);
   return { payload: Buffer.concat([head, content, tail]), headers: { 'content-type': `multipart/form-data; boundary=${boundary}` } };
 }
@@ -111,8 +112,8 @@ describe('space asset mode (store | repo) — real PG + real git, fastify inject
     });
   }
 
-  function upload(space: string, filename: string, cookie: string) {
-    const { payload, headers } = multipartBody(filename, 'image/png', PNG_BYTES);
+  function upload(space: string, filename: string, cookie: string, pageId?: string) {
+    const { payload, headers } = multipartBody(filename, 'image/png', PNG_BYTES, pageId);
     return app.inject({ method: 'POST', url: `/api/spaces/${space}/assets`, payload, headers: { ...headers, cookie } });
   }
 
@@ -194,15 +195,19 @@ describe('space asset mode (store | repo) — real PG + real git, fastify inject
     // Emulate a docs-as-code space whose content root is docs/ (the cache is what spaceDir() reads).
     await storage.setSpaceRootPathCache(space, 'docs');
     try {
-      const res = await upload(space, 'flow.png', editorCookie);
+      const page = await storage.createPage({ space, parentPath: '', title: 'Flow', kind: 'doc' });
+      const res = await upload(space, 'flow.png', editorCookie, page.id);
       expect(res.statusCode).toBe(201);
-      expect(res.json()).toEqual({ url: `/files/${space}/assets/flow.png`, path: 'assets/flow.png' });
+      // A route upload takes a name nobody could guess ahead of it.
+      const uploaded = res.json() as { url: string; path: string };
+      expect(uploaded.path).toMatch(/^assets\/flow-[a-z0-9]{4}\.png$/);
+      expect(uploaded.url).toBe(`/files/${space}/${uploaded.path}`);
 
       // The standard write-back stages everything, so the file lands in the repo's next commit.
       const dir = storage.getRepoDir(space);
       await git.commitAll(dir, 'folio:update', { name: 'AM Editor', email: 'am-editor@test.local' });
       const { stdout } = await execFileAsync('git', ['ls-files'], { cwd: dir });
-      expect(stdout.split('\n')).toContain('docs/assets/flow.png');
+      expect(stdout.split('\n')).toContain(`docs/${uploaded.path}`);
 
       // scanSpace skips `assets` directories: even a markdown file in there is no page.
       await fs.writeFile(path.join(dir, 'docs', 'assets', 'stray.md'), '# stray\n', 'utf8');

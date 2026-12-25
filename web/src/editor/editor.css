@@ -4305,3 +4305,11 @@ html[data-theme='dark'] .folio-swatch--red { --sw-hl: #4a2131; --sw-badge: #4a21
   word-break: break-all;
 }
 
+
+/* Files some readers of the page cannot see: a panel that stays until they are shown or removed (file-grants.ts). */
+.folio-editor__file-grant {
+  padding: 0.375rem 0.75rem;
+  font-size: 0.8125rem;
+  background: color-mix(in srgb, #f59e0b 14%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, #f59e0b 40%, transparent);
+}

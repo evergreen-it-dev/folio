@@ -30,7 +30,13 @@ export interface UploadedAsset {
 }
 
 /** Uploads a file and resolves to the URL the server assigned it (a bare string, or the richer {url, path?}). */
-export type AssetUploader = (space: string, file: File) => Promise<string | UploadedAsset>;
+export type AssetUploader = (space: string, file: File, pageId?: string) => Promise<string | UploadedAsset>;
+
+/** The server refused an upload that named no page (`page_required`): the tab is older than the server. */
+export class PageRequiredError extends Error {}
+
+/** What to tell the writer about a failed upload: the server's "reload the page" where that is what it said. */
+export const uploadFailure = (error: unknown, name: string): string => (error instanceof PageRequiredError ? t('upload.reload') : t('upload.failed', { name }));
 
 /* ----------------------------------------------------------------- pure -- */
 

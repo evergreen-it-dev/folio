@@ -53,7 +53,7 @@ export async function renamePageTitle(
     return setArtifactTitleIcon(id, { title }, actor);
   }
   if (storage.isFreeNameKind(entry.kind)) {
-    return collab.renamePageSlug(id, title, author);
+    return collab.renamePageSlug(id, title, author, actor);
   }
   if (entry.kind === 'form') {
     const result = await storage.renameFormDirect(id, title);

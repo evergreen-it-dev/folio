@@ -100,6 +100,13 @@ export interface SpaceLockOptions {
   waitMs?: number;
 }
 
+let beforeSpaceWork: ((space: string) => Promise<void>) | undefined;
+
+/** `hook` runs once a space or git lock of `space` is held, before the work (storage.ts: the rules of dead copies). */
+export function onSpaceLocked(hook: (space: string) => Promise<void>): void {
+  beforeSpaceWork = hook;
+}
+
 // Check again after each wait: a merge can pause the space meanwhile. The local
 // wait counts against waitMs, so Redis only gets what is left of it.
 export async function withSpaceLock<T>(space: string, fn: () => Promise<T>, options: SpaceLockOptions = {}): Promise<T> {
@@ -108,7 +115,11 @@ export async function withSpaceLock<T>(space: string, fn: () => Promise<T>, opti
   const deadline = Date.now() + waitMs;
   return withLocalSpaceMutex(space, async () => {
     requireWritableSpace(space);
-    return advisoryLock(space, () => withSpaceWrite(space, fn), { ...options, waitMs: Math.max(0, deadline - Date.now()) });
+    const work = async (): Promise<T> => {
+      await beforeSpaceWork?.(space);
+      return fn();
+    };
+    return advisoryLock(space, () => withSpaceWrite(space, work), { ...options, waitMs: Math.max(0, deadline - Date.now()) });
   }, waitMs);
 }
 
@@ -129,7 +140,14 @@ export async function withGitSpaceLock<T>(space: string, fn: () => Promise<T>, o
   gitTails.set(space, tail);
   try {
     await previous;
-    return await advisoryLock(space, fn, options);
+    return await advisoryLock(
+      space,
+      async () => {
+        await beforeSpaceWork?.(space);
+        return fn();
+      },
+      options,
+    );
   } finally {
     release();
     if (gitTails.get(space) === tail) gitTails.delete(space);

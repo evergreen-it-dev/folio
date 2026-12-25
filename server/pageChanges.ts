@@ -197,12 +197,13 @@ export async function undoPageChange(actor: User, space: string, id: string, via
     case 'page.move':
       if (!row.before_state) throw conflict('this change cannot be undone');
       requireSame(current.path, row.after_state.path);
-      page = await collab.movePage(entry.id, row.before_state.parentPath, author);
+      await session.requireAgentWriteAllowed(actor, space, row.before_state.parentPath);
+      page = await collab.movePage(entry.id, row.before_state.parentPath, author, actor);
       break;
     case 'page.slug':
       if (!row.before_state) throw conflict('this change cannot be undone');
       requireSame(current.path, row.after_state.path);
-      page = await collab.renamePageSlug(entry.id, row.before_state.slug, author);
+      page = await collab.renamePageSlug(entry.id, row.before_state.slug, author, actor);
       break;
     case 'page.create':
     case 'page.copy':

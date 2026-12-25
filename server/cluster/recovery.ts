@@ -21,6 +21,7 @@ import { importJsonIfNeeded } from '../auth/importJson.js';
 import { backfillTrashFromDisk } from '../trash/backfill.js';
 import { settlePendingRestores } from '../trash/service.js';
 import { runBootScan } from '../bootScan.js';
+import { adoptSpaces } from '../fileAdoption.js';
 import { startReviewReminders, stopReviewReminders } from '../verification.js';
 import { startTreeSignal, stopTreeSignal } from '../treeSignal.js';
 import type { AcquireContext } from './coordinator.js';
@@ -173,6 +174,9 @@ export async function acquireAllSpaces(ctx: AcquireContext, o: AcquireOptions): 
     collab.startBackupPruning();
     o.registry.register('collab.backupPruning', collab.stopBackupPruning);
     assistantRuns.startMaintenanceTimer();
+    // The upgrade to file owners (fileAdoption.ts): the leader only, and behind the service, which is down until this
+    // function returns. Until a space is through, its files are judged by the reference rule, as before.
+    void adoptSpaces(ctx.signal);
     o.registry.register('assistant.maintenance', assistantRuns.stopMaintenanceTimer);
     await startTreeSignal();
     o.registry.register('treeSignal', stopTreeSignal);

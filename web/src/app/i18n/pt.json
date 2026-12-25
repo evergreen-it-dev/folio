@@ -178,6 +178,16 @@
     }
   },
   "pageAccess": {
+    "stopShowing": "Parar de mostrar",
+    "shownOnHidden_many": "Também em {{count}} páginas que você não pode abrir.",
+    "shownOnHidden_one": "Também em {{count}} página que você não pode abrir.",
+    "shownOnHidden_other": "Também em {{count}} páginas que você não pode abrir.",
+    "filesStayVisible_many": "{{count}} arquivos continuam visíveis em outras páginas.",
+    "filesStayVisible_one": "{{count}} arquivo continua visível em outras páginas.",
+    "filesStayVisible_other": "{{count}} arquivos continuam visíveis em outras páginas.",
+    "pagesStopShowing_many": "{{count}} páginas deixarão de mostrar arquivos desta página.",
+    "pagesStopShowing_one": "{{count}} página deixará de mostrar arquivos desta página.",
+    "pagesStopShowing_other": "{{count}} páginas deixarão de mostrar arquivos desta página.",
     "button": "Acesso à página",
     "title": "Acesso à página",
     "description": "Escolha quais membros do espaço podem ver e editar esta página.",
@@ -267,6 +277,7 @@
     "unavailable": "O servidor está temporariamente indisponível (pode estar sendo atualizado). Tente novamente em um minuto.",
     "pageSaving": "A página ainda está sendo salva. Tente novamente em instantes.",
     "spaceSettling": "O espaço ainda está se recuperando de uma sincronização git. Tente novamente em instantes.",
+    "tabOutOfDate": "Esta aba está desatualizada. Recarregue a página e tente novamente.",
     "status": {
       "badRequest": "O servidor rejeitou a solicitação: {{detail}}",
       "unauthorized": "Entre novamente — sua sessão foi encerrada.",
@@ -315,6 +326,9 @@
       "local": "Espaço local",
       "actions": "Ações do espaço",
       "exportZip": "ZIP",
+      "fileUpgradeFailed": "O acesso a arquivos não foi atualizado: vale a regra anterior.",
+      "fileUpgradeRetry": "Tentar novamente",
+      "fileUpgradeDone": "Arquivos atualizados",
       "exportZipNeedsAccess": "Para exportar, primeiro dê a si mesmo acesso a este espaço",
       "syncNow": "Sincronizar agora",
       "syncComplete": "Sincronização com o Git concluída",
@@ -1482,6 +1496,9 @@
     }
   },
   "trash": {
+    "purgeFiles_many": "{{count}} arquivos serão excluídos junto.",
+    "purgeFiles_one": "{{count}} arquivo será excluído junto.",
+    "purgeFiles_other": "{{count}} arquivos serão excluídos junto.",
     "title": "Lixeira",
     "empty": "A lixeira está vazia.",
     "loadFailed": "Falha ao carregar a lixeira.",

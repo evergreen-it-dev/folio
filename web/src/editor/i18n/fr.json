@@ -170,7 +170,19 @@
   "upload": {
     "placeholder": "Téléversement de {{name}}…",
     "failed": "Impossible de téléverser {{name}}",
-    "onlyImages": "Seules les images peuvent être insérées"
+    "onlyImages": "Seules les images peuvent être insérées",
+    "reload": "Cet onglet n’est plus à jour : rechargez la page et importez à nouveau le fichier"
+  },
+  "fileGrant": {
+    "closed": "{{name}} vient d’une page restreinte. Les autres ne voient pas d’image ici.",
+    "closedMany": "{{name}} viennent de pages restreintes. Les autres ne voient pas d’images ici.",
+    "stored": "Le fichier sera aussi enregistré dans le dépôt.",
+    "showSpace": "Montrer à tous dans cet espace",
+    "showPage": "Montrer à tous les lecteurs de cette page",
+    "showPublic": "Montrer à tous, y compris sur le site public",
+    "shown": "{{name}} est maintenant visible ici.",
+    "undo": "Annuler",
+    "failed": "Impossible de montrer le fichier ici"
   },
   "pasteChooser": {
     "title": "Document Markdown collé",

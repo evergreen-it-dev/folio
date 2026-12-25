@@ -170,7 +170,19 @@
   "upload": {
     "placeholder": "Enviando {{name}}…",
     "failed": "Não foi possível enviar {{name}}",
-    "onlyImages": "Somente imagens podem ser inseridas"
+    "onlyImages": "Somente imagens podem ser inseridas",
+    "reload": "Esta aba está desatualizada: recarregue a página e envie o arquivo novamente"
+  },
+  "fileGrant": {
+    "closed": "{{name}} é de uma página restrita. Os outros não veem imagem aqui.",
+    "closedMany": "{{name}} são de páginas restritas. Os outros não veem imagens aqui.",
+    "stored": "O arquivo também será armazenado no repositório.",
+    "showSpace": "Mostrar a todos neste espaço",
+    "showPage": "Mostrar a todos que leem esta página",
+    "showPublic": "Mostrar a todos, inclusive no site público",
+    "shown": "Agora está visível aqui: {{name}}.",
+    "undo": "Desfazer",
+    "failed": "Não foi possível mostrar o arquivo aqui"
   },
   "pasteChooser": {
     "title": "Documento Markdown colado",

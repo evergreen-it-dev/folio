@@ -15,6 +15,8 @@
  *    membership in the share's own page set (export/shareScope.ts — the same
  *    set the JSON payload, the Markdown link and the collab admission use)
  *    for a share token;
+ *  - a file with an owner record (fileOwners.ts, docs/spec-file-owners.md) is read by those who read its owner page or
+ *    a page it was granted to; no page's text adds to or takes from that;
  *  - any other file BELONGS TO THE PAGES THAT REFERENCE IT: the pages whose
  *    source links to it or embeds it (see `referencedFiles`), by path or by
  *    name the way the page index resolves it (`![[diagram.png]]`, see
@@ -65,6 +67,8 @@ import * as session from './auth/session.js';
 import * as roles from './access/roles.js';
 import { matter } from '../shared/frontMatter.js';
 import * as collab from './collab.js';
+import { adoptLater } from './fileAdoption.js';
+import * as fileOwners from './fileOwners.js';
 import { query } from './db/pool.js';
 import { childPrefixSql } from './access/roleSql.js';
 import { HttpError, notFound } from './errors.js';
@@ -217,16 +221,15 @@ const referenceCache = new Map<string, { key: string; refs: Set<string> }>();
 const REFERENCE_CACHE_MAX = 5000;
 
 /** The pages and files of a space, loaded once and only when a text has to be resolved outside the index. */
-type LinkTargets = () => Promise<PageLookup>;
+export type LinkTargets = () => Promise<PageLookup>;
 
-function linkTargetsOf(space: string): LinkTargets {
+export function linkTargetsOf(space: string): LinkTargets {
   let loaded: Promise<PageLookup> | undefined;
   return () => (loaded ??= loadLinkTargets(space));
 }
 
 /** Everything the source of a page that is not in the index links to, by path or by name; `relPath` is where the page was written. */
-export async function sourceReferences(text: string, relPath: string, space: string): Promise<Set<string>> {
-  const targets = linkTargetsOf(space);
+export async function sourceReferences(text: string, relPath: string, space: string, targets: LinkTargets = linkTargetsOf(space)): Promise<Set<string>> {
   const canvas = relPath.toLowerCase().endsWith('.canvas');
   const refs = canvas ? canvasReferencedFiles(text, relPath, space) : referencedFiles(text, relPath, space);
   const parsed = canvas ? parseJsonCanvas(text) : undefined;
@@ -259,7 +262,7 @@ async function indexedReference(ids: readonly string[], relPath: string): Promis
  * flushed yet). What the file on disk references by NAME is in the index (page_links), which the callers ask;
  * `unindexed` = the page has no rows there, so its file is resolved here.
  */
-async function pageReferences(page: PageSource, targets: LinkTargets, unindexed = false): Promise<Set<string>> {
+export async function pageReferences(page: PageSource, targets: LinkTargets, unindexed = false): Promise<Set<string>> {
   if (!REFERENCING_KINDS.has(page.kind)) return new Set();
   let refs = new Set<string>();
   const stat = await fs.stat(page.absPath).catch(() => null);
@@ -337,6 +340,8 @@ async function mayReadFromPageSet(
     const restricted = await pageAccess.restrictedPageIds(space);
     if (pages.some((page) => restricted.has(page.id))) return false;
   }
+  // An owned file needs both: the set has its owner or a grant page, and a page of the set shows it.
+  if (pages.length === 0 && (await fileOwners.setVerdict(allowedIds, space, relPath)) === 'deny') return false;
   const targets = linkTargetsOf(space);
   for (const batch of sourceBatches) {
     if (await anyReferences(await batch(), relPath, targets)) return true;
@@ -383,6 +388,34 @@ export async function publicMayReadFile(space: string, relPath: string): Promise
     return rows.filter((row) => allowed.has(row.id)).map((row) => ({ id: row.id, space, relPath: row.path, kind: row.kind, absPath: path.join(root, row.path) }));
   };
   return mayReadFromPageSet(space, relPath, allowed, [sources]);
+}
+
+/** Who is asking for the bytes of a file that is not a page's own. */
+export type FileReader = { kind: 'session'; request: FastifyRequest } | { kind: 'share'; scope: ShareScope } | { kind: 'public' };
+
+/**
+ * The door (docs/spec-file-owners.md §6): may `reader` have the bytes of `relPath` of `space`? Every route that serves or
+ * copies them asks here (or `filesLeftBehind`, or `requireSessionFileAccess` where a session needs the 401/404).
+ */
+export async function mayReadFile(reader: FileReader, space: string, relPath: string): Promise<boolean> {
+  if (reader.kind === 'share') return shareMayReadFile(reader.scope, space, relPath);
+  if (reader.kind === 'public') return publicMayReadFile(space, relPath);
+  return sessionMayReadFile(reader.request, space)(relPath);
+}
+
+/** The files a bulk read of `space` (subtree copy, space ZIP) leaves behind for `user`, from whom `hidden` is hidden. */
+export async function filesLeftBehind(user: User, space: string, hidden: Parameters<typeof filesOfHiddenPagesOnly>[1]): Promise<Set<string>> {
+  const left = await filesOfHiddenPagesOnly(space, hidden, user.id);
+  const recorded = await fileOwners.recordedPaths(space);
+  if (recorded.length === 0) return left;
+  // Files without a record are asked too: one may carry the bytes of an owned file.
+  const files = await query<{ path: string }>('SELECT path FROM space_files WHERE space_slug = $1', [space]);
+  for (const relPath of new Set([...recorded, ...files.map((f) => f.path)])) {
+    const owned = await fileOwners.userVerdict(user, space, relPath);
+    if (owned === 'deny') left.add(relPath);
+    else if (owned === 'allow') left.delete(relPath);
+  }
+  return left;
 }
 
 /** Whether the reader an export is made for may have this file of the space. */
@@ -500,6 +533,9 @@ async function frontmatterId(space: string, relPath: string): Promise<string | u
 }
 
 export async function requireUnindexedFileAccess(user: User, space: string, relPath: string, ignorePageId?: string): Promise<void> {
+  const owned = await fileOwners.userVerdict(user, space, relPath);
+  if (owned === 'allow') return;
+  if (owned === 'deny') throw notFound('file');
   // A file out of the index that restrictions still close is read only by those every one of them lets in.
   const restrictedIds = await unindexedRestrictedIds(space, relPath);
   if (restrictedIds) {
@@ -518,8 +554,11 @@ export async function requireUnindexedFileAccess(user: User, space: string, relP
   const targets = linkTargetsOf(space);
   if (trashed !== 'closed') {
     if (!(await indexedReference(hidden.map((page) => page.id), relPath)) && !(await anyReferences(hiddenSources, relPath, targets))) return;
-    if (trashed === 'open') return;
   }
+  // A restricted page names it: it is to be that page's, whatever its text says tomorrow (the backstop of
+  // fileAdoption.ts, for what the upgrade or a change of rules has not reached). Today's answer is not changed by it.
+  adoptLater(space, relPath);
+  if (trashed === 'open') return;
 
   // Also shown on a page this user CAN open? Then it is theirs as well.
   const hiddenIds = new Set(hidden.map((page) => page.id));
@@ -657,7 +696,7 @@ export async function registerFileRoutes(app: FastifyInstance): Promise<void> {
         // Decided from the share's page set and its pages' own content alone,
         // before the filesystem is consulted: 403 here says nothing about
         // whether a file outside the grant exists.
-        if (!(await shareMayReadFile(scope, space, relPath))) return reply.status(403).send({ error: 'share link does not grant access to this file' });
+        if (!(await mayReadFile({ kind: 'share', scope }, space, relPath))) return reply.status(403).send({ error: 'share link does not grant access to this file' });
       } else {
         const resolved = await session.resolveAuth(request);
         if (resolved) {
@@ -668,7 +707,7 @@ export async function registerFileRoutes(app: FastifyInstance): Promise<void> {
         } else if (await getPublicSpace(space)) {
           // No session, but the space is published (public sites): its public
           // pages and the files they reference are open to anyone.
-          if (!(await publicMayReadFile(space, relPath))) return reply.status(403).send({ error: 'this file is not part of the public site' });
+          if (!(await mayReadFile({ kind: 'public' }, space, relPath))) return reply.status(403).send({ error: 'this file is not part of the public site' });
         } else {
           return reply.status(401).send({ error: 'authentication required' });
         }
@@ -682,7 +721,8 @@ export async function registerFileRoutes(app: FastifyInstance): Promise<void> {
       // nothing is decoded a second time — a test pins this).
       const headers = await serveHeadersForPath(path.join(root, relPath), path.basename(relPath));
       if (!headers) throw notFound('file'); // vanished since the check, or not a regular file any more
-      pendingFileHeaders.set(request, headers);
+      // Who may read a file changes without the file changing: no cache may answer for this route on its own.
+      pendingFileHeaders.set(request, { ...headers, 'cache-control': 'private, no-cache' });
       return reply.sendFile(relPath, root);
     },
   );

@@ -96,6 +96,9 @@ function stubApi(overrides?: { allItems?: TrashItemInfo[]; restore?: TrashRestor
     if (method === 'DELETE' && url.startsWith('/api/trash/')) {
       return jsonResponse({ ok: true });
     }
+    if (url.endsWith('/purge-preview')) {
+      return jsonResponse({ files: 3 });
+    }
     if (url.startsWith('/api/trash')) {
       return jsonResponse(buildTrashResponse(url, overrides?.allItems ?? ALL_ITEMS));
     }
@@ -119,6 +122,14 @@ function renderPage() {
 }
 
 describe('TrashPage', () => {
+  it('the purge confirmation says how many files go with the item', async () => {
+    stubApi();
+    renderPage();
+    await screen.findByText('Work plan');
+    fireEvent.click(screen.getAllByRole('button', { name: /Delete forever/ })[0]!);
+    expect(await screen.findByText('3 files will be deleted with it.')).toBeTruthy();
+  });
+
   it('lists items with what/kind/where/who/when — and an honest "unknown" for a backfilled deleter', async () => {
     stubApi();
     renderPage();

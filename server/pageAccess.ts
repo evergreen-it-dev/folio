@@ -1,5 +1,7 @@
 import type { PageAccessGrant, PageAccessGrantRole, PageAccessGroup, PageAccessInfo, SpaceRole, User } from '../shared/contracts.js';
 import type { PageIndexEntry } from './storage.js';
+import { adoptAfterChange } from './fileAdoption.js';
+import { markRestrictedOwners } from './fileOwners.js';
 import { query, queryOne, withTransaction } from './db/pool.js';
 import * as authStore from './auth/store.js';
 import * as roles from './access/roles.js';
@@ -220,6 +222,14 @@ export async function getInfo(user: User, entry: PageIndexEntry, effectiveRole: 
  * (target = the space, meta.pageId), so it shows in the space's access feed.
  */
 export async function setAccess(actor: User, entry: PageIndexEntry, visibility: 'space' | 'restricted', grants: PageAccessGrant[]): Promise<void> {
+  await writeAccess(actor, entry, visibility, grants);
+  if (visibility !== 'restricted') return;
+  // What only restricted pages show becomes theirs now (fileAdoption.ts), and owners are noted as restricted.
+  await adoptAfterChange(entry.space, { restricted: entry.id });
+  await markRestrictedOwners(entry.space);
+}
+
+async function writeAccess(actor: User, entry: PageIndexEntry, visibility: 'space' | 'restricted', grants: PageAccessGrant[]): Promise<void> {
   const before = await query<{ group_id: string; role: PageAccessGrantRole; name: string; slug: string }>(
     `SELECT pg.group_id, pg.role, g.name, g.slug FROM page_access_grants pg JOIN groups g ON g.id = pg.group_id WHERE pg.page_id = $1`,
     [entry.id],

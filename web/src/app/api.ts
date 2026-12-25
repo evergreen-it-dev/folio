@@ -457,6 +457,8 @@ export interface AdminSpaceInfo {
   /** Round 27: members.filter(m => m.role === 'admin').length, precomputed server-side. */
   adminCount: number;
   git: SpaceGitInfo;
+  /** The upgrade to file owners failed here: the space follows the older rule until a retry. */
+  fileUpgradeFailed?: boolean;
 }
 
 /**
@@ -648,6 +650,17 @@ export const api = {
   /** GET /api/pages/:id/history/:sha/file — a file page's bytes as of one commit. */
   pageHistoryFileUrl: (id: string, sha: string, download?: boolean) =>
     `/api/pages/${encodeURIComponent(id)}/history/${encodeURIComponent(sha)}/file${download ? '?download=1' : ''}`,
+
+  /** What restricting the page would leave visible on other pages, and which pages would stop showing its files. */
+  previewRestrict: (id: string) => request<{ staysVisible: number; stopsShowing: number }>(`/api/pages/${encodeURIComponent(id)}/files/restrict-preview`),
+
+  /** The page's own files that other pages show. */
+  getShownFiles: (id: string) =>
+    request<{ files: number; items: Array<{ path: string; pageId: string; title: string }>; hiddenPages: number }>(`/api/pages/${encodeURIComponent(id)}/files/shown`),
+
+  /** Stops page `target` showing a file of page `id`. */
+  stopShowingFile: (id: string, href: string, target: string) =>
+    request<{ revoked: boolean }>(`/api/pages/${encodeURIComponent(id)}/files`, { method: 'DELETE', body: JSON.stringify({ href, pageId: target }) }),
 
   getPageAccess: (id: string) => request<PageAccessInfo>(`/api/pages/${encodeURIComponent(id)}/access`),
 
@@ -963,6 +976,7 @@ export const api = {
    * per space (see AdminSpaceInfo above); caller is admin/access/SpacesTab.tsx.
    */
   listAdminSpaces: () => request<AdminSpaceInfo[]>('/api/admin/spaces'),
+  retryFileUpgrade: (slug: string) => request<{ ok: boolean; error?: string }>(`/api/admin/spaces/${encodeURIComponent(slug)}/file-upgrade`, { method: 'POST' }),
 
   renameSpace: (slug: string, name: string) =>
     request<SpaceInfo>(`/api/admin/spaces/${encodeURIComponent(slug)}`, {
@@ -1083,8 +1097,9 @@ export const api = {
    * uploadAsset in editor/uploads.ts (not imported from here: app/ and
    * editor/ are separate ownership areas, kept independent deliberately).
    */
-  uploadAsset: (space: string, file: File) => {
+  uploadAsset: (space: string, file: File, pageId: string) => {
     const body = new FormData();
+    body.append('pageId', pageId);
     body.append('file', file, file.name);
     return request<UploadAssetResponse>(`/api/spaces/${encodeURIComponent(space)}/assets`, { method: 'POST', body });
   },
@@ -1480,6 +1495,9 @@ export const api = {
   restoreTrashItem: (id: string) => request<TrashRestoreResponse>(`/api/trash/${encodeURIComponent(id)}/restore`, { method: 'POST' }),
 
   /** DELETE /api/trash/:id — permanent; callers gate it behind the hard ConfirmDialog. */
+  /** How many files purging the item would delete, for the confirmation. */
+  previewPurge: (id: string) => request<{ files: number }>(`/api/trash/${encodeURIComponent(id)}/purge-preview`),
+
   purgeTrashItem: (id: string) => request<{ ok: true }>(`/api/trash/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   /** DELETE /api/trash — "empty the trash": everything the caller can see, optionally one space. */

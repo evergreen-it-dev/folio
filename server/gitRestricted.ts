@@ -20,7 +20,9 @@ import path from 'node:path';
 import { query } from './db/pool.js';
 import { childPrefixSql, closedPagesSql } from './access/roleSql.js';
 import { SIDECAR_DIR, sidecarRelPath } from './propsSidecar.js';
+import { adoptAfterChange } from './fileAdoption.js';
 import { filesOfHiddenPagesOnly, isPageFile } from './fileAccess.js';
+import * as fileOwners from './fileOwners.js';
 import { gitSpaceLockBusy, withGitSpaceLock } from './db/redis.js';
 import { recordAudit } from './audit.js';
 import { trashedRefs } from './trash/closedFiles.js';
@@ -57,8 +59,9 @@ export async function restrictedPlanFor(space: string): Promise<RestrictedPlan> 
       WHERE a.space_slug = $1`,
     [space],
   );
-  // Restricted pages in the trash keep their files out of git too: their rules are not in page_access any more.
-  if (rules.length === 0 && (await trashedRefs(space)).size === 0) return { set, ruledPages };
+  // Restricted pages in the trash keep their files out of git too: their rules are not in page_access any more. So do
+  // the files of purged restricted pages, whose rules are gone altogether (fileOwners.ts).
+  if (rules.length === 0 && (await trashedRefs(space)).size === 0 && !(await fileOwners.hasClosedRecords(space))) return { set, ruledPages };
 
   const rootPath = storage.getRootPath(space);
   const repoPath = (rel: string): string => (rootPath ? `${rootPath}/${rel}` : rel);
@@ -91,10 +94,19 @@ export async function restrictedPlanFor(space: string): Promise<RestrictedPlan> 
   set.pages = new Set(hidden.map((page) => page.id)).size;
   const pagePaths = new Set((await query<{ path: string }>('SELECT path FROM pages_index WHERE space_slug = $1', [space])).map((r) => r.path));
   for (const page of hidden) addFile(sidecarRelPath(page.path));
-  for (const file of await filesOfHiddenPagesOnly(space, hidden)) {
+  // What only restricted pages show is theirs from now on (what arrived with git since the last time): the reference rule
+  // has just named those files, so this looks at nothing else.
+  const shownByHidden = await filesOfHiddenPagesOnly(space, hidden);
+  // Almost always every one of them has its record already, and then there is nothing to adopt: one query says so.
+  const unrecorded = await fileOwners.unrecordedOf(space, shownByHidden);
+  if (unrecorded.length > 0) await adoptAfterChange(space, { candidates: unrecorded, keepPublished: true });
+  // An owned file follows its record; the reference rule speaks for the others.
+  const owned = await fileOwners.filesForGit(space);
+  for (const file of shownByHidden) {
     // A link to another PAGE is not an attachment: that page is open (or closed by its own rule, already in the set).
-    if (!pagePaths.has(file)) addFile(file);
+    if (!pagePaths.has(file) && !owned.release.has(file)) addFile(file);
   }
+  for (const file of owned.hold) addFile(file);
   return { set, ruledPages };
 }
 

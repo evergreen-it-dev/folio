@@ -6,6 +6,8 @@
  * Express + MySQL. Every role/store lookup is now a real query, so this
  * module's role-resolution helpers are async where round 2's were sync.
  */
+import { realpath } from 'node:fs/promises';
+import * as path from 'node:path';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { ApiTokenScope, SpaceRole, User } from '../../shared/contracts.js';
 import * as store from './store.js';
@@ -16,7 +18,7 @@ import { checkLoginRateLimitRedis, isRedisReady, type RateLimitResult } from '..
 import * as pageAccess from '../pageAccess.js';
 import * as roles from '../access/roles.js';
 import { roleAtLeast } from '../access/roles.js';
-import { isAgentPath } from '../agentPath.js';
+import { AGENT_FOLDER, isAgentPath } from '../agentPath.js';
 import { normalizePublicUrl } from '../publicUrl.js';
 import { setSentryUser } from '../sentry.js';
 import { TEAMS_SESSION_TTL_MS, TEAMS_TOKEN_PREFIX } from './sessionTtl.js';
@@ -206,14 +208,27 @@ export async function readablePageIds(user: User, space: string, knownRole?: Spa
  * prompt for the whole space (server/assistant/agentContext.ts), so a
  * non-admin editor planting a page there via create/move/copy would be a
  * prompt-injection / privilege-escalation path, not just a visibility leak.
- * Every route that lets a caller CHOOSE a destination directory calls this
- * before writing — `targetDirPath` is the NORMALIZED parent/destination dir
- * (storage.normalizeDirParam), not a full page path.
+ * Every route that lets a caller CHOOSE a destination directory, or derives one,
+ * calls this before writing. `targetDirPath` is that directory as it came, not a
+ * full page path: it is judged by where the write would really land, so spelling
+ * (spaces, `./`, letter case) and links inside the repository do not matter.
  */
 export async function requireAgentWriteAllowed(user: User, space: string, targetDirPath: string): Promise<void> {
-  if (isAgentPath(targetDirPath) && !(await canAdministerSpace(user, space))) {
-    throw forbidden('.agent is admin-only');
+  const dir = storage.normalizeDirParam(targetDirPath);
+  // A volume that ignores case opens `.AGENT` as `.agent`; elsewhere such a hidden folder is of no use to anybody.
+  const inside = isAgentPath(dir.toLowerCase()) || (await linksIntoAgentFolder(storage.getSpaceDir(space), dir));
+  if (inside && !(await canAdministerSpace(user, space))) throw forbidden('.agent is admin-only');
+}
+
+/** Does `dir`, or the nearest folder above it that exists, lead through a symbolic link into the space's `.agent`? */
+async function linksIntoAgentFolder(root: string, dir: string): Promise<boolean> {
+  const agent = await realpath(path.join(root, AGENT_FOLDER)).catch(() => undefined);
+  if (!agent) return false;
+  for (let at = dir; at !== '' && at !== '.'; at = path.posix.dirname(at)) {
+    const real = await realpath(path.join(root, at)).catch(() => undefined);
+    if (real) return real === agent || real.startsWith(agent + path.sep);
   }
+  return false;
 }
 
 // ---------------------------------------------------------------------------

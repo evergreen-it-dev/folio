@@ -72,3 +72,71 @@ describe('PageAccessButton: inherited restrictions', () => {
     expect(screen.queryByTestId('page-access-audience')).toBeNull();
   });
 });
+
+describe('PageAccessButton: what restricting does to files', () => {
+  it('shows both counts once the dialog is about to close the page, and nothing before', async () => {
+    const asked: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        asked.push(url);
+        const body = url.includes('restrict-preview') ? { staysVisible: 2, stopsShowing: 1 } : url.endsWith('/files/shown') ? { files: 0, items: [], hiddenPages: 0 } : base;
+        return { ok: true, status: 200, json: async () => body } as unknown as Response;
+      }),
+    );
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <ToastProvider>
+          <MemoryRouter>
+            <PageAccessButton pageId="child" space="team" />
+          </MemoryRouter>
+        </ToastProvider>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Page access' }));
+    await screen.findByText('All space members');
+    expect(asked.some((url) => url.includes('restrict-preview'))).toBe(false);
+    fireEvent.click(screen.getByRole('radio', { name: /Only me/ }));
+    const notice = await screen.findByTestId('page-access-files');
+    expect(notice.textContent).toContain('2 files stay visible on other pages.');
+    expect(notice.textContent).toContain('1 page will stop showing files of this page.');
+  });
+});
+
+describe('PageAccessButton: the page’s files that are in sight elsewhere', () => {
+  it('lists them without any change of the rule, counts hidden pages, and stops showing one', async () => {
+    let items = [{ path: 'assets/plan-k3fx.png', pageId: 'Q', title: 'Handbook' }];
+    const removed: unknown[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        let body: unknown = { ...base, visibility: 'restricted' };
+        if (init?.method === 'DELETE') {
+          removed.push([url, JSON.parse(String(init.body))]);
+          items = [];
+          body = { revoked: true };
+        } else if (url.endsWith('/files/shown')) body = { files: items.length + 1, items, hiddenPages: 1 };
+        return { ok: true, status: 200, json: async () => body } as unknown as Response;
+      }),
+    );
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <ToastProvider>
+          <MemoryRouter>
+            <PageAccessButton pageId="child" space="team" />
+          </MemoryRouter>
+        </ToastProvider>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Page access' }));
+    const notice = await screen.findByTestId('page-access-files');
+    expect(notice.textContent).toContain('2 files stay visible on other pages.');
+    expect(notice.textContent).toContain('plan-k3fx.png · Handbook');
+    expect(notice.textContent).toContain('Also on 1 page you cannot open.');
+    fireEvent.click(screen.getByRole('button', { name: 'Stop showing' }));
+    await vi.waitFor(() => expect(screen.queryByText('Stop showing')).toBeNull());
+    expect(removed).toEqual([['/api/pages/child/files', { href: '/files/team/assets/plan-k3fx.png', pageId: 'Q' }]]);
+  });
+});

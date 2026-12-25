@@ -41,6 +41,7 @@ import {
   markdownFor,
   placeholderFor,
   replacePlaceholderEdit,
+  uploadFailure,
 } from '../../upload-text';
 import { clipboardText } from './clipboard-grid';
 import { CELL_WRITE_LOST, cellHeld, holdCell, reportLostWrite } from '../../cell-hold';
@@ -343,8 +344,8 @@ async function pasteCellImages(host: TableHost, field: HTMLTextAreaElement, file
     let markdown = '';
     try {
       markdown = markdownFor(file.name, await upload(file), true);
-    } catch {
-      if (host.isAlive()) host.toast(t('upload.failed', { name: file.name }));
+    } catch (error) {
+      if (host.isAlive()) host.toast(uploadFailure(error, file.name));
     }
     if (field.isConnected && field.value.includes(placeholder)) {
       const at = field.value.indexOf(placeholder);

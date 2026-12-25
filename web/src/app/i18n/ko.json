@@ -174,6 +174,13 @@
     }
   },
   "pageAccess": {
+    "stopShowing": "표시 중지",
+    "shownOnHidden_one": "열 수 없는 페이지 {{count}}개에도 표시됩니다.",
+    "shownOnHidden_other": "열 수 없는 페이지 {{count}}개에도 표시됩니다.",
+    "filesStayVisible_one": "파일 {{count}}개는 다른 페이지에서 계속 보입니다.",
+    "filesStayVisible_other": "파일 {{count}}개는 다른 페이지에서 계속 보입니다.",
+    "pagesStopShowing_one": "페이지 {{count}}개에서 이 페이지의 파일이 더 이상 표시되지 않습니다.",
+    "pagesStopShowing_other": "페이지 {{count}}개에서 이 페이지의 파일이 더 이상 표시되지 않습니다.",
     "button": "페이지 접근 권한",
     "title": "페이지 접근 권한",
     "description": "이 페이지를 보고 편집할 수 있는 스페이스 멤버를 선택해 주세요.",
@@ -262,6 +269,7 @@
     "unavailable": "서버를 일시적으로 사용할 수 없습니다(업데이트 중일 수 있습니다). 잠시 후 다시 시도해 주세요.",
     "pageSaving": "페이지를 아직 저장하는 중입니다. 잠시 후 다시 시도해 주세요.",
     "spaceSettling": "스페이스가 아직 git 동기화에서 복구 중입니다. 잠시 후 다시 시도하세요.",
+    "tabOutOfDate": "이 탭은 오래되었습니다. 페이지를 새로고침한 뒤 다시 시도해 주세요.",
     "status": {
       "badRequest": "서버가 요청을 거부했습니다: {{detail}}",
       "unauthorized": "세션이 종료되었습니다. 로그인해 주세요.",
@@ -310,6 +318,9 @@
       "local": "로컬 스페이스",
       "actions": "스페이스 작업",
       "exportZip": "ZIP",
+      "fileUpgradeFailed": "파일 접근 권한이 업그레이드되지 않아 이전 규칙이 적용됩니다.",
+      "fileUpgradeRetry": "다시 시도",
+      "fileUpgradeDone": "파일을 업그레이드했습니다",
       "exportZipNeedsAccess": "내보내려면 먼저 이 스페이스에 대한 접근 권한을 자신에게 부여하세요",
       "syncNow": "지금 동기화",
       "syncComplete": "Git 동기화를 완료했습니다",
@@ -1473,6 +1484,8 @@
     }
   },
   "trash": {
+    "purgeFiles_one": "파일 {{count}}개도 함께 삭제됩니다.",
+    "purgeFiles_other": "파일 {{count}}개도 함께 삭제됩니다.",
     "title": "휴지통",
     "empty": "휴지통이 비어 있습니다.",
     "loadFailed": "휴지통을 불러오지 못했습니다.",
