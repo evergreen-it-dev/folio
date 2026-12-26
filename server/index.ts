@@ -56,7 +56,7 @@ import { getRedis, closeRedis } from './db/redis.js';
 import { registerAssetRoute } from './assetRoute.js';
 import { registerFileRoutes } from './fileAccess.js';
 import { registerArtifactServeRoutes } from './artifact/serve.js';
-import { ensureAskpassScript } from './gitCredentials.js';
+import { prepareGitCredentials } from './gitCredentials.js';
 import { startPeriodicFetchForAllSpaces, stopAllPeriodicFetch, flushAllPendingSyncs } from './gitSync.js';
 import { stopGitTreeCache } from './gitTree.js';
 import { shouldServeSpaFallback, spaStaticOptions } from './spaFallback.js';
@@ -377,6 +377,18 @@ async function listenAndAttach(): Promise<void> {
   await app.listen({ port: PORT, host: process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1' });
   const address = app.server.address();
   if (address && typeof address === 'object') setCodexRunMcpPort(address.port);
+  // Node removes its own 'error' listener before it emits 'upgrade': without one here, a client that resets ends the process.
+  app.server.on('upgrade', (req, socket) => {
+    socket.on('error', () => socket.destroy());
+    let pathname = '';
+    try {
+      pathname = new URL(req.url ?? '/', 'http://internal').pathname;
+    } catch {
+      // Not a path: neither listener below takes it.
+    }
+    // A path that neither listener below takes would stay open, unanswered.
+    if (!pathname.startsWith('/collab') && pathname !== '/events') socket.destroy();
+  });
   collab.attachToServer(app.server);
   // Round 31: a second 'upgrade' listener — the /events socket. Both return
   // early for a path that is not theirs, so the order here does not matter (see notifications/socket.ts).
@@ -393,7 +405,7 @@ async function main(): Promise<void> {
   });
   // Another process starting on the same database (rolling update, crash loop, replica) waits here for this one's
   // migrations and registry, and the other way round (server/bootLock.ts). Only PostgreSQL, local files and local git
-  // run inside: no Redis, no routes, no askpass. Page indexing (runBootScan) runs after listen, outside the lock.
+  // run inside: no Redis, no routes. Page indexing (runBootScan) runs after listen, outside the lock.
   const spacesToIndex = await withBootLock(getPool(), async (signal, client) => {
     await migrateOnClient(client, signal);
     signal.throwIfAborted();
@@ -416,6 +428,8 @@ async function main(): Promise<void> {
     // Restores a stopped process left half done, before anything scans, commits or adopts a directory.
     await settlePendingRestores();
     signal.throwIfAborted();
+    await prepareGitCredentials();
+    signal.throwIfAborted();
     const slugs = await storage.prepareSpacesRegistry();
     signal.throwIfAborted();
     await importJsonIfNeeded();
@@ -426,7 +440,6 @@ async function main(): Promise<void> {
 
   await registerAppRoutes({ skipBootBackfill: false });
 
-  await ensureAskpassScript();
   // Before anything syncs or commits: lock files a killed git left on the volume (server/gitLocks.ts).
   await releaseStaleLocksAtBoot(spacesToIndex);
   await startPeriodicFetchForAllSpaces();

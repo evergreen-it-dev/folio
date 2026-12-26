@@ -24,3 +24,76 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run typecheck
       - run: npm run build
+
+  # Failure tests of cluster mode (hot standby). Both jobs run on every pull request: a path filter would leave a
+  # required check pending forever on a pull request it skips. No secrets, so pull requests from forks run them too.
+  cluster-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: folio
+          POSTGRES_PASSWORD: folio
+          POSTGRES_DB: folio
+        ports:
+          - 5490:5432
+        options: >-
+          --health-cmd "pg_isready -U folio -d folio" --health-interval 2s --health-timeout 3s --health-retries 30
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6390:6379
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 3s --health-retries 30
+    env:
+      DATABASE_URL: postgres://folio:folio@localhost:5490/folio
+      REDIS_URL: redis://localhost:6390
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npx vitest run server/cluster/ server/gitLocks.test.ts --maxWorkers=2 --testTimeout=30000
+
+  # Two Folio containers, one shared volume, PostgreSQL and a network cut between them (deploy/cluster-test).
+  cluster-compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      COMPOSE_FILE: deploy/cluster-test/docker-compose.yml
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: folio-cluster-test:local
+          cache-from: type=gha,scope=cluster-test
+          cache-to: type=gha,scope=cluster-test,mode=max,ignore-error=true
+      # --keep: the containers must outlive a failure for their logs to be collected.
+      - run: node deploy/cluster-test/run.mjs --no-build --keep
+        timeout-minutes: 12
+      - name: Collect container logs
+        if: failure() || cancelled()
+        run: docker compose --profile canary logs --no-color --timestamps > "$RUNNER_TEMP/cluster-test.log" 2>&1
+      - uses: actions/upload-artifact@v7
+        if: failure() || cancelled()
+        with:
+          name: cluster-test-logs
+          path: ${{ runner.temp }}/cluster-test.log
+          retention-days: 7
+      - name: Remove the stack
+        if: always()
+        run: docker compose --profile canary down -v --remove-orphans

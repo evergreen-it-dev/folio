@@ -35,7 +35,7 @@ import { gfm } from 'turndown-plugin-gfm';
 import { JSDOM, type DomDocument, type DomElement, type DomNode, type DomTableElement } from 'jsdom';
 import { ulid } from 'ulidx';
 import { matter } from '../shared/frontMatter.js';
-import { confluenceTargetSpaceModeSchema, type ConfluenceSource, type ImportJob } from '../shared/contracts.js';
+import { confluenceTargetSpaceModeSchema, type ConfluenceSource, type ImportJob, type User } from '../shared/contracts.js';
 import { translitSlug } from './translit.js';
 import {
   BG_TOKENS,
@@ -57,10 +57,13 @@ import * as storage from './storage.js';
 import * as assets from './assets.js';
 import * as git from './git.js';
 import * as authStore from './auth/store.js';
+import * as session from './auth/session.js';
+import * as pageAccess from './pageAccess.js';
+import { withSpaceLock } from './db/redis.js';
 import * as userConfluenceCredentials from './userConfluenceCredentials.js';
 import * as whiteboard from './confluenceWhiteboard.js';
 import { ConfluenceAddressError, confluenceFetch } from './confluenceFetch.js';
-import { badRequest, forbidden, notFound } from './errors.js';
+import { badRequest, conflict, forbidden, notFound } from './errors.js';
 import { serverText } from './serverText.js';
 import { writeFileAtomic } from './atomicWrite.js';
 import { mkdirInRepo } from './repoBoundary.js';
@@ -286,6 +289,11 @@ export function extractConfluenceContentId(url: string): ConfluenceContentRef | 
 // ---------------------------------------------------------------------------
 
 const CONFLUENCE_MAP_FILE = '.confluence-map.json';
+/**
+ * Key of the page id beside a content id's path (it shows when another page took the path), and of the content id beside a page id: an
+ * import that returns to a path it used before finds its page there. Maps of 0.4.17 and earlier have neither.
+ */
+const pageIdKey = (id: string): string => `page:${id}`;
 
 export async function readConfluenceMap(spaceSlug: string): Promise<Record<string, string>> {
   // Propagate DB/lease errors (e.g. 57P01, pageSaving 503) so mergeConfluenceMap never overwrites the map with {}.
@@ -2472,9 +2480,10 @@ export interface PathAssignable {
  * get -2/-3/... suffixes on a translit-slug collision. rootId always maps to
  * "index.md" directly under `baseDir` (a nested import target -> baseDir is
  * non-empty and IS the root's own directory, matching how a normal Folio
- * space's own top-level index.md works).
+ * space's own top-level index.md works). `taken`: paths to avoid, `own`: content id -> path of an earlier
+ * import, which stays reserved for it while its title gives that name; both without `.md` or `/index.md`.
  */
-export function assignPaths(rootId: string, pagesById: Map<string, PathAssignable>, baseDir: string): Map<string, string> {
+export function assignPaths(rootId: string, pagesById: Map<string, PathAssignable>, baseDir: string, taken: ReadonlySet<string> = new Set(), own: ReadonlyMap<string, string> = new Map()): Map<string, string> {
   const rel = new Map<string, string>();
   const prefix = baseDir ? `${baseDir.replace(/\/+$/, '')}/` : '';
   rel.set(rootId, `${prefix}index.md`);
@@ -2483,12 +2492,21 @@ export function assignPaths(rootId: string, pagesById: Map<string, PathAssignabl
     const page = pagesById.get(id);
     if (!page) return;
     const kids = page.children.filter((k) => pagesById.has(k));
-    const used = new Set<string>();
+    const used = new Set<string>(['index']); // the page of the folder itself
+    const kept = new Map<string, string>();
+    for (const kid of kids) {
+      const stem = own.get(kid);
+      const slug = stem?.startsWith(dir) ? stem.slice(dir.length) : '';
+      const base = translitSlug(pagesById.get(kid)!.title);
+      if ((slug !== base && slug.replace(/-\d+$/, '') !== base) || used.has(slug) || taken.has(stem!)) continue;
+      kept.set(kid, slug);
+      used.add(slug);
+    }
     for (const kid of kids) {
       const kidPage = pagesById.get(kid)!;
-      let slug = translitSlug(kidPage.title);
+      let slug = kept.get(kid) ?? translitSlug(kidPage.title);
       let n = 2;
-      while (used.has(slug)) slug = `${translitSlug(kidPage.title)}-${n++}`;
+      while (!kept.has(kid) && (used.has(slug) || taken.has(`${dir}${slug}`))) slug = `${translitSlug(kidPage.title)}-${n++}`;
       used.add(slug);
       const grandkids = kidPage.children.filter((k) => pagesById.has(k));
       rel.set(kid, grandkids.length ? `${dir}${slug}/index.md` : `${dir}${slug}.md`);
@@ -2502,6 +2520,32 @@ export function assignPaths(rootId: string, pagesById: Map<string, PathAssignabl
 /** Is a repo-relative path inside the internal `.agent` folder? (Not user-facing content.) */
 function isAgentPath(relPath: string): boolean {
   return relPath === AGENT_FOLDER || relPath.startsWith(`${AGENT_FOLDER}/`);
+}
+
+/**
+ * May an import write the content `contentId` to `relPath`? Yes where nothing is, in the index and on disk (an ignored
+ * file has no row), and over what `map` says is its own page or over the home page (chooseRootBaseDir decides on it),
+ * unless that is one of the `closed` pages, which the importer may not edit. No `index.md` beside a README: it would
+ * take the README's place as the page of the folder, and a restriction of the README would no longer close the folder.
+ */
+async function mayWrite(space: string, closed: ReadonlySet<string>, map: Record<string, string>, contentId: string, relPath: string): Promise<boolean> {
+  const there = await storage.getEntryIdByExactPath(space, relPath);
+  if (there) return !closed.has(there) && (relPath === 'index.md' || map[pageIdKey(there)] === contentId || (map[contentId] === relPath && (map[pageIdKey(contentId)] ?? there) === there));
+  const names = [path.posix.basename(relPath)];
+  if (names[0] === 'index.md') names.push('README.md', 'README.mdx');
+  for (const name of names) {
+    const onDisk = await fs.lstat(path.join(storage.getSpaceDir(space), path.posix.dirname(relPath), name)).catch((err: NodeJS.ErrnoException) => {
+      if (err.code !== 'ENOENT' && err.code !== 'ENOTDIR') throw err;
+    });
+    if (onDisk) return false;
+  }
+  return true;
+}
+
+/** The pages of `space` the importer may read, by path: a link leads to no other page of an earlier import. */
+async function readableEntriesByPath(importer: User, space: string) {
+  const readable = await session.readablePageIds(importer, space);
+  return new Map((await storage.listEntryMetadata(space)).filter((e) => readable.has(e.id)).map((e) => [e.relPath, e]));
 }
 
 /**
@@ -2530,6 +2574,7 @@ export async function chooseRootBaseDir(
   rootId: string,
   rootTitle: string,
   priorMap: Record<string, string>,
+  mayTake: (relPath: string) => Promise<boolean> = async () => true, // mayWrite for the root page
 ): Promise<string> {
   const base = (targetPath ?? '').replace(/^\/+|\/+$/g, '');
   const prefix = base ? `${base}/` : '';
@@ -2538,7 +2583,7 @@ export async function chooseRootBaseDir(
   const prior = priorMap[rootId];
   if (prior && prior.endsWith('/index.md')) {
     const priorDir = prior.slice(0, -'/index.md'.length);
-    if (path.posix.dirname(priorDir) === (base || '.') && (await storage.getEntryIdByExactPath(spaceSlug, prior))) return priorDir;
+    if (path.posix.dirname(priorDir) === (base || '.') && (await storage.getEntryIdByExactPath(spaceSlug, prior)) && (await mayTake(prior))) return priorDir;
   }
 
   let occupied: boolean;
@@ -2548,7 +2593,7 @@ export async function chooseRootBaseDir(
     const entries = await storage.listEntryMetadata(spaceSlug);
     occupied = entries.some((e) => e.relPath !== 'index.md' && !isAgentPath(e.relPath) && !e.relPath.startsWith('_templates/'));
   }
-  if (!occupied) return base;
+  if (!occupied && (await mayTake(`${prefix}index.md`))) return base;
 
   const spaceDir = storage.getSpaceDir(spaceSlug);
   const exists = async (rel: string): Promise<boolean> => {
@@ -2575,6 +2620,7 @@ export async function chooseRootBaseDir(
 
 interface JobInternal extends ImportJob {
   userId: string;
+  tokenId?: string; // the API token that started the import, if one did
   /**
    * Round 24, both pending shared/contracts.ts additions to ImportJob (see
    * the SERVER round-24 report): non-fatal notes worth surfacing in the
@@ -2593,7 +2639,7 @@ const jobs = new Map<string, JobInternal>();
 export function getJob(id: string): ImportJob | undefined {
   const job = jobs.get(id);
   if (!job) return undefined;
-  const { userId: _userId, ...pub } = job;
+  const { userId: _userId, tokenId: _tokenId, ...pub } = job;
   return pub;
 }
 
@@ -2601,10 +2647,37 @@ export function getJobOwner(id: string): string | undefined {
   return jobs.get(id)?.userId;
 }
 
-/** The import works on after the request that started it: it stops when the account behind it has been deactivated. */
-async function assertImporterActive(jobId: string): Promise<void> {
+/** The import works on after the request that started it: it stops when the account or the API token behind it is gone, or the editor role in `space`. */
+async function assertImporterActive(jobId: string, space?: string): Promise<User> {
   const user = await authStore.findUserById(getJobOwner(jobId) ?? '');
   if (!user || user.disabled) throw forbidden('the account that started this import is deactivated');
+  const tokenId = jobs.get(jobId)?.tokenId;
+  if (tokenId && !(await authStore.listApiTokens(user.id)).some((t) => t.id === tokenId)) throw forbidden('the API token that started this import is revoked');
+  if (space && !session.roleAtLeast(await session.effectiveRole(user, space), 'editor')) throw forbidden('the person who started this import may not edit the target space any more');
+  return user;
+}
+
+/** Writes, indexes and commits what an import brings. Rights and paths are asked once more under the space lock, before the first write: a refusal leaves nothing behind. */
+async function writeImport(jobId: string, space: string, files: { contentId: string; relPath: string; pageId: string; text: string }[], message: string, author: ImportIdentity): Promise<void> {
+  const map = Object.fromEntries(files.flatMap((f) => [[f.contentId, f.relPath], [pageIdKey(f.contentId), f.pageId], [pageIdKey(f.pageId), f.contentId]]));
+  await withSpaceLock(space, async () => {
+    const importer = await assertImporterActive(jobId, space);
+    const closed = await pageAccess.closedPageIds(importer.id, space, 'editor');
+    const priorMap = await readConfluenceMap(space);
+    for (const { contentId, relPath, pageId } of files) {
+      await session.requireAgentWriteAllowed(importer, space, path.posix.dirname(relPath));
+      const there = await storage.getEntryIdByExactPath(space, relPath);
+      if ((there && there !== pageId) || !(await mayWrite(space, closed, priorMap, contentId, relPath))) throw conflict('the target folder changed while the import was running, start the import again');
+    }
+    for (const { relPath, text } of files) {
+      const absPath = path.join(storage.getSpaceDir(space), relPath);
+      await mkdirInRepo(path.dirname(absPath));
+      await writeFileAtomic(absPath, text);
+    }
+    await mergeConfluenceMap(space, map);
+    await storage.scanSpace(space);
+    await lateWrite.commitAllVerified(space, storage.getRepoDir(space), () => git.commitAll(storage.getRepoDir(space), message, author));
+  }, { waitMs: 60_000 }); // a git sync can hold the lock for longer than the usual 5 seconds
 }
 
 function setJob(id: string, patch: Partial<JobInternal>): void {
@@ -2764,9 +2837,9 @@ export interface ImportIdentity {
   lang?: string;
 }
 
-export function startImportJob(source: ConfluenceSource, userId: string, editorIdentity: ImportIdentity): ImportJob {
+export function startImportJob(source: ConfluenceSource, userId: string, editorIdentity: ImportIdentity, tokenId?: string): ImportJob {
   const id = randomUUID();
-  const job: JobInternal = { id, userId, status: 'queued', total: 0, done: 0, currentTitle: null, error: null, targetSpace: source.targetSpace ?? null, warnings: [], boards: 0 };
+  const job: JobInternal = { id, userId, tokenId, status: 'queued', total: 0, done: 0, currentTitle: null, error: null, targetSpace: source.targetSpace ?? null, warnings: [], boards: 0 };
   jobs.set(id, job);
   void runImportJob(id, source, editorIdentity).catch((err) => {
     // Belt-and-suspenders: runImportJob already catches internally and sets
@@ -2841,7 +2914,7 @@ async function runWhiteboardImportJob(
   setJob(jobId, { total: 1 });
   const { metadata, document } = await whiteboard.fetchWhiteboard(target, auth.header);
   setJob(jobId, { currentTitle: metadata.title });
-  await assertImporterActive(jobId);
+  const importer = await assertImporterActive(jobId, source.targetSpace);
 
   // The target space is resolved BEFORE conversion (it used to be after):
   // link resolution below needs the space's persisted Confluence map and its
@@ -2850,8 +2923,7 @@ async function runWhiteboardImportJob(
   if (spaceSlug) {
     if (!(await storage.spaceExists(spaceSlug))) throw badRequest(`target space "${spaceSlug}" does not exist`);
   } else {
-    const created = await storage.createSpace(metadata.title, null);
-    spaceSlug = created.slug;
+    spaceSlug = await createTargetSpace(metadata.title, importer.id);
   }
   setJob(jobId, { targetSpace: spaceSlug });
 
@@ -2859,7 +2931,7 @@ async function runWhiteboardImportJob(
   // (not relative): an excalidraw element's `link` opens as a plain href from
   // whatever page URL the viewer is on, so only `/s/<space>/p/<id>` is stable.
   const priorMap = await readConfluenceMap(spaceSlug);
-  const entryByPath = new Map((await storage.listEntryMetadata(spaceSlug)).map((e) => [e.relPath, e]));
+  const entryByPath = await readableEntriesByPath(importer, spaceSlug);
   const resolveTarget = (rawUrl: string) => {
     const ref = extractConfluenceContentId(rawUrl);
     if (!ref || ref.kind === 'database') return undefined;
@@ -2879,21 +2951,20 @@ async function runWhiteboardImportJob(
   });
 
   const dir = (source.targetPath ?? '').replace(/^\/+|\/+$/g, '');
-  const relPath = `${dir ? `${dir}/` : ''}${translitSlug(metadata.title)}.excalidraw.svg`;
+  const stem = `${dir ? `${dir}/` : ''}${translitSlug(metadata.title)}`;
+  const closed = await pageAccess.closedPageIds(importer.id, spaceSlug, 'editor');
+  let relPath = `${stem}.excalidraw.svg`;
+  for (let n = 2; !(await mayWrite(spaceSlug, closed, priorMap, target.whiteboardId, relPath)); n++) relPath = `${stem}-${n}.excalidraw.svg`;
   const boardId = (await storage.getEntryIdByExactPath(spaceSlug, relPath)) ?? ulid();
-  const absPath = path.join(storage.getSpaceDir(spaceSlug), relPath);
-  await mkdirInRepo(path.dirname(absPath));
-  await storage.writeFileAtomic(absPath, storage.withBoardId(converted.svg, boardId));
-
-  await mergeConfluenceMap(spaceSlug, { [target.whiteboardId]: relPath });
-  await storage.scanSpace(spaceSlug);
-  await lateWrite.commitAllVerified(spaceSlug, storage.getRepoDir(spaceSlug), () => git.commitAll(storage.getRepoDir(spaceSlug), `docs: import board from Confluence «${metadata.title}»`, editorIdentity));
+  await writeImport(jobId, spaceSlug, [{ contentId: target.whiteboardId, relPath, pageId: boardId, text: storage.withBoardId(converted.svg, boardId) }], `docs: import board from Confluence «${metadata.title}»`, editorIdentity);
 
   setJob(jobId, { status: 'done', done: 1, boards: 1, currentTitle: null, warnings: converted.warnings });
 }
 
 async function runImportJob(jobId: string, source: ConfluenceSource, editorIdentity: ImportIdentity): Promise<void> {
   setJob(jobId, { status: 'running' });
+  // Pages and boards are written to this path below the space's folder: a caller that did not check it is refused here, before a space is created.
+  source = { ...source, targetPath: storage.normalizePageParentDir(source.targetPath) };
   const auth = buildAuthHeader(source.auth);
 
   const importTarget = resolveImportTarget(source.pageUrl, source.auth);
@@ -2914,7 +2985,7 @@ async function runImportJob(jobId: string, source: ConfluenceSource, editorIdent
 
   let doneCount = 0;
   for (const id of ids) {
-    await assertImporterActive(jobId);
+    await assertImporterActive(jobId, source.targetSpace);
     const raw = await fetchPageContent(parsed.base, id, auth, tree.get(id) ?? []);
     pages.set(id, raw);
     setJob(jobId, { currentTitle: raw.title });
@@ -2944,15 +3015,14 @@ async function runImportJob(jobId: string, source: ConfluenceSource, editorIdent
 
   const root = pages.get(rootId);
   if (!root) throw new Error('root page fetch failed');
-  await assertImporterActive(jobId);
+  const importer = await assertImporterActive(jobId, source.targetSpace);
 
   // ---- resolve/create the target space --------------------------------
   let spaceSlug = source.targetSpace;
   if (spaceSlug) {
     if (!(await storage.spaceExists(spaceSlug))) throw badRequest(`target space "${spaceSlug}" does not exist`);
   } else {
-    const created = await storage.createSpace(root.title, null);
-    spaceSlug = created.slug;
+    spaceSlug = await createTargetSpace(root.title, importer.id);
   }
   setJob(jobId, { targetSpace: spaceSlug });
 
@@ -2967,8 +3037,18 @@ async function runImportJob(jobId: string, source: ConfluenceSource, editorIdent
   // Links to content imported by PREVIOUS jobs into this same space resolve
   // through the persisted map; this job's own pages (below) win over it.
   const priorMap = await readConfluenceMap(spaceSlug);
-  const rootBaseDir = await chooseRootBaseDir(spaceSlug, source.targetPath, rootId, root.title, priorMap);
-  const relPaths = assignPaths(rootId, pathAssignable, rootBaseDir);
+  const closed = await pageAccess.closedPageIds(importer.id, spaceSlug, 'editor');
+  const mayWriteTo = (id: string, relPath: string) => mayWrite(spaceSlug, closed, priorMap, id, relPath);
+  const rootBaseDir = await chooseRootBaseDir(spaceSlug, source.targetPath, rootId, root.title, priorMap, (relPath) => mayWriteTo(rootId, relPath));
+  const stemOf = (relPath: string) => relPath.replace(/(\/index)?\.md$/, '');
+  const own = new Map<string, string>();
+  for (const id of pages.keys()) if (priorMap[id] && (await mayWriteTo(id, priorMap[id]))) own.set(id, stemOf(priorMap[id]));
+  const taken = new Set<string>();
+  let relPaths = assignPaths(rootId, pathAssignable, rootBaseDir, taken, own);
+  for (let before = -1; before !== taken.size; relPaths = assignPaths(rootId, pathAssignable, rootBaseDir, taken, own)) {
+    before = taken.size;
+    for (const [id, relPath] of relPaths) if (!(await mayWriteTo(id, relPath))) taken.add(stemOf(relPath));
+  }
 
   // Global filename-tail -> asset index (mirrors the hands-run script's
   // "search downloaded attachments by filename tail, preferring the current
@@ -2983,8 +3063,9 @@ async function runImportJob(jobId: string, source: ConfluenceSource, editorIdent
     }
   }
 
+  const readableByPath = await readableEntriesByPath(importer, spaceSlug);
   const td = buildTurndownService();
-  const spaceDir = storage.getSpaceDir(spaceSlug);
+  const files: Parameters<typeof writeImport>[2] = [];
   for (const [id, page] of pages) {
     const relPath = relPaths.get(id);
     if (!relPath) continue;
@@ -3009,7 +3090,8 @@ async function runImportJob(jobId: string, source: ConfluenceSource, editorIdent
       resolveLink: (href) => {
         const ref = extractConfluenceContentId(href);
         if (!ref || ref.kind === 'database') return undefined; // databases are never imported
-        const targetRel = relPaths.get(ref.id) ?? priorMap[ref.id];
+        // A path is made of the title: that of a page the importer may not read stays untold.
+        const targetRel = relPaths.get(ref.id) ?? (readableByPath.has(priorMap[ref.id]) ? priorMap[ref.id] : undefined);
         if (!targetRel) return normalizeUnresolvedConfluenceHref(href, parsed.base);
         return relLink(relPath, targetRel);
       },
@@ -3037,16 +3119,11 @@ async function runImportJob(jobId: string, source: ConfluenceSource, editorIdent
 
     const body = composePageBody(page.title, md, editorIdentity.lang);
     const out = matter.stringify(body, fm);
-    const absPath = path.join(spaceDir, relPath);
-    await mkdirInRepo(path.dirname(absPath));
-    await assertImporterActive(jobId); // the write phase of a large tree takes time too
-    await writeFileAtomic(absPath, out);
+    files.push({ contentId: id, relPath, pageId, text: out });
     void myDir; // computed for parity with the hands-run script's per-page asset dir; assets themselves already live in the global store, not alongside the page.
   }
 
-  await mergeConfluenceMap(spaceSlug, Object.fromEntries([...relPaths].filter(([pid]) => pages.has(pid))));
-  await storage.scanSpace(spaceSlug);
-  await lateWrite.commitAllVerified(spaceSlug, storage.getRepoDir(spaceSlug), () => git.commitAll(storage.getRepoDir(spaceSlug), `docs: import from Confluence «${root.title}»`, editorIdentity));
+  await writeImport(jobId, spaceSlug, files, `docs: import from Confluence «${root.title}»`, editorIdentity);
 
   setJob(jobId, { status: 'done', currentTitle: null });
 }

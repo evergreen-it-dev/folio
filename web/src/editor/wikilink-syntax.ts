@@ -27,14 +27,16 @@ const BACKSLASH = 92;
 const isEscapable = (code: number) => (code >= 33 && code <= 47) || (code >= 58 && code <= 64) || (code >= 91 && code <= 96) || (code >= 123 && code <= 126);
 
 /**
- * Inline code spans of `text` (offsets within it), found the way `@lezer/markdown`'s own InlineCode finds them:
- * a run of N backticks opens a span that a later run of exactly N backticks closes; a backslash escapes a backtick.
+ * Inline code spans of `text` starting in `[from, to)` (offsets relative to `from`), found the way
+ * `@lezer/markdown`'s own InlineCode finds them: a run of N backticks opens a span that a later run of
+ * exactly N backticks closes; a backslash escapes a backtick. `neverClosed` is shared across lines of the
+ * same paragraph so unclosed runs of a given length never re-scan to the end of the paragraph.
  */
-function codeSpans(text: string): Range[] {
+function codeSpans(text: string, from: number, to: number, neverClosed: Set<number>): Range[] {
   const spans: Range[] = [];
-  for (let i = 0; i < text.length; i++) {
+  for (let i = from; i < to; i++) {
     const code = text.charCodeAt(i);
-    if (code === BACKSLASH && i + 1 < text.length && isEscapable(text.charCodeAt(i + 1))) {
+    if (code === BACKSLASH && i + 1 < to && isEscapable(text.charCodeAt(i + 1))) {
       i++;
       continue;
     }
@@ -43,21 +45,24 @@ function codeSpans(text: string): Range[] {
     while (start < text.length && text.charCodeAt(start) === BACKTICK) start++;
     const size = start - i;
     let close = -1;
-    for (let j = start, run = 0; j < text.length; j++) {
-      if (text.charCodeAt(j) === BACKTICK) {
-        run++;
-        if (run === size && text.charCodeAt(j + 1) !== BACKTICK) {
-          close = j + 1;
-          break;
+    if (!neverClosed.has(size)) {
+      for (let j = start, run = 0; j < text.length; j++) {
+        if (text.charCodeAt(j) === BACKTICK) {
+          run++;
+          if (run === size && text.charCodeAt(j + 1) !== BACKTICK) {
+            close = j + 1;
+            break;
+          }
+        } else {
+          run = 0;
         }
-      } else {
-        run = 0;
       }
     }
     if (close === -1) {
+      neverClosed.add(size);
       i = start - 1;
     } else {
-      spans.push([i, close]);
+      spans.push([i - from, Math.min(close, to) - from]);
       i = close - 1;
     }
   }
@@ -82,6 +87,15 @@ interface LineInfo {
 /** The line last looked at, per paragraph: a hundred thousand `[` on one line must not re-read the line each time. */
 const lastLine = new WeakMap<InlineContext, LineInfo>();
 
+/** Backtick run lengths already known to have no closing run in this paragraph. */
+const unclosedOf = new WeakMap<InlineContext, Set<number>>();
+
+function unclosedRuns(cx: InlineContext): Set<number> {
+  let set = unclosedOf.get(cx);
+  if (!set) unclosedOf.set(cx, (set = new Set<number>()));
+  return set;
+}
+
 function lineAt(cx: InlineContext, at: number): LineInfo {
   const cached = lastLine.get(cx);
   if (cached && at >= cached.start && at <= cached.end) return cached;
@@ -93,9 +107,9 @@ function lineAt(cx: InlineContext, at: number): LineInfo {
     start,
     end,
     text,
-    // A code span may run over a line break inside a paragraph, so the spans are looked for from this line to the end of the
+    // A code span may run over a line break inside a paragraph, so spans are looked for from this line to the end of the
     // paragraph (as InlineCode does); only this line is masked.
-    masked: text.includes('`') ? maskText(text, codeSpans(cx.text.slice(start))) : null,
+    masked: text.includes('`') ? maskText(text, codeSpans(cx.text, start, end, unclosedRuns(cx))) : null,
   };
   lastLine.set(cx, info);
   return info;

@@ -166,14 +166,20 @@ function isGroupsOverage(claims: Record<string, unknown>, groups: unknown, claim
 export function mapClaims(claims: Record<string, unknown>, mapping: AuthProvider['claimMapping']): MappedClaims {
   const rawEmail = claimAt(claims, mapping.email);
   const email = typeof rawEmail === 'string' && rawEmail.includes('@') ? rawEmail.trim().toLowerCase() : null;
-  const verified = claims.email_verified;
+  const flag = claims.email_verified;
+  const verified = flag === true || flag === 'true';
+  // OIDC Core 5.1: email_verified speaks of the standard `email` claim only, not of a remapped one.
+  const standard = typeof claims.email === 'string' ? claims.email.trim().toLowerCase() : '';
+  const isStandardEmail = standard !== '' && standard === email;
   const rawName = claimAt(claims, mapping.name);
   const fallbackName = [claims.given_name, claims.family_name].filter((v) => typeof v === 'string' && v).join(' ');
   return {
     subject: String(claims.sub ?? ''),
     email,
-    emailVerified: verified === true || verified === 'true',
-    emailUnverifiedExplicitly: verified === false || verified === 'false',
+    emailVerified: isStandardEmail && verified,
+    // A denial in any case ("False"); a confirmation only as before.
+    emailUnverifiedExplicitly: flag === false || (typeof flag === 'string' && flag.toLowerCase() === 'false'),
+    emailVouchedForAnother: verified && standard !== '' && !isStandardEmail,
     name: typeof rawName === 'string' && rawName.trim() ? rawName.trim() : fallbackName || null,
     groups: normalizeGroupsClaim(claimAt(claims, mapping.groups)),
     groupsOverage: isGroupsOverage(claims, normalizeGroupsClaim(claimAt(claims, mapping.groups)), mapping.groups),

@@ -91,4 +91,30 @@ describe('ApprovalCard', () => {
     expect(screen.getByText('Deletion denied: folio_table_delete')).toBeTruthy();
     expect(screen.getByText('Request expired: folio_table_delete')).toBeTruthy();
   });
+
+  it('renders a multi-list summary without backtracking on unusual argument names', () => {
+    const valid: RunApproval = {
+      ...PENDING,
+      argsPreview: 'rowIds: 2 items, extra: 3 items\n{"rowIds":["a","b"],"extra":[1,2,3]}',
+    };
+    render(<ApprovalCard runId="run1" approval={valid} />);
+    expect(screen.getByText('rowIds: 2 items, extra: 3 items')).toBeTruthy();
+    cleanup();
+
+    const prefix = Array.from({ length: 26 }, (_, i) => `k${i}: 0 items`).join(', ');
+    const ordinary = `${prefix}, last: 0 items\n{}`;
+    const odd = `${prefix}, last[: 0 items\n{}`;
+    const drawMs = (argsPreview: string) => {
+      const start = performance.now();
+      render(<ApprovalCard runId="run1" approval={{ ...PENDING, argsPreview }} />);
+      const ms = Math.round(performance.now() - start);
+      expect(screen.getByRole('button', { name: 'Allow' })).toBeTruthy();
+      cleanup();
+      return ms;
+    };
+    drawMs(ordinary);
+    const ordinaryMs = drawMs(ordinary);
+    const oddMs = Math.min(drawMs(odd), drawMs(odd));
+    expect(oddMs, `drawn in ${oddMs} ms, control ${ordinaryMs} ms`).toBeLessThan(Math.max(500, 5 * ordinaryMs));
+  }, 60_000);
 });

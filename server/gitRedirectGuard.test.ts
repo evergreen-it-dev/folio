@@ -11,8 +11,9 @@ import type { AddressInfo } from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as git from './git.js';
+import { setUpTestSchema } from './db/testSchema.js';
 import { ensureAskpassScript, removeSpaceToken, setSpaceToken } from './gitCredentials.js';
 import { startGitHttpServer, type GitHttpServer } from './testGitHttp.js';
 
@@ -25,6 +26,7 @@ function listen(server: http.Server): Promise<number> {
 }
 
 describe('tokens go only to the repository host', () => {
+  let teardownSchema: () => Promise<void>;
   let tmp: string;
   let askpass: string;
   let thief: http.Server;
@@ -35,6 +37,7 @@ describe('tokens go only to the repository host', () => {
   const savedEnv: Record<string, string | undefined> = {};
 
   beforeAll(async () => {
+    teardownSchema = await setUpTestSchema();
     tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'folio-test-redirect-'));
     await setSpaceToken(SPACE, TOKEN);
     askpass = await ensureAskpassScript();
@@ -63,6 +66,7 @@ describe('tokens go only to the repository host', () => {
       else process.env[k] = v;
     }
     await removeSpaceToken(SPACE);
+    await teardownSchema();
     await new Promise((r) => thief.close(r));
     await new Promise((r) => redirector.close(r));
     await fs.rm(tmp, { recursive: true, force: true });
@@ -107,7 +111,7 @@ describe('tokens go only to the repository host', () => {
 
   it('askpass alone refuses a host other than the expected one, even if git were redirected there', async () => {
     const ask = (prompt: string, env: Record<string, string>) =>
-      execFileAsync(askpass, [prompt], { env: { ...process.env, FOLIO_GIT_SPACE: SPACE, ...env } }).then((r) => r.stdout);
+      execFileAsync(askpass, [prompt], { cwd: tmp, env: { ...process.env, FOLIO_ONEOFF_TOKEN: TOKEN, ...env } }).then((r) => r.stdout);
 
     const own = { FOLIO_ASKPASS_HOST: '127.0.0.1:4000' };
     expect(await ask("Password for 'http://x-access-token@127.0.0.1:4000': ", own)).toBe(TOKEN);
@@ -116,13 +120,23 @@ describe('tokens go only to the repository host', () => {
     expect(await ask("Password for 'https://evil.example': ", { FOLIO_ASKPASS_HOST: 'github.com', FOLIO_ONEOFF_TOKEN: 'oneoff' })).toBe('');
     expect(await ask("Password for 'https://user@GitHub.com': ", { FOLIO_ASKPASS_HOST: 'github.com', FOLIO_ONEOFF_TOKEN: 'oneoff' })).toBe('oneoff');
     expect(await ask("Password for 'https://github.com:443': ", { FOLIO_ASKPASS_HOST: 'github.com' })).toBe(TOKEN);
+    // Nothing to compare: no host in the prompt, or no expected one (`tmp` is no clone).
+    expect(await ask('Password: ', { FOLIO_ASKPASS_HOST: 'github.com' })).toBe('');
+    expect(await ask("Password for 'https://github.com': ", {})).toBe('');
+  });
+
+  it('a token that cannot be used is explained to its own host, on stderr, and to no other', async () => {
+    const ask = (host: string) =>
+      execFileAsync(askpass, [`Password for 'https://${host}': `], { cwd: tmp, env: { ...process.env, FOLIO_ASKPASS_HOST: 'github.com', FOLIO_ASKPASS_ERROR: 'cannot be decrypted' } });
+    await expect(ask('github.com')).rejects.toMatchObject({ code: 1, stdout: '', stderr: 'Folio: cannot be decrypted\n' });
+    await expect(ask('evil.example')).resolves.toMatchObject({ stdout: '', stderr: '' });
   });
 
   it('without an expected host askpass reads the host of the clone\'s origin', async () => {
     const dir = path.join(tmp, 'origin-host');
     await execFileAsync('git', ['init', '-q', dir]);
     await execFileAsync('git', ['-C', dir, 'remote', 'add', 'origin', 'https://git.example.com/acme/wiki.git']);
-    const ask = (prompt: string) => execFileAsync(askpass, [prompt], { cwd: dir, env: { ...process.env, FOLIO_GIT_SPACE: SPACE } }).then((r) => r.stdout);
+    const ask = (prompt: string) => execFileAsync(askpass, [prompt], { cwd: dir, env: { ...process.env, FOLIO_ONEOFF_TOKEN: TOKEN } }).then((r) => r.stdout);
     expect(await ask("Password for 'https://x-access-token@git.example.com': ")).toBe(TOKEN);
     expect(await ask("Password for 'https://x-access-token@elsewhere.example.net': ")).toBe('');
   });
@@ -165,6 +179,27 @@ describe('tokens go only to the repository host', () => {
       await git.fetch(dir, askpass, SPACE);
       await git.checkPushToken(dir, askpass, TOKEN);
       await expect(git.checkPushToken(dir, askpass, 'wrong')).rejects.toThrow();
+    });
+
+    it('the token is in no command line, no trace and no file of the clone', async () => {
+      const url = await server.createEmptyRepo('traced');
+      await git.cloneEmptyAndBootstrap(url, path.join(tmp, 'traced-seed'), 'main', '# A\n', askpass, SPACE);
+      const dir = path.join(tmp, 'traced-clone');
+      const trace = path.join(tmp, 'trace.log');
+      for (const k of ['GIT_TRACE', 'GIT_TRACE_SETUP', 'GIT_TRACE2_EVENT']) vi.stubEnv(k, trace);
+      try {
+        await git.clone(url, dir, 'main', askpass, SPACE);
+        await git.fetch(dir, askpass, SPACE);
+        await git.push(dir, 'main', askpass, SPACE);
+        await git.showFileAt(dir, 'HEAD', 'README.md', askpass, SPACE);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+      const written = [await fs.readFile(trace)];
+      for (const e of await fs.readdir(dir, { recursive: true, withFileTypes: true })) if (e.isFile()) written.push(await fs.readFile(path.join(e.parentPath, e.name)));
+      expect(written[0]!.toString()).toContain('askpass.mjs');
+      expect(written.length).toBeGreaterThan(5);
+      for (const form of [TOKEN, Buffer.from(`x-access-token:${TOKEN}`).toString('base64')]) expect(written.some((b) => b.includes(form))).toBe(false);
     });
 
     it('the redirect-free setting keeps credential.helper reset and existing GIT_CONFIG entries', async () => {

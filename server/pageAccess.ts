@@ -1,3 +1,5 @@
+import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
 import type { PageAccessGrant, PageAccessGrantRole, PageAccessGroup, PageAccessInfo, SpaceRole, User } from '../shared/contracts.js';
 import type { PageIndexEntry } from './storage.js';
 import { adoptAfterChange } from './fileAdoption.js';
@@ -5,7 +7,7 @@ import { markRestrictedOwners } from './fileOwners.js';
 import { query, queryOne, withTransaction } from './db/pool.js';
 import * as authStore from './auth/store.js';
 import * as roles from './access/roles.js';
-import { closedPagesSql, groupInSpaceSql, notClosedSql } from './access/roleSql.js';
+import { closedPagesSql, groupInSpaceSql, notClosedSql, restrictedPlacesSql } from './access/roleSql.js';
 import * as groupStore from './groups/store.js';
 import { recordAudit } from './audit.js';
 import { badRequest, conflict } from './errors.js';
@@ -45,6 +47,34 @@ export async function closedPageIds(userId: string, space: string, minRole?: 'ed
   return new Set(rows.map((row) => row.id));
 }
 
+/** The page ids of the restrictions a page file at `relPath` would inherit from the places above it, whether or not their pages are indexed. */
+export async function restrictionsAbove(space: string, relPath: string): Promise<string[]> {
+  const rows = await query<{ page_id: string }>(`SELECT r.page_id FROM (${restrictedPlacesSql()}) r WHERE r.space_slug = $1 AND starts_with($2, r.prefix)`, [space, relPath]);
+  return rows.map((row) => row.page_id);
+}
+
+/**
+ * The restrictions of pages out of the index (scan-ignored, or their file was lost) that close something in the folder
+ * `dir`, itself included, and still have a file or a folder there: what no index row tells about the folder.
+ */
+export async function waitingRestrictionsIn(space: string, dir: string): Promise<string[]> {
+  const rows = await query<{ page_id: string; path: string; prefix: string | null }>(
+    `SELECT r.page_id, r.path, r.prefix FROM (${restrictedPlacesSql()}) r
+      WHERE r.space_slug = $1 AND NOT r.indexed AND (starts_with(r.path, $2) OR starts_with(r.prefix, $2))`,
+    [space, `${dir}/`],
+  );
+  const root = storage.getSpaceDir(space);
+  // Only a confirmed absence counts: an unreadable place is there.
+  const there = (rel: string): Promise<boolean> =>
+    fs.lstat(path.join(root, rel)).then(
+      () => true,
+      (err: NodeJS.ErrnoException) => err.code !== 'ENOENT' && err.code !== 'ENOTDIR',
+    );
+  const ids: string[] = [];
+  for (const row of rows) if ((row.path.startsWith(`${dir}/`) && (await there(row.path))) || (row.prefix && (await there(row.prefix)))) ids.push(row.page_id);
+  return ids;
+}
+
 /**
  * The exact complement of `readablePageIds` within `space`: the pages page
  * access hides from `userId` (closedPagesSql: under a restriction they neither
@@ -73,8 +103,8 @@ export async function hiddenPages(userId: string, space: string, includeAgent: b
  * "specific people") and every page below one (inherited, closedPagesSql),
  * plus every `.agent/**` page (admin-only). User-independent: what a public
  * site (publicSites.ts) and a share guest's raw-file check (fileAccess.ts)
- * must never treat as open. A subtree share link cuts at
- * ownRuleOrAgentPageIds instead.
+ * must never treat as open. A subtree share link cuts at shareCutPageIds
+ * instead.
  */
 export async function restrictedPageIds(space: string): Promise<Set<string>> {
   const rows = await query<{ id: string; path: string; restricted: boolean }>(
@@ -89,22 +119,22 @@ export async function restrictedPageIds(space: string): Promise<Set<string>> {
 }
 
 /**
- * IDs of the pages in `space` that carry a restriction OF THEIR OWN (a
- * `page_access` row), plus every `.agent/**` page — not the ones restricted
- * only through an ancestor. The cut points of a subtree share link
- * (export/shareScope.ts): it leaves out such a page and everything below it,
- * but keeps what lies below its own root even when that root is restricted
- * (by its own rule or a parent's) — the creator, who can open the root, chose
- * it explicitly. Share-link semantics are unchanged by inherited restrictions.
+ * IDs of the pages in `space` where a subtree share link on page `rootId` cuts
+ * (export/shareScope.ts: such a page and everything below it is left out): a
+ * page with a restriction OF ITS OWN (a `page_access` row), one closed by a
+ * restriction the root itself is not under, and every `.agent/**` page. What is
+ * closed only by the root's own restrictions (its rule or a parent's) stays in:
+ * the creator, who can open the root, chose it explicitly.
  */
-export async function ownRuleOrAgentPageIds(space: string): Promise<Set<string>> {
+export async function shareCutPageIds(space: string, rootId: string): Promise<Set<string>> {
   const rows = await query<{ id: string; path: string; restricted: boolean }>(
-    `SELECT p.id, p.path, (a.page_id IS NOT NULL) AS restricted
+    `WITH closed AS (${closedPagesSql({ space: '$1', notOver: '$4' })}
+       UNION SELECT a.page_id FROM page_access a)
+     SELECT p.id, p.path, (p.id IN (SELECT c.id FROM closed c)) AS restricted
        FROM pages_index p
-       LEFT JOIN page_access a ON a.page_id = p.id
       WHERE p.space_slug = $1
-        AND (a.page_id IS NOT NULL OR p.path = $2 OR substr(p.path, 1, length($3)) = $3)`,
-    [space, AGENT_FOLDER, `${AGENT_FOLDER}/`],
+        AND (p.id IN (SELECT c.id FROM closed c) OR p.path = $2 OR substr(p.path, 1, length($3)) = $3)`,
+    [space, AGENT_FOLDER, `${AGENT_FOLDER}/`, rootId],
   );
   return new Set(rows.filter((row) => row.restricted || isAgentPath(row.path)).map((row) => row.id));
 }

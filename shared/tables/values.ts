@@ -94,15 +94,17 @@ function formatNumber(value: number, precision?: number): string {
 
 // ---------- link ----------
 
-const LINK_MD_RE = /^\[(.*)\]\((\S+)\)$/s;
-
 /** Structured read of a `link` cell's stored value. */
 export function parseLinkValue(raw: string | null | undefined): { url: string; caption?: string } | null {
   if (!raw) return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  const m = LINK_MD_RE.exec(trimmed);
-  if (m) return { url: m[2], caption: m[1] || undefined };
+  if (trimmed.startsWith('[') && trimmed.endsWith(')')) {
+    // The last `](` with an address after it. No regular expression: one backtracks over every `](` of a long text.
+    const cut = trimmed.lastIndexOf('](', trimmed.length - 4);
+    const url = trimmed.slice(cut + 2, -1);
+    if (cut > 0 && !/\s/.test(url)) return { url, caption: trimmed.slice(1, cut) || undefined };
+  }
   return { url: trimmed };
 }
 

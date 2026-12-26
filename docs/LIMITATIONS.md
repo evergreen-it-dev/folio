@@ -83,7 +83,8 @@ what is not there.
    are inherited and a child's own restriction can only narrow them. A page
    moved out from under a restricted page is open to the space again. The
    restriction of a space's root page applies to that page only (space
-   membership closes a whole space).
+   membership closes a whole space). Move restricted pages in Folio, not on
+   the server's disk: with another file put at the old path, the page can open.
    An image or attachment stored in the repository is protected through the
    pages that link to it: it is hidden from a member only while every page
    linking to it is closed to them, and a file no page links to is open to
@@ -431,9 +432,9 @@ Side by side view of pages and versions ([how it works](FEATURES.md)).
       server process, so with several replicas the real limit is higher.
     - `POST /api/pages` with a client-chosen `id` (offline creation, the Teams
       composer) still tells a taken id from a free one: `409` for an id that
-      belongs to a page of another space or kind, `201` for a free one. This is
-      true for ANY well-formed client ULID inside the accepted time window
-      (minted after 2026-09-01, at most a week ahead of the server's clock),
+      belongs to a page of another space or kind, or to a restricted page on the
+      scan-ignore list, `201` for a free one. This is true for ANY well-formed
+      client ULID inside the accepted time window (minted after 2026-09-01, at most a week ahead of the server's clock),
       including an id someone knows from an old link. Knowing an id grants no
       read access, and a random ULID cannot be guessed. What changed: an id that
       a space and a path derive (`FOLIO_STABLE_IDS`, or a file without an id of
@@ -443,8 +444,8 @@ Side by side view of pages and versions ([how it works](FEATURES.md)).
       inside it). A device whose clock is far outside the window keeps the page
       local as "failed" (nothing is lost).
     - A file pushed through git into one's own space with `id: <someone else's
-      id>` in its front matter keeps that id when it is free and gets a
-      `doc-<hash>` id when it is taken (`adoptAcrossSpaces` in `storage.ts`),
+      id>` keeps that id when it is free and gets a `doc-`, `table-`, `form-` or
+      `board-<hash>` id when it is taken (`adoptAcrossSpaces` in `storage.ts`),
       which tells the pusher whether the id exists, for any kind of id. Closing
       it needs ids derived with a per-space salt, a separate change.
     - A Confluence import request without `targetSpaceMode` (deprecated) can

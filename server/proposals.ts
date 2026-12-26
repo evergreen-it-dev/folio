@@ -27,7 +27,6 @@ import { query, queryOne } from './db/pool.js';
 import { badRequest, conflict, forbidden, HttpError, notFound } from './errors.js';
 import * as gitSync from './gitSync.js';
 import * as notifications from './notifications/dispatch.js';
-import { isBelow } from './access/pageTree.js';
 import { loadUnindexedRuleSources, resolvePageRole } from './access/roles.js';
 import { spaceRoleSql } from './access/roleSql.js';
 import { parseOwner } from '../shared/verification.js';
@@ -351,11 +350,8 @@ async function mayReviewGonePage(user: User, space: string, pageId: string): Pro
 /** A page proposed for `parentPath` would inherit the restrictions of the pages above it: may the user edit there. */
 async function mayReviewBelow(userId: string, space: string, parentPath: string): Promise<boolean> {
   if (!parentPath) return true;
-  const closed = await pageAccess.closedPageIds(userId, space, 'editor');
-  if (closed.size > 0) {
-    const child = `${parentPath}/new.md`;
-    const above = (await storage.listEntryMetadata(space)).some((e) => closed.has(e.id) && isBelow({ path: e.relPath, kind: e.kind, isIndex: e.isIndex }, child));
-    if (above) return false;
+  for (const id of await pageAccess.restrictionsAbove(space, `${parentPath}/new.md`)) {
+    if (!session.roleAtLeast(resolvePageRole(userId, 'editor', await loadUnindexedRuleSources(userId, id, space)), 'editor')) return false;
   }
   return passesTrashedRules(userId, await trashedRulesAbove(space, parentPath));
 }

@@ -18,8 +18,9 @@
  * serves a guest only these pages' files and what they reference).
  *
  * The policy: a subtree share never includes a page that has a restriction
- * of its own (pageAccess.ownRuleOrAgentPageIds — a `page_access` row, or a
- * `.agent/**` page), nor anything below such a page. A restricted page can
+ * of its own, one closed by a restriction the root is not under (another page
+ * claims the same folder), or a `.agent/**` page (pageAccess.shareCutPageIds),
+ * nor anything below such a page. A restricted page can
  * be shared only by its own explicit link: the token's root is always in the
  * set (creating the link already required editor rights on it), and so is
  * what lies below the root and is restricted only through the root or the
@@ -55,7 +56,7 @@ export async function resolveShareScope(token: string): Promise<ShareScope | und
   if (!share) return undefined;
   const root = await storage.getEntry(share.pageId);
   if (!root) return undefined;
-  const pruned = share.includeChildren ? await pageAccess.ownRuleOrAgentPageIds(root.space) : undefined;
+  const pruned = share.includeChildren ? await pageAccess.shareCutPageIds(root.space, root.id) : undefined;
   return { share, root, collected: await collectForExport(root, share.includeChildren, undefined, undefined, pruned) };
 }
 

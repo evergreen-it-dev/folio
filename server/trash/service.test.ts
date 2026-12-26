@@ -82,10 +82,15 @@ async function sweepOwnTrashStamps(): Promise<void> {
   }
 }
 
+let credsDir: string;
+/** A token still in the file of 0.4.17: removing it has to rewrite that file, which a test can make fail. */
+async function leaveTokenInFile(slug: string, token: string): Promise<void> {
+  await fs.writeFile(path.join(credsDir, 'git-credentials.json'), JSON.stringify({ [slug]: { token } }), { mode: 0o600 });
+}
+
 describe('trash service (trash round, real fs + real PG)', () => {
   let teardownSchema: () => Promise<void>;
   let admin: User;
-  let credsDir: string;
 
   beforeAll(async () => {
     teardownSchema = await setUpTestSchema();
@@ -962,9 +967,9 @@ describe('trash service (trash round, real fs + real PG)', () => {
     createdSlugs.add(slug);
     await fs.mkdir(storage.getRepoDir(slug), { recursive: true });
     await fs.writeFile(path.join(storage.getRepoDir(slug), 'index.md'), '# Boot\n', 'utf8');
-    await setSpaceToken(slug, 'orphan-secret');
+    await leaveTokenInFile(slug, 'orphan-secret');
 
-    await fs.chmod(credsDir, 0o500); // the credentials file can be read, not rewritten
+    await fs.chmod(credsDir, 0o500); // the file can be read, not rewritten
     try {
       expect(await storage.registerReposOnBoot([slug])).toEqual([]);
     } finally {
@@ -1045,8 +1050,8 @@ describe('trash service (trash round, real fs + real PG)', () => {
     const name = `${RUN} token stuck`;
     const slug = translitSlug(name);
     createdSlugs.add(slug);
-    await setSpaceToken(slug, 'orphan-secret');
-    await fs.chmod(credsDir, 0o500); // the credentials file can be read, not rewritten
+    await leaveTokenInFile(slug, 'orphan-secret');
+    await fs.chmod(credsDir, 0o500); // the file can be read, not rewritten
     try {
       await expect(storage.createSpace(name, null)).rejects.toThrow();
     } finally {
@@ -1178,8 +1183,8 @@ describe('trash service (trash round, real fs + real PG)', () => {
     it('git tokens: a restore that cannot drop the orphan token fails, gives the reservation back and keeps its row and files', async () => {
       const { slug, row } = await deletedWithSlugTaken('reserved token stuck');
       const target = `${slug}-restored`;
-      await setSpaceToken(target, 'orphan-secret');
-      await fs.chmod(credsDir, 0o500); // the credentials file can be read, not rewritten
+      await leaveTokenInFile(target, 'orphan-secret');
+      await fs.chmod(credsDir, 0o500); // the file can be read, not rewritten
       try {
         await expect(restoreTrashItem(admin, row.id, false)).rejects.toThrow();
       } finally {

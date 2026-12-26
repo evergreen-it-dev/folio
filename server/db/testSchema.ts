@@ -21,6 +21,9 @@ export async function setUpTestSchema(): Promise<() => Promise<void>> {
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) throw new Error('DATABASE_URL is not set — PG integration tests need a real local PostgreSQL (see .env)');
 
+  // Stored credentials are encrypted with it; a run without a .env has none.
+  process.env.FOLIO_SECRET ??= 'test-only-folio-secret';
+
   const schema = `test_${randomBytes(6).toString('hex')}`;
   const admin = new Pool({ connectionString });
   await admin.query(`CREATE SCHEMA "${schema}"`);

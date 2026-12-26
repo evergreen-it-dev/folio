@@ -16,7 +16,7 @@ import * as gitSync from '../gitSync.js';
 import * as collab from '../collab.js';
 import * as assistantRuns from '../assistant/runs.js';
 import { cleanupCodexRunRoot } from '../assistant/codexHome.js';
-import { ensureAskpassScript } from '../gitCredentials.js';
+import { prepareGitCredentials } from '../gitCredentials.js';
 import { importJsonIfNeeded } from '../auth/importJson.js';
 import { backfillTrashFromDisk } from '../trash/backfill.js';
 import { settlePendingRestores } from '../trash/service.js';
@@ -135,7 +135,7 @@ export async function acquireAllSpaces(ctx: AcquireContext, o: AcquireOptions): 
   check();
   await cleanupCodexRunRoot();
   check();
-  await ensureAskpassScript();
+  await prepareGitCredentials();
   check();
   const slugs = await storage.prepareSpacesRegistry();
   check();

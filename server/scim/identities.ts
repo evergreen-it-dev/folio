@@ -20,6 +20,8 @@
  *     that list is non-empty) -> that account, even without email_verified. Owner decision 22.10.2026/23.10.2026:
  *     Entra ID over OIDC sends no email_verified and a per-app `sub`, and the SCIM channel already vouches for the
  *     email. Only ever a placeholder, never an ordinary account (those keep step 3), never another provider's.
+ *     Not when the provider answers `email_verified: false`, and not once the account has a real identity at that
+ *     provider (a link made through /mcp leaves the placeholder behind).
  * Both values in step 2 come from the same provider (its SCIM channel and its signed sign-in answer), never from
  * the person. JIT creation is off while SCIM is on (tokens.ts isScimEnabled).
  */
@@ -58,6 +60,8 @@ export async function findPendingScimIdentityByEmail(
     `SELECT id, user_id FROM user_identities
       WHERE provider_id = $1 AND issuer = $2 AND scim_deleted_at IS NULL
         AND (lower(email::text) = lower($3) OR lower(scim_user_name) = lower($3))
+        AND NOT EXISTS (SELECT 1 FROM user_identities r
+                         WHERE r.user_id = user_identities.user_id AND r.provider_id = $1 AND r.issuer <> $2)
       ORDER BY (lower(email::text) = lower($3)) DESC, created_at
       LIMIT 1`,
     [providerId, placeholderIssuer(providerId), email.trim()],

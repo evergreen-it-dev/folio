@@ -41,16 +41,13 @@
  * fail outright for that one rare case, a clone that fails with exactly
  * that message is retried once as a full (non-shallow) clone.
  */
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { assertRemoteAllowed, GitError } from './git.js';
+import { spawnGit } from './cluster/gitExec.js';
+import { assertRemoteAllowed, GitError, gitErrorOf, remoteAuthEnv } from './git.js';
 import { ensureAskpassScript } from './gitCredentials.js';
-
-const execFileAsync = promisify(execFile);
 
 // Shallow/bare clones of a repo the user is actively picking a folder from in
 // a dialog: generous enough for a real (if slow) remote, but this is an
@@ -62,17 +59,15 @@ const CLONE_TIMEOUT_MS = 30_000;
 // Purely local (already-cloned bare repo, no network) -- generous only
 // because a huge single commit's tree can, in principle, be large.
 const LS_TREE_TIMEOUT_MS = 10_000;
-const MAX_BUFFER = 64 * 1024 * 1024; // matches git.ts's own MAX_BUFFER
 
 /** ~10 minutes, per DEV-PLAN round 19's own suggestion. Overridable per-call ONLY for tests (see invalidateGitTreeCache for the non-time-based alternative tests use instead, where possible). */
 const DEFAULT_CACHE_TTL_MS = 10 * 60_000;
 
 async function execGitTree(cwd: string, args: string[], env: NodeJS.ProcessEnv | undefined, timeoutMs: number): Promise<{ stdout: string; stderr: string }> {
   try {
-    return await execFileAsync('git', args, { cwd, timeout: timeoutMs, maxBuffer: MAX_BUFFER, env: { ...process.env, ...env } });
+    return await spawnGit({ cwd, args, env, timeoutMs });
   } catch (err) {
-    const e = err as { stdout?: string; stderr?: string; message: string };
-    throw new GitError(args, e.stderr?.trim() ? e.stderr : e.message);
+    throw gitErrorOf(args, err);
   }
 }
 
@@ -141,11 +136,7 @@ async function cachedCloneDir(repoUrl: string, branch: string, token: string | u
 
   const dir = path.join(os.tmpdir(), `folio-git-tree-${randomUUID()}`);
   const clonePromise = (async () => {
-    const env: NodeJS.ProcessEnv = { GIT_TERMINAL_PROMPT: '0' };
-    if (token) {
-      env.GIT_ASKPASS = await ensureAskpassScript();
-      env.FOLIO_ONEOFF_TOKEN = token;
-    }
+    const env = await remoteAuthEnv(token ? await ensureAskpassScript() : undefined, undefined, token, repoUrl);
     try {
       await execGitTree('.', ['clone', '--bare', '--depth', '1', '--branch', branch, '--single-branch', repoUrl, dir], env, CLONE_TIMEOUT_MS);
     } catch (err) {
@@ -207,7 +198,7 @@ export async function listRepoTreeDirs(
   const cleanPath = relPath.replace(/^\/+/, '').replace(/\/+$/, '');
   const spec = `${branch}:${cleanPath}`;
   // Defense in depth: `spec` travels to `git ls-tree` as ONE standalone
-  // positional argv element (never shell-interpolated -- execFile with an
+  // positional argv element (never shell-interpolated -- an
   // args array throughout this module) -- but if it started with "-", git's
   // OWN arg parser could still mistake it for a flag rather than the
   // tree-ish it's meant to be. branch is the only piece that can put a "-"

@@ -4,8 +4,6 @@
  * Whether the stored token is the right one is read from behaviour: a sync against that remote is clean or not.
  */
 import { execFile } from 'node:child_process';
-import * as fs from 'node:fs/promises';
-import * as path from 'node:path';
 import { promisify } from 'node:util';
 import Fastify, { type FastifyInstance } from 'fastify';
 import * as fastifyCookieModule from '@fastify/cookie';
@@ -16,17 +14,14 @@ import { query } from './db/pool.js';
 import { HttpError } from './errors.js';
 import * as session from './auth/session.js';
 import * as storage from './storage.js';
-import { ASKPASS_SCRIPT, hasSpaceToken, removeSpaceToken, setSpaceToken } from './gitCredentials.js';
+import * as git from './git.js';
+import { ensureAskpassScript, getSpaceToken, hasSpaceToken, removeSpaceToken, setSpaceToken } from './gitCredentials.js';
 import { registerRoutes } from './routes.js';
 import { startGitHttpServer, type GitHttpServer } from './testGitHttp.js';
 
 const execFileAsync = promisify(execFile);
 
-/** The token stored for a space, read where the askpass helper reads it. */
-async function storedToken(space: string): Promise<string | undefined> {
-  const creds = JSON.parse(await fs.readFile(path.join(path.dirname(ASKPASS_SCRIPT), 'git-credentials.json'), 'utf8')) as Record<string, { token: string }>;
-  return creds[space]?.token;
-}
+const storedToken = getSpaceToken;
 
 async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify();
@@ -239,4 +234,44 @@ describe('PUT /api/spaces/:space/git/token (real PG + real git over http with au
     expect(res.statusCode, res.body).toBe(200);
     expect(await hasSpaceToken(local)).toBe(false);
   });
+
+  it('without FOLIO_SECRET a token is refused before anything else happens, and nothing is stored', async () => {
+    const { space } = await connectedSpace('Token No Secret');
+    const local = await newLocalSpace('Connect No Secret');
+    const repoUrl = await privateGit.createEmptyRepo(`private-${repoSeq++}`);
+    vi.stubEnv('FOLIO_SECRET', '');
+    try {
+      for (const res of [await putToken(space, 'tok-right-1'), await connect(local, repoUrl, 'tok-right-1')]) {
+        expect(res.statusCode).toBe(500);
+        expect(res.json().error).toMatch(/FOLIO_SECRET is not configured/);
+      }
+      await expect(storage.createSpaceFromRepo({ name: 'No Secret Clone', repoUrl, branch: 'main', rootPath: '', createdBy: adminId, token: 'tok-right-1' })).rejects.toThrow(/FOLIO_SECRET is not configured/);
+      expect(await storage.spaceExists('no-secret-clone')).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect((await query('SELECT repo_url FROM spaces WHERE slug = $1', [local]))[0]).toEqual({ repo_url: null });
+    expect(await syncStatus(space)).toBe('clean');
+  });
+
+  it('a token that no longer decrypts fails the sync of its space with the reason; edits are still committed, other spaces sync, the former secret brings it back', async () => {
+    const { space: broken } = await connectedSpace('Token Other Secret');
+    const { space: open } = await connectedSpace('Token Public Read', 'public');
+    vi.stubEnv('FOLIO_SECRET', 'another secret');
+    try {
+      const { space: healthy } = await connectedSpace('Token New Secret');
+      const dir = storage.getRepoDir(broken);
+      await storage.createPage({ space: broken, parentPath: '', title: 'Written meanwhile', kind: 'doc' });
+      const res = await app.inject({ method: 'POST', url: `/api/spaces/${broken}/sync`, headers: headersFor(adminCookie) });
+      expect(res.json().git.status).toBe('error');
+      expect(res.json().git.lastError).toMatch(/cannot be decrypted: FOLIO_SECRET is not the one it was saved with/);
+      expect((await execFileAsync('git', ['-C', dir, 'status', '--porcelain'])).stdout).toBe('');
+      expect(await syncStatus(healthy)).toBe('clean');
+      // Reading needs no token there, and the unusable one does not get in the way.
+      await expect(git.fetch(storage.getRepoDir(open), await ensureAskpassScript(), open)).resolves.toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(await syncStatus(broken)).toBe('clean');
+  }, 60_000);
 });

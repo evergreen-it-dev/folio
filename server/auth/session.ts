@@ -182,6 +182,10 @@ export async function requireMayDelete(user: User, entry: PageIndexEntry): Promi
   if (isSystemUser(user)) throw denied;
   if (!roleAtLeast(await effectivePageRole(user, entry), 'editor')) throw denied;
   const dir = entry.isIndex ? entry.dirPath : (entry.dirPath ? `${entry.dirPath}/` : '') + storage.relPathStem(entry.relPath, entry.kind);
+  // A section out of the index goes along unseen: its rule is asked instead of its pages.
+  for (const id of await pageAccess.waitingRestrictionsIn(entry.space, dir)) {
+    if (!roleAtLeast(roles.resolvePageRole(user.id, 'editor', await roles.loadUnindexedRuleSources(user.id, id, entry.space)), 'editor')) throw denied;
+  }
   const closed = await pageAccess.closedPageIds(user.id, entry.space, 'editor');
   if (closed.size === 0) return;
   for (const e of await storage.listEntryMetadata(entry.space)) {

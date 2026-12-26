@@ -3489,7 +3489,9 @@ export interface FormDoc {
   body: string;
 }
 
-const formCellValueSchema = z.union([z.string(), z.number(), z.boolean(), z.array(z.string()), z.null()]);
+// A second barrier in front of the answer checks, above anything that can be stored: a cell holds 50,000 characters.
+const formStringSchema = z.string().max(100_000);
+const formCellValueSchema = z.union([formStringSchema, z.number(), z.boolean(), z.array(formStringSchema).max(10_000), z.null()]);
 
 /** POST /api/forms/:id/submit body. `shareToken` is only consulted for an anonymous (no session) request against a `public: true` form. */
 export const submitFormBodySchema = z.object({

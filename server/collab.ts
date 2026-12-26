@@ -4733,7 +4733,7 @@ function isReadOnlySafeFrame(raw: ArrayBuffer | Uint8Array): boolean {
     const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
     const decoder = decoding.createDecoder(bytes);
     const topType = decoding.readVarUint(decoder);
-    if (topType === MESSAGE_AWARENESS) return true;
+    if (topType === MESSAGE_AWARENESS) return bytes.byteLength <= READER_AWARENESS_MAX_BYTES;
     if (topType === MESSAGE_SYNC) return decoding.readVarUint(decoder) === SYNC_STEP_1;
     return false; // unknown top-level type: fail closed
   } catch {
@@ -4807,13 +4807,14 @@ function frameTopType(raw: ArrayBuffer | Uint8Array): number {
  * Only sync frames (the document itself, which IS public) pass. Must run
  * BEFORE setupWSConnection, like makeReadOnly.
  */
-function makeSilentViewer(conn: unknown): void {
-  const emitter = conn as MinimalEmitter & { send: (data: unknown, ...rest: unknown[]) => unknown };
+function makeSilentViewer(conn: unknown, maxStep1Bytes: number): void {
+  const emitter = conn as MinimalEmitter & { send: (data: unknown, ...rest: unknown[]) => unknown; close: (code: number) => void };
   const originalOn = emitter.on.bind(emitter);
   emitter.on = ((event: string, listener: (...args: unknown[]) => void) => {
     if (event !== 'message') return originalOn(event, listener);
     return originalOn('message', (data: unknown) => {
       const raw = data as ArrayBuffer | Uint8Array;
+      if (isOversizedStep1(raw, maxStep1Bytes)) return emitter.close(1009);
       if (frameTopType(raw) === MESSAGE_SYNC && isReadOnlySafeFrame(raw)) listener(data);
     });
   }) as MinimalEmitter['on'];
@@ -4830,12 +4831,13 @@ function makeSilentViewer(conn: unknown): void {
  * reach it — they're dropped right here instead. Must run BEFORE
  * setupWSConnection is called for this connection.
  */
-function makeReadOnly(conn: unknown): void {
-  const emitter = conn as MinimalEmitter;
+function makeReadOnly(conn: unknown, maxStep1Bytes: number): void {
+  const emitter = conn as MinimalEmitter & { close: (code: number) => void };
   const originalOn = emitter.on.bind(emitter);
   emitter.on = ((event: string, listener: (...args: unknown[]) => void) => {
     if (event !== 'message') return originalOn(event, listener);
     return originalOn('message', (data: unknown) => {
+      if (isOversizedStep1(data as ArrayBuffer, maxStep1Bytes)) return emitter.close(1009);
       if (isReadOnlySafeFrame(data as ArrayBuffer)) listener(data);
       // else: silently dropped — this is the actual read-only enforcement.
     });
@@ -4845,6 +4847,49 @@ function makeReadOnly(conn: unknown): void {
 function rejectUpgrade(socket: { write: (chunk: string) => void; destroy: () => void }, status: number, statusText: string): void {
   socket.write(`HTTP/1.1 ${status} ${statusText}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
   socket.destroy();
+}
+
+/**
+ * The largest message taken from a socket that cannot write (ws would take 100 MiB). Its updates are dropped, but it
+ * still answers the server's state vector with all it holds that the server does not, which after a re-seed is the whole
+ * document: a tighter limit would put such a tab into a reconnect loop. So the floor is well above a page, and a room
+ * that is larger raises it. A socket that writes keeps the default of ws.
+ */
+const READER_MIN_PAYLOAD_BYTES = 16 * 1024 * 1024;
+/** The one thing a viewer's socket makes others receive: a name and a cursor, a few of them at most. */
+const READER_AWARENESS_MAX_BYTES = 1024 * 1024;
+
+/**
+ * The largest state vector (sync step 1) read from a socket that cannot write: decoding it and answering it run on the
+ * event loop, and 15 MiB of one held it for more than a second. An author costs some 7 bytes, so the floor is about
+ * 75,000 sessions that ever wrote the page; a room that knows more raises it.
+ */
+const READER_MIN_VECTOR_BYTES = 512 * 1024;
+
+function readerVectorLimit(docName: string): number {
+  const doc = docs.get(docName);
+  const own = doc ? Y.encodeStateVector(doc as unknown as Y.Doc).byteLength : 0;
+  return Math.max(READER_MIN_VECTOR_BYTES, 4 * own);
+}
+
+function isOversizedStep1(raw: ArrayBuffer | Uint8Array, maxBytes: number): boolean {
+  return raw.byteLength > maxBytes && isSyncStep1Frame(raw);
+}
+
+function readerServer(docName: string): WS.WebSocketServer {
+  const doc = docs.get(docName);
+  const state = doc ? Y.encodeStateAsUpdate(doc as unknown as Y.Doc).byteLength : 0;
+  return new WS.WebSocketServer({ noServer: true, maxPayload: Math.max(READER_MIN_PAYLOAD_BYTES, 3 * state) });
+}
+
+/** The room name of an upgrade path; '' when there is none to be had. */
+function decodedRoomName(path: string): string {
+  try {
+    const name = decodeURIComponent(path);
+    return name.includes('\0') ? '' : name;
+  } catch {
+    return '';
+  }
 }
 
 /** Wires a ws.Server onto the Fastify http.Server for upgrade requests under /collab/<pageId>. */
@@ -4861,7 +4906,8 @@ export function attachToServer(httpServer: HttpServer): void {
         rejectUpgrade(socket, 503, 'Service Unavailable');
         return;
       }
-      const docName = decodeURIComponent(url.pathname.replace(/^\/collab\/?/, ''));
+      // A name that does not decode, or holds a NUL the database takes for no text, is the caller's mistake.
+      const docName = decodedRoomName(url.pathname.replace(/^\/collab\/?/, ''));
       if (!docName) {
         rejectUpgrade(socket, 400, 'Bad Request');
         return;
@@ -4931,12 +4977,13 @@ export function attachToServer(httpServer: HttpServer): void {
       }
 
       if (!admitted()) return rejectUpgrade(socket, 503, 'Service Unavailable');
-      wss.handleUpgrade(req, socket, head, (conn) => {
+      const reader = access.via === 'public' || role === 'viewer' || staleTableClient;
+      (reader ? readerServer(docName) : wss).handleUpgrade(req, socket, head, (conn) => {
         // Only a socket the SESSION opened (not a share link / public visit) is closed when the session is revoked or the account deactivated.
         if (access.via === 'session' && user && cookieToken) trackConnection(user.id, cookieToken, conn);
         // Anonymous visitor of a public site: read-only AND silent.
-        if (access.via === 'public') makeSilentViewer(conn);
-        else if (role === 'viewer' || staleTableClient) makeReadOnly(conn);
+        if (access.via === 'public') makeSilentViewer(conn, readerVectorLimit(docName));
+        else if (role === 'viewer' || staleTableClient) makeReadOnly(conn, readerVectorLimit(docName));
         setupWSConnection(conn, req, { docName });
         // After setupWSConnection, so our listener runs alongside its own.
         (conn as MinimalEmitter).on('message', (...args: unknown[]) => {
@@ -4945,6 +4992,11 @@ export function attachToServer(httpServer: HttpServer): void {
         });
         trackCollabSocket({ socket: conn, credentials, entry, granted: access }, mark);
       });
-    })();
+    })().catch((err: unknown) => {
+      // The message only: the request's address and cookies can hold a share link or a session.
+      // eslint-disable-next-line no-console
+      console.error('[collab] upgrade failed:', err instanceof Error ? err.message : String(err));
+      rejectUpgrade(socket, 500, 'Internal Server Error');
+    });
   });
 }

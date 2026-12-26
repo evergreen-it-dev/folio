@@ -264,6 +264,14 @@ describe('parseCellText', () => {
   });
 });
 
+describe('a "last N days" rule whose saved value is not a usable number', () => {
+  const due: TableColumn = { id: 'due', name: 'Due', type: 'date' };
+  it.each([7, 1e12, 'soon', Number.NaN, Infinity])('does not throw: %s', (value) => {
+    const filter = { op: 'and' as const, rules: [{ column: 'due', operator: 'last_n_days' as const, value }] };
+    expect(() => applyFilters(rows({ due: '2026-01-15' }), [due], filter)).not.toThrow();
+  });
+});
+
 describe('isRuleComplete', () => {
   it('treats valueless operators as complete', () => {
     expect(isRuleComplete({ column: 'x', operator: 'is_empty' })).toBe(true);

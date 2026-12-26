@@ -43,7 +43,7 @@ later does not change it in PostgreSQL.
 ## Update
 
 Open the app > **Deployment** and set the image name to a newer tag (for
-example `ghcr.io/evergreen-it-dev/folio:v0.4.6`, which is what the template
+example `ghcr.io/evergreen-it-dev/folio:v0.4.17`, which is what the template
 installs, or a newer release). The database migrates itself on start. Back up before.
 
 ## Backup
@@ -73,7 +73,7 @@ Pull request to the `master` branch of
 `npm ci && npm run validate_apps && npm run formatter` first (`formatter-write`
 fixes style). Their pull request checklist says the official repository is for
 apps with 1k+ GitHub stars or 10k+ downloads and that the `latest` tag must not
-be used (the template is pinned to `v0.4.6`); a smaller project can instead host
+be used (the template is pinned to `v0.4.17`); a smaller project can instead host
 its own third-party repository, see the
 [README](https://github.com/caprover/one-click-apps#build-your-own-one-click-app-repository).
 `isOfficial` stays `false`: the image comes from the project's own registry,

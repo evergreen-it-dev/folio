@@ -142,7 +142,7 @@ async function startPod(name: string, extraEnv: Record<string, string> = {}): Pr
       FOLIO_CLUSTER_HANDOVER_TIMEOUT_MS: '8000',
       FOLIO_CLUSTER_MOUNT_CHECK: 'warn',
       FOLIO_CLUSTER_ALLOW_TEST_FAILPOINTS: '1',
-      FOLIO_CLUSTER_TEST_STALL_WRITE: 'STALL-ME-NOW=9000',
+      FOLIO_CLUSTER_TEST_STALL_WRITE: 'STALL-ME-NOW=20000',
       ...extraEnv,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -364,13 +364,21 @@ describe('two-process failover (AC9, Gate 2)', () => {
     const v2 = '# Stalled doc\n\nV2 from the new leader\n';
     const put = await api(next, 'PUT', `/api/pages/${id}`, { markdown: v2 });
     expect(put.status).toBeLessThan(300);
+    // Read from disk, not through the application. V2 is there and nothing was reported yet: whatever is reported
+    // below is a write that lands after the new leader's own save.
+    const abs = path.join(appDir, 'data', 'repos', space, entryFile);
+    expect(await fs.readFile(abs, 'utf8')).not.toContain('V1 from the fenced leader');
+    const staleSha = (await query<{ file_sha256: string }>('SELECT file_sha256 FROM page_inflight_writes WHERE space_slug = $1 AND rel_path = $2', [space, entryFile]))[0]!.file_sha256;
+    const reported = async () => (await fs.readFile(next.log, 'utf8')).split('\n').some((l) => l.includes(`stale late write detected on ${space}/${entryFile} from pod ${oldPodId} `) && l.includes(`hash ${staleSha}): restored`));
+    expect(await reported()).toBe(false);
     const old = await stalled; // the stall ends: V1 lands on disk, its post-write step fails
     expect(old.status === 0 || old.status >= 500).toBe(true);
     const shown = await markdownOf(next, id);
     expect(shown).toContain('V2 from the new leader');
     expect(shown).not.toContain('V1 from the fenced leader');
-    const abs = path.join(appDir, 'data', 'repos', space, entryFile);
     expect(await fs.readFile(abs, 'utf8')).toContain('V2 from the new leader');
+    // The new owner says so itself, naming the old pod and the hash of the stale bytes: V1 did land and was caught.
+    await waitFor(reported, 15_000, 'the new owner reporting the stale late write');
     const detected = await query<{ repaired_at: Date | null }>('SELECT repaired_at FROM page_inflight_writes WHERE space_slug = $1 AND rel_path = $2', [space, entryFile]);
     expect(detected.length).toBe(1);
     expect(detected[0]!.repaired_at).not.toBeNull();

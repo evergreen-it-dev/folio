@@ -259,8 +259,9 @@ export function renderCell(
     }
     // A checklist item is a bullet as far as the tree is concerned; its box
     // replaces the marker (the stylesheet takes it off), like GFM's own.
+    // Cap rendered DOM nesting at 32 levels while leaving the stored Markdown indent untouched.
     listAt(
-      parsed.indent + 1,
+      Math.min(parsed.indent, 31) + 1,
       parsed.kind === 'ordered',
       Number.parseInt(parsed.marker.trimStart(), 10),
     ).appendChild(line);

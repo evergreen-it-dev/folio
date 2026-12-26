@@ -1,14 +1,12 @@
 /**
  * Git operations (round 3 "git-native spaces"). Every call shells out to the
- * system `git` via execFile with an args ARRAY — never a shell string, so
+ * system `git` via cluster/gitExec.ts with an args ARRAY — never a shell string, so
  * nothing a user supplies (branch name, path, message) can be interpreted
  * by a shell. All ops that touch a space's working tree are expected to be
  * called from inside that space's Redis advisory lock (server/db/redis.ts's
  * withSpaceLock) by the caller (server/storage.ts / server/gitSync.ts).
  */
-import { execFile, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { promisify } from 'node:util';
 import { appendFile, lstat, mkdir, readdir, stat, readFile, writeFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -23,11 +21,11 @@ export const ATOMIC_TEMP_PATHSPEC = ':(exclude,glob)**/.*.tmp';
 // commit with nothing in it.
 import type { PageHistoryEntry } from '../shared/contracts.js';
 import { hasUrlUserinfo, redactUrlUserinfo } from '../shared/redactUrl.js';
+import { GIT_TIMEOUT_MS, spawnGit, type GitExecFailure } from './cluster/gitExec.js';
 import { badRequest } from './errors.js';
+import { ensureAskpassScript, spaceTokenEnv } from './gitCredentials.js';
 
-const execFileAsync = promisify(execFile);
-const GIT_TIMEOUT_MS = 60_000;
-const MAX_BUFFER = 64 * 1024 * 1024;
+export { finishRunningGit } from './cluster/gitExec.js';
 
 /** Committer identity is always Folio's own — DEV-PLAN: never write a real user's identity into the clone's config. Author (a real person) is passed per-call via `--author`/`GIT_AUTHOR_*`. */
 const FOLIO_COMMITTER = { name: 'Folio', email: 'folio@instance' };
@@ -50,31 +48,10 @@ export class GitError extends Error {
   }
 }
 
-/** Git processes started here that may hold lock files. */
-const runningGit = new Set<ChildProcess>();
-
-function trackGit(child: ChildProcess): void {
-  runningGit.add(child);
-  const done = () => runningGit.delete(child);
-  child.once('exit', done).once('error', done);
-}
-
-/**
- * Shutdown: a git still running when the process exits is SIGKILLed by the container and leaves its lock files.
- * Waits up to `waitMs`, then sends SIGTERM, on which git removes them itself.
- */
-export async function finishRunningGit(waitMs: number): Promise<void> {
-  const exited = (ms: number) => {
-    let timer: NodeJS.Timeout | undefined;
-    return Promise.race([
-      Promise.all([...runningGit].map((child) => new Promise((resolve) => child.once('exit', resolve).once('error', resolve)))),
-      new Promise((resolve) => (timer = setTimeout(resolve, ms))),
-    ]).finally(() => clearTimeout(timer));
-  };
-  await exited(waitMs);
-  if (runningGit.size === 0) return;
-  for (const child of runningGit) child.kill('SIGTERM');
-  await exited(1_000);
+/** A failed `spawnGit` as the GitError the callers know: git's own words, or why it was stopped. */
+export function gitErrorOf(args: string[], err: unknown): GitError {
+  const e = err as GitExecFailure;
+  return new GitError(args, e.stderr?.trim() ? e.stderr : e.message);
 }
 
 async function execGit(
@@ -86,20 +63,10 @@ async function execGit(
 ): Promise<{ stdout: string; stderr: string }> {
   signal?.throwIfAborted();
   try {
-    const running = execFileAsync('git', args, {
-      cwd,
-      timeout: timeoutMs,
-      signal,
-      maxBuffer: MAX_BUFFER,
-      env: { ...process.env, ...env },
-    });
-    trackGit(running.child);
-    const { stdout, stderr } = await running;
-    return { stdout, stderr };
+    return await spawnGit({ cwd, args, env, timeoutMs, signal });
   } catch (err) {
     signal?.throwIfAborted();
-    const e = err as { stdout?: string; stderr?: string; message: string };
-    throw new GitError(args, e.stderr?.trim() ? e.stderr : e.message);
+    throw gitErrorOf(args, err);
   }
 }
 
@@ -483,7 +450,7 @@ export function assertRemoteAllowed(repoUrl: string): void {
  * DEV-PLAN, so no --depth: page history is read from the git log, and a
  * shallow clone with a single commit would kill it for every imported
  * repository). `askpassScript` + `spaceSlug` wire up
- * GIT_ASKPASS/FOLIO_GIT_SPACE so a stored token (server/gitCredentials.ts)
+ * GIT_ASKPASS so a stored token (server/gitCredentials.ts)
  * authenticates the clone without ever appearing in argv/logs or being
  * written into the resulting clone's config.
  *
@@ -511,32 +478,25 @@ export async function clone(
   onProgress?: (percent: number) => void,
 ): Promise<void> {
   assertRemoteAllowed(repoUrl);
-  const env = remoteAuthEnv(askpassScript, spaceSlug, undefined, repoUrl);
+  const env = await remoteAuthEnv(askpassScript, spaceSlug, undefined, repoUrl);
   const args = ['clone', '--progress', '--filter=blob:none', '--branch', branch, '--single-branch', repoUrl, destDir];
-  if (!onProgress) {
-    await execGit('.', args, env, CLONE_TIMEOUT_MS);
-    return;
-  }
-  await new Promise<void>((resolve, reject) => {
-    let stderr = '';
-    const child = execFile('git', args, {
+  try {
+    await spawnGit({
       cwd: '.',
-      timeout: CLONE_TIMEOUT_MS,
-      maxBuffer: MAX_BUFFER,
-      env: { ...process.env, ...env },
-    }, (err) => {
-      if (err) reject(new GitError(args, stderr.trim() || err.message));
-      else resolve();
+      args,
+      env,
+      timeoutMs: CLONE_TIMEOUT_MS,
+      onStderrChunk: onProgress
+        ? (text) => {
+            for (const match of text.matchAll(/(?:Receiving objects|Resolving deltas):\s*(\d+)%/g)) {
+              onProgress(Math.max(1, Math.min(100, Number(match[1]))));
+            }
+          }
+        : undefined,
     });
-    trackGit(child);
-    child.stderr?.on('data', (chunk: Buffer | string) => {
-      const text = String(chunk);
-      stderr += text;
-      for (const match of text.matchAll(/(?:Receiving objects|Resolving deltas):\s*(\d+)%/g)) {
-        onProgress(Math.max(1, Math.min(100, Number(match[1]))));
-      }
-    });
-  });
+  } catch (err) {
+    throw gitErrorOf(args, err);
+  }
 }
 
 /**
@@ -550,7 +510,7 @@ export async function clone(
  */
 export async function isEmptyRemote(repoUrl: string, askpassScript?: string, spaceSlug?: string, oneoffToken?: string): Promise<boolean> {
   assertRemoteAllowed(repoUrl);
-  const env = remoteAuthEnv(askpassScript, spaceSlug, oneoffToken, repoUrl);
+  const env = await remoteAuthEnv(askpassScript, spaceSlug, oneoffToken, repoUrl);
   const { stdout } = await execGit('.', ['ls-remote', repoUrl], env);
   return stdout.trim() === '';
 }
@@ -574,7 +534,7 @@ export async function cloneEmptyAndBootstrap(
   spaceSlug?: string,
 ): Promise<void> {
   assertRemoteAllowed(repoUrl);
-  const env = remoteAuthEnv(askpassScript, spaceSlug, undefined, repoUrl);
+  const env = await remoteAuthEnv(askpassScript, spaceSlug, undefined, repoUrl);
   await execGit('.', ['clone', repoUrl, destDir], env);
   await execGit(destDir, ['checkout', '-b', branch]);
   const { writeFile } = await import('node:fs/promises');
@@ -598,21 +558,12 @@ export interface RemoteBranchesRaw {
  * first if it's among them.
  *
  * `token`, if given, rides a GIT_ASKPASS + a FOLIO_ONEOFF_TOKEN env var
- * scoped to this ONE child process only (gitCredentials.ts's askpass
- * script checks that before its normal per-space file-based lookup) — it
- * is never written to disk, never logged, and never appears in argv.
+ * scoped to this ONE child process only — it is never written to disk,
+ * never logged, and never appears in argv.
  */
 export async function listRemoteBranches(repoUrl: string, token?: string): Promise<RemoteBranchesRaw> {
   validateRepoUrl(repoUrl);
-  const env: NodeJS.ProcessEnv = { GIT_TERMINAL_PROMPT: '0' };
-  if (token) {
-    const { ensureAskpassScript } = await import('./gitCredentials.js');
-    env.GIT_ASKPASS = await ensureAskpassScript();
-    guardAuthenticatedRemote(env);
-    env.FOLIO_ONEOFF_TOKEN = token;
-    const host = expectedAskpassHost(repoUrl);
-    if (host) env.FOLIO_ASKPASS_HOST = host;
-  }
+  const env = await remoteAuthEnv(token ? await ensureAskpassScript() : undefined, undefined, token, repoUrl);
   const { stdout } = await execGit('.', ['ls-remote', '--symref', repoUrl], env, BRANCHES_TIMEOUT_MS);
 
   let defaultBranch: string | null = null;
@@ -727,8 +678,9 @@ export function expectedAskpassHost(repoUrl: string): string | null {
 
 /**
  * Builds the env `fetch`/`push`/clone use to authenticate against a remote:
- * `GIT_ASKPASS` (only if given) + `FOLIO_GIT_SPACE` (only alongside an
- * askpass script) on top of the always-on `GIT_TERMINAL_PROMPT=0`. Factored
+ * `GIT_ASKPASS` (only if given) + the token of `spaceSlug`, or `oneoffToken`,
+ * in `FOLIO_ONEOFF_TOKEN` (only alongside an askpass script) on top of the
+ * always-on `GIT_TERMINAL_PROMPT=0`. Factored
  * out so every command that can reach the network — including ones that
  * only do so LAZILY, like a partial clone's `merge`/`log --follow`/`show`
  * fetching a blob from the promisor remote mid-command — builds the same
@@ -737,14 +689,14 @@ export function expectedAskpassHost(repoUrl: string): string | null {
  * `repoUrl` (when the caller has it: clone, probes) travels as FOLIO_ASKPASS_HOST so askpass answers only
  * that host. Calls inside an existing clone omit it: askpass then reads `remote.origin.url` itself.
  */
-function remoteAuthEnv(askpassScript?: string, spaceSlug?: string, oneoffToken?: string, repoUrl?: string): NodeJS.ProcessEnv {
+export async function remoteAuthEnv(askpassScript?: string, spaceSlug?: string, oneoffToken?: string, repoUrl?: string): Promise<NodeJS.ProcessEnv> {
   const env: NodeJS.ProcessEnv = { GIT_TERMINAL_PROMPT: '0' };
   if (askpassScript) {
     env.GIT_ASKPASS = askpassScript;
     guardAuthenticatedRemote(env);
-    if (spaceSlug) env.FOLIO_GIT_SPACE = spaceSlug;
-    // The askpass helper answers with this one before the space's stored token: a token is tried before it is saved.
+    // A token is tried before it is saved, so one given here goes before the space's stored one.
     if (oneoffToken) env.FOLIO_ONEOFF_TOKEN = oneoffToken;
+    else if (spaceSlug) Object.assign(env, await spaceTokenEnv(spaceSlug));
     const host = repoUrl ? expectedAskpassHost(repoUrl) : null;
     if (host) env.FOLIO_ASKPASS_HOST = host;
   }
@@ -758,19 +710,18 @@ function remoteAuthEnv(askpassScript?: string, spaceSlug?: string, oneoffToken?:
  * readable without authentication accepts any token there.
  */
 export async function checkPushToken(dir: string, askpassScript: string, token: string): Promise<void> {
-  // No space slug: askpass must not fall back to the stored token when this one is refused.
-  const env = remoteAuthEnv(askpassScript, undefined, token);
+  const env = await remoteAuthEnv(askpassScript, undefined, token);
   await execGit(dir, ['push', '--dry-run', '--no-verify', 'origin', `HEAD:refs/heads/folio-token-check-${randomUUID()}`], env, BRANCHES_TIMEOUT_MS);
 }
 
 export async function fetch(dir: string, askpassScript?: string, spaceSlug?: string): Promise<void> {
-  await execGit(dir, ['fetch', 'origin'], remoteAuthEnv(askpassScript, spaceSlug));
+  await execGit(dir, ['fetch', 'origin'], await remoteAuthEnv(askpassScript, spaceSlug));
 }
 
 export async function push(dir: string, branch: string, askpassScript?: string, spaceSlug?: string, oneoffToken?: string): Promise<void> {
   // Every push of a space repository goes through here: nothing a restricted page holds leaves the server (ensureNothingRestrictedLeaves).
   await ensureNothingRestrictedLeaves(dir, branch);
-  await execGit(dir, ['push', 'origin', `HEAD:${branch}`], remoteAuthEnv(askpassScript, spaceSlug, oneoffToken));
+  await execGit(dir, ['push', 'origin', `HEAD:${branch}`], await remoteAuthEnv(askpassScript, spaceSlug, oneoffToken));
 }
 
 /**
@@ -785,7 +736,7 @@ export async function push(dir: string, branch: string, askpassScript?: string, 
  * diff3/rename detection. Without the same credentials that go into
  * fetch()/push() this failed with `fatal: could not read Username ... fatal:
  * could not fetch <sha> from promisor remote` — it looked like a network
- * error, while in fact merge simply never received GIT_ASKPASS/FOLIO_GIT_SPACE.
+ * error, while in fact merge simply never received GIT_ASKPASS and the token.
  */
 export async function mergeFetchedRemote(
   dir: string,
@@ -793,7 +744,7 @@ export async function mergeFetchedRemote(
   askpassScript?: string,
   spaceSlug?: string,
 ): Promise<{ conflict: boolean; collisions: string[] }> {
-  const env = remoteAuthEnv(askpassScript, spaceSlug);
+  const env = await remoteAuthEnv(askpassScript, spaceSlug);
   // Restricted pages stay out of git: what the remote changes at their paths must neither overwrite the local files
   // (git replaces ignored files silently) nor bring them back into the tree. They are set aside for the merge.
   const restricted = await restrictedFor(dir);
@@ -899,7 +850,7 @@ export async function fileMatchesCommit(dir: string, rev: string, relPath: strin
  * non-ASCII file name comes back as-is, not C-quoted.
  */
 export async function filesChangedBetween(dir: string, from: string, to: string, askpassScript?: string, spaceSlug?: string): Promise<string[]> {
-  const { stdout } = await execGit(dir, ['diff', '--name-only', '--no-renames', '-z', from, to], remoteAuthEnv(askpassScript, spaceSlug));
+  const { stdout } = await execGit(dir, ['diff', '--name-only', '--no-renames', '-z', from, to], await remoteAuthEnv(askpassScript, spaceSlug));
   return stdout.split('\0').filter(Boolean);
 }
 
@@ -976,7 +927,7 @@ export async function fileRevisions(
   const { stdout } = await execGit(
     dir,
     ['log', '-z', ...(max === undefined ? [] : [`--max-count=${max}`]), `--pretty=format:${format}`, '--name-status', '--follow', '--', relPath],
-    remoteAuthEnv(askpassScript, spaceSlug),
+    await remoteAuthEnv(askpassScript, spaceSlug),
   );
   // <mark>header<mark>changes, again and again; changes = `<status> NUL <path> [NUL <path>] NUL ...` (-z leaves every path as it is).
   const records = stdout.split(mark).slice(1);
@@ -1027,7 +978,7 @@ export async function showFileAt(
   askpassScript?: string,
   spaceSlug?: string,
 ): Promise<string> {
-  const { stdout } = await execGit(dir, ['show', fileAt(sha, relPath)], remoteAuthEnv(askpassScript, spaceSlug));
+  const { stdout } = await execGit(dir, ['show', fileAt(sha, relPath)], await remoteAuthEnv(askpassScript, spaceSlug));
   return stdout;
 }
 
@@ -1043,25 +994,18 @@ export async function showFileBytesAt(
   askpassScript?: string,
   spaceSlug?: string,
 ): Promise<Buffer> {
-  const object = fileAt(sha, relPath);
+  const args = ['show', fileAt(sha, relPath)];
+  const env = await remoteAuthEnv(askpassScript, spaceSlug);
   try {
-    const { stdout } = await execFileAsync('git', ['show', object], {
-      cwd: dir,
-      timeout: GIT_TIMEOUT_MS,
-      maxBuffer: MAX_BUFFER,
-      encoding: 'buffer',
-      env: { ...process.env, ...remoteAuthEnv(askpassScript, spaceSlug) },
-    });
-    return stdout;
+    return (await spawnGit({ cwd: dir, args, env, encoding: 'buffer' })).stdout;
   } catch (err) {
-    const e = err as { stderr?: Buffer | string; message: string };
-    throw new GitError(['show', object], e.stderr ? e.stderr.toString() : e.message);
+    throw gitErrorOf(args, err);
   }
 }
 
 /** Size in bytes of the blob at `sha:path` (`git cat-file -s`), without reading it. */
 export async function fileSizeAt(dir: string, sha: string, relPath: string, askpassScript?: string, spaceSlug?: string): Promise<number> {
-  const { stdout } = await execGit(dir, ['cat-file', '-s', fileAt(sha, relPath)], remoteAuthEnv(askpassScript, spaceSlug));
+  const { stdout } = await execGit(dir, ['cat-file', '-s', fileAt(sha, relPath)], await remoteAuthEnv(askpassScript, spaceSlug));
   return Number.parseInt(stdout.trim(), 10);
 }
 
@@ -1086,7 +1030,7 @@ export async function fileSizeAt(dir: string, sha: string, relPath: string, askp
  * (the space's repo root), so it naturally covers the whole tree regardless
  * of the caller's own rootPath.
  *
- * Bypasses execGit deliberately: `git grep` exits 1 (not an error, no
+ * Not through execGit, deliberately: `git grep` exits 1 (not an error, no
  * stderr) when nothing matches, which execGit's wrapper would otherwise
  * report as a GitError — this treats "exit 1, no stderr" as the clean "no
  * conflicts" case and only re-throws a genuine failure.
@@ -1094,15 +1038,15 @@ export async function fileSizeAt(dir: string, sha: string, relPath: string, askp
 export async function listConflictedFiles(dir: string): Promise<string[]> {
   const args = ['grep', '-l', '-E', '^<<<<<<< |^>>>>>>> '];
   try {
-    const { stdout } = await execFileAsync('git', args, { cwd: dir, timeout: GIT_TIMEOUT_MS, maxBuffer: MAX_BUFFER });
+    const { stdout } = await spawnGit({ cwd: dir, args });
     return stdout
       .split('\n')
       .map((l) => l.trim())
       .filter(Boolean);
   } catch (err) {
-    const e = err as { code?: number; stdout?: string; stderr?: string; message?: string };
+    const e = err as GitExecFailure;
     if (e.code === 1 && !e.stderr?.trim()) return []; // no matches — not a failure
-    throw new GitError(args, e.stderr?.trim() || e.message || String(err));
+    throw gitErrorOf(args, err);
   }
 }
 
@@ -1145,7 +1089,7 @@ export async function filesDifferingFromRemote(
   askpassScript?: string,
   spaceSlug?: string,
 ): Promise<string[]> {
-  const { stdout } = await execGit(dir, ['diff', '--name-only', `origin/${branch}`], remoteAuthEnv(askpassScript, spaceSlug));
+  const { stdout } = await execGit(dir, ['diff', '--name-only', `origin/${branch}`], await remoteAuthEnv(askpassScript, spaceSlug));
   return stdout
     .split('\n')
     .map((l) => l.trim())
@@ -1158,11 +1102,7 @@ export async function resetToRemote(
   askpassScript?: string,
   spaceSlug?: string,
 ): Promise<{ backupRef: string | null; changed: string[]; collisions: string[] }> {
-  const env: NodeJS.ProcessEnv = { GIT_TERMINAL_PROMPT: '0' };
-  if (askpassScript) {
-    env.GIT_ASKPASS = askpassScript;
-    if (spaceSlug) env.FOLIO_GIT_SPACE = spaceSlug;
-  }
+  const env = await remoteAuthEnv(askpassScript, spaceSlug);
 
   await execGit(dir, ['fetch', 'origin'], env);
 
@@ -1327,14 +1267,8 @@ export async function recordMergeConflicts(dir: string): Promise<ConflictRecord[
 
 /** Binary-safe `git cat-file blob <sha>`. */
 export async function readBlob(dir: string, sha: string, askpassScript?: string, spaceSlug?: string): Promise<Buffer> {
-  const { stdout } = await execFileAsync('git', ['cat-file', 'blob', sha], {
-    cwd: dir,
-    timeout: GIT_TIMEOUT_MS,
-    maxBuffer: MAX_BUFFER,
-    encoding: 'buffer',
-    env: { ...process.env, ...remoteAuthEnv(askpassScript, spaceSlug) },
-  });
-  return stdout;
+  const env = await remoteAuthEnv(askpassScript, spaceSlug);
+  return (await spawnGit({ cwd: dir, args: ['cat-file', 'blob', sha], env, encoding: 'buffer' })).stdout;
 }
 
 // ---------------------------------------------------------------------------
@@ -1615,9 +1549,8 @@ const publishedCache = new Map<string, { key: string; published: Set<string> }>(
 async function hashFiles(dir: string, paths: readonly string[], signal?: AbortSignal): Promise<Map<string, string>> {
   const listed = paths.filter((p) => !/[\r\n]/.test(p));
   if (listed.length === 0) return new Map();
-  const running = execFileAsync('git', ['hash-object', '--stdin-paths'], { cwd: dir, timeout: GIT_TIMEOUT_MS, signal, maxBuffer: MAX_BUFFER });
-  running.child.stdin!.end(listed.map((p) => `${p.startsWith('"') ? './' : ''}${p}\n`).join(''));
-  const hashes = (await running).stdout.split('\n');
+  const input = listed.map((p) => `${p.startsWith('"') ? './' : ''}${p}\n`).join('');
+  const hashes = (await spawnGit({ cwd: dir, args: ['hash-object', '--stdin-paths'], input, signal })).stdout.split('\n');
   return new Map(listed.map((p, i) => [p, hashes[i]!]));
 }
 
@@ -1751,12 +1684,13 @@ export async function recoverHeld(dir: string, check?: () => void): Promise<{ re
   return { restored: held.filter((p) => !collided.has(p)), trackedCollisions };
 }
 
-/** Whether anything may be set aside: cheap, for every scan. */
-export async function hasHeldFiles(dir: string): Promise<boolean> {
+/** Whether anything, or the file `rel`, may be set aside: cheap, for every scan. */
+export async function hasHeldFiles(dir: string, rel?: string): Promise<boolean> {
   const git = await lstat(path.join(dir, '.git')).catch(() => null);
   if (!git) return false;
   if (git.isDirectory() && !(await lstat(path.join(dir, '.git', 'folio-held')).catch(() => null))) return false;
-  return (await listHeld(dir)).length > 0;
+  const held = await listHeld(dir);
+  return rel === undefined ? held.length > 0 : held.includes(rel);
 }
 
 /**

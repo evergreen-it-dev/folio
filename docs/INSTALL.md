@@ -242,7 +242,13 @@ data volume as `/app/data/.folio-secret`. It is included in the data backup
 described below.
 
 If you set your own, never change it afterwards: credentials saved earlier
-would stop decrypting and would have to be entered again.
+would stop decrypting and would have to be entered again. A space whose git
+token cannot be decrypted says so in its sync error; the other spaces keep
+syncing. Putting the former secret back makes the saved credentials work again.
+
+Git, and the hooks of a repository, run without `FOLIO_SECRET`, `DATABASE_URL`
+and Folio's other secrets in their environment. Your own variables reach them.
+This is not a sandbox: a hook runs as the same user as Folio.
 
 ### Single sign-on (OpenID Connect)
 
@@ -275,7 +281,7 @@ A provider is set up in one of two ways:
 | `FOLIO_OIDC_SSO_ENFORCE` | `true`: people in those domains cannot use a password at all. Instance administrators keep an emergency password sign-in at `<PUBLIC_URL>/login?local`; every such sign-in is written to the audit log. |
 | `FOLIO_OIDC_SSO_SCOPES` | Default `openid email profile`. |
 | `FOLIO_OIDC_SSO_GROUP_SYNC`, `_GROUP_SYNC_MODE`, `_GROUP_MAP`, `_GROUP_CREATE`, `_GROUP_ALLOW` | Group sync, see [Syncing groups](#syncing-groups-from-the-identity-provider). |
-| `FOLIO_OIDC_SSO_EMAIL_CLAIM`, `_NAME_CLAIM`, `_GROUPS_CLAIM` | Claim names, default `email`, `name`, `groups`. The groups claim feeds group sync, see [Syncing groups](#syncing-groups-from-the-identity-provider). |
+| `FOLIO_OIDC_SSO_EMAIL_CLAIM`, `_NAME_CLAIM`, `_GROUPS_CLAIM` | Claim names, default `email`, `name`, `groups`. `email_verified` speaks of the `email` claim only: an address read from another claim counts as verified only when it equals a verified `email` claim, and no new account takes it when the provider verified a different `email`. The groups claim feeds group sync, see [Syncing groups](#syncing-groups-from-the-identity-provider). |
 
 Outside the bundled compose file (or to add a second provider) use any slug:
 `FOLIO_OIDC_<SLUG>_ISSUER` and so on, for example `FOLIO_OIDC_KEYCLOAK_ISSUER`
@@ -558,9 +564,11 @@ SCIM `userName`. Failing that, a provisioned person who has not signed in yet is
 also recognized by email: the sign-in email equals, exactly (case aside), the
 email or `userName` the same provider sent over SCIM, and its domain is in the
 provider's allowed domains (when the list is not empty). This works without
-`email_verified`, which Entra ID over OIDC never sends. It applies only to
-accounts still waiting for their first sign-in at that provider, never to other
-accounts and never across providers; deactivated people are refused. Every
+`email_verified`, which Entra ID over OIDC never sends; a provider that answers
+`email_verified: false`, or verifies a different `email` than a remapped email
+claim gives, is not matched by email. It applies only to accounts
+still waiting for their first sign-in at that provider, never to other accounts
+and never across providers; deactivated people are refused. Every
 other account follows the usual rule: it is linked when the email counts as
 verified (OIDC `email_verified`; SAML: the IdP is marked authoritative) and its
 domain is allowed.
@@ -730,6 +738,27 @@ docker compose up -d --build
 
 Database changes are applied automatically when the application starts. Make
 a backup first.
+
+### Going back to 0.4.17
+
+Versions after 0.4.17 keep the git tokens of spaces in the database. The file
+0.4.17 reads, `/app/data/system/git-credentials.json`, stays in place and
+follows the changes of the tokens it holds, so spaces connected before the
+update keep syncing after a rollback. Enter again the tokens of spaces that
+were given one for the first time after the update.
+
+A single instance (`FOLIO_CLUSTER_MODE=off`, the default) of 0.4.17 starts on
+the updated database as it is. With `hot-standby`, 0.4.17 sees a database newer
+than itself: `/readyz` answers 503 and nothing is served. Stop every instance,
+then tell the database that the migrations are not applied, and start 0.4.17:
+
+```sql
+DELETE FROM schema_migrations
+WHERE name IN ('086_space_git_tokens.sql', '087_id_twins.sql', '088_page_access_file_id.sql');
+```
+
+Leave the table `space_git_tokens` alone: the next update applies the migrations
+again and finds the tokens in it.
 
 ## Backup and restore
 

@@ -123,8 +123,9 @@ export function grantedPagesSql(user: string, minRole?: 'editor'): string {
         FROM page_access_grants pg_gg
         JOIN group_members pg_gm ON pg_gm.group_id = pg_gg.group_id AND pg_gm.user_id = ${user}
         JOIN groups pg_grp ON pg_grp.id = pg_gg.group_id AND pg_grp.archived_at IS NULL
-        JOIN pages_index pg_p ON pg_p.id = pg_gg.page_id
-       WHERE pg_gg.group_id IS NOT NULL${role('pg_gg')} AND ${groupInSpaceSql('pg_gg.group_id', 'pg_p.space_slug')}`;
+        JOIN page_access pg_a ON pg_a.page_id = pg_gg.page_id
+        LEFT JOIN pages_index pg_p ON pg_p.id = pg_gg.page_id
+       WHERE pg_gg.group_id IS NOT NULL${role('pg_gg')} AND ${groupInSpaceSql('pg_gg.group_id', 'COALESCE(pg_p.space_slug, pg_a.space_slug)')}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -153,7 +154,9 @@ const KIND_SUFFIX_LENGTH: ReadonlyArray<[string, number]> = [
  * SQL expression: the folder prefix (`dir/`, with the trailing slash) whose
  * contents are the CHILDREN of the `pages_index` row aliased `alias` — the same
  * two page shapes storage.getTree / getSubtree model:
- *  - a directory index (index.md, or README.md without one): its own folder;
+ *  - a directory index (index.md, or README.md without one): its own folder.
+ *    A README.md that an index.md has replaced keeps its folder: adding a file
+ *    beside a restricted page must not open what that page closed;
  *  - any other page `X.<ext>`: the same-named folder `X/` next to it.
  * NULL for the space's root index page: it stands for the space itself (the
  * sidebar unwraps it; only deleteSpace removes it), so its restriction covers
@@ -163,10 +166,49 @@ const KIND_SUFFIX_LENGTH: ReadonlyArray<[string, number]> = [
  */
 export function childPrefixSql(alias: string): string {
   const suffix = `CASE ${alias}.kind ${KIND_SUFFIX_LENGTH.map(([kind, length]) => `WHEN '${kind}' THEN ${length}`).join(' ')} ELSE CASE WHEN lower(right(${alias}.path, 4)) = '.mdx' THEN 4 ELSE 3 END END`;
-  return `(CASE WHEN ${alias}.is_index
+  return `(CASE WHEN ${alias}.is_index OR ${alias}.path LIKE '%/README.md' OR ${alias}.path LIKE '%/README.mdx'
               THEN CASE WHEN strpos(${alias}.path, '/') = 0 THEN NULL
                         ELSE left(${alias}.path, length(${alias}.path) - strpos(reverse(${alias}.path), '/') + 1) END
               ELSE left(${alias}.path, length(${alias}.path) - ${suffix}) || '/' END)`;
+}
+
+/**
+ * childPrefixSql for a rule whose page has no index row (scan-ignored, taken
+ * away by a sync): the last known path (`column`) is all there is. The root's
+ * index.md closes nothing below it, as when it is indexed. A root README.md may
+ * have been an ordinary page, so its same-named folder stays closed.
+ */
+function lastPrefixSql(column: string): string {
+  return `(CASE WHEN ${column} ~ '^index[.]mdx?$' THEN NULL
+              WHEN ${column} ~ '/(index|README)[.]mdx?$' THEN regexp_replace(${column}, '[^/]+$', '')
+              ELSE regexp_replace(${column}, '([.]excalidraw[.]svg|[.]table[.]md|[.]form[.]md|[.][^./]+)$', '', 'i') || '/' END)`;
+}
+
+/**
+ * A SELECT of every restriction and the place it closes: `(page_id, owner_id,
+ * indexed, space_slug, title, path, prefix)`, `prefix` as in childPrefixSql. A
+ * rule outlives the index row of its page (migration 076) and goes on closing
+ * the folder at the path the page last had, unless another page holds that path
+ * now: then it says nothing about that place (as in fileAccess.ts
+ * unindexedRestrictedIds).
+ * With `over` (an expression for a page path) only the rules that may close that path: a cheap test on the path the
+ * rule remembers, so that a page being opened does not look every rule of the instance up in the index. The database
+ * keeps `last_path` equal to the path of the index row (the triggers of migration 077). The test lets through more than
+ * the folder does, and the caller compares `prefix` all the same.
+ */
+export function restrictedPlacesSql(over?: string): string {
+  // The folder a rule closes begins like its path up to the first dot, or is the folder of an index page.
+  const mayClose = over ? `
+         AND (rp_a.last_path IS NULL OR starts_with(${over}, split_part(rp_a.last_path, '.', 1)) OR rp_a.last_path LIKE '%/index.%' OR rp_a.last_path LIKE '%/README.%')` : '';
+  // Two branches of plain joins: one LEFT JOIN with an OR hides the row counts from the planner, and the page lists get slow.
+  return `SELECT rp_a.page_id, rp_a.owner_id, true AS indexed, rp_p.space_slug, rp_p.title, rp_p.path, ${childPrefixSql('rp_p')} AS prefix
+        FROM page_access rp_a
+        JOIN pages_index rp_p ON rp_p.id = rp_a.page_id${mayClose}
+      UNION ALL
+      SELECT rp_a.page_id, rp_a.owner_id, false, rp_a.space_slug, regexp_replace(rp_a.last_path, '^.*/', ''), rp_a.last_path, ${lastPrefixSql('rp_a.last_path')}
+        FROM page_access rp_a
+       WHERE NOT EXISTS (SELECT 1 FROM pages_index rp_p WHERE rp_p.id = rp_a.page_id)
+         AND NOT EXISTS (SELECT 1 FROM pages_index rp_h WHERE rp_h.space_slug = rp_a.space_slug AND rp_h.path = rp_a.last_path)${mayClose}`;
 }
 
 export interface RestrictionFilter {
@@ -176,11 +218,13 @@ export interface RestrictionFilter {
   minRole?: 'editor';
   /** Only rules of pages in this space (SQL expression for the slug). */
   space?: string;
+  /** Leave out the rules this page (an id expression) is under itself. */
+  notOver?: string;
 }
 
 /**
  * A SELECT of the ids of every page that the restricted pages selected by
- * `filter` close: the restricted page itself and every page below it
+ * `filter` close: the restricted page itself (while it is indexed) and every page below it
  * (childPrefixSql — inheritance: a child of a restricted page is restricted
  * too). With `filter.user` only the rules that user does not pass count, so
  * the result is exactly the pages page access hides from them (or, with
@@ -193,7 +237,8 @@ export interface RestrictionFilter {
  * alone, it is a set to join or scan. The rules are few (page_access rows),
  * each one's descendants are a range scan of pages_index_path_prefix_idx
  * (migration 050: `path >= 'd/' AND path < 'd0'` in the "C" collation is
- * exactly the prefix `d/`).
+ * exactly the prefix `d/`). OFFSET 0 keeps it one range scan per rule: merged,
+ * the planner may join on the space alone and compare every rule with every page.
  */
 export function closedPagesSql(filter: RestrictionFilter = {}): string {
   const conditions: string[] = [];
@@ -201,22 +246,24 @@ export function closedPagesSql(filter: RestrictionFilter = {}): string {
     conditions.push(`cl_a.owner_id <> ${filter.user}`);
     conditions.push(`cl_a.page_id NOT IN (${grantedPagesSql(filter.user, filter.minRole)})`);
   }
-  if (filter.space) conditions.push(`cl_x.space_slug = ${filter.space}`);
+  if (filter.space) conditions.push(`cl_a.space_slug = ${filter.space}`);
+  if (filter.notOver) conditions.push(`cl_a.page_id NOT IN (SELECT cl_o.page_id FROM (${restrictionChainSql(filter.notOver)}) cl_o)`);
   return `WITH cl_rule AS (
-        SELECT cl_x.id, cl_x.space_slug, ${childPrefixSql('cl_x')} AS prefix
-          FROM page_access cl_a
-          JOIN pages_index cl_x ON cl_x.id = cl_a.page_id
+        SELECT cl_a.page_id AS id, cl_a.indexed, cl_a.space_slug, cl_a.prefix
+          FROM (${restrictedPlacesSql()}) cl_a
          WHERE ${conditions.length > 0 ? conditions.join(' AND ') : 'true'}
       )
-      SELECT cl_rule.id FROM cl_rule
+      SELECT cl_rule.id FROM cl_rule WHERE cl_rule.indexed
       UNION
-      SELECT cl_d.id
+      SELECT cl_b.id
         FROM cl_rule
-        JOIN pages_index cl_d
-          ON cl_d.space_slug = cl_rule.space_slug
-         AND cl_rule.prefix IS NOT NULL
-         AND (cl_d.path COLLATE "C") >= (cl_rule.prefix COLLATE "C")
-         AND (cl_d.path COLLATE "C") < ((left(cl_rule.prefix, -1) || '0') COLLATE "C")`;
+       CROSS JOIN LATERAL (
+         SELECT cl_d.id FROM pages_index cl_d
+          WHERE cl_d.space_slug = cl_rule.space_slug
+            AND (cl_d.path COLLATE "C") >= (cl_rule.prefix COLLATE "C")
+            AND (cl_d.path COLLATE "C") < ((left(cl_rule.prefix, -1) || '0') COLLATE "C")
+         OFFSET 0) cl_b
+       WHERE cl_rule.prefix IS NOT NULL`;
 }
 
 /**
@@ -236,13 +283,15 @@ export function notClosedSql(pageId: string, filter: RestrictionFilter = {}): st
 /**
  * A SELECT of the restrictions page `page` (an id expression) is under — its
  * own `page_access` row and those of its restricted ancestors (childPrefixSql)
- * — as `(page_id, owner_id, title, path)` of the restricted page. Driven from
- * page_access, which is small. The single-page twin of closedPagesSql.
+ * — as `(page_id, owner_id, title, path, space_slug, prefix)` of the restricted
+ * page (restrictedPlacesSql). Driven from page_access, which is small. The
+ * single-page twin of closedPagesSql.
  */
 export function restrictionChainSql(page: string): string {
-  return `SELECT rc_a.page_id, rc_a.owner_id, rc_x.title, rc_x.path
-       FROM page_access rc_a
-       JOIN pages_index rc_x ON rc_x.id = rc_a.page_id
-       JOIN pages_index rc_t ON rc_t.id = ${page} AND rc_t.space_slug = rc_x.space_slug
-      WHERE rc_x.id = rc_t.id OR starts_with(rc_t.path, ${childPrefixSql('rc_x')})`;
+  // The page's own row is read in scalar subqueries, each once: a join would keep the path out of the scan of the rules.
+  const own = (column: string): string => `(SELECT rc_t.${column} FROM pages_index rc_t WHERE rc_t.id = ${page})`;
+  return `SELECT rc_a.page_id, rc_a.owner_id, rc_a.title, rc_a.path, rc_a.space_slug, rc_a.prefix
+       FROM (${restrictedPlacesSql(own('path'))}) rc_a
+      WHERE rc_a.space_slug = ${own('space_slug')}
+        AND (rc_a.page_id = ${page} OR starts_with(${own('path')}, rc_a.prefix))`;
 }

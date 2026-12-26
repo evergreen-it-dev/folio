@@ -1,6 +1,6 @@
 services:
   foliowiki:
-    image: ghcr.io/evergreen-it-dev/folio:v0.4.6
+    image: ghcr.io/evergreen-it-dev/folio:v0.4.17
     restart: unless-stopped
     environment:
       NODE_ENV: production

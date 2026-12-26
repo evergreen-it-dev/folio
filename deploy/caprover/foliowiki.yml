@@ -43,7 +43,7 @@ caproverOneClickApp:
     variables:
         - id: $$cap_folio_version
           label: Folio version
-          defaultValue: v0.4.6
+          defaultValue: v0.4.17
           description: Image tag. Pinned to a release so the app changes only when you choose. Tags https://github.com/evergreen-it-dev/folio/pkgs/container/folio
           validRegex: /^([^\s^\/])+$/
         - id: $$cap_db_password

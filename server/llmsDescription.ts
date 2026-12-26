@@ -6,6 +6,7 @@
  */
 
 import { replaceWikilinks, type WikilinkToken } from '../shared/ofm/scan.js';
+import { dropFootnoteReferences, dropTags, unwrapAutolinks, unwrapLinks, unwrapReferenceLinks } from './inlineStrip.js';
 
 export const LLMS_DESCRIPTION_MAX = 160;
 
@@ -26,13 +27,10 @@ function wikilinkText(token: WikilinkToken, inner: string): string | undefined {
 export function plainInline(text: string): string {
   const noComments = text.replace(/%%[\s\S]*?%%/g, ''); // Obsidian comments
   const noEmbeds = replaceWikilinks(noComments, (token) => (token.embed ? '' : undefined));
+  const linked = replaceWikilinks(unwrapLinks(noEmbeds, 'required'), wikilinkText); // images -> alt, wikilinks -> their words
+  const unlinked = dropFootnoteReferences(unwrapReferenceLinks(unwrapLinks(linked, 'none'))); // links -> label, no footnotes
   return oneLine(
-    replaceWikilinks(noEmbeds.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1'), wikilinkText) // images -> alt, wikilinks -> their words
-      .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1') // links -> label
-      .replace(/\[([^\]]+)\]\[[^\]]*\]/g, '$1') // reference links -> label
-      .replace(/\[\^[^\]]+\]/g, '') // footnote references
-      .replace(/<(https?:\/\/[^>\s]+)>/g, '$1') // autolinks
-      .replace(/<\/?[A-Za-z][^>]*>/g, '') // inline HTML / JSX tags
+    dropTags(unwrapAutolinks(unlinked)) // autolinks -> the address, no inline HTML / JSX tags
       .replace(/`([^`]*)`/g, '$1')
       .replace(/(?<=\S)\*{1,3}|\*{1,3}(?=\S)|~~|==/g, '')
       .replace(/(^|[^\w])_{1,3}(?=\S)([^_]+?)_{1,3}(?=[^\w]|$)/g, '$1$2')
@@ -45,7 +43,8 @@ export function plainInline(text: string): string {
 export function cutAtSentence(text: string, max = LLMS_DESCRIPTION_MAX): string {
   if (text.length <= max) return text;
   let end = 0;
-  const re = /[.!?…]+["')\]]*(?=\s|$)/g;
+  // The look-behind only spares the work: a sentence end that failed at the first mark of a run fails at the others.
+  const re = /(?<![.!?…])[.!?…]+["')\]]*(?=\s|$)/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) {
     if (m.index + m[0].length > max) break;

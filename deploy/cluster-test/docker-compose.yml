@@ -13,7 +13,7 @@ name: folio-cluster-test
 x-folio: &folio
   build:
     context: ../..
-  image: folio-cluster-test:local
+  image: ${FOLIO_CLUSTER_TEST_IMAGE:-folio-cluster-test:local}
   depends_on:
     postgres:
       condition: service_healthy
@@ -30,9 +30,10 @@ x-folio: &folio
     FOLIO_CLUSTER_HANDOVER_TIMEOUT_MS: "15000"
     # A local Docker volume is ext4/overlay: passes. An NFS volume without actimeo=0 is refused.
     FOLIO_CLUSTER_MOUNT_CHECK: enforce
-    # Test-only: a write whose bytes carry this marker stalls 12 s between its record and its disk write.
+    # Test-only: a write whose bytes carry this marker stalls 25 s between its record and its disk write. The
+    # takeover and the new owner's own save must both fit inside that window, also on a slow CI runner.
     FOLIO_CLUSTER_ALLOW_TEST_FAILPOINTS: "1"
-    FOLIO_CLUSTER_TEST_STALL_WRITE: CLUSTER-TEST-STALL=12000
+    FOLIO_CLUSTER_TEST_STALL_WRITE: CLUSTER-TEST-STALL=25000
   volumes:
     - shared-data:/app/data
   networks:

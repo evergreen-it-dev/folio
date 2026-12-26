@@ -197,15 +197,14 @@ export async function loadPageRoleSources(userId: string, pageId: string): Promi
             COALESCE((SELECT json_agg(json_build_object(
                                'role', g.role,
                                'archived', grp.archived_at IS NOT NULL,
-                               'inSpace', EXISTS (SELECT 1 FROM space_group_roles r WHERE r.space_slug = p.space_slug AND r.group_id = g.group_id)
+                               'inSpace', EXISTS (SELECT 1 FROM space_group_roles r WHERE r.space_slug = c.space_slug AND r.group_id = g.group_id)
                                           OR sp.visibility IN ('instance', 'public')))
                         FROM page_access_grants g
                         JOIN groups grp ON grp.id = g.group_id
                         JOIN group_members gm ON gm.group_id = g.group_id AND gm.user_id = $2::uuid
                        WHERE g.page_id = c.page_id), '[]'::json) AS group_grants
        FROM (${CHAIN_SQL}) c
-       JOIN pages_index p ON p.id = c.page_id
-       JOIN spaces sp ON sp.slug = p.space_slug`,
+       JOIN spaces sp ON sp.slug = c.space_slug`,
     [pageId, userId],
   );
   return {
@@ -274,7 +273,7 @@ export async function pageRolesFor(
   /** `ownRuleOnly`: the rule before stage 7 (the page's own restriction alone) — for server/tools/access-inherit-report.ts. */
   options: { ownRuleOnly?: boolean } = {},
 ): Promise<Map<string, SpaceRole>> {
-  const chain = (await query<{ page_id: string; owner_id: string }>(`SELECT c.page_id, c.owner_id FROM (${CHAIN_SQL}) c`, [pageId])).filter(
+  const chain = (await query<{ page_id: string; owner_id: string; space_slug: string }>(`SELECT c.page_id, c.owner_id, c.space_slug FROM (${CHAIN_SQL}) c`, [pageId])).filter(
     (rule) => !options.ownRuleOnly || rule.page_id === pageId,
   );
   const out = new Map<string, SpaceRole>();
@@ -285,14 +284,13 @@ export async function pageRolesFor(
   const ruleIds = chain.map((rule) => rule.page_id);
   const grants = await query<{ page_id: string; user_id: string | null; group_id: string | null; role: PageAccessGrantRole; archived: boolean; in_space: boolean }>(
     `SELECT g.page_id, g.user_id, g.group_id, g.role, grp.archived_at IS NOT NULL AS archived,
-            (g.group_id IS NOT NULL AND (EXISTS (SELECT 1 FROM space_group_roles r WHERE r.space_slug = p.space_slug AND r.group_id = g.group_id)
+            (g.group_id IS NOT NULL AND (EXISTS (SELECT 1 FROM space_group_roles r WHERE r.space_slug = sp.slug AND r.group_id = g.group_id)
                                          OR sp.visibility IN ('instance', 'public'))) AS in_space
        FROM page_access_grants g
-       JOIN pages_index p ON p.id = g.page_id
-       JOIN spaces sp ON sp.slug = p.space_slug
+       JOIN spaces sp ON sp.slug = $2
        LEFT JOIN groups grp ON grp.id = g.group_id
       WHERE g.page_id = ANY($1::text[])`,
-    [ruleIds],
+    [ruleIds, chain[0].space_slug],
   );
   const groupIds = [...new Set(grants.flatMap((grant) => (grant.group_id ? [grant.group_id] : [])))];
   const memberships = groupIds.length

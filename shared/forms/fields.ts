@@ -127,13 +127,13 @@ const LINK_URL_RE = /^(https?:\/\/|mailto:)\S+$/i;
 /** A list answer as a list of distinct strings; `null` when it is not strings (an object, a bool …). */
 function asStringList(raw: unknown): string[] | null {
   const items = Array.isArray(raw) ? raw : [raw];
-  const out: string[] = [];
+  const out = new Set<string>();
   for (const item of items) {
     if (typeof item !== 'string' && typeof item !== 'number') return null;
     const text = String(item).trim();
-    if (text && !out.includes(text)) out.push(text);
+    if (text) out.add(text);
   }
-  return out;
+  return [...out];
 }
 
 /** One-or-many answer: `multiple` gives the list, otherwise the single value (a one-item list is accepted for a single field); `null` = does not fit. */

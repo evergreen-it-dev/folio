@@ -28,9 +28,8 @@ The container generates it on the first start and keeps it in
 is part of the backup.
 
 If you leave `PUBLIC_URL` as `http://localhost:4870`, sign-in works from any
-address, but invite and share links will point to `localhost`. With an image
-newer than 0.4.6 you can delete `PUBLIC_URL` instead: links then use the
-address you opened Folio at.
+address, but invite and share links will point to `localhost`. You can also
+delete `PUBLIC_URL`: links then use the address you opened Folio at.
 
 ## From the app store
 
@@ -41,7 +40,7 @@ open the app's settings before the first start and set it.
 
 ## Update
 
-Change the image tag (`v0.4.6`) to the new release in the app's settings, or
+Change the image tag (`v0.4.17`) to the new release in the app's settings, or
 install the newer store version. The database migrates itself on start.
 
 ## Backup

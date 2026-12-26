@@ -10,7 +10,7 @@
  * directly — callers can set ANY length/shape secret in .env, not just a
  * pre-formatted 32-byte hex string.
  */
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, randomBytes } from 'node:crypto';
 import { loadEnv } from './env.js';
 
 const IV_LENGTH = 12;
@@ -47,4 +47,10 @@ export function decryptSecret(stored: Buffer): string {
 export function hasSecretConfigured(): boolean {
   loadEnv();
   return Boolean(process.env.FOLIO_SECRET);
+}
+
+/** A keyed one-way hash for "is this the same secret as before" checks, with a key of its own per `label`. Useless without FOLIO_SECRET; throws when it is not set. */
+export function secretFingerprint(label: string, value: string): string {
+  const key = Buffer.from(hkdfSync('sha256', secretKey(), Buffer.alloc(0), `folio:${label}`, 32));
+  return createHmac('sha256', key).update(value, 'utf8').digest('hex');
 }

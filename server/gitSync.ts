@@ -768,7 +768,7 @@ async function openPageFile(pageId: string) {
   // from the promisor remote, same as performSync's merge above — needs credentials.
   const askpass = (await hasSpaceToken(entry.space)) ? await ensureAskpassScript() : undefined;
   const carriesId = !KINDS_WITHOUT_FILE_ID.has(entry.kind);
-  // The id in the file can differ from the page's in a light-footprint space (two files with the same id): both are this page.
+  // The id in the file can differ from the page's (another page has it, storage.ts fileIdIsOwn): both are this page.
   const inFile = carriesId ? fileIdOf(entry.kind, await fsp.readFile(entry.absPath, 'utf8').catch(() => '')) : undefined;
   const whose = (raw: string): 'page' | 'other' | 'unknown' => {
     const id = carriesId ? fileIdOf(entry.kind, raw) : undefined;

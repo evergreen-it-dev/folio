@@ -35,5 +35,7 @@ it('serializes Git operations even without Redis and releases the next after fai
   release();
   await expect(first).rejects.toThrow('test');
   await second;
-  expect(events).toEqual(['first', 'other', 'failed', 'second']);
+  // Two spaces promise no order between them: only that 'b' did not wait for 'a'.
+  expect(events.filter((e) => e !== 'other')).toEqual(['first', 'failed', 'second']);
+  expect(events.indexOf('other')).toBeLessThan(events.indexOf('failed'));
 });

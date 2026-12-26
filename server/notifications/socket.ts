@@ -143,7 +143,8 @@ export function closeAll(immediate: boolean): void {
 }
 
 export function attachToServer(httpServer: HttpServer): void {
-  const wss = new WS.WebSocketServer({ noServer: true });
+  // Only the server speaks on this socket: nothing a client has to send is large (ws would take 100 MiB).
+  const wss = new WS.WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
   httpServer.on('upgrade', (req, socket, head) => {
     void (async () => {
       const url = new URL(req.url ?? '/', 'http://internal');

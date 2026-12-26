@@ -2,7 +2,8 @@
  * The pictures a converted board may carry (docs/spec-file-owners.md §4): a board holds the bytes themselves, so whoever
  * reads the board reads them. A picture is embedded only if every reader of the board could read it anyway.
  */
-import { childPrefixSql, closedPagesSql } from './access/roleSql.js';
+import { closedPagesSql } from './access/roleSql.js';
+import * as roles from './access/roles.js';
 import { findUserById } from './auth/store.js';
 import * as session from './auth/session.js';
 import { query } from './db/pool.js';
@@ -32,12 +33,7 @@ async function namedByRestricted(space: string): Promise<Set<string>> {
  * being converted, whose own naming of a file opens nothing.
  */
 export async function boardAudienceMayRead(space: string, destination: string, canvasId: string): Promise<MayReadFile> {
-  const rules = await query<{ page_id: string; prefix: string | null }>(
-    `SELECT a.page_id, ${childPrefixSql('p')} AS prefix FROM page_access a JOIN pages_index p ON p.id = a.page_id WHERE p.space_slug = $1`,
-    [space],
-  );
-  const folder = destination ? `${destination.replace(/\/+$/, '')}/` : '';
-  const above = rules.filter((rule) => rule.prefix !== null && folder.startsWith(rule.prefix)).map((rule) => rule.page_id);
+  const above = await pageAccess.restrictionsAbove(space, destination ? `${destination.replace(/\/+$/, '')}/` : '');
   const restrictedNamed = await namedByRestricted(space);
   const published = above.length === 0 && !!(await getPublicSpace(space));
 
@@ -51,7 +47,10 @@ export async function boardAudienceMayRead(space: string, destination: string, c
       let readsBoard = true;
       for (const id of above) {
         const entry = await storage.getEntry(id);
-        if (entry) readsBoard &&= !!(await session.effectivePageRole(user, entry));
+        // A rule goes on closing its folder while its page is out of the index.
+        readsBoard &&= !!(entry
+          ? await session.effectivePageRole(user, entry)
+          : roles.resolvePageRole(user.id, await session.effectiveRole(user, space), await roles.loadUnindexedRuleSources(user.id, id, space)));
       }
       if (readsBoard && !(await userMayReadFile(user, space, canvasId)(relPath))) return false;
     }

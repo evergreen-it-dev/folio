@@ -23,6 +23,7 @@
  * read it silently'"). Callers (server/routes.ts, server/mcp.ts) no
  * longer pass an admin flag at all.
  */
+import { parserSafe } from './searchText.js';
 import type { Nodes } from 'mdast';
 import type { PageKind, SearchHit, SearchQueryAst } from '../shared/contracts.js';
 import { emptySearchQuery, isEmptySearchQuery, parseSearchQuery, SEARCH_QUERY_MAX_CHARS } from '../shared/searchQuery.js';
@@ -151,13 +152,13 @@ function buildSearch(ast: SearchQueryAst, params: unknown[], publicReader: boole
   const cjkWords = ast.words.filter(hasCjk);
   const plainWords = ast.words.filter((w) => !hasCjk(w));
   const wordsParam = plainWords.length > 0 ? sqlParam(params, plainWords.join(' ')) : null;
-  const cjkPhrase = (text: string): string => `phraseto_tsquery('simple', unaccent(folio_cjk_split(${sqlParam(params, text)})))`;
+  const cjkPhrase = (text: string): string => `phraseto_tsquery('simple', ${parserSafe(`unaccent(folio_cjk_split(${sqlParam(params, text)}))`)})`;
   const wordParts = [
-    ...(wordsParam ? [`plainto_tsquery('simple', unaccent(${wordsParam}))`] : []),
+    ...(wordsParam ? [`plainto_tsquery('simple', ${parserSafe(`unaccent(${wordsParam})`)})`] : []),
     ...cjkWords.map(cjkPhrase),
   ];
   const tsWords = wordParts.length > 0 ? wordParts.join(' && ') : null;
-  const tsPhrases = ast.phrases.length > 0 ? ast.phrases.map((ph) => (hasCjk(ph) ? cjkPhrase(ph) : `phraseto_tsquery('simple', unaccent(${sqlParam(params, ph)}))`)).join(' && ') : null;
+  const tsPhrases = ast.phrases.length > 0 ? ast.phrases.map((ph) => (hasCjk(ph) ? cjkPhrase(ph) : `phraseto_tsquery('simple', ${parserSafe(`unaccent(${sqlParam(params, ph)})`)})`)).join(' && ') : null;
   const positive = tsWords && tsPhrases ? `(${tsWords} && ${tsPhrases})` : tsWords ? (wordParts.length > 1 ? `(${tsWords})` : tsWords) : tsPhrases ? `(${tsPhrases})` : null;
 
   // The title net: trigram similarity for the plain words (the typo net), a substring for each CJK word.
@@ -173,7 +174,7 @@ function buildSearch(ast: SearchQueryAst, params: unknown[], publicReader: boole
   }
 
   if (ast.excluded.length > 0) {
-    const excluded = ast.excluded.map((e) => `${/\s/.test(e) || hasCjk(e) ? 'phraseto_tsquery' : 'plainto_tsquery'}('simple', unaccent(folio_cjk_split(${sqlParam(params, e)})))`);
+    const excluded = ast.excluded.map((e) => `${/\s/.test(e) || hasCjk(e) ? 'phraseto_tsquery' : 'plainto_tsquery'}('simple', ${parserSafe(`unaccent(folio_cjk_split(${sqlParam(params, e)}))`)})`);
     conditions.push(`NOT coalesce(p.tsv @@ (${excluded.join(' || ')}), false)`);
   }
 
@@ -247,9 +248,9 @@ function relaxedTerms(words: string[], params: unknown[]): string {
     const letters = [...word];
     const stemmed = /^\p{Script=Hangul}{3,}$/u.test(word) ? letters.slice(0, Math.max(2, Math.floor(letters.length * 2 / 3))).join('') : word;
     const w = sqlParam(params, stemmed);
-    const exact = hasCjk(word) ? `phraseto_tsquery('simple', unaccent(folio_cjk_split(${w})))` : `plainto_tsquery('simple', unaccent(${w}))`;
+    const exact = hasCjk(word) ? `phraseto_tsquery('simple', ${parserSafe(`unaccent(folio_cjk_split(${w}))`)})` : `plainto_tsquery('simple', ${parserSafe(`unaccent(${w})`)})`;
     if (hasCjk(word) || !/^\p{L}{5,48}$/u.test(word)) return `(${w}::text, ${exact}, ${exact})`;
-    const prefix = (n: number) => `(NULLIF(plainto_tsquery('simple', left(unaccent(${w}), ${sqlParam(params, n)}))::text, '') || ':*')::tsquery`;
+    const prefix = (n: number) => `(NULLIF(plainto_tsquery('simple', ${parserSafe(`left(unaccent(${w}), ${sqlParam(params, n)})`)})::text, '') || ':*')::tsquery`;
     const stem = Math.max(4, letters.length - Math.min(3, Math.floor(letters.length / 3)));
     return `(lower(unaccent(${w})), ${prefix(stem)}, ${prefix(3)})`;
   }).join(',\n          ');
@@ -278,8 +279,7 @@ async function relaxedSearch(ast: SearchQueryAst, window: { limit: number; offse
       ), fragments AS MATERIALIZED (
         SELECT p.id, m.word, (
                  SELECT plainto_tsquery('simple', lexeme)
-                   FROM unnest(tsvector_to_array(to_tsvector('simple', unaccent(
-                          substr(p.body, greatest(1, strpos(p.body, m.word) - 256), 640))))) lexeme
+                   FROM unnest(tsvector_to_array(to_tsvector('simple', ${parserSafe('unaccent(substr(p.body, greatest(1, strpos(p.body, m.word) - 256), 640))')}))) lexeme
                   WHERE strpos(lexeme, unaccent(m.word)) > 0 LIMIT 1
                ) AS q
           FROM sample p JOIN missing m ON strpos(p.body, m.word) > 0
@@ -337,9 +337,9 @@ async function relaxedSearch(ast: SearchQueryAst, window: { limit: number; offse
          ORDER BY ${fragments ? 'id IN (SELECT id FROM fragments) DESC, ' : ''}${slots((i) => `CASE WHEN hit[${i}] THEN (SELECT of[${i}] FROM rarity) * (1 / (0.5 + 0.5 * size / (SELECT mean FROM totals)) + CASE WHEN strpos(lower(title), (SELECT words[${i}] FROM listed)) > 0 THEN 2 ELSE 0 END) ELSE 0 END`).join(' + ')} DESC, id
          LIMIT (SELECT CASE WHEN spelling THEN NULL ELSE greatest(${sqlParam(params, RELAXED_SHORTLIST)}::int, ${limit}::int + ${offset}::int) END FROM totals)
       ), top AS MATERIALIZED (
-        SELECT p.id, p.tsv, p.size, to_tsvector('simple', unaccent(folio_cjk_split(p.title))) AS title,
-               to_tsvector('simple', unaccent(folio_cjk_split(coalesce((SELECT string_agg(left(h.text, 256), E'\\n')
-                       FROM page_headings h WHERE h.page_id = p.id AND h.position < 64), '')))) AS headings
+        SELECT p.id, p.tsv, p.size, to_tsvector('simple', ${parserSafe('unaccent(folio_cjk_split(p.title))')}) AS title,
+               to_tsvector('simple', ${parserSafe(`unaccent(folio_cjk_split(coalesce((SELECT string_agg(left(h.text, 256), E'\\n')
+                       FROM page_headings h WHERE h.page_id = p.id AND h.position < 64), '')))`)}) AS headings
           FROM eligible p WHERE p.id IN (SELECT id FROM shortlist)
       ), candidates AS MATERIALIZED (
         SELECT p.id, p.size, p.title, p.headings, t.word,
@@ -367,7 +367,7 @@ async function relaxedSearch(ast: SearchQueryAst, window: { limit: number; offse
          ORDER BY score DESC, id LIMIT ${limit} OFFSET ${offset}
       )
       SELECT p.id, p.space_slug AS space, p.path, p.title, p.kind, ranked.matched,
-             ts_headline('simple', folio_cjk_split(coalesce(NULLIF(p.plain_text, ''), p.title)),
+             ts_headline('simple', ${parserSafe("folio_cjk_split(coalesce(NULLIF(p.plain_text, ''), p.title))")},
                          (SELECT string_agg(term, ' | ')::tsquery FROM jsonb_object_keys(ranked.matched) term),
                          ${ast.words.some(hasCjk) ? HEADLINE_OPTIONS_CJK : built.headlineOptions}) AS snippet
         FROM ranked JOIN pages_index p ON p.id = ranked.id ORDER BY ranked.score DESC, ranked.id`;
@@ -472,12 +472,12 @@ async function addMatchingSections(rows: SearchRow[], ast: SearchQueryAst, acces
      )
      SELECT d.id, best.text, best.slug, best.line,
             CASE WHEN best.place = 1 AND length(best.passage) <= 32768
-                 THEN ts_headline('simple', folio_cjk_split(best.passage), best.terms, ${headlineOptions}) END AS snippet
+                 THEN ts_headline('simple', ${parserSafe('folio_cjk_split(best.passage)')}, best.terms, ${headlineOptions}) END AS snippet
        FROM docs d CROSS JOIN LATERAL (
          WITH terms AS MATERIALIZED (
            SELECT key::tsquery AS term, value::float AS rarity FROM jsonb_each_text(d.matched)
            UNION ALL
-           SELECT phraseto_tsquery('simple', unaccent(folio_cjk_split(t))), 1
+           SELECT phraseto_tsquery('simple', ${parserSafe('unaccent(folio_cjk_split(t))')}), 1
              FROM unnest(CASE WHEN d.matched IS NULL THEN $3::text[] ELSE $4::text[] END) t
          ), placed AS (
            SELECT position, level, text, slug, line, coalesce((d.moved ->> position::text)::int, line) AS at
@@ -486,8 +486,8 @@ async function addMatchingSections(rows: SearchRow[], ast: SearchQueryAst, acces
            SELECT position, level, text, slug, line, at, lead(at, 1, cardinality(d.lines) + 1) OVER (ORDER BY position) AS next_line
              FROM placed WHERE at > 0
          ), passages AS MATERIALIZED (
-           SELECT level, text, slug, line, at, next_line, to_tsvector('simple', unaccent(folio_cjk_split(text))) AS heading,
-                  to_tsvector('simple', unaccent(folio_cjk_split(array_to_string(d.lines[at:next_line-1], ' ')))) AS body
+           SELECT level, text, slug, line, at, next_line, to_tsvector('simple', ${parserSafe('unaccent(folio_cjk_split(text))')}) AS heading,
+                  to_tsvector('simple', ${parserSafe("unaccent(folio_cjk_split(array_to_string(d.lines[at:next_line-1], ' ')))")}) AS body
              FROM boundaries
             WHERE position < 256 AND at <= cardinality(d.lines) AND length(text) <= 256 AND length(slug) <= 256
          ), matches AS (
@@ -524,7 +524,7 @@ async function runSearch(ast: SearchQueryAst, window: SearchWindow, publicReader
   const where = [...built.conditions, visible].join('\n        AND ');
   const rows = await query<SearchRow>(
     `SELECT p.id, p.space_slug AS space, p.path, p.title, p.kind,
-            ts_headline('simple', folio_cjk_split(coalesce(NULLIF(p.plain_text, ''), p.title)), ${built.headlineQuery}, ${built.headlineOptions}) AS snippet
+            ts_headline('simple', ${parserSafe("folio_cjk_split(coalesce(NULLIF(p.plain_text, ''), p.title))")}, ${built.headlineQuery}, ${built.headlineOptions}) AS snippet
        FROM pages_index p
       WHERE ${where}
       ${built.orderBy}

@@ -610,7 +610,7 @@ describe('mapClaims / env parsing (pure)', () => {
       { sub: 's', upn: 'Person@Corp.Test', given_name: 'Ann', family_name: 'Lee', realm_access: { roles: ['a', 'b'] }, email_verified: 'true' },
       { email: 'upn', name: 'name', groups: 'realm_access.roles' },
     );
-    expect(m).toMatchObject({ subject: 's', email: 'person@corp.test', name: 'Ann Lee', groups: ['a', 'b'], emailVerified: true, emailUnverifiedExplicitly: false });
+    expect(m).toMatchObject({ subject: 's', email: 'person@corp.test', name: 'Ann Lee', groups: ['a', 'b'], emailVerified: false, emailUnverifiedExplicitly: false });
   });
 
   it('reads FOLIO_OIDC_<SLUG>_* and the legacy GOOGLE_* pair', () => {

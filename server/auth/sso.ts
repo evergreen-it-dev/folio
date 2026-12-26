@@ -16,7 +16,9 @@
  * sign-in: between 1 and 2 it is matched by its SCIM externalId (SAML: also its userName) equal to the subject; in 2
  * its placeholder does not count as "already linked" and becomes the real identity. Also between them: a placeholder of
  * this provider whose SCIM email/userName equals the sign-in email is matched even without a verified email (audit
- * meta via 'scim_email'; owner decision 22.10.2026/23.10.2026, for Entra ID over OIDC).
+ * meta via 'scim_email'; owner decision 22.10.2026/23.10.2026, for Entra ID over OIDC). A provider that answers
+ * `email_verified: false`, or that verified another address than the one a remapped claim gives, is not matched that
+ * way: a missing flag is accepted, a denial is not.
  * A non-empty allowed-domains list also gates every sign-in through the provider.
  * Disabled and system accounts are refused. Every outcome is audited. After a successful sign-in the provider's
  * groups are synced to Folio groups (groupSync.ts), when the provider has that switched on.
@@ -64,6 +66,11 @@ export interface MappedClaims {
   emailVerified: boolean;
   /** The provider explicitly said the email is NOT verified (OIDC `email_verified: false`; Entra and SAML send nothing). */
   emailUnverifiedExplicitly: boolean;
+  /**
+   * OIDC with a remapped email claim: the provider verified its `email` claim, and the address read is another one.
+   * No new account takes it. A provider that sends no `email_verified` at all (Entra ID) is not affected.
+   */
+  emailVouchedForAnother?: boolean;
   name: string | null;
   groups: unknown;
   /** Entra "overage": too many groups for the token, the claim was replaced by `_claim_names` / `hasgroups` — the list is unknown, not empty. OIDC only. */
@@ -126,7 +133,7 @@ export async function resolveSsoSignIn(
 
   // Same provider's SCIM placeholder with this very email: trusted without email_verified (Entra over OIDC sends none).
   // Owner decision 22.10.2026/23.10.2026. Placeholders only; ordinary accounts go through the verified-email rule below.
-  if (m.email && (provider.allowedDomains.length === 0 || providers.domainAllowed(provider, m.email))) {
+  if (m.email && !m.emailUnverifiedExplicitly && !m.emailVouchedForAnother && (provider.allowedDomains.length === 0 || providers.domainAllowed(provider, m.email))) {
     const byEmail = await findPendingScimIdentityByEmail(provider.id, m.email);
     if (byEmail) {
       const user = await store.findStoredUserById(byEmail.userId);
@@ -159,7 +166,7 @@ export async function resolveSsoSignIn(
     const invite = await invites.getInviteByToken(opts.inviteToken);
     if (invites.invalidReason(invite)) return refuse('invite');
     if (!m.email) return refuse('no_email');
-    if (m.emailUnverifiedExplicitly) return refuse('unverified');
+    if (m.emailUnverifiedExplicitly || m.emailVouchedForAnother) return refuse('unverified');
     if (invite!.email && invite!.email.trim().toLowerCase() !== m.email) return refuse('invite_email');
     const claimed = await invites.claimInviteUse(opts.inviteToken);
     if (!claimed) return refuse('invite');
@@ -172,7 +179,7 @@ export async function resolveSsoSignIn(
 
   if (!provider.jitEnabled || (await isScimEnabled(provider.id))) return refuse('no_account');
   if (!m.email) return refuse('no_email');
-  if (m.emailUnverifiedExplicitly) return refuse('unverified');
+  if (m.emailUnverifiedExplicitly || m.emailVouchedForAnother) return refuse('unverified');
   const user = await store.createUser({ email: m.email, name: m.name || m.email, isAdmin: false, passwordHash: null });
   await providers.createIdentity({ userId: user.id, providerId: provider.id, issuer, subject: m.subject, email: m.email, groups: m.groups });
   await applyJitSpaces(user.id, provider.jitDefaultSpaces);

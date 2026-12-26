@@ -26,12 +26,13 @@ export interface TreePage {
 
 /**
  * The folder prefix (`dir/`) whose contents are the children of `page`:
- * a directory index's own folder, otherwise the same-named folder next to it.
+ * a directory index's own folder (a README.md's too when an index.md has
+ * replaced it, see childPrefixSql), otherwise the same-named folder next to it.
  * undefined for the space's root index page — its restriction is not
  * inherited (it stands for the space; see childPrefixSql).
  */
 export function childPrefixOf(page: TreePage): string | undefined {
-  if (page.isIndex) {
+  if (page.isIndex || /\/README\.mdx?$/.test(page.path)) {
     const slash = page.path.lastIndexOf('/');
     return slash === -1 ? undefined : page.path.slice(0, slash + 1);
   }

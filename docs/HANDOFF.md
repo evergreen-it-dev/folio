@@ -528,14 +528,37 @@ conflict leaves the markers in the text and marks the space until they are
 gone. "Take the version from Git" resets a space to the remote branch after
 saving the current state into a backup branch.
 
+Running git: `spawnGit` (`server/cluster/gitExec.ts`) starts every git process
+of the server (timeout, output limit, `AbortSignal`, errors without
+credentials, the list shutdown waits for). `gitExecGuard.test.ts` fails on a
+direct call anywhere else. The environment is this process's own minus Folio's
+secrets (`server/gitEnv.ts`): secrets are named, not what may stay, because
+hooks rely on variables Folio cannot know. `gitEnv.test.ts` fails when the code,
+`.env.example` or a compose file has a variable that looks like a secret and
+`isFolioSecretEnv` does not know it.
+
+Space tokens are in `space_git_tokens` (migration 086), encrypted with
+`FOLIO_SECRET`. A row has no foreign key to `spaces`: the token is stored before
+the space's row exists and outlives it in the trash. `prepareGitCredentials`
+copies them at start from `data/system/git-credentials.json` of 0.4.17, one
+transaction under an advisory lock. The file is kept for a rollback: it follows
+replacements and removals of the entries it has and never gets new ones. A
+difference found at start was therefore made by an older version and wins,
+except a token this version retired (`retired`, keyed hashes), which is dropped
+from the file. A token that cannot be used (no `FOLIO_SECRET`, another one)
+reaches git as `FOLIO_ASKPASS_ERROR`; askpass prints it when the remote asks for
+credentials, so it ends up in the space's `last_error`.
+
 Git credentials (`server/git.ts` `remoteAuthEnv`, `server/gitCredentials.ts`):
 authenticated operations (clone, fetch, push, the push-token check, probes with
 a token) run with `credential.helper` reset and `http.followRedirects=false`,
 both set through `GIT_CONFIG_COUNT/KEY_n/VALUE_n` entries appended after any the
-environment already has. The generated askpass helper answers only for the host
+environment already has. The askpass helper (`server/askpass.mjs`, a file of the
+image, mode 755) answers only for the host
 of the repository: `FOLIO_ASKPASS_HOST` when the URL is known up front (clone,
 probes), otherwise the host of the clone's `remote.origin.url`; a prompt naming
-another host gets an empty answer. So a remote that answers 302 to another host
+another host, or an expected host nobody knows, gets an empty answer. The token
+travels in `FOLIO_ONEOFF_TOKEN` on the environment of that one git process. So a remote that answers 302 to another host
 never receives the token, and a repository that moved on the same host fails
 with git's redirect error until its URL is updated. Repository URLs never carry
 credentials in what Folio shows: `redactUrlUserinfo` (`shared/redactUrl.ts`)
@@ -648,7 +671,7 @@ over on a crash, a `SIGTERM` or a rolling upgrade. Code: `server/cluster/`.
   fence and a later re-election cannot write under the new term.
 - **Acquisition** (`server/cluster/recovery.ts`), before `/readyz` turns 200
   and while the lease keeps renewing: sweeper (dead pods' runs and rows), the
-  startup steps that touch `data/` (Codex run root, askpass, space registry,
+  startup steps that touch `data/` (Codex run root, git tokens, space registry,
   JSON import, trash backfill), reconciliation of the in-flight writes of
   earlier terms, then per space: stale `.git` locks moved to
   `<gitDir>/folio-stale-locks/`, an interrupted merge aborted,
@@ -1213,8 +1236,8 @@ PostgreSQL, not in Git.
   session advisory lock keyed by `folio:boot` and `current_schema()`, held on a
   connection that also runs the migrations. Losing that session rolls back
   the active migration. The lock covers migrations, `recoverAfterRestart`,
-  `syncEnvProviders`, `prepareSpacesRegistry` and `importJsonIfNeeded`, and is
-  released before routes, Redis, askpass, `app.listen` and `runBootScan`. A
+  `syncEnvProviders`, `prepareGitCredentials`, `prepareSpacesRegistry` and
+  `importJsonIfNeeded`, and is released before routes, Redis, `app.listen` and `runBootScan`. A
   waiter gives up after 120 s with a `boot lock timed out` error (SQLSTATE
   `55P03`). `migrateOnClient` takes no lock itself: its callers (server
   boot, the `db/migrate.ts` script) hold the boot lock around it. New startup
@@ -1346,7 +1369,16 @@ PostgreSQL, not in Git.
   about the `**` pair around it and the two can cross.
 - Importing a Confluence tree must never replace a page that already exists at
   the target, least of all a space's own `index.md`, which the tree does not
-  list.
+  list. It stays inside its target space: `targetPath` goes through
+  `normalizePageParentDir` in the route and again in the job. `mayWrite` decides for each path: free in the index and on disk, or the
+  page an earlier import made (`.confluence-map.json` holds its path and page
+  id; a map of 0.4.17 or earlier has no ids, there the path decides) if the
+  importer may edit it. No `index.md` is written beside a README, which is
+  then the folder's page, and a link leads only to a page the importer may
+  read. `writeImport` asks this, the role, the token and the
+  `.agent` right once more under the space lock, before the first write. A right
+  that is withdrawn while the files are written no longer stops the import; that
+  phase makes no request to the wiki, so the importer cannot stretch it.
 - An anonymous request is answered from the public policy and nothing else.
   A route, tool or socket that serves content to someone without a session
   asks `isPublicPage` / `publicReadablePageIds` / `publicMayReadFile`; it never
@@ -1555,6 +1587,11 @@ Each of these was a real defect. They are here so that nobody pays twice.
   for empty), never `Number(process.env.X ?? 2)`, which turns an empty string
   into 0. A setting whose empty string means something else (`EXPORT_PDF_*`)
   is left out of the compose file on purpose.
+- `server/deployKits.test.ts` checks that pinned install kits under `deploy/`
+  (image tags and kit metadata) stay at or above the previous security release
+  in `CHANGELOG.md`, and that `deploy/vps/docker-compose.yml` forwards
+  `TRUST_PROXY` (`deploy/vps/install.sh` sets `TRUST_PROXY=true` only when a
+  domain enables the bundled Caddy proxy).
 
 **Process**
 

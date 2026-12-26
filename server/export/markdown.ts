@@ -37,6 +37,8 @@ import { replaceWikilinks, type WikilinkToken } from '../../shared/ofm/scan.js';
 import { loadSpaceFiles } from '../indexV2/store.js';
 import type { FileLookup } from '../indexV2/resolve.js';
 import { buildPagePathIndex, resolveWikilinkPath, type PagePathIndex } from '../wikilinks.js';
+import { replaceInlineLinks } from './inlineLinks.js';
+import { dropAngleBrackets, dropClosingHashes, unwrapLinks } from '../inlineStrip.js';
 import { boardStructureYaml } from './boardText.js';
 import { buildCanvasPayload } from '../canvasView.js';
 import { canvasOutline } from '../../shared/canvas/index.js';
@@ -84,13 +86,10 @@ function mapLines(text: string, fn: (line: string, inFence: boolean) => string):
 
 /** Heading text with inline markdown stripped, so the slug matches what a reader sees. */
 export function headingPlainText(raw: string): string {
-  return raw
-    .replace(/\s+#+\s*$/, '') // closing ATX hashes
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1') // links/images -> their text
+  const text = unwrapLinks(dropClosingHashes(raw), 'optional') // links/images -> their text
     .replace(/`([^`]*)`/g, '$1')
-    .replace(/[*_]{1,3}/g, '')
-    .replace(/<[^>]+>/g, '')
-    .trim();
+    .replace(/[*_]{1,3}/g, '');
+  return dropAngleBrackets(text).trim();
 }
 
 /** GitHub-flavoured heading slug: lowercase, punctuation dropped, spaces to hyphens. Unicode-safe (uk headings must work). */
@@ -204,7 +203,7 @@ interface IncludedPage {
   anchors: Map<string, string>;
 }
 
-interface RewriteCtx {
+export interface RewriteCtx {
   baseUrl: string;
   space: string;
   /** directory of the page whose body is being rewritten */
@@ -292,7 +291,6 @@ export function rewriteHref(hrefRaw: string, ctx: RewriteCtx): string {
   return withShare(`${ctx.baseUrl}/files/${ctx.space}/${target}${queryPart}${frag}`, ctx.shareToken);
 }
 
-const INLINE_LINK_RE = /(!?)\[((?:[^\][\\]|\\.|\[[^\]]*\])*)\]\(\s*(<[^>]*>|[^()\s]*(?:\([^()]*\)[^()\s]*)*)((?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?)\s*\)/g;
 const REF_DEF_RE = /^(\s{0,3}\[[^\]]+\]:\s*)(\S+)(.*)$/;
 
 /**
@@ -367,7 +365,7 @@ export function rewriteLinks(body: string, ctx: RewriteCtx): string {
     const ref = REF_DEF_RE.exec(line);
     if (ref) return `${ref[1]}${rewriteHref(ref[2], ctx)}${ref[3]}`;
 
-    const rewritten = rewriteImageEmbeds(line, ctx).replace(INLINE_LINK_RE, (whole, bang: string, text: string, href: string, title: string) => {
+    const rewritten = replaceInlineLinks(rewriteImageEmbeds(line, ctx), (whole, bang, text, href, title) => {
       const angled = href.startsWith('<') && href.endsWith('>');
       const bare = angled ? href.slice(1, -1) : href;
       const next = rewriteHref(bare, ctx);

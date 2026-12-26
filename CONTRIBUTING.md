@@ -35,7 +35,7 @@ closed rather than merged, with a link to the commit that carries the change.
 
 ## Development setup
 
-You need Node.js 22.12 or newer (22.13 or newer for the AI assistant), Docker
+You need Node.js 22.19 or newer, Docker
 and Git.
 
 ```bash

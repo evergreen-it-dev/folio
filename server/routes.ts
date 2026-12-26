@@ -1900,10 +1900,11 @@ export function registerRoutes(app: FastifyInstance): void {
     session.requireWriteScope(request);
     const user = request.authUser!;
     const body = parseBody(confluenceImport.confluenceImportBodySchema, request.body);
-    // Every refusal (403 on the target, 400 on the URL or the credential) comes before anything is created or saved.
+    // Every refusal (403 on the target, 400 on the path, the URL or the credential) comes before anything is created or saved.
+    const targetPath = storage.normalizePageParentDir(body.targetPath);
     const mayImportInto = async (slug: string) => {
       await session.requireSpaceRole(request, slug, 'editor');
-      await session.requireAgentWriteAllowed(user, slug, body.targetPath);
+      await session.requireAgentWriteAllowed(user, slug, targetPath);
       if (request.tokenScopes !== undefined) await proposals.assertTokenMayWriteDirect(slug, 'importing from Confluence');
     };
 
@@ -1940,9 +1941,10 @@ export function registerRoutes(app: FastifyInstance): void {
     if (toSave) await userConfluenceCredentials.saveCredential(user.id, toSave.host, toSave.kind, toSave.token, { email: toSave.email });
 
     const job = confluenceImport.startImportJob(
-      { pageUrl: body.pageUrl, auth, targetSpace, targetPath: body.targetPath, includeChildren: body.includeChildren },
+      { pageUrl: body.pageUrl, auth, targetSpace, targetPath, includeChildren: body.includeChildren },
       user.id,
       { name: user.name, email: user.email, lang: resolveTextLanguage(user.lang, request.headers['accept-language']) },
+      request.tokenId,
     );
     recordAudit(user.id, 'import.confluence.started', job.id, {
       pageUrl: body.pageUrl,

@@ -819,6 +819,21 @@ describe('confluenceImport.ts pure pieces (round 12, no network)', () => {
   });
 
   describe('assignPaths (tree -> folders, translit reuse)', () => {
+    it('a child titled "Index" does not get the file of its parent', () => {
+      const pages = new Map([
+        ['root', { id: 'root', title: 'Root', children: ['a'] }],
+        ['a', { id: 'a', title: 'Index', children: [] }],
+      ]);
+      expect(assignPaths('root', pages, 'docs').get('a')).toBe('docs/index-2.md');
+    });
+
+    it('pages of an earlier import keep their names when the order in the wiki changes', () => {
+      const page = (id: string, children: string[] = []) => [id, { id, title: 'API', children }] as const;
+      const own = new Map([['a', 'docs/api'], ['b', 'docs/api-2']]);
+      const rel = assignPaths('root', new Map([page('root', ['new', 'b', 'a']), page('a'), page('b'), page('new')]), 'docs', new Set(), own);
+      expect([rel.get('new'), rel.get('b'), rel.get('a')]).toEqual(['docs/api-3.md', 'docs/api-2.md', 'docs/api.md']);
+    });
+
     it('a page with imported children becomes dir/index.md; a leaf becomes dir/page.md', () => {
       const pages = new Map<string, PathAssignable>([
         ['root', { id: 'root', title: 'Root', children: ['a', 'b'] }],

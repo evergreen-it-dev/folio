@@ -65,7 +65,7 @@ export function ApprovalCard({ runId, approval }: { runId: string; approval: Run
 
   // A list argument is summarised on the first line ("rowIds: 3412 items"), above the JSON.
   const [firstLine = '', ...restLines] = approval.argsPreview.split('\n');
-  const listSummary = restLines.length > 0 && /^[^{[\n]{1,80}: \d+ items(, [^{[\n]{1,80}: \d+ items)*$/.test(firstLine) ? firstLine : null;
+  const listSummary = restLines.length > 0 && /^[^{[\n,:]{1,80}: \d+ items(, [^{[\n,:]{1,80}: \d+ items)*$/.test(firstLine) ? firstLine : null;
 
   let outcome: string | null = null;
   if (approval.decision === 'allow') outcome = t('assistant.approval.allowed');

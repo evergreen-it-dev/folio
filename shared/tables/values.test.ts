@@ -213,3 +213,13 @@ describe('defaultCellValue: what a brand-new row holds in a column nobody filled
     expect(defaultCellValue(col({ id: 'a', type: 'text', default: null }))).toBeNull();
   });
 });
+
+describe('values: parseLinkValue', () => {
+  // A length limit on form answers alone leaves this slow: stored cells go through the same parser when a table is sorted or exported.
+  it.each(['', ' )'])('parseLinkValue reads a long text that only looks like a captioned link in linear time (ending %j)', (end) => {
+    const text = `[${'](a'.repeat(40_000)}${end}`;
+    const start = performance.now();
+    expect(parseLinkValue(text)).toEqual({ url: text });
+    expect(performance.now() - start).toBeLessThan(200);
+  });
+});
