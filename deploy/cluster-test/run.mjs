@@ -150,6 +150,9 @@ async function scenarioCutAndStall(space) {
   assert(early.includes('V2 from the new leader') && !early.includes('V1 from the fenced leader'), 'the new owner saved V2 before the stalled V1 landed');
   assert(!detection.test(await logsOf(next)), 'no late write reported while V1 is still stalled');
   assert((await stalled) === 'failed', 'the fenced leader does not report the stalled write as saved');
+  // On Linux the cut ends that request at once, long before the stalled write lands (after 25 s, see docker-compose.yml).
+  // The new owner looks for a late write when it next reads, scans or commits the file: read only once V1 is on the volume.
+  await waitFor(async () => (await compose('exec', '-T', next, 'cat', file)).includes('V1 from the fenced leader') || detection.test(await logsOf(next)), 60_000, 'the stalled V1 on the volume');
   const back = await call(next, 'GET', `/api/pages/${page.id}`);
   assert(back.markdown.includes('V2 from the new leader') && !back.markdown.includes('V1 from the fenced leader'), 'V2 survives the late V1');
   await waitFor(async () => detection.test(await logsOf(next)), 15_000, 'the new owner reporting the stale late write');
