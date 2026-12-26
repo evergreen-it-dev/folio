@@ -116,6 +116,7 @@ else
         echo "PUBLIC_URL=https://$domain"
         echo "FOLIO_DOMAIN=$domain"
         echo "FOLIO_BIND=127.0.0.1"
+        echo "TRUST_PROXY=true"
         echo "COMPOSE_PROFILES=https"
       else
         host="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"

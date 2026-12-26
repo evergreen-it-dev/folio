@@ -11,7 +11,7 @@ environment:
 name: Folio Wiki
 tagline: A Git-backed wiki your team and AI agents edit together
 category: ai
-version: "0.4.6"
+version: "0.4.17"
 port: 4870
 description: >-
   Folio (foliowiki) is an open-source wiki that keeps every page as a plain file in a Git repository you control. People write in the browser together, in real time, and AI agents read and write the same pages.

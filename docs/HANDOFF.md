@@ -1555,6 +1555,11 @@ Each of these was a real defect. They are here so that nobody pays twice.
   for empty), never `Number(process.env.X ?? 2)`, which turns an empty string
   into 0. A setting whose empty string means something else (`EXPORT_PDF_*`)
   is left out of the compose file on purpose.
+- `server/deployKits.test.ts` checks that pinned install kits under `deploy/`
+  (image tags and kit metadata) stay at or above the previous security release
+  in `CHANGELOG.md`, and that `deploy/vps/docker-compose.yml` forwards
+  `TRUST_PROXY` (`deploy/vps/install.sh` sets `TRUST_PROXY=true` only when a
+  domain enables the bundled Caddy proxy).
 
 **Process**
 
