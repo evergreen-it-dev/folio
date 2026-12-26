@@ -101,6 +101,19 @@ describe('query: applyFilters', () => {
     const matched = applyFilters(rows, cols, { op: 'and', rules: [{ column: 'ghost', operator: 'is_empty' }] });
     expect(matched).toEqual([]);
   });
+
+  it('last_n_days clamps out-of-range and non-numeric values instead of throwing RangeError', () => {
+    const dueCols: TableColumn[] = [{ id: 'due', name: 'Due', type: 'date' }];
+    const now = new Date('2026-06-15T12:00:00Z');
+    const dueRows = [row('recent', { due: '2026-06-12' }), row('old', { due: '2026-05-01' })];
+    const run = (value: unknown) =>
+      applyFilters(dueRows, dueCols, { op: 'and', rules: [{ column: 'due', operator: 'last_n_days', value }] }, { now });
+
+    expect(run(7).map((r) => r.id)).toEqual(['recent']);
+    for (const bad of [1e12, -1e12, Infinity, -Infinity, Number.NaN, 'soon', null, undefined, 0]) {
+      expect(() => run(bad)).not.toThrow();
+    }
+  });
 });
 
 describe('query: applySearch — case- and diacritic-insensitive, Cyrillic aware', () => {
