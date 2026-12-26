@@ -4,6 +4,10 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed three editor performance and rendering issues: removed backtracking in `INLINE_LINK` during Clear formatting and Inline code, capped rendered nested list depth in table cells at 32 levels, and bounded repeated backtick scans in the wikilink parser.
+
 ## [0.4.17] - 2026-12-25
 
 Security release, please update. It closes ways in which people who may edit a space could change what its assistant is told, or read pages and files they were not let into. Migration 084 runs on start.

@@ -963,7 +963,7 @@ const CLEARABLE: readonly InlineFormat[] = [
   "code",
 ];
 
-const INLINE_LINK = /(!?)\[((?:\\.|[^\]\\\n])*)\]\((?:<[^>\n]*>|[^()\s]|\([^()\n]*\))*(?:[ \t]+"[^"\n]*")?\)/g;
+const INLINE_LINK = /(!?)\[((?:\\.|[^\]\\\n])*)\]\((?:<(?:\\[^\n]|[^<>\n\\])*>|(?:\\[^\s]|[^()\s\\]|\([^()\n]*\))*)(?:[ \t]+"[^"\n]*")?\)/g;
 
 /** Inline links `[label](target "title")` (not images, not inside code spans): the whole link and its label. */
 function linkRuns(text: string): { from: number; to: number; labelFrom: number; labelTo: number }[] {
