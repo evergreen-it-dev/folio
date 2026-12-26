@@ -151,7 +151,9 @@ function isoWeekRange(now: Date): [string, string] {
 function lastNDaysRange(now: Date, n: number): [string, string] {
   const end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
   const start = new Date(end);
-  start.setUTCDate(end.getUTCDate() - Math.max(0, n - 1));
+  // Clamp to finite bounds (~100 years) so invalid saved filter values never produce an invalid Date.
+  const days = Number.isFinite(n) ? Math.min(Math.max(1, Math.floor(n)), 36_500) : 1;
+  start.setUTCDate(end.getUTCDate() - (days - 1));
   return [utcDateOnly(start), utcDateOnly(end)];
 }
 

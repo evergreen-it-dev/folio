@@ -4,6 +4,10 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ## [Unreleased]
 
+### Fixed
+
+- Clamped `last_n_days` table filter values to a finite range (`1..36500`) so saved views with non-numeric or out-of-range values no longer throw `RangeError: Invalid time value`.
+
 ## [0.4.17] - 2026-12-25
 
 Security release, please update. It closes ways in which people who may edit a space could change what its assistant is told, or read pages and files they were not let into. Migration 084 runs on start.
