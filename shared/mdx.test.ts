@@ -133,4 +133,41 @@ describe('scanMdxBlocks: rules', () => {
   it('plain Markdown has no blocks', () => {
     expect(scanMdxBlocks('# Title\n\nText with <kbd>K</kbd>.\n\n<details>\n<summary>x</summary>\n\ny\n</details>\n')).toEqual([]);
   });
+
+  it('matches thousands of unclosed, closed, or singly-closed components without rescanning', () => {
+    const timed = <T,>(fn: () => T): [T, number] => {
+      const start = performance.now();
+      const result = fn();
+      return [result, performance.now() - start];
+    };
+
+    const [unclosed, unclosedMs] = timed(() => scanMdxBlocks('<A>\n'.repeat(4000)));
+    expect(unclosed).toEqual([]);
+    expect(unclosedMs, `unclosed took ${unclosedMs.toFixed(0)} ms`).toBeLessThan(500);
+
+    const [closed, closedMs] = timed(() => scanMdxBlocks('<A>\n</A>\n'.repeat(5000)));
+    expect(closed).toHaveLength(5000);
+    expect(closedMs, `closed took ${closedMs.toFixed(0)} ms`).toBeLessThan(500);
+
+    const [oneClose, oneCloseMs] = timed(() => scanMdxBlocks(`${'<A>\n'.repeat(4000)}</A>\n`));
+    expect(oneClose).toHaveLength(1);
+    expect(oneClose[0].source).toBe('<A>\n</A>');
+    expect(oneCloseMs, `singly-closed took ${oneCloseMs.toFixed(0)} ms`).toBeLessThan(500);
+
+    const [trailing, trailingMs] = timed(() => scanMdxBlocks(`${'<A>\n'.repeat(2000)}${'</A> x\n'.repeat(2000)}`));
+    expect(trailing).toEqual([]);
+    expect(trailingMs, `trailing-text took ${trailingMs.toFixed(0)} ms`).toBeLessThan(500);
+
+    const distinctOpens = Array.from({ length: 2000 }, (_, n) => `<A${n}>\n`).join('');
+    const distinctCloses = Array.from({ length: 2000 }, (_, n) => `</A${n}> x\n`).join('');
+    const [distinct, distinctMs] = timed(() => scanMdxBlocks(distinctOpens + distinctCloses));
+    expect(distinct).toEqual([]);
+    expect(distinctMs, `distinct trailing-text took ${distinctMs.toFixed(0)} ms`).toBeLessThan(500);
+
+    const crlfWithFenceAfter = '<A></A>\r\n\r\n~~~\r\nx\r\n~~~\r\n';
+    expect(scanMdxBlocks(crlfWithFenceAfter).map((b) => b.source)).toEqual(['<A></A>']);
+
+    const crlfWithFenceInside = '<A>\r\n```\r\nx\r\n```\r\n</A>\r\n';
+    expect(scanMdxBlocks(crlfWithFenceInside).map((b) => b.source)).toEqual(['<A>\r\n```\r\nx\r\n```\r\n</A>']);
+  });
 });

@@ -4,6 +4,10 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ## [Unreleased]
 
+### Fixed
+
+- Reused line/fence tables and matched JSX component tags in a single forward pass in `shared/mdx.ts` instead of re-scanning the document for each component.
+
 ## [0.4.17] - 2026-12-25
 
 Security release, please update. It closes ways in which people who may edit a space could change what its assistant is told, or read pages and files they were not let into. Migration 084 runs on start.
