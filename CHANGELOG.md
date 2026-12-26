@@ -4,6 +4,10 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ## [Unreleased]
 
+### Fixed
+
+- Removed regex backtracking in `ApprovalCard` when rendering approval previews with many list arguments.
+
 ## [0.4.17] - 2026-12-25
 
 Security release, please update. It closes ways in which people who may edit a space could change what its assistant is told, or read pages and files they were not let into. Migration 084 runs on start.
