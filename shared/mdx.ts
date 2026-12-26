@@ -165,30 +165,39 @@ function advanceEsm(state: EsmState, line: string): void {
   state.template = quote === '`';
 }
 
+interface ElementClose {
+  end: number;
+  bodyEnd: number;
+}
+
 /**
  * Finds the end of the JSX element whose opening tag starts at `at`: the matching `</Name>` (counting nested
  * elements of the same name), skipping fenced code and inline code in the body. Returns the offset after the
  * closing tag, or `null` when it never closes.
+ *
+ * Scans forward once with per-name stacks and caches every matched or unclosed opening tag in `closeCache`,
+ * so component matching in `scanMdxBlocks` does not re-scan the document on thousands of unclosed, closed,
+ * or trailing-text components.
  */
-function elementEnd(text: string, at: number, open: { end: number; name: string }): { end: number; bodyEnd: number } | null {
-  const lines = splitLines(text);
-  const fenced = fencedLines(lines);
-  const lineAt = (offset: number): number => {
-    let lo = 0;
-    let hi = lines.length - 1;
-    while (lo < hi) {
-      const mid = (lo + hi + 1) >> 1;
-      if (lines[mid].start <= offset) lo = mid;
-      else hi = mid - 1;
-    }
-    return lo;
-  };
-  let depth = 1;
+function elementEnd(
+  text: string,
+  lines: Line[],
+  fenced: boolean[],
+  closeCache: Map<number, ElementClose | null>,
+  at: number,
+  open: { end: number; name: string },
+  startLineIdx: number,
+): ElementClose | null {
+  const cached = closeCache.get(at);
+  if (cached !== undefined) return cached;
+
+  const stacks = new Map<string, number[]>([[open.name, [at]]]);
+  let lineIdx = startLineIdx;
   let i = open.end;
   while (i < text.length) {
-    const lineIdx = lineAt(i);
+    while (lineIdx + 1 < lines.length && lines[lineIdx + 1].start <= i) lineIdx++;
     if (fenced[lineIdx]) {
-      i = lines[lineIdx].end + 1;
+      i = lineIdx + 1 < lines.length ? lines[lineIdx + 1].start : text.length;
       continue;
     }
     const ch = text[i];
@@ -196,29 +205,35 @@ function elementEnd(text: string, at: number, open: { end: number; name: string 
       // inline code: skip to the closing run of the same length, on the same line
       let run = 0;
       while (text[i + run] === '`') run++;
-      const lineEnd = lines[lineIdx].end;
-      const close = text.indexOf('`'.repeat(run), i + run);
-      i = close !== -1 && close < lineEnd ? close + run : i + run;
+      const line = lines[lineIdx];
+      const closeRel = line.text.indexOf('`'.repeat(run), i + run - line.start);
+      i = closeRel !== -1 ? line.start + closeRel + run : i + run;
       continue;
     }
     if (ch === '<' && (text[i + 1] === '/' || /[A-Za-z>]/.test(text[i + 1] ?? ''))) {
       const tag = readTag(text, i);
-      if (tag && tag.name === open.name) {
-        if (tag.closing) {
-          depth--;
-          if (depth === 0) return { end: tag.end, bodyEnd: i };
-        } else if (!tag.selfClosing) depth++;
-        i = tag.end;
-        continue;
-      }
       if (tag) {
+        if (tag.closing) {
+          const stack = stacks.get(tag.name);
+          if (stack && stack.length > 0) {
+            const openedAt = stack.pop()!;
+            closeCache.set(openedAt, { end: tag.end, bodyEnd: i });
+          }
+        } else if (!tag.selfClosing) {
+          let stack = stacks.get(tag.name);
+          if (!stack) stacks.set(tag.name, (stack = []));
+          stack.push(i);
+        }
         i = tag.end;
         continue;
       }
     }
     i++;
   }
-  return null;
+  for (const stack of stacks.values()) {
+    for (const openedAt of stack) closeCache.set(openedAt, null);
+  }
+  return closeCache.get(at) ?? null;
 }
 
 /**
@@ -236,6 +251,7 @@ function elementEnd(text: string, at: number, open: { end: number; name: string 
 export function scanMdxBlocks(text: string): MdxBlock[] {
   const lines = splitLines(text);
   const fenced = fencedLines(lines);
+  const closeCache = new Map<number, ElementClose | null>();
   const blocks: MdxBlock[] = [];
   let i = 0;
   while (i < lines.length) {
@@ -271,7 +287,7 @@ export function scanMdxBlocks(text: string): MdxBlock[] {
         let bodyEnd = open.end;
         if (open.selfClosing) end = open.end;
         else {
-          const close = elementEnd(text, at, open);
+          const close = elementEnd(text, lines, fenced, closeCache, at, open, i);
           if (!close) {
             i++;
             continue;
