@@ -52,13 +52,16 @@ lists them). After editing, apply with `docker compose up -d`.
 | `POSTGRES_PASSWORD` | generated | Applied when the database is first created. |
 | `FOLIO_SECRET` | generated | Encrypts saved Git tokens and personal AI keys. **Never change it.** |
 | `FOLIO_DOMAIN` | empty | Domain for the bundled Caddy (automatic HTTPS). |
+| `TRUST_PROXY` | empty (`true` with a domain) | Set to `true`, or a comma-separated list of proxy addresses/CIDRs, behind Caddy or another reverse proxy so rate limits stay per visitor. Leave empty without a proxy. |
 | `FOLIO_IMAGE` | `ghcr.io/evergreen-it-dev/folio:latest` | Pin a release (`...:v0.1.0`) to update on your terms. |
 | `FOLIO_PORT`, `FOLIO_BIND` | `4870`, `0.0.0.0` | Port, and which addresses may reach it. |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_ALLOWED_DOMAINS` | empty | "Sign in with Google". |
 | `CURSOR_API_KEY` | empty | Shared AI assistant key. |
 
-Your own reverse proxy works too: set `FOLIO_BIND=127.0.0.1`, no domain, and
-forward to `127.0.0.1:4870`, passing the `Upgrade` and `Connection` headers.
+Your own reverse proxy works too: set `FOLIO_BIND=127.0.0.1` and
+`TRUST_PROXY=true` (or a comma-separated list of proxy addresses/CIDRs), leave
+`FOLIO_DOMAIN` empty, and forward to `127.0.0.1:4870`, passing the `Upgrade`
+and `Connection` headers.
 
 ## Update
 
@@ -68,6 +71,9 @@ cd /opt/folio && ./install.sh update
 
 It takes a backup, pulls the newest image and restarts. The database migrates
 itself on start. By hand: `docker compose pull && docker compose up -d`.
+`./install.sh update` keeps your local `docker-compose.yml` as is; to refresh
+`docker-compose.yml` too (while keeping `.env` and its secrets), run
+`./install.sh` with no arguments.
 
 ## Backup and restore
 

@@ -4,6 +4,11 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ## [Unreleased]
 
+### Fixed
+
+- **Deploy kits updated to `v0.4.17`.** Bumped the pinned Folio image (and metadata / Umbrel multi-arch digest) in the CapRover, CasaOS, Dokploy, and Umbrel kits from `v0.4.6` to `v0.4.17`, and updated the kit READMEs.
+- **VPS kit passes `TRUST_PROXY` to the app container.** `deploy/vps/docker-compose.yml` now forwards `TRUST_PROXY` and `deploy/vps/install.sh` writes `TRUST_PROXY=true` into `.env` when a domain (bundled Caddy HTTPS) is configured, keeping it unset in plain HTTP mode. Existing VPS installations running behind Caddy or another reverse proxy should add `TRUST_PROXY=true` to their `.env` and re-run `./install.sh` without arguments (which refreshes `docker-compose.yml` while keeping `.env` and restarts; `./install.sh update` alone does not refresh `docker-compose.yml`), or update `docker-compose.yml` and run `docker compose up -d` if installed by hand.
+
 ## [0.4.17] - 2026-12-25
 
 Security release, please update. It closes ways in which people who may edit a space could change what its assistant is told, or read pages and files they were not let into. Migration 084 runs on start.

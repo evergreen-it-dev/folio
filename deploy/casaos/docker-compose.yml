@@ -1,7 +1,7 @@
 name: foliowiki
 services:
   foliowiki:
-    image: ghcr.io/evergreen-it-dev/folio:v0.4.6
+    image: ghcr.io/evergreen-it-dev/folio:v0.4.17
     container_name: foliowiki
     restart: unless-stopped
     deploy:
@@ -169,11 +169,11 @@ x-casaos:
   scheme: http
   port_map: "4870"
   index: /
-  version: "0.4.6"
-  update_at: "2026-11-27"
+  version: "0.4.17"
+  update_at: "2026-12-26"
   release_notes:
     en_US: |-
-      - First release of Folio (foliowiki) in the store, version 0.4.6.
+      - Update Folio (foliowiki) to version 0.4.17.
   website: "https://foliowiki.online"
   repo: "https://github.com/evergreen-it-dev/folio"
   support: "https://github.com/evergreen-it-dev/folio/issues"

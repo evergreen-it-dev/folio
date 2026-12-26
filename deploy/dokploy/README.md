@@ -60,13 +60,13 @@ The template was merged into the catalog on 2026-11-30
 `id` in `meta.json` and the main service name must all be `foliowiki`. Each
 blueprint has its own `meta.json` (there is no shared one). Run
 `node build-scripts/generate-meta.js --check` first, as their guide asks. The
-image is pinned to a release (`v0.4.6`) and `meta.json` carries the same
+image is pinned to a release (`v0.4.17`) and `meta.json` carries the same
 version; bump both on every release.
 
 ## Update
 
 In the service, change the image tag in the compose file (for example from
-`v0.4.6` to a newer release), then deploy. The database migrates itself on
+`v0.4.17` to a newer release), then deploy. The database migrates itself on
 start. Dokploy can
 schedule backups for its own database services; for the database inside this
 Compose file, use the commands below.

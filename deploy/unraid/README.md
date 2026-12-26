@@ -60,7 +60,7 @@ Google sign-in. The other variables are fixed and hidden.
 
 The template uses the `latest` tag, the usual choice for Unraid templates:
 Unraid shows an update badge and you update from the Docker tab. To stay on a
-version, change the **Repository** field to `ghcr.io/evergreen-it-dev/folio:0.4.6`.
+version, change the **Repository** field to `ghcr.io/evergreen-it-dev/folio:v0.4.17`.
 
 ## Update
 
