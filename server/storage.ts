@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomInt } from 'node:crypto';
 /**
  * File storage + PostgreSQL-backed page index for Folio (round 4 PG core;
@@ -38,7 +39,7 @@ import { restrictionChain } from './access/roles.js';
 import { childPrefixSql, closedPagesSql, restrictedPlacesSql, restrictionChainSql } from './access/roleSql.js';
 import { visiblePagesSql, type PageViewer } from './accessSql.js';
 import { withSpaceWrite } from './spaceWrites.js';
-import { isAtomicTempName, removeOrphanTempFile, writeFileAtomic, writeFileAtomicExclusive } from './atomicWrite.js';
+import { isAtomicTempName, registerRepoPathMutationObserver, removeOrphanTempFile, writeFileAtomic, writeFileAtomicExclusive } from './atomicWrite.js';
 import * as lateWrite from './cluster/lateWrite.js';
 import { adoptAfterChange, noteOpenPagesGone } from './fileAdoption.js';
 import { filesThatStayHome, noteTrashedOwners, recordCopies, renameWithRecords, snapshotFileRecords, type CopiedFile, type FileRecordSnapshot } from './fileLifecycle.js';
@@ -118,6 +119,8 @@ export interface PageIndexEntry {
   frontmatter?: Record<string, unknown>;
   /** A canvas page's parsed document — set only by indexCanvasFile during a scan, for the page index (its links and tags). */
   canvasDoc?: CanvasDocument;
+  /** Set by indexCanvasFile / indexArtifactDir when the file's content could not be read: keeps the row/id (and page_access) while forcing a re-read on the next scan. */
+  contentUnread?: boolean;
   /** Owner / verified / review_by as the index row holds them - set by rowToEntry only, for toPageMeta's verification state. */
   verificationProps?: VerificationProps;
 }
@@ -130,6 +133,69 @@ export interface PageIndexEntry {
 
 /** Slugs whose `spaces.light_footprint` is set (migration 041): a space whose content root is the repository root that is still "light" — an Obsidian vault. Kept beside rootPathCache, same lifecycle. */
 const lightFootprintCache = new Set<string>();
+// Spaces that have completed at least one full, error-free scan in this process
+// (since boot, cluster acquisition, or the last Git merge/reset/conflict resolution).
+const fullyScannedSpaces = new Set<string>();
+const scanInvalidation = new Map<string, number>();
+const activeScans = new Map<string, number>();
+// Pages whose indexV2 metadata (tags/links/headings/frontmatter) failed to write after pages_index
+// already recorded the new (mtime, size): keyed by the generation when marked stale so an older
+// overlapping scan cannot clear a newer scan's retry mark.
+const staleMetaPages = new Map<string, number>();
+// Spaces whose phase-2 resolveLinks failed during a scan: keyed by generation for the same reason.
+const staleLinksSpaces = new Map<string, number>();
+const inScanSpace = new AsyncLocalStorage<string>();
+let nextScanGen = 0;
+
+function recordStaleMetaPage(pageId: string): void {
+  staleMetaPages.set(pageId, ++nextScanGen);
+}
+
+function clearStaleMetaPageIfCurrent(pageId: string, scanGen: number): void {
+  const markedAt = staleMetaPages.get(pageId);
+  if (markedAt !== undefined && markedAt <= scanGen) staleMetaPages.delete(pageId);
+}
+
+function recordStaleLinksSpace(space: string): void {
+  staleLinksSpaces.set(space, ++nextScanGen);
+}
+
+function clearStaleLinksSpaceIfCurrent(space: string, scanGen: number): void {
+  const markedAt = staleLinksSpaces.get(space);
+  if (markedAt !== undefined && markedAt <= scanGen) staleLinksSpaces.delete(space);
+}
+
+function spaceSlugForRepoPath(abs: string): string | null {
+  const rel = path.relative(REPOS_DIR, abs);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
+  const slash = rel.indexOf(path.sep);
+  const slug = slash === -1 ? rel : rel.slice(0, slash);
+  return slug && slug !== '.' && slug !== '..' ? slug : null;
+}
+
+// Any atomic write, delete, or rename outside the running scan invalidates that scan's
+// generation so it cannot mark the space clean after overwriting newer index rows with stale data.
+registerRepoPathMutationObserver((abs) => {
+  const space = spaceSlugForRepoPath(abs);
+  if (space && activeScans.has(space) && inScanSpace.getStore() !== space) {
+    markSpaceNeedsScan(space);
+  }
+});
+
+export function isSpaceFullyScanned(space: string): boolean {
+  return fullyScannedSpaces.has(space);
+}
+
+export function markSpaceNeedsScan(space: string): void {
+  fullyScannedSpaces.delete(space);
+  scanInvalidation.set(space, ++nextScanGen);
+}
+
+/** Records a page whose indexV2 metadata update failed so the next full scan re-reads it even if (mtime, size) match. */
+export function markPageMetaStale(space: string, pageId: string): void {
+  recordStaleMetaPage(pageId);
+  markSpaceNeedsScan(space);
+}
 
 function rememberSpaceCaches(space: string, rootPath: string, lightFootprint: boolean): void {
   rootPathCache.set(space, rootPath);
@@ -144,6 +210,10 @@ function rememberSpaceCaches(space: string, rootPath: string, lightFootprint: bo
 export function clearSpaceCaches(): void {
   rootPathCache.clear();
   lightFootprintCache.clear();
+  fullyScannedSpaces.clear();
+  scanInvalidation.clear();
+  staleMetaPages.clear();
+  staleLinksSpaces.clear();
   pageIdClaims.clear();
   derivedIdCache.clear();
   indexOnlyOrphanClaims.clear();
@@ -152,6 +222,9 @@ export function clearSpaceCaches(): void {
 function forgetSpaceCaches(space: string): void {
   rootPathCache.delete(space);
   lightFootprintCache.delete(space);
+  fullyScannedSpaces.delete(space);
+  scanInvalidation.delete(space);
+  staleLinksSpaces.delete(space);
 }
 
 function repoDir(space: string): string {
@@ -858,7 +931,7 @@ async function moveProposedPages(client: PoolClient, space: string, from: string
   );
 }
 
-async function upsertPagesIndexRow(entry: PageIndexEntry, fileMtime: Date, fileSize: number, restoredRule?: PageAccessRule, before?: RuledPlace): Promise<void> {
+async function upsertPagesIndexRow(entry: PageIndexEntry, fileMtime: Date | null, fileSize: number, restoredRule?: PageAccessRule, before?: RuledPlace): Promise<void> {
   // Round 26: a table's `body` is populated (by indexTableFile/writeTableDoc) with its
   // denormalized "column: value" text, same slot docs use for their markdown — see
   // PageIndexEntry.body's doc comment. Boards still index as unsearchable (null).
@@ -1682,7 +1755,8 @@ async function indexCanvasFile(space: string, relPath: string, abs: string, mtim
   }
   const id = await resolveIndexOnlyId('canvas', space, relPath, abs, size);
   const existing = await queryOne<{ sort_order: number | null; icon: string | null }>('SELECT sort_order, icon FROM pages_index WHERE id = $1', [id]);
-  const canvasDoc = size <= CANVAS_MAX_BYTES ? await readCanvasDocument(abs) : undefined;
+  let readFailed = false;
+  const canvasDoc = size <= CANVAS_MAX_BYTES ? await readCanvasDocument(abs, () => { readFailed = true; }) : undefined;
   return {
     id,
     space,
@@ -1699,15 +1773,18 @@ async function indexCanvasFile(space: string, relPath: string, abs: string, mtim
     updatedAt: mtime.toISOString(),
     body: canvasDoc ? canvasSearchText(canvasDoc) : '',
     canvasDoc: canvasDoc ?? { nodes: [], edges: [] },
+    contentUnread: readFailed || undefined,
   };
 }
 
 /** The parsed document of a `.canvas` file; undefined when it cannot be read or is not a JSON Canvas. */
-async function readCanvasDocument(abs: string): Promise<CanvasDocument | undefined> {
+async function readCanvasDocument(abs: string, onReadError?: () => void): Promise<CanvasDocument | undefined> {
   let raw: string;
   try {
     raw = (await readInOwnRepo(abs)).toString('utf8');
-  } catch {
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (typeof code === 'string' && code !== 'ENOENT' && code !== 'ENOTDIR') onReadError?.();
     return undefined;
   }
   const parsed = parseJsonCanvas(raw);
@@ -1736,14 +1813,15 @@ export async function readCanvasRaw(id: string): Promise<{ text: string } | { er
  * cards as well, so they are read again — indexing it from an empty body would
  * drop its links.
  */
-export async function reindexSidecarProperties(entry: PageIndexEntry, data: Record<string, unknown>): Promise<void> {
+export async function reindexSidecarProperties(entry: PageIndexEntry, data: Record<string, unknown>): Promise<boolean> {
   const ref = { id: entry.id, space: entry.space, relPath: entry.relPath };
   if (entry.kind === 'canvas') {
-    const doc = (await readCanvasDocument(entry.absPath)) ?? { nodes: [], edges: [] };
-    await pageIndex.reindexSavedCanvas(ref, doc, data);
-    return;
+    let readFailed = false;
+    const doc = (await readCanvasDocument(entry.absPath, () => { readFailed = true; })) ?? { nodes: [], edges: [] };
+    if (readFailed) return false;
+    return pageIndex.reindexSavedCanvas(ref, doc, data);
   }
-  await pageIndex.reindexSavedPage(ref, '', data);
+  return pageIndex.reindexSavedPage(ref, '', data);
 }
 
 /**
@@ -1762,14 +1840,21 @@ export async function rewriteCanvasFile(id: string, transform: (raw: string) => 
   const next = transform(raw);
   if (next === raw) return false;
   await writeFileAtomic(entry.absPath, next);
-  const stat = await fs.stat(entry.absPath);
-  const fresh = await indexCanvasFile(entry.space, entry.relPath, entry.absPath, stat.mtime);
-  if (fresh) {
-    await upsertPagesIndexRow(fresh, stat.mtime, stat.size);
-    const sidecar = await propsSidecar.readSidecarText(spaceDir(entry.space), entry.relPath).catch(() => null);
-    await pageIndex.indexCanvasMeta({ id: fresh.id, space: fresh.space, relPath: fresh.relPath }, fresh.canvasDoc ?? { nodes: [], edges: [] }, propsSidecar.parseSidecar(sidecar).data);
+  try {
+    const stat = await fs.stat(entry.absPath);
+    const fresh = await indexCanvasFile(entry.space, entry.relPath, entry.absPath, stat.mtime);
+    if (fresh && !fresh.contentUnread) {
+      await upsertPagesIndexRow(fresh, stat.mtime, stat.size);
+      const sidecar = await propsSidecar.readSidecarText(spaceDir(entry.space), entry.relPath).catch(() => null);
+      await pageIndex.indexCanvasMeta({ id: fresh.id, space: fresh.space, relPath: fresh.relPath }, fresh.canvasDoc ?? { nodes: [], edges: [] }, propsSidecar.parseSidecar(sidecar).data);
+    } else {
+      markPageMetaStale(entry.space, entry.id);
+    }
+    return true;
+  } catch (err) {
+    markPageMetaStale(entry.space, entry.id);
+    throw err;
   }
-  return true;
 }
 
 /**
@@ -1798,6 +1883,8 @@ async function indexArtifactDir(space: string, relPath: string, abs: string, fin
   const id = await resolveIndexOnlyId('artifact', space, relPath, abs, fingerprint.size);
   const existing = await queryOne<{ sort_order: number | null }>('SELECT sort_order FROM pages_index WHERE id = $1', [id]);
   const info = parseArtifactManifest(await artifactBundle.readManifestText(abs), path.basename(abs));
+  let readFailed = false;
+  const body = await artifactBundle.bundleSearchText(abs, info, () => { readFailed = true; });
   return {
     id,
     space,
@@ -1812,8 +1899,9 @@ async function indexArtifactDir(space: string, relPath: string, abs: string, fin
     status: 'published',
     icon: info.manifest.icon,
     updatedAt: fingerprint.mtime.toISOString(),
-    body: await artifactBundle.bundleSearchText(abs, info),
+    body,
     frontmatter: info.properties,
+    contentUnread: readFailed || undefined,
   };
 }
 
@@ -2189,10 +2277,60 @@ export function scanMergedSpace(space: string): Promise<ScanStats> {
 
 /** The scan itself; with a `scope` it only visits those paths (see scanPaths) and skips every whole-space step: the stale-row cleanup, the files-index mirror, the sidecar comparison. */
 async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress) => void, restoredAccess?: RestoredAccess, scope?: ScanScope, signal?: AbortSignal): Promise<ScanStats> {
+  const wasClean = fullyScannedSpaces.has(space);
+  const hadOtherActive = (activeScans.get(space) ?? 0) > 0;
+  activeScans.set(space, (activeScans.get(space) ?? 0) + 1);
+  // Drop the clean flag up front and bump the generation so any throw, early
+  // return (readyToScan === false), partial failure, or overlapping scan stops
+  // any concurrent scan (older or newer) from marking the space clean over
+  // stale or failed work.
+  markSpaceNeedsScan(space);
+  const gen = scanInvalidation.get(space)!;
+  const touched: ScanTouched = {
+    upsertedPageIds: new Set(),
+    pendingMetaIds: new Set(),
+    indexedMetaIds: new Set(),
+    linksDirty: false,
+  };
+  try {
+    const { ok, stats } = await inScanSpace.run(space, () => scanSpaceBody(space, gen, hadOtherActive, touched, onProgress, restoredAccess, scope, signal));
+    if (
+      ok &&
+      !hadOtherActive &&
+      (!scope || wasClean) &&
+      scanInvalidation.get(space) === gen
+    ) {
+      fullyScannedSpaces.add(space);
+    }
+    return stats;
+  } catch (err) {
+    // A scan that aborted after upserting pages_index (new mtime/size) left indexV2 metadata
+    // or link resolution behind: mark affected pages/space stale so the next scan does not skip them.
+    for (const id of touched.upsertedPageIds) if (!touched.indexedMetaIds.has(id)) recordStaleMetaPage(id);
+    for (const id of touched.pendingMetaIds) if (!touched.indexedMetaIds.has(id)) recordStaleMetaPage(id);
+    if (touched.linksDirty) recordStaleLinksSpace(space);
+    throw err;
+  } finally {
+    const left = (activeScans.get(space) ?? 1) - 1;
+    if (left <= 0) activeScans.delete(space);
+    else activeScans.set(space, left);
+  }
+}
+
+interface ScanTouched {
+  upsertedPageIds: Set<string>;
+  pendingMetaIds: Set<string>;
+  indexedMetaIds: Set<string>;
+  linksDirty: boolean;
+}
+
+async function scanSpaceBody(space: string, scanGen: number, hadOtherActive: boolean, touched: ScanTouched, onProgress?: (progress: ScanProgress) => void, restoredAccess?: RestoredAccess, scope?: ScanScope, signal?: AbortSignal): Promise<{ ok: boolean; stats: ScanStats }> {
   const startedAt = Date.now();
+  let scanIncomplete = false;
+  const overlapped = (): boolean => hadOtherActive || scanInvalidation.get(space) !== scanGen;
   // Restricted files a sync left set aside: nothing is concluded from this tree until they are back.
   const { readyToScan } = await import('./gitRestricted.js');
-  if (!(await readyToScan(space, scope))) return { filesRead: 0, filesSkipped: 0, idsStamped: 0, skippedUnsupported: 0, indexedFiles: 0, durationMs: 0 };
+  if (!(await readyToScan(space, scope))) return { ok: false, stats: { filesRead: 0, filesSkipped: 0, idsStamped: 0, skippedUnsupported: 0, indexedFiles: 0, durationMs: 0 } };
   // Cluster mode: a write a former leader left stalled is repaired BEFORE the (mtime, size) fast path could skip it.
   await lateWrite.repairStaleLateWritesForSpace(space);
   // A restore from the trash that is not finished: its pages get their ids and rules from every scan. Unreadable = no scan.
@@ -2238,13 +2376,13 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
   const ignoredAtRoot = compileScanIgnore(scanIgnoreRow?.scan_ignore);
   if (scope && !scopeIsWalkable(scope, ignoredAtRoot)) throw new ScanScopeRefused();
 
-  const existingRows = await query<{ path: string; file_mtime: string | null; file_size: string | null; kind: string; title: string; meta_version: number }>(
+  const existingRows = await query<{ id: string; path: string; file_mtime: string | null; file_size: string | null; kind: string; title: string; meta_version: number }>(
     scope
-      ? `SELECT path, file_mtime, file_size, kind, title, meta_version FROM pages_index p
+      ? `SELECT id, path, file_mtime, file_size, kind, title, meta_version FROM pages_index p
           WHERE space_slug = $1
             AND (path = ANY($2::text[])
                  OR EXISTS (SELECT 1 FROM unnest($3::text[]) d WHERE p.path COLLATE "C" >= d || '/' AND p.path COLLATE "C" < d || '0'))`
-      : 'SELECT path, file_mtime, file_size, kind, title, meta_version FROM pages_index WHERE space_slug = $1',
+      : 'SELECT id, path, file_mtime, file_size, kind, title, meta_version FROM pages_index WHERE space_slug = $1',
     scope ? [space, [...(scope.files ?? [])], [...(scope.dirs ?? [])]] : [space],
   );
   const existingByPath = new Map(existingRows.map((r) => [r.path, r]));
@@ -2268,15 +2406,37 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
   // Property sidecars of boards / PDFs / Office pages (propsSidecar.ts): read once per scan — they are few and
   // small — so a sidecar changed by git is indexed even when its page file did not change.
   // A scoped scan reads just the sidecars of the pages it indexes.
-  const sidecars = scope ? new Map<string, string>() : await propsSidecar.listSidecars(root).catch(() => new Map<string, string>());
+  const isMissingFsErr = (err: unknown): boolean => {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    return code === 'ENOENT' || code === 'ENOTDIR';
+  };
+  const sidecars = scope
+    ? new Map<string, string>()
+    : await propsSidecar.listSidecars(root, () => { scanIncomplete = true; }).catch((err) => {
+        if (isConnectionFailure(err)) throw err;
+        scanIncomplete = true;
+        return new Map<string, string>();
+      });
   const sidecarTextOf = async (relPath: string): Promise<string | null> =>
-    scope ? await propsSidecar.readSidecarText(root, relPath).catch(() => null) : (sidecars.get(relPath) ?? null);
+    scope
+      ? await propsSidecar.readSidecarText(root, relPath, () => { scanIncomplete = true; }).catch((err) => {
+          if (isConnectionFailure(err)) throw err;
+          scanIncomplete = true;
+          return null;
+        })
+      : (sidecars.get(relPath) ?? null);
   // Wave 3: every non-page file the walk meets, for the files index (spaceFiles.ts) — mirrored after the walk.
   const scannedFiles: spaceFiles.ScannedFile[] = [];
   const noteFile = async (abs: string, relPath: string): Promise<void> => {
     if (spaceFiles.isUnlistedFilePath(relPath)) return;
-    const st = await fs.lstat(abs).catch(() => null);
-    if (st?.isFile()) scannedFiles.push({ path: relPath, size: st.size, mtime: st.mtime });
+    let st;
+    try {
+      st = await fs.lstat(abs);
+    } catch (err) {
+      if (!isMissingFsErr(err)) scanIncomplete = true;
+      return;
+    }
+    if (st.isFile()) scannedFiles.push({ path: relPath, size: st.size, mtime: st.mtime });
   };
 
   if (onProgress && !scope) {
@@ -2344,8 +2504,13 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
       onProgress?.({ processedFiles, totalFiles });
     };
 
-    const stat = await fs.stat(abs).catch(() => null);
-    if (!stat) return;
+    let stat;
+    try {
+      stat = await fs.stat(abs);
+    } catch (err) {
+      if (!isMissingFsErr(err)) scanIncomplete = true;
+      return;
+    }
     stillPresent.add(relPath);
 
     const existing = existingByPath.get(relPath);
@@ -2363,7 +2528,7 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
     // after migration 042) is read again even though its bytes did not change, so new metadata reaches old rows.
     // Every kind has metadata now: a document's headings / tags / links, a table's or form's own properties
     // (front matter), a board's / file's sidecar properties — a table that kept its fast path would never get its tags.
-    const metaStale = existing !== undefined && Number(existing.meta_version) < INDEX_META_VERSION;
+    const metaStale = existing !== undefined && (staleMetaPages.has(existing.id) || Number(existing.meta_version) < INDEX_META_VERSION);
     const unchanged =
       existing &&
       existing.file_mtime &&
@@ -2421,7 +2586,12 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
           idsStamped++;
           indexedStat = (await fs.stat(abs).catch(() => null)) ?? stat;
         }
-        await upsertPagesIndexRow(entry, indexedStat.mtime, indexedStat.size, give, ruled.get(entry.id));
+        await upsertPagesIndexRow(entry, entry.contentUnread ? null : indexedStat.mtime, indexedStat.size, give, ruled.get(entry.id));
+        touched.upsertedPageIds.add(entry.id);
+        if (entry.contentUnread) {
+          scanIncomplete = true;
+          recordStaleMetaPage(entry.id);
+        }
         if (give) appliedRules.add(give);
         // Adopt legitimate external edits / trash restores into page_file_generations (cluster mode only; no-op in off mode).
         if (!mark.rewritten) await lateWrite.recordExternalFileGeneration(abs).catch(() => undefined);
@@ -2435,8 +2605,16 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
       reportProcessed();
       return;
     }
-    if (!entry) return closeBelow(relPath);
+    if (!entry) {
+      scanIncomplete = true;
+      return closeBelow(relPath);
+    }
     readPaths.push(entry.relPath);
+    touched.linksDirty = true;
+    if (entry.contentUnread) {
+      reportProcessed();
+      return;
+    }
     if (entry.kind === 'doc') pendingMeta.push({ id: entry.id, relPath: entry.relPath, body: entry.body ?? '', frontmatter: entry.frontmatter });
     // A table's / form's own properties, a board's / file's sidecar: tags and `prop:` of the page (no body to parse).
     else if (entry.kind === 'table' || entry.kind === 'form') pendingMeta.push({ id: entry.id, relPath: entry.relPath, body: '', frontmatter: entry.frontmatter ?? {} });
@@ -2457,13 +2635,19 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
    * unless its fingerprint (newest mtime + total size of everything inside) is unchanged. Never walked into.
    */
   async function visitArtifactDir(abs: string, relPath: string): Promise<void> {
-    const st = await fs.lstat(abs).catch(() => null);
-    if (!st?.isDirectory()) return;
-    const fingerprint = await artifactBundle.bundleFingerprint(abs);
+    let st;
+    try {
+      st = await fs.lstat(abs);
+    } catch (err) {
+      if (!isMissingFsErr(err)) scanIncomplete = true;
+      return;
+    }
+    if (!st.isDirectory()) return;
+    const fingerprint = await artifactBundle.bundleFingerprint(abs, () => { scanIncomplete = true; });
     if (keptOut(relPath)) return;
     stillPresent.add(relPath);
     const existing = existingByPath.get(relPath);
-    const metaStale = existing !== undefined && Number(existing.meta_version) < INDEX_META_VERSION;
+    const metaStale = existing !== undefined && (staleMetaPages.has(existing.id) || Number(existing.meta_version) < INDEX_META_VERSION);
     if (
       existing &&
       existing.kind === 'artifact' &&
@@ -2485,7 +2669,12 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
       if (entry) {
         const rule = restoredAccess ? (restoredAccess.byId.get(entry.id) ?? restoredAccess.byPath.get(entry.relPath)) : undefined;
         const give = rule && !appliedRules.has(rule) ? rule : undefined;
-        await upsertPagesIndexRow(entry, fingerprint.mtime, fingerprint.size, give, ruled.get(entry.id));
+        await upsertPagesIndexRow(entry, entry.contentUnread ? null : fingerprint.mtime, fingerprint.size, give, ruled.get(entry.id));
+        touched.upsertedPageIds.add(entry.id);
+        if (entry.contentUnread) {
+          scanIncomplete = true;
+          recordStaleMetaPage(entry.id);
+        }
         if (give) appliedRules.add(give);
       }
     } catch (err) {
@@ -2500,8 +2689,14 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
     }
     processedFiles++;
     onProgress?.({ processedFiles, totalFiles });
-    if (!entry) return;
+    if (!entry) {
+      scanIncomplete = true;
+      await closeBelow(relPath);
+      return;
+    }
     readPaths.push(entry.relPath);
+    touched.linksDirty = true;
+    if (entry.contentUnread) return;
     // The manifest's own keys are the page's properties: tags and `prop:` of the page (no body to parse for links).
     pendingMeta.push({ id: entry.id, relPath: entry.relPath, body: '', frontmatter: entry.frontmatter ?? {} });
   }
@@ -2516,7 +2711,8 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
     let dirents;
     try {
       dirents = await fs.readdir(absDir, { withFileTypes: true });
-    } catch {
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT' || relDir !== '') scanIncomplete = true;
       return;
     }
     const names = new Set(dirents.map((d) => d.name));
@@ -2624,6 +2820,10 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
   // Paths whose page went away (or moved: its row now carries the new path): links that meant them are re-resolved.
   // (A scoped scan has not seen the rest of the space, so it removes nothing.)
   const removedPaths = scope ? [] : existingRows.map((r) => r.path).filter((p) => !stillPresent.has(p));
+  if (removedPaths.length > 0) touched.linksDirty = true;
+  if (!scope && !overlapped()) {
+    for (const r of existingRows) if (!stillPresent.has(r.path)) clearStaleMetaPageIfCurrent(r.id, scanGen);
+  }
   if (!scope && removedPaths.length > 0) {
     // External deletions (including trash moves outside the protocol): record tombstones in cluster mode.
     for (const rel of removedPaths) {
@@ -2656,8 +2856,11 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
       arrived = synced.added;
       indexedFiles = synced.total;
     }
+    if (filePaths.length > 0) touched.linksDirty = true;
   } catch (err) {
+    recordStaleLinksSpace(space);
     if (isConnectionFailure(err)) throw err;
+    scanIncomplete = true;
     // eslint-disable-next-line no-console
     console.error(`[scan] ${space}: could not update the files index:`, err);
   }
@@ -2674,13 +2877,21 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
       for (const row of rows) {
         if (queued.has(row.id)) continue;
         const data = propsSidecar.parseSidecar(sidecars.get(row.path) ?? null).data;
-        if (sameJson(data, row.frontmatter ?? {})) continue;
+        if (!staleMetaPages.has(row.id) && sameJson(data, row.frontmatter ?? {})) continue;
         // A canvas is indexed from its cards as well: re-read them, or the property change would wipe its links.
-        const canvas = row.kind === 'canvas' ? ((await readCanvasDocument(path.join(root, row.path))) ?? { nodes: [], edges: [] }) : undefined;
+        let canvasReadFailed = false;
+        const canvas = row.kind === 'canvas' ? ((await readCanvasDocument(path.join(root, row.path), () => { canvasReadFailed = true; })) ?? { nodes: [], edges: [] }) : undefined;
+        if (canvasReadFailed) {
+          scanIncomplete = true;
+          recordStaleMetaPage(row.id);
+          continue;
+        }
+        touched.pendingMetaIds.add(row.id);
         pendingMeta.push({ id: row.id, relPath: row.path, body: '', frontmatter: data, canvas });
       }
     } catch (err) {
       if (isConnectionFailure(err)) throw err;
+      scanIncomplete = true;
       // eslint-disable-next-line no-console
       console.error(`[scan] ${space}: could not compare the property sidecars:`, err);
     }
@@ -2691,35 +2902,73 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
   // with a yield between them (indexV2/parse.ts parsePageMetaAsync), and each body is let go once indexed.
   if (scope) {
     // A handful of pages (a copy): written together, a few statements instead of a dozen round trips each.
+    const failedMetaIds = new Set<string>();
     await pageIndex.indexPagesMeta(
       pendingMeta.map((p) => ({ page: { id: p.id, space, relPath: p.relPath }, body: p.body, frontmatter: p.frontmatter, canvas: p.canvas })),
       (page, err) => {
+        scanIncomplete = true;
+        failedMetaIds.add(page.id);
+        recordStaleMetaPage(page.id);
         // eslint-disable-next-line no-console
         console.error(`[index] failed to index ${space}/${page.relPath}:`, err);
       },
     );
+    for (const p of pendingMeta) {
+      if (failedMetaIds.has(p.id)) continue;
+      if (overlapped()) {
+        recordStaleMetaPage(p.id);
+      } else {
+        touched.indexedMetaIds.add(p.id);
+        clearStaleMetaPageIfCurrent(p.id, scanGen);
+      }
+    }
   } else {
     for (const p of pendingMeta) {
       const page = { id: p.id, space, relPath: p.relPath };
+      let ok = true;
       await (p.canvas ? pageIndex.indexCanvasMeta(page, p.canvas, p.frontmatter) : pageIndex.indexPageMeta(page, p.body, p.frontmatter)).catch((err) => {
+        ok = false;
+        scanIncomplete = true;
+        recordStaleMetaPage(page.id);
         // eslint-disable-next-line no-console
         console.error(`[index] failed to index ${space}/${p.relPath}:`, err);
       });
+      if (ok) {
+        if (overlapped()) {
+          recordStaleMetaPage(p.id);
+        } else {
+          touched.indexedMetaIds.add(p.id);
+          clearStaleMetaPageIfCurrent(p.id, scanGen);
+        }
+      }
       p.body = '';
     }
   }
   // Phase 2: resolve against the pages as they are now. Only when something changed, so an idle rescan stays free;
   // a small change resolves just the links it can affect, a big one (a first scan, a pull) the whole space.
-  if (readPaths.length > 0 || removedPaths.length > 0 || filePaths.length > 0) {
+  const forceFullResolve = !scope && staleLinksSpaces.has(space);
+  if (forceFullResolve || readPaths.length > 0 || removedPaths.length > 0 || filePaths.length > 0) {
     const changedPaths = [...readPaths, ...removedPaths, ...filePaths];
     const resolveScope: pageIndex.ResolveScope =
-      changedPaths.length > pageIndex.SCOPED_RESOLVE_MAX_PATHS
+      forceFullResolve || changedPaths.length > pageIndex.SCOPED_RESOLVE_MAX_PATHS
         ? 'all'
         : { sourceIds: pendingMeta.map((p) => p.id), changedPaths, targetIds: pendingMeta.map((p) => p.id) };
+    let resolveOk = true;
     await pageIndex.resolveLinks(space, resolveScope).catch((err) => {
+      resolveOk = false;
+      scanIncomplete = true;
+      recordStaleLinksSpace(space);
       // eslint-disable-next-line no-console
       console.error(`[index] failed to resolve the links of ${space}:`, err);
     });
+    if (resolveOk) {
+      if (overlapped()) {
+        recordStaleLinksSpace(space);
+      } else {
+        touched.linksDirty = false;
+        if (resolveScope === 'all') clearStaleLinksSpaceIfCurrent(space, scanGen);
+      }
+    }
   }
   // A file that arrives where only a restricted page shows or holds it is that page's from the start.
   if (arrived.length > 0) await adoptAfterChange(space, { candidates: arrived, keepPublished: true });
@@ -2730,6 +2979,7 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
     const ignored = (rel: string): boolean => ignoredAtRoot(rel.split('/')[0], rel.includes('/'));
     for (const id of pending.arrived) {
       await restoring.completeRestore(id, ignored).catch((err) => {
+        scanIncomplete = true;
         // eslint-disable-next-line no-console
         console.error(`[scan] ${space}: could not complete a restore from the trash:`, err);
       });
@@ -2743,7 +2993,7 @@ async function scanSpaceImpl(space: string, onProgress?: (progress: ScanProgress
     // eslint-disable-next-line no-console
     console.warn(`[scan] ${space}: ${skippedUnsupported} .markdown file(s) skipped — only .md and .mdx files become pages`);
   }
-  return stats;
+  return { ok: failedFiles === 0 && !withheldNew && !scanIncomplete, stats };
 }
 
 /**
@@ -3774,6 +4024,9 @@ async function writeNewPage(body: CreatePageBody, initial?: CreatePageInitial, l
     const entry = await getEntry(id);
     if (!entry) throw new Error('internal: page created but not indexed');
     return toPageMeta(entry);
+  }).catch((err) => {
+    markSpaceNeedsScan(body.space);
+    throw err;
   });
 }
 
@@ -3838,9 +4091,14 @@ export async function writeBaseRaw(id: string, transform: (current: string, entr
     const next = await transform(current, entry);
     if (next === null || next === current) return { entry, text: current, written: false };
     await writeFileAtomic(entry.absPath, next);
-    const stat = await fs.stat(entry.absPath);
-    await query('UPDATE pages_index SET file_mtime = $2, file_size = $3, updated_at = $4 WHERE id = $1', [id, stat.mtime, stat.size, stat.mtime.toISOString()]);
-    return { entry: await requireEntry(id), text: next, written: true };
+    try {
+      const stat = await fs.stat(entry.absPath);
+      await query('UPDATE pages_index SET file_mtime = $2, file_size = $3, updated_at = $4 WHERE id = $1', [id, stat.mtime, stat.size, stat.mtime.toISOString()]);
+      return { entry: await requireEntry(id), text: next, written: true };
+    } catch (err) {
+      markSpaceNeedsScan(entry.space);
+      throw err;
+    }
   });
 }
 
@@ -3859,10 +4117,15 @@ export async function writeFilePageBytes(id: string, bytes: Buffer): Promise<Pag
   if (entry.kind !== 'pdf' && entry.kind !== 'office') throw badRequest('page is not a pdf/office file');
   return withSpaceLock(entry.space, async () => {
     await writeFileAtomic(entry.absPath, bytes);
-    const stat = await fs.stat(entry.absPath);
-    const updatedAt = stat.mtime.toISOString();
-    await query('UPDATE pages_index SET file_mtime = $2, file_size = $3, updated_at = $4 WHERE id = $1', [id, stat.mtime, stat.size, updatedAt]);
-    return toPageMeta(await requireEntry(id));
+    try {
+      const stat = await fs.stat(entry.absPath);
+      const updatedAt = stat.mtime.toISOString();
+      await query('UPDATE pages_index SET file_mtime = $2, file_size = $3, updated_at = $4 WHERE id = $1', [id, stat.mtime, stat.size, updatedAt]);
+      return toPageMeta(await requireEntry(id));
+    } catch (err) {
+      markSpaceNeedsScan(entry.space);
+      throw err;
+    }
   });
 }
 
@@ -4473,22 +4736,31 @@ export async function setSpaceGitToken(space: string, token: string): Promise<vo
 export async function patchEntryContent(entry: PageIndexEntry, newBody: string): Promise<PageMeta> {
   // A doc's front matter lives in the file only (never in the body or the CRDT): read once, for the title
   // fallback and for the page index.
-  const frontmatter = entry.kind === 'doc' ? await readFrontmatterData(entry.absPath) : undefined;
-  const title = extractH1(newBody) ?? validStringField(frontmatter?.title) ?? titleFallback(entry.relPath, entry.kind);
-  const updatedAt = new Date().toISOString();
-  await query(
-    `UPDATE pages_index SET
-       title = $2, updated_at = $3, plain_text = $4,
-       tsv = setweight(to_tsvector('simple', ${parserSafe("unaccent(folio_cjk_split($2))")}), 'A') || setweight(to_tsvector('simple', ${parserSafe("unaccent(folio_cjk_split(coalesce($4, '')))")}), 'B')
-     WHERE id = $1`,
-    [entry.id, title, updatedAt, entry.kind === 'doc' ? docIndexText(newBody) : newBody],
-  );
-  entry.body = newBody;
-  entry.title = title;
-  entry.updatedAt = updatedAt;
-  // Index v2: headings, blocks, tags and links of a document, its own links resolved (tables/forms carry none).
-  if (entry.kind === 'doc') await pageIndex.reindexSavedPage({ id: entry.id, space: entry.space, relPath: entry.relPath }, newBody, frontmatter);
-  return toPageMeta(entry);
+  try {
+    const frontmatter = entry.kind === 'doc' ? await readFrontmatterData(entry.absPath) : undefined;
+    const title = extractH1(newBody) ?? validStringField(frontmatter?.title) ?? titleFallback(entry.relPath, entry.kind);
+    const updatedAt = new Date().toISOString();
+    await query(
+      `UPDATE pages_index SET
+         title = $2, updated_at = $3, plain_text = $4,
+         tsv = setweight(to_tsvector('simple', ${parserSafe("unaccent(folio_cjk_split($2))")}), 'A') || setweight(to_tsvector('simple', ${parserSafe("unaccent(folio_cjk_split(coalesce($4, '')))")}), 'B')
+       WHERE id = $1`,
+      [entry.id, title, updatedAt, entry.kind === 'doc' ? docIndexText(newBody) : newBody],
+    );
+    entry.body = newBody;
+    entry.title = title;
+    entry.updatedAt = updatedAt;
+    // Index v2: headings, blocks, tags and links of a document, its own links resolved (tables/forms carry none).
+    if (entry.kind === 'doc') {
+      if (!(await pageIndex.reindexSavedPage({ id: entry.id, space: entry.space, relPath: entry.relPath }, newBody, frontmatter))) {
+        markPageMetaStale(entry.space, entry.id);
+      }
+    }
+    return toPageMeta(entry);
+  } catch (err) {
+    markPageMetaStale(entry.space, entry.id);
+    throw err;
+  }
 }
 
 /**
@@ -4523,7 +4795,10 @@ export function resolveIconCoverOverride(override: string | null | undefined, cu
 async function withDirectPageWrite<T>(id: string, fn: (entry: PageIndexEntry) => Promise<T>): Promise<T> {
   return withDocFileLock(id, async () => {
     const entry = await requireEntry(id);
-    return withSpaceWrite(entry.space, () => fn(entry));
+    return withSpaceWrite(entry.space, () => fn(entry)).catch((err) => {
+      markSpaceNeedsScan(entry.space);
+      throw err;
+    });
   });
 }
 
@@ -4772,6 +5047,7 @@ async function writeLockedDocBody(
     const meta = await patchEntryContent(entry, markdown);
     return { meta, written: true, bodies: before === undefined ? undefined : { before, after: matter(next).content } };
   } catch (err) {
+    markSpaceNeedsScan(entry.space);
     throw new FileWrittenError(err);
   }
 }
@@ -4802,8 +5078,13 @@ export async function setDocMetadata(entry: PageIndexEntry, patch: { order?: num
     const raw = await lateWrite.readRepoTextFile(fresh.absPath);
     const { body } = splitLeadingFrontmatter(raw);
     await persistDocFrontmatter(fresh.absPath, { id: docFileId(fresh.space, fresh.id), order, status: fresh.explicitStatus, icon, cover }, body, { raw });
-    await query('UPDATE pages_index SET sort_order = COALESCE($2, sort_order), icon = $3, cover = $4 WHERE id = $1',
-      [entry.id, patch.order ?? null, icon ?? null, cover ?? null]);
+    try {
+      await query('UPDATE pages_index SET sort_order = COALESCE($2, sort_order), icon = $3, cover = $4 WHERE id = $1',
+        [entry.id, patch.order ?? null, icon ?? null, cover ?? null]);
+    } catch (err) {
+      markSpaceNeedsScan(fresh.space);
+      throw err;
+    }
   }));
 }
 
@@ -5000,7 +5281,12 @@ async function writeLockedBoardSvg(entry: PageIndexEntry, svg: string, force: bo
   const { id: carried, title, icon } = splitBoardHeader(current);
   await writeFileAtomic(entry.absPath, withBoardHeader(svg, boardFileId(entry.id, carried), entry.explicitOrder, title, icon));
   const updatedAt = new Date().toISOString();
-  await query('UPDATE pages_index SET updated_at = $2 WHERE id = $1', [id, updatedAt]);
+  try {
+    await query('UPDATE pages_index SET updated_at = $2 WHERE id = $1', [id, updatedAt]);
+  } catch (err) {
+    markSpaceNeedsScan(entry.space);
+    throw err;
+  }
   entry.updatedAt = updatedAt;
   return toPageMeta(entry);
 }
@@ -5101,6 +5387,7 @@ async function writeLockedTable(entry: PageIndexEntry, doc: TableDoc, raw: strin
     await noted();
     return await indexTableDoc(entry, doc);
   } catch (err) {
+    markSpaceNeedsScan(entry.space);
     throw new FileWrittenError(err);
   }
 }
@@ -5246,13 +5533,18 @@ async function modifyForm(id: string, change: (current: FormDoc) => FormDoc, bef
     const title = (next.title && singleLine(next.title)) || titleFallback(entry.relPath, 'form');
     const updatedAt = new Date().toISOString();
     const plainText = formDocToPlainText(next);
-    await query(
-      `UPDATE pages_index SET
-         title = $2, updated_at = $3, plain_text = $4,
-         tsv = setweight(to_tsvector('simple', ${parserSafe("unaccent(folio_cjk_split($2))")}), 'A') || setweight(to_tsvector('simple', ${parserSafe("unaccent(folio_cjk_split(coalesce($4, '')))")}), 'B')
-       WHERE id = $1`,
-      [id, title, updatedAt, plainText],
-    );
+    try {
+      await query(
+        `UPDATE pages_index SET
+           title = $2, updated_at = $3, plain_text = $4,
+           tsv = setweight(to_tsvector('simple', ${parserSafe("unaccent(folio_cjk_split($2))")}), 'A') || setweight(to_tsvector('simple', ${parserSafe("unaccent(folio_cjk_split(coalesce($4, '')))")}), 'B')
+         WHERE id = $1`,
+        [id, title, updatedAt, plainText],
+      );
+    } catch (err) {
+      markSpaceNeedsScan(entry.space);
+      throw err;
+    }
     entry.title = title;
     entry.updatedAt = updatedAt;
     entry.body = plainText;
@@ -5500,6 +5792,7 @@ export async function movePageTracked(id: string, toParentPathRaw: string): Prom
         throw err;
       }
     }
+    markSpaceNeedsScan(space);
     await claimIdsForMove(space, srcAbs, destAbs);
     if (childDirSrcAbs && childDirDestAbs) await claimIdsForMove(space, childDirSrcAbs, childDirDestAbs);
     if (entry.isIndex) await moveWaitingRules(space, srcAbs, destAbs);
@@ -6196,10 +6489,15 @@ async function copyPageInternal(
     await dropRules(holds);
     await recordCopiedFiles(source.space, toSpace, copied, filesCopied, scope);
     return { meta: toPageMeta(await requireEntry(copiedId)), copiedIds: copied.map((c) => c.copyId) };
-  }).finally(async () => {
-    // A copy that failed leaves its temporary rules: the next scan applies them.
-    for (const release of releases) await release();
-  });
+  })
+    .catch((err) => {
+      markSpaceNeedsScan(toSpace);
+      throw err;
+    })
+    .finally(async () => {
+      // A copy that failed leaves its temporary rules: the next scan applies them.
+      for (const release of releases) await release();
+    });
 }
 
 /** The folder that holds the child pages of `page` ('' for the space's root page). */
@@ -6542,6 +6840,7 @@ export async function renamePageSlug(id: string, rawSlug: string): Promise<SlugR
         throw err;
       }
     }
+    markSpaceNeedsScan(space);
     await claimIdsForMove(space, srcAbs, destAbs);
     if (childDirSrcAbs && childDirDestAbs) await claimIdsForMove(space, childDirSrcAbs, childDirDestAbs);
     if (entry.isIndex) await moveWaitingRules(space, srcAbs, destAbs);
@@ -7113,6 +7412,7 @@ export async function deletePage(id: string, deletedBy: string | null, assertMay
       throw err;
     }
 
+    markSpaceNeedsScan(space);
     await propsSidecar.removeSidecars(root, props);
 
     await scanSpace(space);
@@ -7372,7 +7672,10 @@ async function writeRepoAsset(space: string, originalName: string, data: Buffer,
     record && { claim: (name) => record.claim(`assets/${name}`), release: (name) => record.release(`assets/${name}`) },
   );
   // Indexed as a file right away (wave 3): the embed the editor inserts next resolves to it without waiting for a scan.
-  await spaceFiles.recordFile(space, `assets/${finalName}`, absPath);
+  if (!(await spaceFiles.recordFile(space, `assets/${finalName}`, absPath))) {
+    recordStaleLinksSpace(space);
+    markSpaceNeedsScan(space);
+  }
   return { url: `/files/${space}/assets/${finalName}`, path: `assets/${finalName}` };
 }
 

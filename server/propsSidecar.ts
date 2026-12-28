@@ -28,7 +28,8 @@ import type { PageKind } from '../shared/contracts.js';
 import { readFrontmatterBlock, writeFrontmatterKeys, type FrontmatterKeyEdit } from './frontmatter.js';
 import { writeFileAtomic } from './atomicWrite.js';
 import { readRepoTextFile, removeRepoPath, repairIfStaleLateWrite } from './cluster/lateWrite.js';
-import { isInsideOwnRepo } from './repoBoundary.js';
+import { assertInsideOwnRepo } from './repoBoundary.js';
+import { HttpError } from './errors.js';
 
 export const SIDECAR_DIR = '.folio';
 export const SIDECAR_SUFFIX = '.props.yaml';
@@ -63,18 +64,30 @@ function absOf(contentRoot: string, rel: string): string {
   return path.join(contentRoot, ...rel.split('/'));
 }
 
+const isMissingFsErr = (err: unknown): boolean => {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+};
+
 /** Every directory from `.folio` down to `relDir` is a real directory (true when one is missing: nothing to read, mkdir makes real ones). */
-async function dirsAreSafe(contentRoot: string, relDir: string): Promise<boolean> {
+async function dirsAreSafe(contentRoot: string, relDir: string, onReadError?: () => void): Promise<boolean> {
   // lstat below sees links under the content root, not a content root that is one itself.
-  if (!(await isInsideOwnRepo(path.join(contentRoot, relDir)))) return false;
+  try {
+    await assertInsideOwnRepo(path.join(contentRoot, relDir));
+  } catch (err) {
+    if (!(err instanceof HttpError)) onReadError?.();
+    return false;
+  }
   let abs = contentRoot;
   for (const part of relDir.split('/')) {
     abs = path.join(abs, part);
     try {
       const st = await fs.lstat(abs);
       if (st.isSymbolicLink() || !st.isDirectory()) return false;
-    } catch {
-      return true;
+    } catch (err) {
+      if (isMissingFsErr(err)) return true;
+      onReadError?.();
+      return false;
     }
   }
   return true;
@@ -87,10 +100,10 @@ export async function ensureSidecarDirs(contentRoot: string, relDir: string): Pr
 }
 
 /** The sidecar's text, or null (none, too big, a symlink, under a symlinked folder). */
-export async function readSidecarText(contentRoot: string, pageRelPath: string): Promise<string | null> {
+export async function readSidecarText(contentRoot: string, pageRelPath: string, onReadError?: () => void): Promise<string | null> {
   if (unsafeRel(pageRelPath)) return null;
   const rel = sidecarRelPath(pageRelPath);
-  if (!(await dirsAreSafe(contentRoot, path.posix.dirname(rel)))) return null;
+  if (!(await dirsAreSafe(contentRoot, path.posix.dirname(rel), onReadError))) return null;
   const abs = absOf(contentRoot, rel);
   // Repair stale late-writes (including a stale unlink or oversized write) before lstat, and let DB/lease errors propagate.
   await repairIfStaleLateWrite(abs);
@@ -190,13 +203,19 @@ export async function putSidecarText(contentRoot: string, pageRelPath: string, t
   return rel;
 }
 
-/** Every sidecar of the content root: page path -> text (unreadable ones are left out). */
-export async function listSidecars(contentRoot: string): Promise<Map<string, string>> {
+/** Every sidecar of the content root: page path -> text (unreadable ones are left out; `onReadError` is called on non-ENOENT read errors). */
+export async function listSidecars(contentRoot: string, onReadError?: () => void): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   const root = absOf(contentRoot, SIDECAR_DIR);
-  if (!(await dirsAreSafe(contentRoot, SIDECAR_DIR))) return out;
+  if (!(await dirsAreSafe(contentRoot, SIDECAR_DIR, onReadError))) return out;
   async function walk(absDir: string, relDir: string): Promise<void> {
-    const dirents = await fs.readdir(absDir, { withFileTypes: true }).catch(() => []);
+    let dirents;
+    try {
+      dirents = await fs.readdir(absDir, { withFileTypes: true });
+    } catch (err) {
+      if (!isMissingFsErr(err)) onReadError?.();
+      return;
+    }
     for (const dirent of dirents) {
       const rel = `${relDir}/${dirent.name}`;
       if (dirent.isDirectory()) {
@@ -209,10 +228,19 @@ export async function listSidecars(contentRoot: string): Promise<Map<string, str
       const abs = path.join(absDir, dirent.name);
       // Repair before lstat and let DB/lease errors propagate; isolate per-file FS read errors so one unreadable sidecar never drops the rest.
       await repairIfStaleLateWrite(abs);
-      const st = await fs.lstat(abs).catch(() => null);
-      if (!st || !st.isFile() || st.size > SIDECAR_MAX_BYTES) continue;
+      let st;
+      try {
+        st = await fs.lstat(abs);
+      } catch (err) {
+        if (!isMissingFsErr(err)) onReadError?.();
+        continue;
+      }
+      if (!st.isFile() || st.size > SIDECAR_MAX_BYTES) continue;
       const text = await readRepoTextFile(abs).catch((err) => {
-        if (['ENOENT', 'EISDIR', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO'].includes(err?.code)) return null;
+        if (['ENOENT', 'EISDIR', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO'].includes(err?.code)) {
+          if (!isMissingFsErr(err)) onReadError?.();
+          return null;
+        }
         throw err;
       });
       if (text !== null) out.set(pageRel, text);

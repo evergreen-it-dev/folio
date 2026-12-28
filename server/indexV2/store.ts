@@ -566,28 +566,33 @@ async function fileTargets(pageId: string): Promise<string[]> {
 /**
  * Phase 1 + the cheap phase 2 for one saved document: its own links, the
  * fragments of links into it. Errors are logged, never thrown into the save.
+ * Returns false when indexing failed so the caller can mark the page stale.
  */
 /** reindexSavedPage for a canvas page (its properties changed): its cards are indexed again with the new front matter. */
-export async function reindexSavedCanvas(page: IndexedPage, doc: CanvasDocument, frontmatter: Record<string, unknown> | null | undefined): Promise<void> {
+export async function reindexSavedCanvas(page: IndexedPage, doc: CanvasDocument, frontmatter: Record<string, unknown> | null | undefined): Promise<boolean> {
   try {
     const before = await fileTargets(page.id);
     await indexCanvasMeta(page, doc, frontmatter);
     await resolveLinks(page.space, { sourceIds: [page.id], targetIds: [page.id] });
     await followLinks(page, before);
+    return true;
   } catch (err) {
     // eslint-disable-next-line no-console
     console.error(`[index] failed to index ${page.space}/${page.relPath}:`, err);
+    return false;
   }
 }
 
-export async function reindexSavedPage(page: IndexedPage, body: string, frontmatter: Record<string, unknown> | null | undefined): Promise<void> {
+export async function reindexSavedPage(page: IndexedPage, body: string, frontmatter: Record<string, unknown> | null | undefined): Promise<boolean> {
   try {
     const before = await fileTargets(page.id);
     await indexPageMeta(page, body, frontmatter);
     await resolveLinks(page.space, { sourceIds: [page.id], targetIds: [page.id] });
     await followLinks(page, before);
+    return true;
   } catch (err) {
     // eslint-disable-next-line no-console
     console.error(`[index] failed to index ${page.space}/${page.relPath}:`, err);
+    return false;
   }
 }

@@ -330,8 +330,23 @@ it are dropped until it reloads.
   migration runner lifts it for its own connection, and deleting a space raises
   it for its one cascading statement. Taking the version from Git
   (`resetSpaceToRemote`) flushes every room, closing ones included, then pauses
-  the saves of the space (`withSpaceSavesPaused`), and so does the fetch and merge
-  of a sync (`performSync`): a live room's save is refused and retried after; a
+  the saves of the space (`withSpaceSavesPaused`), and so does the merge of a
+  sync (`performSync`) when the fetch brings new remote commits or the space
+  has not yet completed a clean full scan in this process (`isSpaceFullyScanned`
+  in `storage.ts`, cleared on boot, cluster fence, at the start of every full
+  or scoped scan, before a merge, reset or conflict resolution, and after a
+  page write, move, rename, delete, copy, upload or import that failed
+  part-way, and set only when a scan finishes with zero failed, withheld,
+  unread-directory or skipped files and without overlapping another scan or a
+  concurrent repo mutation; overlapping or failed work also marks affected
+  pages and link resolution stale so the next scan refreshes them even if file
+  stats match). When `isSpaceFullyScanned(space)` is true,
+  `origin/<branch>` is already an ancestor of `HEAD` and no merge is in
+  progress, `performSync` skips the pause and rescan while still retrying
+  held-back rooms and settling, committing and pushing edits made during the
+  fetch (files modified directly on disk in `data/repos` outside Folio after a
+  clean scan are picked up on restart or via space rescan, not by a no-op
+  sync): a live room's save is refused and retried after; a
   room that closes during the pause stores only its snapshot (no pending hash,
   no file), so its next open finds the reset or merged file matching none of its
   hashes, takes it as an outside edit, and keeps the room text in the backup.

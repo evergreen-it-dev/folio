@@ -561,7 +561,14 @@ async function renameOwnPropertyTag(entry: storage.PageIndexEntry, from: string,
       return next;
     });
     if (!written) return undefined;
-    await reindexSavedPage(ref, '', own);
+    try {
+      if (!(await reindexSavedPage(ref, '', own))) {
+        storage.markPageMetaStale(entry.space, entry.id);
+      }
+    } catch (err) {
+      storage.markSpaceNeedsScan(entry.space);
+      throw err;
+    }
     return entry.absPath;
   }
   if (entry.kind === 'artifact') {
@@ -583,8 +590,15 @@ async function renameOwnPropertyTag(entry: storage.PageIndexEntry, from: string,
   if (renamed === undefined) return undefined;
   const next = unwrapSidecar(renamed);
   await putSidecarText(root, entry.relPath, next);
-  await query('UPDATE pages_index SET updated_at = $2 WHERE id = $1', [entry.id, new Date().toISOString()]);
-  await storage.reindexSidecarProperties(entry, parseSidecar(next).data);
+  try {
+    await query('UPDATE pages_index SET updated_at = $2 WHERE id = $1', [entry.id, new Date().toISOString()]);
+    if (!(await storage.reindexSidecarProperties(entry, parseSidecar(next).data))) {
+      storage.markPageMetaStale(entry.space, entry.id);
+    }
+  } catch (err) {
+    storage.markSpaceNeedsScan(entry.space);
+    throw err;
+  }
   return path.join(root, ...sidecarRelPath(entry.relPath).split('/'));
 }
 
@@ -613,8 +627,15 @@ async function renamePageTag(entry: storage.PageIndexEntry, from: string, to: st
     await collab.flushDoc(entry.id);
   } else {
     // Only the front matter changed: rebuild the page's index rows and stamp the change.
-    await query('UPDATE pages_index SET updated_at = $2 WHERE id = $1', [entry.id, new Date().toISOString()]);
-    await reindexSavedPage({ id: entry.id, space: entry.space, relPath: entry.relPath }, currentBody, matter(nextRaw!, {}).data as Record<string, unknown>);
+    try {
+      await query('UPDATE pages_index SET updated_at = $2 WHERE id = $1', [entry.id, new Date().toISOString()]);
+      if (!(await reindexSavedPage({ id: entry.id, space: entry.space, relPath: entry.relPath }, currentBody, matter(nextRaw!, {}).data as Record<string, unknown>))) {
+        storage.markPageMetaStale(entry.space, entry.id);
+      }
+    } catch (err) {
+      storage.markSpaceNeedsScan(entry.space);
+      throw err;
+    }
   }
   return true;
 }

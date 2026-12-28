@@ -2,6 +2,12 @@
 
 Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- **Periodic and manual Git sync no longer pauses space writes or rescans the space when the remote brought no new commits.** Once a space has completed a clean full scan in the current process and `origin/<branch>` is already merged into `HEAD`, `performSync` skips `withSpaceSavesPaused`, `mergeFetchedRemote` and `scanMergedSpace`, while still retrying held-back open rooms and committing and pushing edits made during the fetch. If any scan (boot, merge, reset, conflict resolution, or page-write full or scoped scan) failed, had per-file or directory-read errors, overlapped with another scan or a concurrent repo mutation, or was skipped, the next sync still runs a full scan to catch up (re-reading any pages and re-resolving any links touched during overlapping or failed work). Files edited directly on disk in `data/repos` outside Folio after a clean scan are picked up on restart or by a space rescan rather than by a no-op sync.
+
 ## [0.4.19] - 2026-12-28
 
 Migrations 089 and 090 run on start.

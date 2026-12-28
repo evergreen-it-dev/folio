@@ -46,11 +46,22 @@ export interface BundleFile {
   mtimeMs: number;
 }
 
+const isMissingFsErr = (err: unknown): boolean => {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+};
+
+/** Permanent path-invalid errors on an artifact entry (missing, symlink loop, overlong name, directory): never transient read failures. */
+const isInvalidEntryFsErr = (err: unknown): boolean => {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP' || code === 'ENAMETOOLONG' || code === 'EISDIR';
+};
+
 /**
  * Every regular file of the bundle (the manifest included), sorted by path. Symlinks and
  * dot entries are skipped (never served, never zipped). Stops after `limit` files.
  */
-export async function listBundleFiles(dirAbs: string, limit = ARTIFACT_LIMITS.maxFiles * 2): Promise<{ files: BundleFile[]; dirMtimeMs: number; truncated: boolean }> {
+export async function listBundleFiles(dirAbs: string, limit = ARTIFACT_LIMITS.maxFiles * 2, onReadError?: () => void): Promise<{ files: BundleFile[]; dirMtimeMs: number; truncated: boolean }> {
   const files: BundleFile[] = [];
   let dirMtimeMs = 0;
   let truncated = false;
@@ -60,14 +71,16 @@ export async function listBundleFiles(dirAbs: string, limit = ARTIFACT_LIMITS.ma
     let st;
     try {
       st = await fs.lstat(abs);
-    } catch {
+    } catch (err) {
+      if (!isMissingFsErr(err)) onReadError?.();
       return;
     }
     dirMtimeMs = Math.max(dirMtimeMs, st.mtimeMs);
     let dirents;
     try {
       dirents = await fs.readdir(abs, { withFileTypes: true });
-    } catch {
+    } catch (err) {
+      if (!isMissingFsErr(err)) onReadError?.();
       return;
     }
     for (const d of dirents) {
@@ -81,8 +94,12 @@ export async function listBundleFiles(dirAbs: string, limit = ARTIFACT_LIMITS.ma
           truncated = true;
           return;
         }
-        const fst = await fs.lstat(childAbs).catch(() => null);
-        if (fst?.isFile()) files.push({ path: childRel, size: fst.size, mtimeMs: fst.mtimeMs });
+        try {
+          const fst = await fs.lstat(childAbs);
+          if (fst.isFile()) files.push({ path: childRel, size: fst.size, mtimeMs: fst.mtimeMs });
+        } catch (err) {
+          if (!isMissingFsErr(err)) onReadError?.();
+        }
       }
     }
   }
@@ -96,8 +113,8 @@ export async function listBundleFiles(dirAbs: string, limit = ARTIFACT_LIMITS.ma
  * file or folder in it, and the total size plus the file count (a file removed and
  * another of the same size added still moves the folder's mtime).
  */
-export async function bundleFingerprint(dirAbs: string): Promise<{ mtime: Date; size: number }> {
-  const { files, dirMtimeMs } = await listBundleFiles(dirAbs);
+export async function bundleFingerprint(dirAbs: string, onReadError?: () => void): Promise<{ mtime: Date; size: number }> {
+  const { files, dirMtimeMs } = await listBundleFiles(dirAbs, undefined, onReadError);
   let mtimeMs = dirMtimeMs;
   let size = 0;
   for (const f of files) {
@@ -157,7 +174,7 @@ export async function readBundleInfo(dirAbs: string): Promise<BundleInfo> {
  * The absolute path of `rel` inside the bundle when it is a regular file reached without
  * crossing a symlink (the bundle directory itself may not be one either); null otherwise.
  */
-export async function resolveBundleFile(dirAbs: string, rel: string): Promise<string | null> {
+export async function resolveBundleFile(dirAbs: string, rel: string, onReadError?: () => void): Promise<string | null> {
   if (!rel || rel.split('/').some((p) => p === '' || p === '.' || p === '..' || p.startsWith('.'))) return null;
   if (/[\u0000\\]/.test(rel)) return null;
   try {
@@ -168,22 +185,36 @@ export async function resolveBundleFile(dirAbs: string, rel: string): Promise<st
     if (real !== wanted) return null;
     const st = await fs.lstat(real);
     return st.isFile() ? real : null;
-  } catch {
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (typeof code === 'string' && !isInvalidEntryFsErr(err)) onReadError?.();
     return null;
   }
 }
 
 /** The text a scan indexes for an artifact: its title, then what a reader sees in the entry page. */
-export async function bundleSearchText(dirAbs: string, info: Pick<BundleInfo, 'manifest'>): Promise<string> {
+export async function bundleSearchText(dirAbs: string, info: Pick<BundleInfo, 'manifest'>, onReadError?: () => void): Promise<string> {
   const m: ArtifactManifest = info.manifest;
   const parts: string[] = [];
   if (m.title) parts.push(m.title);
   if (m.type !== 'embed' && m.entry) {
-    const abs = await resolveBundleFile(dirAbs, m.entry);
+    const abs = await resolveBundleFile(dirAbs, m.entry, onReadError);
     if (abs) {
-      const st = await fs.stat(abs).catch(() => null);
+      let st;
+      try {
+        st = await fs.stat(abs);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | null)?.code;
+        if (typeof code === 'string' && !isInvalidEntryFsErr(err)) onReadError?.();
+        st = null;
+      }
       if (st && st.size <= 8 * 1024 * 1024) {
-        parts.push(htmlVisibleText(await readRepoTextFile(abs).catch(() => '')));
+        try {
+          parts.push(htmlVisibleText(await readRepoTextFile(abs)));
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException | null)?.code;
+          if (typeof code === 'string' && !isInvalidEntryFsErr(err)) onReadError?.();
+        }
       }
     }
   }

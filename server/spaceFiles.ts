@@ -144,18 +144,21 @@ export async function addScannedFiles(space: string, files: readonly ScannedFile
 /**
  * One file written outside a scan (a repo-mode upload): indexed now, and the
  * links that could mean it re-resolved. Best effort — the next scan corrects
- * whatever this misses; never throws.
+ * whatever this misses; never throws. Returns false when indexing failed so
+ * the caller can mark the space as needing a full scan.
  */
-export async function recordFile(space: string, relPath: string, abs: string): Promise<void> {
+export async function recordFile(space: string, relPath: string, abs: string): Promise<boolean> {
   try {
-    if (!storable(relPath) || isUnlistedFilePath(relPath)) return;
-    const st = await fs.lstat(abs).catch(() => null);
-    if (!st || !st.isFile()) return;
+    if (!storable(relPath) || isUnlistedFilePath(relPath)) return true;
+    const st = await fs.lstat(abs);
+    if (!st.isFile()) return true;
     await upsertRows(space, [{ path: relPath, size: st.size, mtime: st.mtime }]);
     await pageIndex.resolveLinks(space, { changedPaths: [relPath] });
+    return true;
   } catch (err) {
     // eslint-disable-next-line no-console
     console.error(`[files] could not index ${space}/${relPath}:`, err);
+    return false;
   }
 }
 
