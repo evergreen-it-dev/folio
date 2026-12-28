@@ -6,11 +6,13 @@
 import { createHash } from 'node:crypto';
 import type { BaseConfig, BaseSourceResponse } from '../../shared/bases/types.js';
 import { BASE_MAX_BYTES } from '../../shared/bases/types.js';
-import { parseBaseConfig } from '../../shared/bases/parse.js';
+import { BaseBudgetError } from '../../shared/bases/evaluate.js';
+import { parseBaseConfig, type BaseParseResult } from '../../shared/bases/parse.js';
 import { updateBaseSource } from '../../shared/bases/writer.js';
 import { badRequest, HttpError } from '../errors.js';
 import * as storage from '../storage.js';
 import type { PageIndexEntry } from '../storage.js';
+import { runWithTimeLimit } from './regexLimit.js';
 
 export function baseEtag(text: string): string {
   return createHash('sha1').update(text, 'utf8').digest('hex');
@@ -23,8 +25,28 @@ export class BaseConflictError extends HttpError {
   }
 }
 
+/** parseBaseConfig under the time limit of a query: every text the server reads as a base goes through here. */
+export function parseBase(text: string): BaseParseResult {
+  try {
+    return runWithTimeLimit(() => parseBaseConfig(text));
+  } catch (err) {
+    if (err instanceof BaseBudgetError) return { config: null, error: { message: 'The base file takes too long to read.' }, warnings: [] };
+    throw err;
+  }
+}
+
+/** `config` written into `current` (writer.ts), under the same limit. */
+function mergeConfig(current: string, config: BaseConfig): string {
+  try {
+    return runWithTimeLimit(() => updateBaseSource(current, config));
+  } catch (err) {
+    if (err instanceof BaseBudgetError) throw badRequest('the base takes too long to write');
+    throw err;
+  }
+}
+
 export function sourceResponse(text: string, canEdit: boolean): BaseSourceResponse {
-  const parsed = parseBaseConfig(text);
+  const parsed = parseBase(text);
   return { source: text, etag: baseEtag(text), config: parsed.config, ...(parsed.error ? { error: parsed.error } : {}), canEdit };
 }
 
@@ -44,9 +66,9 @@ export async function writeBase(
 ): Promise<{ entry: PageIndexEntry; text: string; written: boolean }> {
   return storage.writeBaseRaw(id, (current) => {
     if (body.etag !== undefined && body.etag !== baseEtag(current)) throw new BaseConflictError(sourceResponse(current, true));
-    const next = body.config ? updateBaseSource(current, body.config) : (body.source as string);
+    const next = body.config ? mergeConfig(current, body.config) : (body.source as string);
     if (next.length > BASE_MAX_BYTES) throw badRequest('the base file would be too large');
-    const check = parseBaseConfig(next);
+    const check = parseBase(next);
     if (check.error) throw badRequest(`not a valid base: ${baseErrorText(check.error)}`);
     return next;
   });

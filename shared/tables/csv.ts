@@ -108,6 +108,17 @@ export function parseTsv(text: string): string[][] {
   return parseDelimited(text, '\t');
 }
 
+// ---------- cells that start a formula ----------
+
+/** What a spreadsheet may take for a formula: = + - @ (also full-width) after blanks, or a leading tab or line break. */
+const FORMULA_START = /^(?:[\t\r\n]|[\s\p{Cc}\p{Cf}]*[=+\-@＝＋－＠])/u;
+const PEOPLE = /^@[\p{L}\p{N}._-]+(?:, @[\p{L}\p{N}._-]+)*$/u;
+
+/** The answer of a form's guest may be `=HYPERLINK(…)`: a quote in front makes it text. Numbers and people stay as they are. Reading keeps the quote: nothing in a file says who put it there. */
+export function withFormulaQuote(field: string): string {
+  return FORMULA_START.test(field) && Number.isNaN(Number(field)) && !PEOPLE.test(field) ? `'${field}` : field;
+}
+
 // ---------- RFC 4180 stringify ----------
 
 function fieldNeedsQuote(field: string, delimiter: string): boolean {
@@ -119,7 +130,7 @@ function quoteField(field: string, delimiter: string): string {
 }
 
 export function stringifyDelimited(rows: string[][], delimiter: ',' | '\t' = ','): string {
-  return rows.map((row) => row.map((f) => quoteField(f, delimiter)).join(delimiter)).join('\r\n') + '\r\n';
+  return rows.map((row) => row.map((f) => quoteField(withFormulaQuote(f), delimiter)).join(delimiter)).join('\r\n') + '\r\n';
 }
 
 export function stringifyCsv(rows: string[][]): string {
@@ -195,6 +206,7 @@ const PALETTE: TableColor[] = ['blue', 'green', 'purple', 'orange', 'teal', 'pin
 
 function slugifyColumnId(name: string, index: number, used: Set<string>): string {
   let base = name
+    .slice(0, 500) // the steps below take quadratic time on a long run of `_` or of combining marks
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -205,8 +217,8 @@ function slugifyColumnId(name: string, index: number, used: Set<string>): string
   let candidate = base;
   let n = 2;
   while (used.has(candidate)) {
-    candidate = `${base}_${n}`.slice(0, 32);
-    n++;
+    const suffix = `_${n++}`;
+    candidate = `${base.slice(0, 32 - suffix.length)}${suffix}`;
   }
   used.add(candidate);
   return candidate;

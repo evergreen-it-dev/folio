@@ -9,6 +9,13 @@ describe('markdownTable', () => {
     expect(columnLabel(26)).toBe('AA');
   });
 
+  it('reads column names of up to three letters', () => {
+    expect(parseCellKey('ZZZ1')).toEqual({ row: 0, col: 18_277 });
+    expect(parseCellKey('HZZZ')).toEqual({ row: -1, col: 18_277 });
+    expect(parseCellKey('AAAA1')).toBeNull();
+    expect(parseCellKey('HAAAA')).toBeNull();
+  });
+
   it('round-trips a metadata line', () => {
     const line = '[//]: # (folio-table: bg=A1:yellow,HB:gray; w=1:30%)';
     expect(isTableAttrLine(line)).toBe(true);

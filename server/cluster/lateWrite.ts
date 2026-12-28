@@ -13,10 +13,10 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { getPool, query, queryOne, withTransaction } from '../db/pool.js';
-import { assertInsideOwnRepo, isInsideOwnRepo } from '../repoBoundary.js';
+import { assertInsideOwnRepo, isInsideOwnRepo, isOwnPath, openInOwnRepo, readInOwnRepo } from '../repoBoundary.js';
 import { REPOS_DIR } from '../reposDir.js';
 import { isAtomicTempName, rawWriteFileAtomic, registerRepoWriteHook, type RepoWriteHook } from '../atomicWrite.js';
-import { pageSaving } from '../errors.js';
+import { badRequest, pageSaving } from '../errors.js';
 import * as cluster from './index.js';
 import type { HeldLease } from './index.js';
 import { gitOk, runGit, runGitBytes } from './gitExec.js';
@@ -278,6 +278,17 @@ async function readIfExists(abs: string): Promise<Buffer | null> {
   }
 }
 
+/** readIfExists for a path a sync may have turned into a link, or put one above: then there is no file of ours, and the target is never opened. */
+async function readOwnIfExists(abs: string): Promise<Buffer | null> {
+  try {
+    return await readInOwnRepo(abs);
+  } catch (err) {
+    const { code, status } = err as NodeJS.ErrnoException & { status?: number };
+    if (isEnoent(err) || code === 'EISDIR' || code === 'ENOTDIR' || status === 400) return null;
+    throw err;
+  }
+}
+
 /**
  * Failure-test hook (server/cluster/failover.integration.test.ts, deploy/cluster-test): FOLIO_CLUSTER_TEST_STALL_WRITE=
  * "<marker>=<ms>" holds a write whose bytes contain the marker between its inflight record and its disk write, the
@@ -533,14 +544,22 @@ export async function renameRepoPath(fromAbs: string, toAbs: string): Promise<vo
 
 type CopyFilter = (src: string, dest: string) => boolean | Promise<boolean>;
 
-/** fs.cp (recursive) / fs.copyFile into data/repos. In cluster mode every destination file goes through the write protocol. */
+/** fs.cp (recursive) of a folder, or one file, into data/repos. In cluster mode every destination file goes through the write protocol. */
 export async function copyRepoPath(fromAbs: string, toAbs: string, opts: { filter?: CopyFilter } = {}): Promise<void> {
   await assertInsideOwnRepo(path.dirname(fromAbs));
   await assertInsideOwnRepo(path.dirname(toAbs));
   const st = await fs.lstat(fromAbs);
+  if (st.isDirectory() && !(await isOwnPath(fromAbs))) throw badRequest('this path leads through a symbolic link');
   if (!cluster.isClusterMode() || !isUnderOrEqualRepoRoot(toAbs)) {
     if (st.isDirectory()) await fs.cp(fromAbs, toAbs, { recursive: true, ...(opts.filter ? { filter: opts.filter } : {}) });
-    else await fs.copyFile(fromAbs, toAbs);
+    else {
+      const file = await openInOwnRepo(fromAbs);
+      try {
+        await fs.writeFile(toAbs, file.createReadStream({ autoClose: false }), { mode: (await file.stat()).mode & 0o777 });
+      } finally {
+        await file.close();
+      }
+    }
     return;
   }
   const walk = async (src: string, dest: string): Promise<void> => {
@@ -701,10 +720,10 @@ async function repairInner(loc: RepoLoc, abs: string, lease: HeldLease): Promise
   if (!meta?.has_stale) return { repaired: false, gen };
   // A folder above the file turned into a link out of the space: whatever is there is not this file, leave it alone.
   if (!(await isInsideOwnRepo(path.dirname(abs)))) return { repaired: false, gen };
-  let disk = await readIfExists(abs);
+  let disk = await readOwnIfExists(abs);
   if (disk === null) {
     await restoreParkedBundles(lease.term, loc);
-    disk = await readIfExists(abs);
+    disk = await readOwnIfExists(abs);
   }
 
   if (disk === null) {
@@ -811,14 +830,14 @@ export async function repairStaleLateWritesForSpace(space: string): Promise<numb
 export async function readRepoBytes(abs: string): Promise<Buffer> {
   await assertInsideOwnRepo(abs);
   const loc = cluster.isClusterMode() ? resolveRepoRelPath(abs) : null;
-  if (!loc) return fs.readFile(abs);
+  if (!loc) return readInOwnRepo(abs);
   const lease = requireLease();
   return withLateWritePathLock([loc], async () => {
     // A stalled writer on another pod can still rename after inspection.
     // Use exactly the bytes we checked, including a verified absence.
     const { disk } = await repairInner(loc, abs, lease);
     if (disk === null) throw Object.assign(new Error('file not found'), { code: 'ENOENT', path: abs });
-    return disk ?? fs.readFile(abs);
+    return disk ?? readInOwnRepo(abs);
   });
 }
 
@@ -855,7 +874,7 @@ export async function recordExternalFileGeneration(abs: string, opts: { repairFi
   const repairFirst = opts.repairFirst ?? true;
   await withLateWritePathLock([loc], async () => {
     const inspected = repairFirst ? (await repairInner(loc, abs, lease)).disk : undefined;
-    const disk = inspected === undefined ? await readIfExists(abs) : inspected;
+    const disk = inspected === undefined ? await readOwnIfExists(abs) : inspected;
     const item: GenerationInput = disk
       ? { ...loc, sha: sha256Hex(disk), content: disk.byteLength <= MAX_LOSSLESS_GENERATION_BYTES ? disk : null, tombstone: false, inflightId: null }
       : { ...loc, sha: '', content: null, tombstone: true, inflightId: null };

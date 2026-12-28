@@ -32,24 +32,28 @@ import { compileScanIgnore } from './scanIgnore.js';
 import { badRequest, conflict, forbidden, notFound, spaceSettling } from './errors.js';
 import { redactUrlUserinfo } from '../shared/redactUrl.js';
 import { translitSlug } from './translit.js';
-import { newListenClient, getPool, query, queryOne, withTransaction } from './db/pool.js';
+import { newListenClient, getPool, query, queryOne, withTransaction, type Query } from './db/pool.js';
 import { childPrefixOf } from './access/pageTree.js';
+import { restrictionChain } from './access/roles.js';
 import { childPrefixSql, closedPagesSql, restrictedPlacesSql, restrictionChainSql } from './access/roleSql.js';
+import { visiblePagesSql, type PageViewer } from './accessSql.js';
 import { withSpaceWrite } from './spaceWrites.js';
 import { isAtomicTempName, removeOrphanTempFile, writeFileAtomic, writeFileAtomicExclusive } from './atomicWrite.js';
 import * as lateWrite from './cluster/lateWrite.js';
 import { adoptAfterChange, noteOpenPagesGone } from './fileAdoption.js';
 import { filesThatStayHome, noteTrashedOwners, recordCopies, renameWithRecords, snapshotFileRecords, type CopiedFile, type FileRecordSnapshot } from './fileLifecycle.js';
-import { forgetEarlierPage, markRestrictedOwners } from './fileOwners.js';
+import { forgetEarlierPage, markRestrictedOwners, pathKey } from './fileOwners.js';
+import { isDocLive, isPurgedRoomOpen } from './collab.js';
 import { onSpaceLocked, withSpaceLock } from './db/redis.js';
 import * as links from './links.js';
 import * as pageIndex from './indexV2/store.js';
 import * as git from './git.js';
+import { mayHaveGuest, noteGuestLinks } from './guestLinks.js';
 import { assertGitTokenCanBeStored, setSpaceToken, removeSpaceToken, ensureAskpassScript } from './gitCredentials.js';
 import { encodeCell, isTableParseError, parseTableFile, serializeTableFile } from '../shared/tables/index.js';
 import { deriveFieldsFromColumns, isFormParseError, parseFormFile, serializeFormFile, systemColumns } from '../shared/forms/index.js';
-import { decodeScenePayload, extractScenePayload } from './confluenceWhiteboard.js';
-import { AGENT_FOLDER } from './agentPath.js';
+import { decodeScenePayload, extractScenePayload, SceneTooLargeError } from './confluenceWhiteboard.js';
+import { AGENT_FOLDER, isAgentPath, linksIntoAgentFolder } from './agentPath.js';
 import { serverText } from './serverText.js';
 import { docIndexText, docIndexTextAsync } from './indexText.js';
 import { CANVAS_MAX_BYTES, canvasSearchText, parseJsonCanvas } from '../shared/canvas/index.js';
@@ -71,7 +75,7 @@ export { TRASH_DIR } from './trash/paths.js';
 
 const SERVER_DIR = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(SERVER_DIR, '..');
-import { assertInsideOwnRepo, mkdirInRepo } from './repoBoundary.js';
+import { assertInsideOwnRepo, mkdirInRepo, readInOwnRepo, rootPathCache } from './repoBoundary.js';
 import { REPOS_DIR } from './reposDir.js';
 export { REPOS_DIR };
 const LEGACY_SPACES_DIR = path.join(APP_ROOT, 'data', 'spaces');
@@ -124,7 +128,6 @@ export interface PageIndexEntry {
 // making the extremely-hot spaceDir() async everywhere it's used.
 // ---------------------------------------------------------------------------
 
-const rootPathCache = new Map<string, string>();
 /** Slugs whose `spaces.light_footprint` is set (migration 041): a space whose content root is the repository root that is still "light" — an Obsidian vault. Kept beside rootPathCache, same lifecycle. */
 const lightFootprintCache = new Set<string>();
 
@@ -292,7 +295,16 @@ function sanitizeAssetFilename(original: string): string {
 // `\r?`: a CRLF file's lines keep their "\r" here (bodies are split on "\n"),
 // and `# Title\r` read as no heading at all — the page was titled by its file
 // name until an open normalized the text, and the "new" H1 then auto-renamed the file.
-const H1_RE = /^#[ \t]+(.+?)[ \t]*#*[ \t]*\r?$/;
+// Trimmed with string code: one pattern for both ends takes cubic time on a long run of blanks.
+/** The text of an ATX H1 line without its closing `#`s; '' for any other line. */
+function h1Text(line: string): string {
+  const open = /^#[ \t]+/.exec(line)?.[0].length;
+  if (open === undefined) return '';
+  let end = line.endsWith('\r') ? line.length - 1 : line.length;
+  for (const chars of [' \t', '#']) while (end > open + 1 && chars.includes(line[end - 1])) end--;
+  const text = line.slice(open, end);
+  return /[\r\u2028\u2029]/.test(text) ? '' : text.trim();
+}
 const FENCE_RE = /^(```+|~~~+)/;
 
 /** Line index of the first true ATX H1 (single '#'), skipping fenced code blocks. -1 if none. */
@@ -312,8 +324,7 @@ function findH1LineIndex(lines: string[]): number {
       continue;
     }
     if (inFence) continue;
-    const m = H1_RE.exec(lines[i]);
-    if (m && m[1].trim()) return i;
+    if (h1Text(lines[i])) return i;
   }
   return -1;
 }
@@ -329,7 +340,7 @@ function findH1LineIndex(lines: string[]): number {
 export function extractH1(body: string): string | null {
   const lines = body.split('\n');
   const idx = findH1LineIndex(lines);
-  return idx === -1 ? null : inlineMarkdownToPlainText(H1_RE.exec(lines[idx])![1].trim());
+  return idx === -1 ? null : inlineMarkdownToPlainText(h1Text(lines[idx]));
 }
 
 /** PostgreSQL holds no NUL character. Refused before the write: the file would take it, and the update of the index after it fail. */
@@ -393,8 +404,7 @@ export function replaceFirstH1(body: string, newTitle: string): string {
 export function ensureLeadingTitle(body: string, title: string): string {
   const rest = body.replace(/^(?:[ \t]*\r?\n)+/, '');
   const firstLine = rest.split('\n', 1)[0];
-  const m = H1_RE.exec(firstLine);
-  if (m && m[1].trim()) return body;
+  if (h1Text(firstLine)) return body;
   const heading = `# ${singleLine(title).trim()}`;
   return rest.trim() === '' ? `${heading}\n` : `${heading}\n\n${rest}`;
 }
@@ -676,14 +686,15 @@ function hasExcalidrawScenePayload(svg: string): boolean {
   return svg.slice(start + '<!-- payload-start -->'.length, end).trim().length > 0;
 }
 
-/** Number of live elements in an embedded scene; null means absent/corrupt. */
+/** Number of live elements in an embedded scene; null means absent/corrupt, Infinity a scene too large to read. */
 function excalidrawLiveElementCount(svg: string): number | null {
   const payload = extractScenePayload(svg)?.trim();
   if (!payload) return null;
   try {
     const scene = decodeScenePayload(payload);
     return Array.isArray(scene.elements) ? scene.elements.filter((element) => !element.isDeleted).length : null;
-  } catch {
+  } catch (err) {
+    if (err instanceof SceneTooLargeError) return Infinity;
     // Older Excalidraw exports may store a plain base64 JSON scene.
     try {
       const parsed = JSON.parse(Buffer.from(payload, 'base64').toString('utf8')) as {
@@ -814,11 +825,11 @@ interface RuledPlace {
  * The indexed rows below a restricted page that went from `before` to `entry.relPath`, and whose files went with it.
  * Their paths are rewritten in the transaction that moves the page's row: at no moment is one of them outside the rule.
  */
-async function childrenMovedWith(entry: PageIndexEntry, before: RuledPlace): Promise<{ ids: string[]; paths: string[] }> {
-  const moved = { ids: [] as string[], paths: [] as string[] };
+async function childrenMovedWith(entry: PageIndexEntry, before: RuledPlace): Promise<{ from: string; to: string; ids: string[]; paths: string[] } | undefined> {
   const from = before.prefix;
   const to = childPrefixOf({ path: entry.relPath, kind: entry.kind, isIndex: entry.isIndex });
-  if (!from || !to || from === to) return moved;
+  if (!from || !to || from === to) return undefined;
+  const moved = { from, to, ids: [] as string[], paths: [] as string[] };
   const rows = await query<{ id: string; path: string }>(
     `SELECT id, path FROM pages_index WHERE space_slug = $1 AND path COLLATE "C" >= $2 AND path COLLATE "C" < $3`,
     [entry.space, from, `${from.slice(0, -1)}0`],
@@ -832,6 +843,19 @@ async function childrenMovedWith(entry: PageIndexEntry, before: RuledPlace): Pro
     moved.paths.push(next);
   }
   return moved;
+}
+
+/**
+ * Pages proposed for the folder `from` that a restriction closes go to `to` with it, decided ones included: only their
+ * folder tells who may read them (proposals.ts mayReview). Run in the transaction that moves the rule. The key gives up
+ * the old address, where the same author may now propose another page.
+ */
+async function moveProposedPages(client: PoolClient, space: string, from: string, to: string): Promise<void> {
+  await client.query(
+    `UPDATE page_proposals SET parent_path = rtrim($3 || substr(parent_path || '/', length($2) + 1), '/'), dedupe_key = 'moved:' || id
+      WHERE space_slug = $1 AND page_id IS NULL AND starts_with(parent_path || '/', $2)`,
+    [space, from, to],
+  );
 }
 
 async function upsertPagesIndexRow(entry: PageIndexEntry, fileMtime: Date, fileSize: number, restoredRule?: PageAccessRule, before?: RuledPlace): Promise<void> {
@@ -895,7 +919,7 @@ async function upsertPagesIndexRow(entry: PageIndexEntry, fileMtime: Date, fileS
     await exec(params);
   };
   const moved = before && before.path !== entry.relPath ? await childrenMovedWith(entry, before) : undefined;
-  if (!restoredRule && !moved?.ids.length) {
+  if (!restoredRule && !moved) {
     await upsert((values) => query(sql, values));
     return;
   }
@@ -905,7 +929,8 @@ async function upsertPagesIndexRow(entry: PageIndexEntry, fileMtime: Date, fileS
   await withTransaction(async (client) => {
     await upsert(async (values) => (await client.query(sql, values)).rows);
     if (restoredRule) await insertPageAccess(client, entry.id, restoredRule);
-    if (moved?.ids.length) {
+    if (moved) {
+      await moveProposedPages(client, entry.space, moved.from, moved.to);
       await client.query(
         `UPDATE pages_index p SET path = m.path FROM unnest($1::text[], $2::text[]) AS m(id, path)
           WHERE p.id = m.id AND NOT EXISTS (SELECT 1 FROM pages_index h WHERE h.space_slug = p.space_slug AND h.path = m.path)`,
@@ -938,10 +963,49 @@ async function idHolder(id: string): Promise<{ space_slug: string; path: string 
   return rule && (await hasFile(rule)) ? rule : undefined;
 }
 
+/** Trash items that name page `$1`: as the one deleted, or among those that went with it. */
+const TRASH_NAMES_PAGE = `((t.page_id = $1 AND t.kind <> 'space') OR t.payload->'pages' @> to_jsonb($1::text)
+        OR t.payload->'access' @> jsonb_build_array(jsonb_build_object('pageId', $1::text))
+        OR t.payload->'ids' @> jsonb_build_array(jsonb_build_object('pageId', $1::text)))`;
+/** Trash items that took page `$1` when it was closed. Those made before `closed` name only the pages with a rule of their own. */
+const TRASH_TOOK_CLOSED = `(t.payload->'closed' @> to_jsonb($1::text) OR t.payload->'access' @> jsonb_build_array(jsonb_build_object('pageId', $1::text)))`;
+
+/**
+ * Whether an earlier page, now without an index row, still has something under `id` that another page must not get: an open
+ * room, comments, proposals, artifact state, files. A page being `made` never takes such an id, nor one the trash names. A
+ * file met by a scan may be that page coming back, so there only a deletion that took a restricted page, or in another space,
+ * counts, and a page deleted for good that somebody still has open. A closed page is kept out of git: its id is held even if
+ * nothing is left, for a tab that lost its connection brings its text along when it connects again.
+ */
+async function leftByEarlierPage(id: string, space: string, made: boolean): Promise<boolean> {
+  const row = await queryOne<{ remains: boolean }>(
+    `SELECT EXISTS (SELECT 1 FROM comment_threads WHERE page_id = $1) OR EXISTS (SELECT 1 FROM page_proposals WHERE page_id = $1)
+         OR EXISTS (SELECT 1 FROM page_proposals WHERE result_page_id = $1) OR EXISTS (SELECT 1 FROM artifact_state WHERE page_id = $1)
+         OR EXISTS (SELECT 1 FROM page_files WHERE owner_page_id = $1 AND owner_trash_id IS NOT NULL) AS remains`,
+    [id],
+  );
+  const remains = row!.remains || isDocLive(id);
+  if (made) return remains || !!(await queryOne(`SELECT 1 FROM trash_items t WHERE ${TRASH_NAMES_PAGE}`, [id]));
+  if (isPurgedRoomOpen(id)) return true;
+  // An item being restored gives its ids back.
+  return !!(await queryOne(
+    `SELECT 1 FROM trash_items t WHERE t.restoring IS NULL AND (${TRASH_TOOK_CLOSED} OR ($3 AND ${TRASH_NAMES_PAGE}
+        AND (t.space_slug <> $2 OR jsonb_array_length(COALESCE(t.payload->'access', '[]'::jsonb)) > 0)))`,
+    [id, space, remains],
+  ));
+}
+
+/** Whether the page at `relPath` may have `id`, derived from its path: this page holds it already, or nobody does and nothing is left under it. */
+async function mayHaveDerivedId(id: string, space: string, relPath: string, made: boolean): Promise<boolean> {
+  const holder = await idHolder(id);
+  return holder ? holder.space_slug === space && holder.path === relPath : !(await leftByEarlierPage(id, space, made));
+}
+
 /** True when the file at `relPath` may have `id`: nobody holds it, this file does, or the holder's file is gone from disk — the id follows the file that carries it now. */
 async function adoptAcrossSpaces(id: string, space: string, relPath: string): Promise<boolean> {
   const holder = await idHolder(id);
-  return !holder || (holder.space_slug === space && holder.path === relPath) || !(await hasFile(holder));
+  if (!holder) return !(await leftByEarlierPage(id, space, false));
+  return (holder.space_slug === space && holder.path === relPath) || !(await hasFile(holder));
 }
 
 /**
@@ -1132,8 +1196,7 @@ async function isObsidianVault(dirAbs: string): Promise<boolean> {
 async function unparseableDocId(space: string, relPath: string): Promise<string> {
   for (let attempt = 0; ; attempt++) {
     const id = `unparsed-${createHash('sha1').update(`${space}\0${relPath}${attempt === 0 ? '' : `\0${attempt}`}`).digest('hex').slice(0, 20)}`;
-    const holder = await idHolder(id);
-    if (!holder || (holder.space_slug === space && holder.path === relPath)) return id;
+    if (await mayHaveDerivedId(id, space, relPath, false)) return id;
   }
 }
 
@@ -1184,7 +1247,7 @@ async function carriedId(abs: string): Promise<string | undefined> {
   const kind = pageFileKind(path.basename(abs));
   if (kind !== 'doc' && kind !== 'table' && kind !== 'form' && kind !== 'board') return undefined;
   try {
-    const raw = await fs.readFile(abs, 'utf8');
+    const raw = (await readInOwnRepo(abs)).toString('utf8');
     const id: unknown = kind === 'board' ? splitBoardHeader(raw).id : matter(raw, {}).data.id;
     return typeof id === 'string' && id ? id : undefined;
   } catch {
@@ -1251,8 +1314,8 @@ async function indexDocFile(space: string, relPath: string, abs: string, mtime: 
   // stays put.
   let parsed: FrontMatterFile;
   try {
-    // With options, or gray-matter answers from a cache that forgets the error: the second time the same text would pass
-    // for a document without front matter, get another id and be rewritten.
+    // With options, or the error is lost: the text would pass for a document without front matter, get another id and
+    // be rewritten.
     parsed = matter(raw, {});
   } catch (err) {
     // eslint-disable-next-line no-console
@@ -1407,11 +1470,10 @@ function pathIdFor(kind: IndexOnlyKind, space: string, relPath: string, attempt:
 }
 
 /** Step 4: the path's deterministic id — unless another page already holds it (a page created here and moved away since), then the next one in the same sequence. */
-async function freePathId(kind: IndexOnlyKind, space: string, relPath: string): Promise<string> {
+async function freePathId(kind: IndexOnlyKind, space: string, relPath: string, made = false): Promise<string> {
   for (let attempt = 0; ; attempt++) {
     const id = pathIdFor(kind, space, relPath, attempt);
-    const holder = await idHolder(id);
-    if (!holder || (holder.space_slug === space && holder.path === relPath)) return id;
+    if (await mayHaveDerivedId(id, space, relPath, made)) return id;
   }
 }
 
@@ -1468,17 +1530,16 @@ export function stableIdsEnabled(): boolean {
 }
 
 /** The path's stableUlid — unless another page already holds it (then the next one in the same sequence). */
-async function freeStableId(space: string, relPath: string): Promise<string> {
+async function freeStableId(space: string, relPath: string, made = false): Promise<string> {
   for (let attempt = 0; ; attempt++) {
     const id = stableUlid(space, relPath, attempt);
-    const holder = await idHolder(id);
-    if (!holder || (holder.space_slug === space && holder.path === relPath)) return id;
+    if (await mayHaveDerivedId(id, space, relPath, made)) return id;
   }
 }
 
 /** The id of a page about to be created at `relPath`: stable when FOLIO_STABLE_IDS is on, else a fresh ULID. */
 async function newPageIdAt(space: string, relPath: string): Promise<string> {
-  return stableIdsEnabled() ? freeStableId(space, relPath) : ulid();
+  return stableIdsEnabled() ? freeStableId(space, relPath, true) : ulid();
 }
 
 /**
@@ -1645,8 +1706,7 @@ async function indexCanvasFile(space: string, relPath: string, abs: string, mtim
 async function readCanvasDocument(abs: string): Promise<CanvasDocument | undefined> {
   let raw: string;
   try {
-    await assertInsideOwnRepo(abs);
-    raw = await fs.readFile(abs, 'utf8');
+    raw = (await readInOwnRepo(abs)).toString('utf8');
   } catch {
     return undefined;
   }
@@ -1781,7 +1841,7 @@ export async function createArtifactPage(space: string, parentPathRaw: string, s
     await mkdirInRepo(path.join(spaceDir(space), parentPath));
     const relPath = await uniqueRelPath(space, parentPath, stem || 'artifact', ARTIFACT_DIR_SUFFIX);
     const abs = path.join(spaceDir(space), relPath);
-    claimPageId(abs, await freePathId('artifact', space, relPath));
+    claimPageId(abs, await freePathId('artifact', space, relPath, true));
     await write(abs);
     await scanPaths(space, { files: [relPath] });
     let id = await getEntryIdByExactPath(space, relPath);
@@ -2828,14 +2888,37 @@ export async function getEntryByExactPath(space: string, relPath: string): Promi
  * Returns the fresh entry (not just an id) so the caller can compare
  * `.relPath` against the stale stored value and decide whether to self-heal
  * the file.
+ *
+ * `tableId`, which the form file holds, comes first. Path and position both change hands: an editor of an open page moves
+ * the closed table below it along, and can bring it to where another form expects its own. So a table that is closed
+ * apart from the form is found by its id only. And a form whose table is gone does not go on with the next one at the
+ * path, whose maker would get the answers. `asEditor` allows both, for a caller who asks for the role on the table that
+ * is found: to name it to an editor of that table, or when they save or rename the form, which records the id.
+ * Callers pass the id of the form file, never one from a request.
  */
-export async function resolvePairedTableEntry(formEntry: PageIndexEntry, tableRelPath: string): Promise<PageIndexEntry | undefined> {
-  const byPathId = await getEntryIdByExactPath(formEntry.space, tableRelPath);
-  if (byPathId) {
-    const entry = await getEntry(byPathId);
-    if (entry && entry.kind === 'table') return entry;
-  }
+export async function resolvePairedTableEntry(
+  formEntry: PageIndexEntry,
+  tableRelPath: string,
+  { tableId, asEditor = false }: { tableId?: string; asEditor?: boolean } = {},
+): Promise<PageIndexEntry | undefined> {
+  const byId = tableId ? await getEntry(tableId) : undefined;
+  if (byId?.kind === 'table' && byId.space === formEntry.space) return byId;
+  if (tableId && !asEditor) return undefined;
 
+  const idAtPath = await getEntryIdByExactPath(formEntry.space, tableRelPath);
+  const atPath = idAtPath ? await getEntry(idAtPath) : undefined;
+  const found = atPath?.kind === 'table' ? atPath : await pairedTableByPlace(formEntry);
+  return found && (asEditor || !(await isClosedApart(formEntry, found))) ? found : undefined;
+}
+
+/** Whether the table is closed by something the form is not: a restriction, or `.agent`. */
+export async function isClosedApart(formEntry: PageIndexEntry, tableEntry: PageIndexEntry): Promise<boolean> {
+  if (isAgentPath(tableEntry.relPath) && !isAgentPath(formEntry.relPath)) return true;
+  const overForm = new Set((await restrictionChain(formEntry.id)).map((rule) => rule.pageId));
+  return (await restrictionChain(tableEntry.id)).some((rule) => !overForm.has(rule.pageId));
+}
+
+async function pairedTableByPlace(formEntry: PageIndexEntry): Promise<PageIndexEntry | undefined> {
   const entries = await listEntryMetadata(formEntry.space);
 
   // (a) the table nested as this form's own child directory.
@@ -2945,8 +3028,11 @@ const SPACE_SELECT_BASE = `SELECT s.slug, s.name, s.repo_url, s.branch, s.root_p
      LEFT JOIN pages_index p2 ON p2.space_slug = s.slug`;
 const SPACE_GROUP_BY = `GROUP BY s.slug, s.name, s.repo_url, s.branch, s.root_path, s.status, s.last_sync_at, s.last_sync_by_name, s.last_sync_by_email, s.last_error, s.asset_mode, s.visibility, s.scan_ignore, s.light_footprint, s.new_page_mode`;
 
-export async function listSpaces(): Promise<SpaceInfo[]> {
-  const rows = await query<SpaceRow>(`${SPACE_SELECT_BASE} ${SPACE_GROUP_BY} ORDER BY s.name`);
+/** With `viewer`, `pageCount` counts the pages they may open: a count of every page tells of the closed ones. */
+export async function listSpaces(viewer?: PageViewer): Promise<SpaceInfo[]> {
+  const params: unknown[] = [];
+  const counted = viewer ? ` AND ${visiblePagesSql('p2', viewer, params)}` : '';
+  const rows = await query<SpaceRow>(`${SPACE_SELECT_BASE}${counted} ${SPACE_GROUP_BY} ORDER BY s.name`, params);
   return rows.map((r) => rowToSpaceInfo({ ...r, ahead: 0, behind: 0 }));
 }
 
@@ -3355,7 +3441,23 @@ export async function listTemplates(space: string): Promise<TemplateListItem[]> 
 // Write API
 // ---------------------------------------------------------------------------
 
-async function uniqueRelPath(space: string, parentPath: string, stem: string, ext: string): Promise<string> {
+/**
+ * Whether the page `page` cannot have the folder `folder` for its child pages: a restricted page of the same name closes
+ * it, or it exists already. The place of a restricted page whose file was lost may be taken by a page put there again;
+ * one that brings child pages along (`withChildren`) still needs the folder to be free.
+ */
+async function folderTaken(space: string, folder: string, page: string, withChildren: boolean): Promise<boolean> {
+  const rules = await query<{ path: string }>(`SELECT r.path FROM (${restrictedPlacesSql()}) r WHERE r.space_slug = $1 AND r.prefix = $2`, [space, `${folder}/`]);
+  if (rules.some((rule) => rule.path !== page)) return true;
+  return (withChildren || rules.length === 0) && (await pathExists(path.join(spaceDir(space), folder)));
+}
+
+/**
+ * `owns`: the page uses the folder of its name from the start (a new form, whose table goes there, or a copy `withChildren`),
+ * so that has to be free too. With `withFiles` (a copy that brings files along) a name is taken too when a file below it has
+ * a record, in whatever letter case: that record would speak for the copied file.
+ */
+async function uniqueRelPath(space: string, parentPath: string, stem: string, ext: string, owns?: { withChildren: boolean }, withFiles = false): Promise<string> {
   let candidate = stem;
   let n = 2;
   // `intro.md` and `intro.mdx` are one name to a reader (and to a link): either one occupies the stem.
@@ -3364,7 +3466,10 @@ async function uniqueRelPath(space: string, parentPath: string, stem: string, ex
     const taken = await Promise.all(
       exts.map((e) => pathExists(path.join(spaceDir(space), parentPath ? `${parentPath}/${candidate}${e}` : `${candidate}${e}`))),
     );
-    if (!taken.some(Boolean)) return parentPath ? `${parentPath}/${candidate}${ext}` : `${candidate}${ext}`;
+    const base = parentPath ? `${parentPath}/${candidate}` : candidate;
+    const recorded =
+      withFiles && (await queryOne('SELECT 1 FROM page_files WHERE space_slug = $1 AND left(path_key, length($2)) = $2 LIMIT 1', [space, pathKey(`${base}/`)]));
+    if (!taken.some(Boolean) && !recorded && !(owns && (await folderTaken(space, base, `${base}${ext}`, owns.withChildren)))) return `${base}${ext}`;
     candidate = `${stem}-${n++}`;
   }
 }
@@ -3438,6 +3543,10 @@ export interface CreatePageInitial {
   baseSource?: string;
   /** kind 'doc' with `fileStem`: the file gets exactly that name or the call fails with 409 (the default is the next free `-2`, `-3`, ...). The journal's day pages. */
   exactName?: boolean;
+  /** kind 'board': what the board shows comes from this page. The restrictions the board will not be under go with it (carryRestrictions). */
+  madeFrom?: { pageId: string; actorId: string };
+  /** Asked under the space lock before anything is written, when no page can move any more: throws if the folder is not the right one now. */
+  confirmFolder?: () => Promise<void>;
 }
 
 /** A new base's file name: the title as Obsidian would name it (letters of any script kept), else its slug. */
@@ -3498,6 +3607,7 @@ async function writeNewPage(body: CreatePageBody, initial?: CreatePageInitial, l
   if (!(await spaceExists(body.space))) throw notFound('space');
 
   return withSpaceLock(body.space, async () => {
+    await initial?.confirmFolder?.();
     const parentPath = normalizePageParentDir(body.parentPath);
     await mkdirParents(path.join(spaceDir(body.space), parentPath));
 
@@ -3508,7 +3618,7 @@ async function writeNewPage(body: CreatePageBody, initial?: CreatePageInitial, l
     // then finds the page and is answered as a replay) instead of a second file
     // stamped with the same id.
     let id = body.id ?? ulid();
-    if (body.id && (await idHolder(body.id))) throw conflict('a page with this id already exists');
+    if (body.id && ((await idHolder(body.id)) || (await leftByEarlierPage(body.id, body.space, true)))) throw conflict('a page with this id already exists');
     // FOLIO_STABLE_IDS: a page the client did not name itself gets the id of its path (see "Stable page ids").
     const idAtPath = async (rel: string): Promise<void> => {
       if (!body.id) id = await newPageIdAt(body.space, rel);
@@ -3533,6 +3643,8 @@ async function writeNewPage(body: CreatePageBody, initial?: CreatePageInitial, l
         title,
         undefined,
       );
+      // Before the file: it is never there without its rule.
+      if (initial?.madeFrom) await carryRestrictions(initial.madeFrom.pageId, id, initial.madeFrom.actorId, body.space, relPath);
       await writeFileAtomic(path.join(spaceDir(body.space), relPath), svg);
     } else if (body.kind === 'table') {
       // Round 26 (DATA TABLES), spec §8: created via the SAME endpoint as a doc/board
@@ -3579,10 +3691,11 @@ async function writeNewPage(body: CreatePageBody, initial?: CreatePageInitial, l
       // of the form would go. The form's own relPath is minted FIRST
       // (before the table) because the child directory name is derived
       // from IT.
-      relPath = await uniqueRelPath(body.space, parentPath, translitSlug(title), '.form.md');
+      relPath = await uniqueRelPath(body.space, parentPath, translitSlug(title), '.form.md', { withChildren: false });
       await idAtPath(relPath);
       const formStem = relPathStem(relPath, 'form');
       const tableParentPath = parentPath ? `${parentPath}/${formStem}` : formStem;
+      await requireNoLinkIntoAgent(body.space, parentPath, tableParentPath);
       await mkdirInRepo(path.join(spaceDir(body.space), tableParentPath));
 
       const tableRelPath = await uniqueRelPath(body.space, tableParentPath, translitSlug(title), '.table.md');
@@ -3612,6 +3725,7 @@ async function writeNewPage(body: CreatePageBody, initial?: CreatePageInitial, l
       const formDoc: FormDoc = {
         meta: { id, version: 1 },
         table: tableRelPath,
+        tableId,
         title,
         public: false,
         fields: deriveFieldsFromColumns(starterColumns),
@@ -3624,7 +3738,7 @@ async function writeNewPage(body: CreatePageBody, initial?: CreatePageInitial, l
       // table view of the pages in the folder the base is created in (the whole space at the root).
       relPath = await uniqueRelPath(body.space, parentPath, baseFileStem(title), '.base');
       const abs = path.join(spaceDir(body.space), relPath);
-      if (!body.id) id = await freePathId('base', body.space, relPath);
+      if (!body.id) id = await freePathId('base', body.space, relPath, true);
       claimPageId(abs, id);
       const starter =
         (parentPath ? `filters:\n  and:\n    - file.inFolder(${JSON.stringify(parentPath)})\n` : '') +
@@ -3644,7 +3758,7 @@ async function writeNewPage(body: CreatePageBody, initial?: CreatePageInitial, l
       if (isLightFootprintSpace(body.space)) {
         // No Folio front matter at all: the id rides a claim into the scan below — the
         // path's own deterministic id unless the client minted one (offline create).
-        if (!body.id) id = await freePathId('doc', body.space, relPath);
+        if (!body.id) id = await freePathId('doc', body.space, relPath, true);
         claimPageId(abs, id);
         // A new `.mdx` page in a docs folder of a site generator gets what that generator asks of every page: a
         // `title` in the front matter (Nimbus and Starlight refuse to build a page without one, and say "do not
@@ -3683,6 +3797,7 @@ export async function uploadFilePage(space: string, parentPathRaw: string, origi
     const relPath = await uniqueRelPath(space, parentPath, stem, ext);
     const destAbs = path.join(spaceDir(space), relPath);
 
+    claimPageId(destAbs, await freePathId(ext === '.pdf' ? 'pdf' : 'office', space, relPath, true));
     await writeFileAtomic(destAbs, bytes);
 
     await scanPaths(space, { files: [relPath] });
@@ -3841,12 +3956,21 @@ export async function isSpaceSlugTaken(slug: string): Promise<boolean> {
   return row?.taken ?? false;
 }
 
+/** A sign-in provider puts new accounts into this space by slug: only an instance administrator, who sets that list, may create a space under it. */
+async function isDefaultSpaceSlug(slug: string, createdBy: string | null): Promise<boolean> {
+  const row = await queryOne(
+    'SELECT 1 FROM auth_providers WHERE jit_default_spaces ? $1::text AND NOT EXISTS (SELECT 1 FROM users WHERE id = $2 AND is_admin) LIMIT 1',
+    [slug, createdBy],
+  );
+  return row !== undefined;
+}
+
 /** Picks a free slug and reserves it by creating its empty repository directory, which the caller then owns (discardSpaceReservation on failure). */
-async function uniqueSpaceSlug(name: string): Promise<string> {
+async function uniqueSpaceSlug(name: string, createdBy: string | null): Promise<string> {
   const base = translitSlug(name);
   await fs.mkdir(REPOS_DIR, { recursive: true });
   for (let slug = base, n = 2; ; slug = `${base}-${n++}`) {
-    if (await isSpaceSlugTaken(slug)) continue;
+    if ((await isSpaceSlugTaken(slug)) || (await isDefaultSpaceSlug(slug, createdBy))) continue;
     try {
       // Non-recursive on purpose: EEXIST means a leftover directory (whose files the new space would adopt) or a concurrent creation of the same name.
       await fs.mkdir(repoDir(slug));
@@ -4000,7 +4124,7 @@ export async function createSpace(name: string, createdBy: string | null, opts: 
   const trimmed = singleLine(name).trim();
   if (!trimmed) throw badRequest('space name is required');
   requireStorableText(trimmed, 'name');
-  const slug = await uniqueSpaceSlug(trimmed);
+  const slug = await uniqueSpaceSlug(trimmed, createdBy);
   const dir = repoDir(slug);
   // Until the row exists, any failure (a 409 included) gives back the reserved directory and the token.
   try {
@@ -4050,7 +4174,7 @@ export async function createSpaceFromRepo(opts: {
   requireStorableText(trimmed, 'name');
   const rootPath = normalizeDirParam(opts.rootPath ?? '');
   if (opts.token) assertGitTokenCanBeStored();
-  const slug = await uniqueSpaceSlug(trimmed);
+  const slug = await uniqueSpaceSlug(trimmed, opts.createdBy);
   const dir = repoDir(slug);
 
   let askpassScript: string | undefined;
@@ -4501,7 +4625,6 @@ export async function rewriteDocFrontmatter(
     const next = await rewrite(raw, entry);
     if (next === null || next === raw) return { entry, written: false };
     await writeFileAtomic(entry.absPath, next);
-    // Options bypass gray-matter's per-input cache (and its half-parsed entry when YAML throws).
     const parsed = matter(next, {});
     const data = parsed.data as Record<string, unknown>;
     const order = numericOrder(data.order);
@@ -4632,6 +4755,12 @@ async function writeLockedDocBody(
   if (keepInBody) requireBodyKept(raw, keys, markdown);
   const next = mergeFrontmatter(raw, keys, markdown);
   if (raw !== undefined && sameDocText(next, raw)) return unchanged();
+  const noted = await noteGuestLinks(entry, raw ?? '', next, markdown).catch((err) => {
+    // The last save of a closing room goes to the file whatever the database says, but not with links of a guest that
+    // nobody noted: they would count as a member's for good. The room keeps its state and is tried again.
+    if (entry !== entryHint || mayHaveGuest(entry.id)) throw err;
+    return async () => {};
+  });
   await writeFileAtomic(entry.absPath, next);
   try {
     if (icon !== entry.icon || cover !== entry.cover) {
@@ -4639,8 +4768,9 @@ async function writeLockedDocBody(
       entry.icon = icon;
       entry.cover = cover;
     }
+    await noted();
     const meta = await patchEntryContent(entry, markdown);
-    return { meta, written: true, bodies: before === undefined ? undefined : { before, after: matter(next, {}).content } };
+    return { meta, written: true, bodies: before === undefined ? undefined : { before, after: matter(next).content } };
   } catch (err) {
     throw new FileWrittenError(err);
   }
@@ -4833,11 +4963,16 @@ export async function writeBoardSvg(id: string, svg: string, force = false, befo
 }
 
 /** Room saves are drained separately by collab, including a final save already in flight. */
-export async function writeRoomBoardSvg(id: string, svg: string): Promise<PageMeta> {
-  return withDocFileLock(id, async () => writeLockedBoardSvg(await requireEntry(id), svg, false));
+export async function writeRoomBoardSvg(id: string, svg: string, ownScene?: string): Promise<PageMeta> {
+  return withDocFileLock(id, async () => writeLockedBoardSvg(await requireEntry(id), svg, false, { ownScene }));
 }
 
-async function writeLockedBoardSvg(entry: PageIndexEntry, svg: string, force: boolean): Promise<PageMeta> {
+/** Tells the scenes of board files apart without reading them. Not the whole file: a rename or a new icon changes its header. */
+export function boardSceneHash(payload: string | null): string {
+  return createHash('sha256').update(payload ?? '').digest('hex');
+}
+
+async function writeLockedBoardSvg(entry: PageIndexEntry, svg: string, force: boolean, room?: { ownScene?: string }): Promise<PageMeta> {
   const { id } = entry;
   if (entry.kind !== 'board') throw badRequest('page is not a board');
 
@@ -4850,6 +4985,12 @@ async function writeLockedBoardSvg(entry: PageIndexEntry, svg: string, force: bo
       (!hasExcalidrawScenePayload(svg) && hasExcalidrawScenePayload(current)))
   ) {
     throw badRequest('empty scene over a non-empty board; reload the board');
+  }
+  // A room may have grown past the limit; nobody else may bring such a scene. It replaces one only if it is the room's own:
+  // any other came from outside, and nothing of it could be merged into the room.
+  if (!room && nextElements === Infinity) throw badRequest('the scene is too large');
+  if (room && currentElements === Infinity && boardSceneHash(extractScenePayload(current)) !== room.ownScene) {
+    throw badRequest('the board file is too large to read; it is not replaced');
   }
 
   // Always force the canonical id, regardless of what the client's svg embeds
@@ -4953,8 +5094,11 @@ export async function modifyClosedTable(id: string, change: (current: TableDoc) 
 }
 
 async function writeLockedTable(entry: PageIndexEntry, doc: TableDoc, raw: string): Promise<PageMeta> {
-  await writeFileAtomic(entry.absPath, composeTableFile(doc, entry, raw));
+  const next = composeTableFile(doc, entry, raw);
+  const noted = await noteGuestLinks(entry, raw, next);
+  await writeFileAtomic(entry.absPath, next);
   try {
+    await noted();
     return await indexTableDoc(entry, doc);
   } catch (err) {
     throw new FileWrittenError(err);
@@ -4964,9 +5108,10 @@ async function writeLockedTable(entry: PageIndexEntry, doc: TableDoc, raw: strin
 /** writeTableDoc's index half: the row's title, text and search vector for `doc`. */
 export async function indexTableDoc(entry: PageIndexEntry, doc: TableDoc): Promise<PageMeta> {
   const id = entry.id;
-  const title = extractH1(doc.head) ?? titleFallback(entry.relPath, 'table');
+  // PostgreSQL holds no NUL character, and a shared session can bring one (requireStorableText keeps it out of the API).
+  const title = (extractH1(doc.head) ?? titleFallback(entry.relPath, 'table')).replaceAll('\0', '');
   const updatedAt = new Date().toISOString();
-  const plainText = tableDocToPlainText(doc);
+  const plainText = tableDocToPlainText(doc).replaceAll('\0', '');
   await query(
     `UPDATE pages_index SET
        title = $2, updated_at = $3, plain_text = $4,
@@ -5071,20 +5216,20 @@ export async function readFreshFormDoc(id: string): Promise<FormDoc> {
 
 /**
  * Direct (always — there is no collab room for a form) write of a form's
- * full definition. `id`/`table` are always re-stamped from the CURRENT
+ * full definition. `id`/`table`/`tableId` are always re-stamped from the CURRENT
  * entry/file rather than trusted from `doc` — a PUT from a stale client
  * tab must never be able to repoint a form at a different table or forge
  * its id.
  */
 export async function writeFormDoc(
   id: string,
-  doc: Omit<FormDoc, 'meta' | 'table'>,
+  doc: Omit<FormDoc, 'meta' | 'table' | 'tableId'>,
   opts: {
     /** Runs under the file lock with the file as it is on disk now, before anything is written; throwing refuses the write (an etag check: forms/service.ts). */
     beforeWrite?: (currentRaw: string) => void;
   } = {},
 ): Promise<PageMeta> {
-  return modifyForm(id, (current) => ({ ...doc, meta: current.meta, table: current.table }), opts.beforeWrite);
+  return modifyForm(id, (current) => ({ ...doc, meta: current.meta, table: current.table, tableId: current.tableId }), opts.beforeWrite);
 }
 
 async function modifyForm(id: string, change: (current: FormDoc) => FormDoc, beforeWrite?: (raw: string) => void): Promise<PageMeta> {
@@ -5116,7 +5261,7 @@ async function modifyForm(id: string, change: (current: FormDoc) => FormDoc, bef
 }
 
 /**
- * The ONE writer of `table:` after pairing — every other form write path
+ * The ONE writer of `table:` and `tableId:` after pairing — every other form write path
  * (writeFormDoc above) deliberately treats it as immutable, re-reading it
  * off disk rather than accepting whatever a caller passes. This exists
  * solely for resolvePairedTableEntry's stale-path self-heal: once the pair
@@ -5128,13 +5273,14 @@ async function modifyForm(id: string, change: (current: FormDoc) => FormDoc, bef
  * persists; callers should swallow rather than propagate. Title/plain_text
  * in pages_index are untouched: `table` isn't indexed there.
  */
-export async function healFormTablePath(id: string, freshTableRelPath: string): Promise<void> {
+export async function healFormTablePath(id: string, freshTableRelPath: string, tableId?: string): Promise<void> {
   await withDirectPageWrite(id, async (entry) => {
     if (entry.kind !== 'form') return;
     const prev = await lateWrite.readRepoTextFile(entry.absPath);
     const current = parseFormFile(prev);
-    if (isFormParseError(current) || current.table === freshTableRelPath) return;
-    const next: FormDoc = { ...current, table: freshTableRelPath };
+    if (isFormParseError(current)) return;
+    const next: FormDoc = { ...current, table: freshTableRelPath, tableId: tableId ?? current.tableId };
+    if (current.table === next.table && current.tableId === next.tableId) return;
     await writeFileAtomic(entry.absPath, withTablePageFields(serializeFormFile(next), entry.explicitOrder, entry.icon, prev));
   });
 }
@@ -5142,6 +5288,15 @@ export async function healFormTablePath(id: string, freshTableRelPath: string): 
 /** setBoardTitle/renameTableFile's FORM twin — a form's title is a frontmatter field, not an H1, so renaming it is a plain frontmatter rewrite. */
 export async function renameFormDirect(id: string, title: string): Promise<PageMeta> {
   return modifyForm(id, (doc) => ({ ...doc, title: title.trim() }));
+}
+
+/**
+ * A form and its table are put into a folder named after the other one. The caller was checked for `parent` only
+ * (session.requireAgentWriteAllowed), so a link of that name must not lead the new file into `.agent` from outside it.
+ */
+async function requireNoLinkIntoAgent(space: string, parent: string, dir: string): Promise<void> {
+  const root = spaceDir(space);
+  if ((await linksIntoAgentFolder(root, dir)) && !(await linksIntoAgentFolder(root, parent))) throw forbidden('a folder link of this name leads into .agent');
 }
 
 /**
@@ -5162,14 +5317,15 @@ export async function createFormFromTable(tableId: string): Promise<PageMeta> {
   if (tableEntry.kind !== 'table') throw badRequest('page is not a data table');
   const table = await readFreshTableDoc(tableId);
 
-  const tableStem = relPathStem(tableEntry.relPath, 'table');
-  const formParentPath = tableEntry.dirPath ? `${tableEntry.dirPath}/${tableStem}` : tableStem;
+  const formParentPath = childFolderOf(tableEntry);
+  await requireNoLinkIntoAgent(tableEntry.space, tableEntry.dirPath, formParentPath);
   await mkdirInRepo(path.join(spaceDir(tableEntry.space), formParentPath));
   const relPath = await uniqueRelPath(tableEntry.space, formParentPath, translitSlug(tableEntry.title), '.form.md');
   const id = await newPageIdAt(tableEntry.space, relPath);
   const doc: FormDoc = {
     meta: { id, version: 1 },
     table: tableEntry.relPath,
+    tableId,
     title: tableEntry.title,
     public: false,
     fields: deriveFieldsFromColumns(table.columns),
@@ -5214,6 +5370,11 @@ async function folderStaysBehind(entry: PageIndexEntry, folder: string): Promise
   return !own && rows.length > 0;
 }
 
+/** Whether `entry` cannot take its child pages along to `newRelPath`, because their folder there is taken. */
+async function landsOnTakenFolder(entry: PageIndexEntry, newRelPath: string): Promise<boolean> {
+  return folderTaken(entry.space, childFolderOf({ ...entry, relPath: newRelPath, dirPath: posixParent(newRelPath) }), newRelPath, true);
+}
+
 /**
  * Refuses to take a restricted README.md out of a folder that has an index.md as well: the README is not the folder's page
  * in the tree, but its restriction is what closes the folder (childPrefixSql), and the pages in it would open unnoticed.
@@ -5245,6 +5406,7 @@ async function moveWaitingRules(space: string, srcAbs: string, destAbs: string):
         WHERE p.space_slug = $1 AND EXISTS (SELECT 1 FROM unnest($2::text[]) AS u(prefix) WHERE starts_with(p.path, u.prefix))`,
       [space, waiting.flatMap((rule) => rule.prefix ?? []), to, from],
     );
+    for (const { prefix } of waiting) if (prefix) await moveProposedPages(client, space, prefix, `${to}${prefix.slice(from.length)}`);
   });
 }
 
@@ -5302,18 +5464,18 @@ export async function movePageTracked(id: string, toParentPathRaw: string): Prom
     }
     if (srcAbs === destAbs) return { meta: toPageMeta(entry), moved: [], movedDirs: [], assetLinkSources: [] };
     if (await pathExists(destAbs)) throw conflict('a page already exists at the destination');
-    if (childDirDestAbs && (await pathExists(childDirDestAbs))) throw conflict('a page already exists at the destination');
+    const spaceAbs = spaceDir(space);
+    const toRel = (abs: string) => path.relative(spaceAbs, abs).split(path.sep).join('/');
+    const newPrimaryRelPath = toRel(entry.isIndex ? path.join(destAbs, path.basename(entry.absPath)) : destAbs);
+    if ((entry.isIndex || childDirDestAbs) && (await landsOnTakenFolder(entry, newPrimaryRelPath))) throw conflict('a page already exists at the destination');
 
     // Snapshot the pages that move along (an index page's whole directory, a
     // leaf page's children directory) and every page linking to any of them
     // BEFORE the rename/rescan — same ordering reason as renamePageSlug.
-    const spaceAbs = spaceDir(space);
-    const toRel = (abs: string) => path.relative(spaceAbs, abs).split(path.sep).join('/');
     const movedDir = entry.isIndex ? { from: entry.dirPath, to: toRel(destAbs) } : childDirSrcAbs && childDirDestAbs ? { from: toRel(childDirSrcAbs), to: toRel(childDirDestAbs) } : undefined;
     const descendantsBefore = movedDir
       ? (await listEntryMetadata(space)).filter((e) => e.id !== id && (e.dirPath === movedDir.from || e.dirPath.startsWith(`${movedDir.from}/`)))
       : [];
-    const newPrimaryRelPath = toRel(entry.isIndex ? path.join(destAbs, path.basename(entry.absPath)) : destAbs);
     const moved: SlugRenameMove[] = [{ id, oldRelPath: entry.relPath, newRelPath: newPrimaryRelPath, backlinks: await links.getBacklinks(id) }];
     if (movedDir) {
       for (const desc of descendantsBefore) {
@@ -5347,6 +5509,8 @@ export async function movePageTracked(id: string, toParentPathRaw: string): Prom
       ...(childDirSrcAbs && childDirDestAbs ? [[toRel(childDirSrcAbs), toRel(childDirDestAbs), true] as [string, string, boolean]] : []),
     ]);
     await scanSpace(space);
+    // Closed by the move: a commit not pushed yet may hold the page at its old path.
+    if (await queryOne(`SELECT 1 FROM (${closedPagesSql({ space: '$1' })}) c WHERE c.id = $2`, [space, id])) await git.squashNextPush(getRepoDir(space));
     // A move under a restriction closes what only those pages show (fileAdoption.ts).
     await adoptAfterChange(space, { keepDropped: true });
     await markRestrictedOwners(space);
@@ -5446,12 +5610,7 @@ async function rewritePageFileId(space: string, abs: string, kind: PageKind, new
       withTablePageFields(serializeTableFile({ ...parsedTable, meta: { ...parsedTable.meta, id: newId } }), order, icon, raw),
     );
   } else if (kind === 'form') {
-    // Round FORMS: re-stamp the id only, same shape as 'table' above — the
-    // `table:` reference is left exactly as it was in the source file. That
-    // is CORRECT for a same-space copy that keeps both files' relative
-    // layout (the common case: copying a directory containing both), and
-    // KNOWINGLY stale for the rarer case where the copy separates the form
-    // from its table (e.g. a cross-space copy) — see the round report.
+    // Round FORMS: re-stamp the id only, same shape as 'table' above; the table is set by pairCopiedForms, once every copy is there.
     const raw = opts.overrideContent ?? (await fs.readFile(abs, 'utf8'));
     const parsedFm = matter(raw);
     const order = opts.keepOrder ? numericOrder(parsedFm.data.order) : undefined;
@@ -5537,6 +5696,8 @@ export interface CopyScope {
   privateFiles: ReadonlySet<string>;
   /** Leave the source space's `.agent` folder out entirely. */
   skipAgentFolder: boolean;
+  /** Whether the caller may edit a page: a copied form keeps the table of its original only then (pairCopiedForms). */
+  mayEdit: (entry: PageIndexEntry) => Promise<boolean>;
 }
 
 /**
@@ -5693,6 +5854,18 @@ async function sweepCopyRules(space: string): Promise<void> {
 // Before anything is created under a lock, so that a new file never meets the rule of a file that was not written.
 onSpaceLocked(sweepCopyRules);
 
+/** Closes the new page `pageId` at `path` to everybody but `actorId`, if `sourceId`, which its content is from, is under a restriction that does not cover that place too. */
+async function carryRestrictions(sourceId: string, pageId: string, actorId: string, toSpace: string, relPath: string): Promise<void> {
+  await query(
+    `INSERT INTO page_access (page_id, owner_id, space_slug, last_path)
+     SELECT $1, $2::uuid, $4, $5
+      WHERE EXISTS (SELECT 1 FROM (${restrictionChainSql('$3')}) r
+                     WHERE NOT (r.space_slug = $4 AND r.prefix IS NOT NULL AND starts_with($5, r.prefix)))
+     ON CONFLICT (page_id) DO NOTHING`,
+    [pageId, actorId, sourceId, toSpace, relPath],
+  );
+}
+
 /**
  * Gives every copied page that has a `page_access` row, or is closed by one that
  * neither travels nor covers the root, its own row in the
@@ -5708,14 +5881,7 @@ async function restrictCopies(
 ): Promise<void> {
   // Restricted through an ancestor the copy is not under (a duplicate next to the original keeps its parents and
   // needs nothing): the copy's root takes the restriction along (see CopyScope).
-  await query(
-    `INSERT INTO page_access (page_id, owner_id, space_slug, last_path)
-     SELECT $1, $2::uuid, $4, $5
-      WHERE EXISTS (SELECT 1 FROM (${restrictionChainSql('$3')}) r
-                     WHERE r.page_id <> $3 AND NOT (r.space_slug = $4 AND starts_with($5, r.prefix)))
-     ON CONFLICT (page_id) DO NOTHING`,
-    [root.copyId, actorId, root.sourceId, toSpace, root.path],
-  );
+  await carryRestrictions(root.sourceId, root.copyId, actorId, toSpace, root.path);
   const idByAbs = new Map(sourceEntries.map((e) => [e.absPath, e.id]));
   const sourceIds: string[] = [];
   const copyIds: string[] = [];
@@ -5746,8 +5912,31 @@ async function restrictCopies(
 interface CopiedSubtree {
   /** The fresh id of the file named by `rootFileAbsInSrc`, or '' when none was. */
   rootId: string;
-  /** Every page file the sweep gave a fresh id: where it came from, and the id it got. */
-  copied: Array<{ sourceAbs: string; copyId: string }>;
+  /** Every page file the sweep gave a fresh id: where it came from, where it is now, and the id it got. */
+  copied: Array<{ sourceAbs: string; copyAbs: string; copyId: string }>;
+}
+
+/**
+ * Gives every copied form its table. The path in the file is one of the source, and names in the copy whatever happens to
+ * be there, writable for the copier or not. So a form gets the copy of its table when that came along, within the space
+ * the original if the copier may edit that, and otherwise none: no id, and a path in its own folder.
+ */
+async function pairCopiedForms(fromSpace: string, toSpace: string, copied: CopiedSubtree['copied'], scope: CopyScope | undefined): Promise<void> {
+  const rel = (space: string, abs: string): string => path.relative(spaceDir(space), abs).split(path.sep).join('/');
+  const copies = new Map(copied.map((c) => [c.sourceAbs, { id: c.copyId, relPath: rel(toSpace, c.copyAbs) }]));
+  for (const { sourceAbs, copyAbs } of copied) {
+    if (pageFileKind(path.basename(copyAbs)) !== 'form') continue;
+    const raw = await lateWrite.readRepoTextFile(copyAbs);
+    const form = parseFormFile(raw);
+    if (isFormParseError(form)) continue;
+    const sourceId = await getEntryIdByExactPath(fromSpace, rel(fromSpace, sourceAbs));
+    const table = sourceId ? await resolvePairedTableEntry(await requireEntry(sourceId), form.table, { tableId: form.tableId }) : undefined;
+    const stays = table && toSpace === fromSpace && (!scope || (await scope.mayEdit(table)));
+    const own = rel(toSpace, copyAbs).slice(0, -'.form.md'.length);
+    const next = (table && copies.get(table.absPath)) ?? (stays ? table : { id: undefined, relPath: `${own}/${path.posix.basename(own)}.table.md` });
+    const { order, icon } = matter(raw).data;
+    await writeFileAtomic(copyAbs, withTablePageFields(serializeFormFile({ ...form, table: next.relPath, tableId: next.id }), numericOrder(order), validStringField(icon), raw));
+  }
 }
 
 /** Copies a whole page subdirectory (minus what `keep` refuses), then sweeps every page file underneath it (recursively) to a fresh id — assets and other non-page files ride along untouched. Used both for a directory-index page's whole subtree and for a leaf page's `X/` children directory. */
@@ -5783,7 +5972,7 @@ async function copySubtreeAssigningFreshIds(
       if (item.isDirectory() && isArtifactDirName(item.name)) {
         // An artifact bundle is ONE page: a fresh id by claim, nothing inside it is a page.
         const newId = ulid();
-        copied.push({ sourceAbs: path.join(srcDirAbs, path.relative(destDirAbs, abs)), copyId: newId });
+        copied.push({ sourceAbs: path.join(srcDirAbs, path.relative(destDirAbs, abs)), copyAbs: abs, copyId: newId });
         claimPageId(abs, newId);
         continue;
       }
@@ -5797,7 +5986,7 @@ async function copySubtreeAssigningFreshIds(
       const isRootFile = rootRel !== undefined && path.relative(destDirAbs, abs) === rootRel;
       const newId = ulid();
       if (isRootFile) rootId = newId;
-      copied.push({ sourceAbs: path.join(srcDirAbs, path.relative(destDirAbs, abs)), copyId: newId });
+      copied.push({ sourceAbs: path.join(srcDirAbs, path.relative(destDirAbs, abs)), copyAbs: abs, copyId: newId });
       await rewritePageFileId(toSpace, abs, kind, newId, { keepOrder: !isRootFile, overrideContent: isRootFile ? rootOverrideContent : undefined });
     }
   }
@@ -5875,7 +6064,7 @@ async function copyPageInternal(
       guardNoSelfNesting(srcDirAbs, destParentDirAbs);
 
       const stem = translitSlug(stemTitle && source.kind !== 'pdf' && source.kind !== 'office' ? stemTitle : copyStemFor(source));
-      const uniqueDirRel = await uniqueRelPath(toSpace, toParentPath, stem, '');
+      const uniqueDirRel = await uniqueRelPath(toSpace, toParentPath, stem, '', { withChildren: true }, true);
       const destDirAbs = path.join(spaceDir(toSpace), uniqueDirRel);
       const inCopy = (abs: string): string => `${uniqueDirRel}/${path.relative(srcDirAbs, abs).split(path.sep).join('/')}`;
       const hidden = scope?.hiddenPageIds;
@@ -5894,6 +6083,7 @@ async function copyPageInternal(
       );
       await copySubtreeSidecars(source.space, srcDirAbs, toSpace, destDirAbs, copied);
       filesCopied.push(...(await filesInCopy(source.space, srcDirAbs, toSpace, destDirAbs)));
+      await pairCopiedForms(source.space, toSpace, copied, scope);
       if (scope) await restrictCopies(sourceEntries, copied, scope.actorId, toSpace, { sourceId: source.id, copyId: copiedId, path: inCopy(source.absPath) });
       await scanPathsOrAll(toSpace, { dirs: [uniqueDirRel] }, copiedId);
       await dropRules(holds?.ids ?? []);
@@ -5904,7 +6094,6 @@ async function copyPageInternal(
     // Single-file copy (previous behavior, unchanged for includeChildren=false
     // and for any source that isn't a directory-index page).
     const copiedId = ulid();
-    const copied: CopiedSubtree['copied'] = [{ sourceAbs: source.absPath, copyId: copiedId }];
     const stem = translitSlug(stemTitle && source.kind !== 'pdf' && source.kind !== 'office' ? stemTitle : copyStemFor(source));
     const ext =
       source.kind === 'board'
@@ -5924,8 +6113,11 @@ async function copyPageInternal(
                 : source.kind === 'artifact'
                   ? ARTIFACT_DIR_SUFFIX
                   : docExtOf(source.relPath) || '.md'; // a copy of an `.mdx` page is an `.mdx` page
-    const relPath = await uniqueRelPath(toSpace, toParentPath, stem, ext);
+    const childSrcDirAbs = path.join(path.dirname(source.absPath), relPathStem(source.relPath, source.kind));
+    const withChildren = includeChildren && !source.isIndex && (await isDirectory(childSrcDirAbs));
+    const relPath = await uniqueRelPath(toSpace, toParentPath, stem, ext, withChildren ? { withChildren } : undefined, true);
     const destAbs = path.join(spaceDir(toSpace), relPath);
+    const copied: CopiedSubtree['copied'] = [{ sourceAbs: source.absPath, copyAbs: destAbs, copyId: copiedId }];
     let holds: string[] = [];
     if (scope) {
       const hidden = scope.hiddenPageIds;
@@ -5960,8 +6152,7 @@ async function copyPageInternal(
         withTablePageFields(serializeTableFile({ ...parsed, meta: { ...parsed.meta, id: copiedId } }), undefined, source.icon, raw),
       );
     } else if (source.kind === 'form') {
-      // Same "id re-stamped, `table:` reference left as-is" trade-off as the
-      // subtree sweep's own 'form' branch (rewritePageFileId) — see its comment.
+      // The table is set by pairCopiedForms, as in rewritePageFileId.
       const raw = liveContent ?? (await lateWrite.readRepoTextFile(source.absPath));
       const parsed = parseFormFile(raw);
       if (isFormParseError(parsed)) throw badRequest(`cannot copy an invalid form: ${parsed.message}`);
@@ -5988,21 +6179,18 @@ async function copyPageInternal(
     // Leaf page + includeChildren: bring the sibling `X/` children directory
     // along too, if the source has one — same fresh-id sweep, order kept.
     let copiedChildDirRel: string | undefined;
-    if (includeChildren && !source.isIndex) {
-      const childStem = relPathStem(source.relPath, source.kind);
-      const childSrcDirAbs = path.join(path.dirname(source.absPath), childStem);
-      if (await isDirectory(childSrcDirAbs)) {
-        guardNoSelfNesting(childSrcDirAbs, destParentDirAbs);
-        const destStem = relPathStem(relPath, source.kind);
-        const destChildDirAbs = path.join(path.dirname(destAbs), destStem);
-        const swept = await copySubtreeAssigningFreshIds(toSpace, childSrcDirAbs, destChildDirAbs, await copyFilter(source, childSrcDirAbs, sourceEntries, scope));
-        await copySubtreeSidecars(source.space, childSrcDirAbs, toSpace, destChildDirAbs, swept.copied);
-        filesCopied.push(...(await filesInCopy(source.space, childSrcDirAbs, toSpace, destChildDirAbs)));
-        copied.push(...swept.copied);
-        copiedChildDirRel = path.relative(spaceDir(toSpace), destChildDirAbs).split(path.sep).join('/');
-      }
+    if (withChildren) {
+      guardNoSelfNesting(childSrcDirAbs, destParentDirAbs);
+      const destStem = relPathStem(relPath, source.kind);
+      const destChildDirAbs = path.join(path.dirname(destAbs), destStem);
+      const swept = await copySubtreeAssigningFreshIds(toSpace, childSrcDirAbs, destChildDirAbs, await copyFilter(source, childSrcDirAbs, sourceEntries, scope));
+      await copySubtreeSidecars(source.space, childSrcDirAbs, toSpace, destChildDirAbs, swept.copied);
+      filesCopied.push(...(await filesInCopy(source.space, childSrcDirAbs, toSpace, destChildDirAbs)));
+      copied.push(...swept.copied);
+      copiedChildDirRel = path.relative(spaceDir(toSpace), destChildDirAbs).split(path.sep).join('/');
     }
 
+    await pairCopiedForms(source.space, toSpace, copied, scope);
     if (scope) await restrictCopies(sourceEntries, copied, scope.actorId, toSpace, { sourceId: source.id, copyId: copiedId, path: relPath });
     await scanPathsOrAll(toSpace, { files: [relPath], dirs: copiedChildDirRel ? [copiedChildDirRel] : [] }, copiedId);
     await dropRules(holds);
@@ -6014,9 +6202,14 @@ async function copyPageInternal(
   });
 }
 
+/** The folder that holds the child pages of `page` ('' for the space's root page). */
+export function childFolderOf(page: Pick<PageIndexEntry, 'isIndex' | 'dirPath' | 'relPath' | 'kind'>): string {
+  return page.isIndex ? page.dirPath : `${page.dirPath ? `${page.dirPath}/` : ''}${relPathStem(page.relPath, page.kind)}`;
+}
+
 /** Whether the page file at `relPath` is below `page` (its folder). */
 function isBelow(page: PageIndexEntry, relPath: string): boolean {
-  const folder = page.isIndex ? page.dirPath : `${page.dirPath ? `${page.dirPath}/` : ''}${relPathStem(page.relPath, page.kind)}`;
+  const folder = childFolderOf(page);
   return folder === '' || relPath.startsWith(`${folder}/`);
 }
 
@@ -6086,8 +6279,8 @@ async function retitleCopy(copied: PageMeta, title?: string): Promise<PageMeta> 
   if (!clean || clean === copied.title) return copied;
   if (copied.kind === 'doc') return renameDocDirect(copied.id, clean);
   if (copied.kind === 'table') return renameTableFile(copied.id, clean);
-  // The form alone: its `table:` reference still names the ORIGINAL's table
-  // (see copyPage), which must not be renamed after a copy of its form.
+  // The form alone: its table may still be the ORIGINAL's (pairCopiedForms),
+  // which must not be renamed after a copy of its form.
   if (copied.kind === 'form') return renameFormDirect(copied.id, clean);
   if (copied.kind === 'board') return setBoardTitle(copied.id, clean);
   return copied;
@@ -6319,7 +6512,7 @@ export async function renamePageSlug(id: string, rawSlug: string): Promise<SlugR
     if (!sameFile && (await pathExists(destAbs))) {
       throw conflict(free ? `a file named "${path.basename(destAbs)}" already exists in this folder` : 'a page already exists with this slug at this location');
     }
-    if (childDirDestAbs && (await pathExists(childDirDestAbs))) throw conflict('a page already exists with this slug at this location');
+    if (((entry.isIndex && !sameFile) || childDirDestAbs) && (await landsOnTakenFolder(entry, newRelPath))) throw conflict('a page already exists with this slug at this location');
 
     // Snapshot every page nested under the directory BEFORE renaming it, so we know
     // every id+oldRelPath that's about to move once fs.rename relocates the whole subtree.
@@ -6451,6 +6644,10 @@ export interface TrashPagePayload {
   access?: TrashAccessEntry[];
   /** Light-footprint spaces: the pages the item took along whose id lives only in pages_index (see "Index-only page ids") — claimed back at their restored paths. */
   ids?: TrashIdEntry[];
+  /** The ids of all other pages the item took along: what is kept under them is theirs until the item is restored or purged. Absent in items made before this field. */
+  pages?: string[];
+  /** Those of `pages` that a restriction closed, their own or that of a page above them. */
+  closed?: string[];
   /** The property sidecars (propsSidecar.ts) of the boards / files the item took along: page path at deletion time + the file's text — written back at the restored paths. */
   props?: Array<{ path: string; content: string }>;
 }
@@ -6706,6 +6903,16 @@ async function snapshotIndexOnlyIds(space: string, scope: { all: boolean; pageId
   return rows.map((row) => ({ pageId: row.id, relPath: row.path }));
 }
 
+/** The ids of the pages an item takes along, without `pageId` itself, and which of them are closed; nothing when there are none. */
+async function snapshotPageIds(space: string, scope: { all: boolean; pageId?: string; dirPrefix?: string }): Promise<Pick<TrashPagePayload, 'pages' | 'closed'>> {
+  const rows = await query<{ id: string; closed: boolean }>(
+    `SELECT id, id IN (${closedPagesSql({ space: '$1' })}) AS closed FROM pages_index WHERE space_slug = $1 AND ($2::boolean OR (id <> $3 AND $4::text IS NOT NULL AND left(path, length($4)) = $4)) ORDER BY id`,
+    [space, scope.all, scope.pageId ?? null, scope.dirPrefix ?? null],
+  );
+  const closed = rows.filter((row) => row.closed).map((row) => row.id);
+  return { ...(rows.length > 0 ? { pages: rows.map((row) => row.id) } : {}), ...(closed.length > 0 ? { closed } : {}) };
+}
+
 async function buildSpaceSnapshot(space: string): Promise<TrashSpaceSnapshot | null> {
   const row = await queryOne<{
     name: string;
@@ -6735,12 +6942,14 @@ async function buildSpaceSnapshot(space: string): Promise<TrashSpaceSnapshot | n
   // The `DELETE FROM spaces` below cascades to pages_index and, through page_access.space_slug (migration 076), to every page-access rule of the space.
   const access = await snapshotPageAccess(space, { all: true });
   const ids = await snapshotIndexOnlyIds(space, { all: true });
+  const pages = await snapshotPageIds(space, { all: true });
   // `DELETE FROM spaces` cascades to the file records too.
   const files = await snapshotFileRecords(space);
   return {
     v: 1,
     ...(access.length > 0 ? { access } : {}),
     ...(ids.length > 0 ? { ids } : {}),
+    ...pages,
     ...(files.length > 0 ? { files } : {}),
     name: row.name,
     repoUrl: row.repo_url,
@@ -6771,17 +6980,18 @@ async function buildSpaceSnapshot(space: string): Promise<TrashSpaceSnapshot | n
  * in the index: a page the scan still sees keeps its rule. The scan itself never calls this (a path that vanished from
  * the scan may come back; the rule must be waiting for it).
  */
-export async function dropPageAccessRules(pageIds: string[]): Promise<void> {
+export async function dropPageAccessRules(pageIds: string[], run: Query = query): Promise<void> {
   if (pageIds.length === 0) return;
-  await query('DELETE FROM page_access WHERE page_id = ANY($1::text[]) AND NOT EXISTS (SELECT 1 FROM pages_index p WHERE p.id = page_access.page_id)', [pageIds]);
+  await run('DELETE FROM page_access WHERE page_id = ANY($1::text[]) AND NOT EXISTS (SELECT 1 FROM pages_index p WHERE p.id = page_access.page_id)', [pageIds]);
 }
 
-/** The trash payload of a deleted page (or folder): the access rules of the restricted pages it takes along, and (light footprint) the ids its files do not carry; null when there is neither. */
+/** The trash payload of a deleted page (or folder): the access rules of the restricted pages it takes along, and (light footprint) the ids its files do not carry, and the ids of the other pages; null when there is none of it. */
 async function pagePayload(space: string, pageId: string, dirPrefix: string | undefined): Promise<TrashPagePayload | null> {
   const access = await snapshotPageAccess(space, { all: false, pageId, dirPrefix });
   const ids = await snapshotIndexOnlyIds(space, { all: false, pageId, dirPrefix });
-  if (access.length === 0 && ids.length === 0) return null;
-  return { v: 1, ...(access.length > 0 ? { access } : {}), ...(ids.length > 0 ? { ids } : {}) };
+  const pages = await snapshotPageIds(space, { all: false, pageId, dirPrefix });
+  if (access.length === 0 && ids.length === 0 && !pages.pages) return null;
+  return { v: 1, ...(access.length > 0 ? { access } : {}), ...(ids.length > 0 ? { ids } : {}), ...pages };
 }
 
 /**

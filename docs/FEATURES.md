@@ -262,6 +262,8 @@ plain text, text longer than its card is cut, note cards become a title with a
 link, images over 1.5 MB (4 MB together) become linked cards, audio, video and
 web page cards become links, group background images and nesting are dropped,
 curved connections become right-angled arrows. The canvas itself always stays.
+A board made from a restricted canvas is restricted to you, unless the
+restriction covers the place of the board too.
 
 **Artifacts.** An artifact is an interactive page made by an agent: a Claude
 artifact, a Cursor canvas or any self-contained HTML page (kind `artifact`). It
@@ -275,7 +277,8 @@ icon come from the manifest.
 - **Safe by construction.** The page runs in an iframe with the `sandbox`
   attribute and without `allow-same-origin`, so it has no cookies, no Folio API
   and no access to the page around it. Its files come from `/art/<token>/…`: the
-  token is signed, tied to the page and the reader and valid for 12 hours, and
+  token is signed, tied to the page and the reader and valid for 12 hours, as long
+  as the reader may still open the page, and
   the response carries a `sandbox` Content-Security-Policy. Scripts, styles and
   fonts load only from `cdnjs.cloudflare.com`, `cdn.jsdelivr.net`, `unpkg.com`,
   `cdn.tailwindcss.com`, `code.jquery.com`, `esm.sh` and Google Fonts; `fetch`
@@ -320,8 +323,8 @@ file while showing or indexing it. Broken YAML opens a readable error page with
 the line number.
 
 - **Views.** Table, cards (the cover comes from an `image:` property: a link to
-  an image, a URL or a `#hex` colour) and list (with markers). `kanban`, `map`
-  and plugin views show "not supported yet" and fall back to a table. Group by
+  an image, a URL or a `#hex` colour; a URL built by a formula is not loaded)
+  and list (with markers). `kanban`, `map` and plugin views show "not supported yet" and fall back to a table. Group by
   one property (with `groupOrder`, including rows with no value), sort by
   several keys, limit, column summaries (Average, Min, Max, Sum, Range, Median,
   Stddev, Earliest, Latest, Checked, Unchecked, Empty, Filled, Unique, plus your
@@ -344,12 +347,13 @@ the line number.
   statement using one is ignored with a visible warning. Dates are computed in
   UTC (a date and time is shown in the reader's local time). Regular expressions
   with nested quantifiers or back-references are refused, and each query has an
-  evaluation budget.
+  evaluation budget, which counts the size of values and of the answer too, and
+  a time limit of one second.
 - **Limits.** At most 5,000 candidate pages per query (after an SQL prefilter on
   tags, folders, extension, name, `hasProperty` and the presence of a property;
   beyond that the view is marked truncated with a warning), 200 rows per page of
   results ("Show more"), an API `limit` of up to 1,000, and a file of up to
-  256 KB.
+  256 KB, which YAML aliases may not make larger than about a million characters.
 - **Editing cells.** An Edit toggle on the base page. Changing a cell is a
   `PUT /api/pages/:id/properties` of **that** page (the whole map with its etag;
   on a 409 the view refreshes and says so). Only rows you can edit are
@@ -601,7 +605,8 @@ Data tables, forms, file uploads and templates need a connection.
 - **Rights on a single page** can be narrower than the role in the space, and
   they are **inherited by child pages** (like Confluence view restrictions): a
   child of a restricted page is restricted too, and its own restriction can
-  only narrow that. The page access dialog shows "Restricted by parent page …"
+  only narrow that. Adding a page below a restricted page, by any way, needs the
+  right to edit there. The page access dialog shows "Restricted by parent page …"
   and who can open the page; the sidebar marks restricted pages with a lock.
 - **Groups**: a named set of people that gets a role in a space and access to a
   restricted page, the same way a single person does. A person's role is the
@@ -720,7 +725,7 @@ it exactly as they read a space with `instance` visibility.
 - **Never published**: pages with their own access restrictions, the `.agent`
   folder and templates, nor anything below a restricted page (restrictions are
   inherited). A raw file is served only if a
-  public page uses it. Visitors are not sent the names or cursors of the people
+  public page uses it, and not because a guest wrote its name there. Visitors are not sent the names or cursors of the people
   editing, and there are no comments, history, backlinks or notifications on
   the site.
 - **Control.** Only administrators change visibility and publishing settings,
@@ -824,7 +829,8 @@ it exactly as they read a space with `instance` visibility.
   (pages nothing links to); MCP: `get_page_metadata`, `list_unresolved_links`,
   `list_orphans`. Access is applied inside the query, as in search: tag and
   backlink counts never include pages you cannot open, and a link to such a
-  page looks like a link to nothing. The interface for all this comes in the
+  page or file looks like a link to nothing, in the list of unresolved links,
+  the graph, bases and exports too. The interface for all this comes in the
   next waves.
 - **Graph view.** A "Graph" row in the sidebar, under Tags, opens a map of the
   space: pages are nodes, links between them are edges, and tags, attachments
@@ -842,8 +848,8 @@ it exactly as they read a space with `instance` visibility.
   links, link thickness); and the four layout forces (center, repel, link force,
   link distance). The server builds the graph from the page index in a handful
   of queries (5,000 pages in about 150 ms), and access is applied inside the
-  query, as in search: a page you cannot open is never a node, a ghost or an
-  edge. Past 10,000 readable pages the most recently changed 10,000 are kept and
+  query, as in search: a page you cannot open is never a node, and a link to it
+  looks like a link to nothing. Past 10,000 readable pages the most recently changed 10,000 are kept and
   the view suggests the local graph. REST: `GET /api/spaces/:space/graph` and
   `GET /api/pages/:id/graph?depth=&direction=`; MCP: `get_graph`. The graph is
   drawn on a canvas by a small layout engine that loads only when a graph is
@@ -983,6 +989,9 @@ own container.
   another column still works. REST `PATCH /api/tables/:pageId/rows/:rowId`
   takes `move` and MCP has `folio_table_move_row`.
 - **Filters** including "me", "today", "this week", "last N days".
+- **CSV and TSV export**: a cell or column name that a spreadsheet would run as a
+  formula gets a leading `'`, except numbers and people. An import reads a file
+  as it is and keeps that `'`; YAML moves a table without a change.
 - **Limits**: 20,000 rows, 80 columns, 50,000 characters in a cell, 500 options
   in a list, 50 views. A table above the row limit **opens read-only** instead
   of breaking.
@@ -990,7 +999,11 @@ own container.
 ## 10. Forms
 
 A small counterpart of Google Forms that writes answers into a data table. A
-form and a table are linked one to one: a form field is a table column.
+form and a table are linked one to one: a form field is a table column. The table
+may be restricted while the form is open: people then answer without seeing the
+answers, and an editor of the form who may not edit the table can change the
+texts, the order and the "required" flag of the fields, or take a field out, but
+not add one.
 
 A form can be made public, so that people answer without an account. That
 needs **both** the "public" flag **and** a valid share link to the form. The
@@ -1074,7 +1087,9 @@ conversation, and a **Questions without an answer** tab (the person's own
 question first, the assistant's wording second), both filtered by space, user
 and date, with space names rather than slugs. A space administrator sees the
 same page limited to the spaces they administer, and only the messages of runs
-in those spaces. An administrator can open a conversation; opening one is
+in those spaces. The answer of a run that opened a restricted page, or a page of
+another private space, is hidden from them, and so are later answers in that
+conversation. An administrator can open a conversation; opening one is
 recorded in the audit log, and the conversation page shows who opened it and
 when. Everyone else does not see the page, and a personal access token is
 refused there.
@@ -1090,7 +1105,8 @@ https address, local ones included; space administrators and personal connection
 public https addresses; cloud metadata addresses are refused for everyone, at
 save time and before every request. A run through a space's connection can
 see only that space, including in its conversation history (only earlier turns
-that ran on that space's connection are sent), and the panel shows
+that ran on that space's connection are sent), and no restricted page of it, even
+one that the person asking may open. The panel shows
 "model · via host" next to the reply.
 The model picker groups models by provider. Claude remembers only the text of
 earlier messages, not earlier tool results. A reply is produced by the

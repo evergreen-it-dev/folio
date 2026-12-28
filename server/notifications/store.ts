@@ -11,6 +11,8 @@
  */
 import { query, queryOne } from '../db/pool.js';
 import { restrictionChainSql, spaceRoleSql } from '../access/roleSql.js';
+import { userViewer, visiblePagesSql } from '../accessSql.js';
+import { findUserById } from '../auth/store.js';
 import type { AccessRequestStatus, AccessRequestSummary, NotificationItem, NotificationKind, NotificationPayload, PageNotificationKind, SpaceRole } from '../../shared/contracts.js';
 
 /** How many feed rows are returned at a time: a feed is "what happened recently", not an archive. */
@@ -92,8 +94,20 @@ function toSummary(row: SummaryRow): AccessRequestSummary {
   };
 }
 
-export async function getAccessRequestSummary(id: string): Promise<AccessRequestSummary | undefined> {
+/** A request names its page only to a reader who may open it now: who was refused learns neither its title nor a later one. */
+async function hideClosedTitles(readerId: string, rows: Array<Pick<SummaryRow, 'request_page_id' | 'request_page_title'>>): Promise<void> {
+  const named = rows.filter((row) => row.request_page_title !== null);
+  if (named.length === 0) return;
+  const reader = await findUserById(readerId);
+  const params: unknown[] = [named.map((row) => row.request_page_id)];
+  const open = reader ? await query<{ id: string }>(`SELECT p.id FROM pages_index p WHERE p.id = ANY($1::text[]) AND ${visiblePagesSql('p', userViewer(reader), params)}`, params) : [];
+  for (const row of named) if (!open.some((page) => page.id === row.request_page_id)) row.request_page_title = null;
+}
+
+/** `readerId`: the person the answer goes to; without one it stays in the server. */
+export async function getAccessRequestSummary(id: string, readerId?: string): Promise<AccessRequestSummary | undefined> {
   const row = await queryOne<SummaryRow>(`${SUMMARY_SELECT} WHERE ar.id = $1`, [id]);
+  if (row && readerId) await hideClosedTitles(readerId, [row]);
   return row ? toSummary(row) : undefined;
 }
 
@@ -279,6 +293,7 @@ interface NotificationRow extends Omit<SummaryRow, 'id' | 'space_slug' | 'status
   requester_id: string | null;
   requester_name: string | null;
   notification_id: string;
+  user_id: string;
   kind: NotificationKind;
   notification_created_at: Date;
   read_at: Date | null;
@@ -289,6 +304,7 @@ interface NotificationRow extends Omit<SummaryRow, 'id' | 'space_slug' | 'status
 // LEFT JOINs: a page notification has no access request and must stay in the
 // feed. Access rows look exactly as they did with the inner joins.
 const NOTIFICATION_SELECT = `SELECT n.id AS notification_id,
+         n.user_id,
          n.kind,
          n.created_at AS notification_created_at,
          n.read_at,
@@ -324,6 +340,7 @@ export async function listNotifications(userId: string, limit = NOTIFICATION_LIM
     userId,
     limit,
   ]);
+  await hideClosedTitles(userId, rows);
   return rows.map(toItem);
 }
 
@@ -331,6 +348,7 @@ export async function listNotifications(userId: string, limit = NOTIFICATION_LIM
 export async function listNotificationsByIds(ids: string[]): Promise<NotificationItem[]> {
   if (ids.length === 0) return [];
   const rows = await query<NotificationRow>(`${NOTIFICATION_SELECT} WHERE n.id = ANY($1::uuid[])`, [ids]);
+  for (const userId of new Set(rows.map((row) => row.user_id))) await hideClosedTitles(userId, rows.filter((row) => row.user_id === userId));
   return rows.map(toItem);
 }
 

@@ -537,6 +537,13 @@ describe('multi-fragment <details>', () => {
     ]);
   });
 
+  it('goes on to the next block after one that cannot be paired', () => {
+    const good = '<details><summary>B</summary>\n\nsecond\n\n</details>';
+    for (const odd of ['<details>\n\nfirst\n\n</details><b>x</b>', '</details>', '- <details>', '<details>\n\n<details>\n\n</details></details>']) {
+      expect(blocks(`intro\n\n${odd}\n\n${good}\n`).filter((spec) => spec.kind === 'details'), odd).toMatchObject([{ summary: 'B', body: 'second' }]);
+    }
+  });
+
   it('leaves a <details> with no closing fragment as source', () => {
     expect(blocks('intro\n\n<details><summary>Head</summary>\n\nbody\n')).toEqual([]);
   });

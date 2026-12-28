@@ -9,7 +9,10 @@
  * route can answer with a localized message instead of an empty list.
  */
 import type { GitProviderRepo, GitProviderRepos } from '../shared/contracts.js';
+import { EndpointGuardError } from './assistant/endpointGuard.js';
+import { createGuardedFetch } from './assistant/guardedFetch.js';
 import { HttpError } from './errors.js';
+import { gitHostRefused, isListedGitHost } from './gitRemoteAddress.js';
 import { serverText, type ServerTextKey } from './serverText.js';
 import type { Provider } from './userGitCredentials.js';
 
@@ -17,6 +20,12 @@ import type { Provider } from './userGitCredentials.js';
 export const MAX_PAGES = 10;
 export const MAX_REPOS = 1000;
 const REQUEST_TIMEOUT_MS = 15_000;
+/** One page is 100 repositories of a few KB each. */
+const MAX_PAGE_BYTES = 8 * 1024 * 1024;
+
+// The host is whatever a person saved a credential for: checked at connect time, and no redirect is followed.
+const publicOnly = createGuardedFetch('user', { maxBytes: MAX_PAGE_BYTES });
+const privateAllowed = createGuardedFetch('instance', { maxBytes: MAX_PAGE_BYTES });
 
 export type GitProviderErrorCode =
   | 'git_provider_token_invalid'
@@ -174,9 +183,11 @@ function classifyFailure(res: Response, host: string): GitProviderError {
 
 async function fetchPage(url: string, headers: Record<string, string>, host: string): Promise<{ data: unknown[]; next: string | null }> {
   let res: Response;
+  const listed = isListedGitHost(new URL(url));
   try {
-    res = await fetch(url, { headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
-  } catch {
+    res = await (listed ? privateAllowed : publicOnly)(url, { headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  } catch (err) {
+    if (err instanceof EndpointGuardError) throw gitHostRefused(host, listed);
     // Network error or timeout. `headers` carries the token, so nothing from the thrown error or the request is echoed.
     throw new GitProviderError('git_provider_unreachable', host);
   }
@@ -192,9 +203,11 @@ async function fetchPage(url: string, headers: Record<string, string>, host: str
 }
 
 export async function listRepos(host: string, provider: Provider, token: string): Promise<GitProviderRepos> {
+  // A path or a query saved as part of the host would choose what is requested there.
+  if (!/^[\w.:[\]-]+$/.test(host)) throw new GitProviderError('git_provider_unreachable', host);
   const adapter = ADAPTERS[provider];
   const scheme = schemeFor(host);
-  const headers = adapter.authHeaders(token);
+  const headers = { 'User-Agent': 'Folio', ...adapter.authHeaders(token) }; // the GitHub API answers 403 without one
   let url: string | null = adapter.reposUrl(scheme, host);
   const firstUrl = new URL(url);
   const repos: GitProviderRepo[] = [];

@@ -217,6 +217,7 @@ export function contains(outer: Rect, inner: Rect): boolean {
  */
 export function groupMembership(doc: CanvasDocument): Map<string, string> {
   const groups = doc.nodes.filter((n) => n.type === 'group');
+  const place = new Map(doc.nodes.map((n, i) => [n.id, i]));
   const out = new Map<string, string>();
   for (const node of doc.nodes) {
     let best: CanvasNode | null = null;
@@ -224,7 +225,7 @@ export function groupMembership(doc: CanvasDocument): Map<string, string> {
       if (g.id === node.id) continue;
       if (!contains(g, node)) continue;
       // Two groups of the same box: the earlier one (lower in z) is the parent of the later one, never both ways.
-      if (node.type === 'group' && g.width * g.height === node.width * node.height && doc.nodes.indexOf(g) > doc.nodes.indexOf(node)) continue;
+      if (node.type === 'group' && g.width * g.height === node.width * node.height && place.get(g.id)! > place.get(node.id)!) continue;
       if (!best || g.width * g.height < best.width * best.height) best = g;
     }
     if (best) out.set(node.id, best.id);

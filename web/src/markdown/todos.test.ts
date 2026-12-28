@@ -74,6 +74,24 @@ describe('extractTodos', () => {
   });
 });
 
+describe('extractTodos: raw HTML', () => {
+  it('counts the visible TODOs of a block, also behind its last tag, and none in comments and tags', () => {
+    const block = '<div title="TODO"><!-- TODO -->TODO</div> TODO < TODO <!-- TODO';
+    expect(extractTodos(`${block}\n\nTODO last`).map((todo) => todo.index)).toEqual([4]);
+  });
+});
+
+describe('extractTodos: a table row with very many people', () => {
+  it('lists the first 20 people of the row for each TODO, and always those of its own cell', () => {
+    const cells = Array.from({ length: 30 }, (_, i) => `TODO @user${i}`);
+    const todos = extractTodos(`|${'a|'.repeat(30)}\n|${'-|'.repeat(30)}\n|${cells.join('|')}|`);
+    const first = Array.from({ length: 20 }, (_, i) => `user${i}`);
+    expect(todos).toHaveLength(30);
+    expect(todos[0].assignees).toEqual(first);
+    expect(todos[29].assignees).toEqual(['user29', ...first]);
+  });
+});
+
 describe('extractTodos / rehypeTodoMarks: numbering parity', () => {
   it('stamps data-todo-index on every qualifying match, in the order extractTodos counts them', () => {
     const markdown = [

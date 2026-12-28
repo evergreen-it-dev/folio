@@ -27,12 +27,14 @@
  * server/confluenceImport.test.ts.
  */
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { Worker } from 'node:worker_threads';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { z } from 'zod';
 import TurndownService from 'turndown';
 import { gfm } from 'turndown-plugin-gfm';
-import { JSDOM, type DomDocument, type DomElement, type DomNode, type DomTableElement } from 'jsdom';
+import { JSDOM, type DomAttr, type DomDocument, type DomElement, type DomNode, type DomTableElement } from 'jsdom';
 import { ulid } from 'ulidx';
 import { matter } from '../shared/frontMatter.js';
 import { confluenceTargetSpaceModeSchema, type ConfluenceSource, type ImportJob, type User } from '../shared/contracts.js';
@@ -63,6 +65,7 @@ import { withSpaceLock } from './db/redis.js';
 import * as userConfluenceCredentials from './userConfluenceCredentials.js';
 import * as whiteboard from './confluenceWhiteboard.js';
 import { ConfluenceAddressError, confluenceFetch } from './confluenceFetch.js';
+import { RemoteLimitError } from './assistant/guardedFetch.js';
 import { badRequest, conflict, forbidden, notFound } from './errors.js';
 import { serverText } from './serverText.js';
 import { writeFileAtomic } from './atomicWrite.js';
@@ -75,12 +78,34 @@ import * as lateWrite from './cluster/lateWrite.js';
 
 interface ConfluenceAuth {
   header: string; // full "Authorization" header value -- never logged, never put on the job
+  /** Characters this import keeps in memory: what it received, and from the conversion of a page on the Markdown instead of its sources. */
+  held: number;
+  /** When the import has to stop asking the remote server. */
+  deadline: number;
 }
 
+/**
+ * Limits of one import. The remote server decides how long its answers are, how many children a page has and whether the
+ * tree ends, and the import runs in the process that serves everybody.
+ */
+const MAX_IMPORT_CHARS = 40 * 1024 * 1024; // with the heap of the worker measured to fit in a container of 1 GB
+/** The Markdown of one page. Indexing one long paragraph takes about 100 bytes of memory per character. */
+const MAX_PAGE_CHARS = 1024 * 1024;
+const TOO_LARGE = 'This Confluence tree is too large for one import; import a smaller part of it';
+export const MAX_IMPORT_PAGES = 10_000;
+const MAX_IMPORT_DEPTH = 100;
+/** How long one import may ask the remote server: the others wait for it meanwhile. */
+const MAX_FETCH_MS = 60 * 60_000;
+/** The longest title Confluence itself allows. */
+const MAX_TITLE_CHARS = 255;
+/** What one listing of attachments is asked for; a server may send more. */
+const MAX_PAGE_ATTACHMENTS = 200;
+
 function buildAuthHeader(auth: ConfluenceSource['auth']): ConfluenceAuth {
-  if (auth.kind === 'pat') return { header: `Bearer ${auth.token}` };
+  const limits = { held: 0, deadline: Date.now() + MAX_FETCH_MS };
+  if (auth.kind === 'pat') return { header: `Bearer ${auth.token}`, ...limits };
   const email = auth.email ?? '';
-  return { header: `Basic ${Buffer.from(`${email}:${auth.token}`).toString('base64')}` };
+  return { header: `Basic ${Buffer.from(`${email}:${auth.token}`).toString('base64')}`, ...limits };
 }
 
 /**
@@ -109,24 +134,41 @@ export class ConfluenceNetworkError extends Error {
   }
 }
 
+/** Counts text the import keeps, or lets go of when `chars` is negative. Above the limit the import ends. */
+function hold(auth: ConfluenceAuth, chars: number): void {
+  auth.held += chars;
+  if (auth.held > MAX_IMPORT_CHARS) throw new RemoteLimitError(TOO_LARGE);
+}
+
+/** Milliseconds until the deadline; throws once it has passed. */
+function timeLeft(auth: ConfluenceAuth): number {
+  const left = auth.deadline - Date.now();
+  if (left <= 0) throw new RemoteLimitError('This import takes too long; import a smaller part of the tree');
+  return left;
+}
+
 /** GET base+restPath with the given auth, retrying transient failures 3x (same backoff shape as the hands-run exporter). */
 async function confluenceGet(base: string, restPath: string, auth: ConfluenceAuth): Promise<unknown> {
   const url = `${base}${restPath}`;
   let lastErr: unknown;
   for (let attempt = 0; attempt < 3; attempt++) {
+    const timeoutMs = Math.min(30_000, timeLeft(auth));
     try {
-      const res = await confluenceFetch(url, { base, authHeader: auth.header, headers: { Accept: 'application/json' }, timeoutMs: 30_000 });
+      const res = await confluenceFetch(url, { base, authHeader: auth.header, headers: { Accept: 'application/json' }, timeoutMs });
       if (!res.ok) {
         // Never include the URL's query string verbatim in a thrown message if it
         // somehow carried anything sensitive -- it doesn't here (REST paths only),
         // but the auth header itself is never part of `url` in the first place.
         throw new ConfluenceApiError(res.status, `Confluence API ${res.status} ${res.statusText} for ${restPath}`);
       }
-      return await res.json();
+      const text = await res.text();
+      hold(auth, text.length);
+      return JSON.parse(text);
     } catch (err) {
-      if (err instanceof ConfluenceAddressError) throw err; // refused, not transient
+      if (err instanceof ConfluenceAddressError || err instanceof RemoteLimitError) throw err; // refused, not transient
       lastErr = err instanceof ConfluenceApiError ? err : new ConfluenceNetworkError(err instanceof Error ? err.message : String(err));
-      if (attempt < 2) await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+      const left = timeLeft(auth);
+      if (attempt < 2) await new Promise((r) => setTimeout(r, Math.min(1500 * (attempt + 1), left)));
     }
   }
   throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
@@ -134,7 +176,7 @@ async function confluenceGet(base: string, restPath: string, auth: ConfluenceAut
 
 async function confluenceGetBinary(base: string, restPath: string, auth: ConfluenceAuth): Promise<Buffer> {
   const url = /^https?:\/\//i.test(restPath) ? restPath : `${base}${restPath.startsWith('/') ? '' : '/'}${restPath}`;
-  const res = await confluenceFetch(url, { base, authHeader: auth.header, timeoutMs: 30_000 });
+  const res = await confluenceFetch(url, { base, authHeader: auth.header, timeoutMs: Math.min(30_000, timeLeft(auth)), file: true });
   if (!res.ok) throw new ConfluenceApiError(res.status, `Confluence download ${res.status} ${res.statusText}`);
   return Buffer.from(await res.arrayBuffer());
 }
@@ -327,6 +369,7 @@ export function parseConfluenceUrl(pageUrl: string): ParsedConfluenceUrl {
   const wikiIdx = pathStart === -1 ? -1 : pageUrl.indexOf('/wiki', pathStart);
   if (wikiIdx === -1) throw badRequest('this does not look like a Confluence URL (no "/wiki" path segment found)');
   const base = pageUrl.slice(0, wikiIdx) + '/wiki';
+  if (!URL.canParse(base)) throw badRequest('this does not look like a Confluence URL (it has to start with https:// and the host)');
 
   const idMatch = pageUrl.match(PAGE_ID_RE);
   const spaceMatch = pageUrl.match(SPACE_KEY_RE);
@@ -376,31 +419,40 @@ interface RawAttachment {
   fileSize: number | null;
 }
 
-async function fetchChildren(base: string, pageId: string, auth: ConfluenceAuth): Promise<{ id: string; title: string }[]> {
-  const out: { id: string; title: string }[] = [];
+const TOO_MANY_PAGES = `This Confluence tree has more than ${MAX_IMPORT_PAGES} pages; import a smaller part of it`;
+
+async function fetchChildren(base: string, pageId: string, auth: ConfluenceAuth): Promise<string[]> {
+  const out = new Set<string>();
   let start = 0;
   for (;;) {
     const d = (await confluenceGet(base, `/rest/api/content/${pageId}/child/page?limit=100&start=${start}`, auth)) as {
-      results?: { id: string; title: string }[];
+      results?: { id?: string }[];
       size?: number;
     };
-    out.push(...(d.results ?? []));
-    if ((d.size ?? 0) < 100) break;
+    const known = out.size;
+    for (const { id } of d.results ?? []) if (id) out.add(id);
+    if (out.size > MAX_IMPORT_PAGES) throw new Error(TOO_MANY_PAGES);
+    // A part that brings nothing new: the server repeats itself and would do so for ever.
+    if ((d.size ?? 0) < 100 || out.size === known) break;
     start += 100;
   }
-  return out;
+  return [...out];
 }
 
 /** Recursively walks the subtree rooted at rootId. includeChildren=false imports just the one page. */
 async function walkTree(base: string, rootId: string, auth: ConfluenceAuth, includeChildren: boolean): Promise<Map<string, string[]>> {
   const tree = new Map<string, string[]>();
-  async function walk(pid: string): Promise<void> {
+  const seen = new Set([rootId]);
+  async function walk(pid: string, depth: number): Promise<void> {
+    if (depth > MAX_IMPORT_DEPTH) throw new Error(`This Confluence tree is more than ${MAX_IMPORT_DEPTH} levels deep; import a smaller part of it`);
     const kids = includeChildren || pid === rootId ? await fetchChildren(base, pid, auth) : [];
-    const kidIds = includeChildren ? kids.map((k) => k.id) : [];
+    // A page has one parent. Listed again, below itself for example, it would make the walk and assignPaths go round for ever.
+    const kidIds = includeChildren ? kids.filter((id) => !seen.has(id) && seen.add(id)) : [];
+    if (seen.size > MAX_IMPORT_PAGES) throw new Error(TOO_MANY_PAGES);
     tree.set(pid, kidIds);
-    for (const kid of kidIds) await walk(kid);
+    for (const kid of kidIds) await walk(kid, depth + 1);
   }
-  await walk(rootId);
+  await walk(rootId, 0);
   return tree;
 }
 
@@ -418,7 +470,7 @@ async function fetchPageContent(base: string, id: string, auth: ConfluenceAuth, 
   };
   return {
     id: d.id,
-    title: d.title,
+    title: d.title.slice(0, MAX_TITLE_CHARS), // paths, headings and the name of a new space are made of it
     parentId: (d.ancestors ?? []).at(-1)?.id,
     children,
     exportHtml: d.body?.export_view?.value ?? '',
@@ -444,7 +496,7 @@ async function fetchAttachments(base: string, id: string, auth: ConfluenceAuth):
       }[];
     };
     const out: RawAttachment[] = [];
-    for (const att of a.results ?? []) {
+    for (const att of (a.results ?? []).slice(0, MAX_PAGE_ATTACHMENTS)) {
       if (!att._links?.download) continue;
       const size = att.extensions?.fileSize;
       out.push({
@@ -455,7 +507,8 @@ async function fetchAttachments(base: string, id: string, auth: ConfluenceAuth):
       });
     }
     return out;
-  } catch {
+  } catch (err) {
+    if (err instanceof RemoteLimitError) throw err;
     return []; // attachments are a best-effort enrichment -- never fail the whole page over them
   }
 }
@@ -1306,7 +1359,7 @@ function trimCellLineNodes(nodes: DomNode[]): DomNode[] {
   const first = edgeTextNode(trimmed[0], 'first');
   const last = edgeTextNode(trimmed[trimmed.length - 1], 'last');
   if (first) first.nodeValue = (first.nodeValue || '').replace(/^\s+/, '');
-  if (last) last.nodeValue = (last.nodeValue || '').replace(/\s+$/, '');
+  if (last) last.nodeValue = (last.nodeValue || '').trimEnd();
   return trimmed;
 }
 
@@ -1969,6 +2022,56 @@ function processTables(document: DomDocument, ctx: PageConversionContext): void 
   }
 }
 
+/** No page needs more blanks in a row, or more of them without any text between them. */
+const MAX_BLANK_RUN = 200;
+const MAX_BLANKS_WITHOUT_TEXT = 1_000;
+const MAX_LIST_INDENTS = 25;
+
+const cutBlanks = (text: string): string => text.replace(/\s+/g, (blanks) => blanks.slice(0, MAX_BLANK_RUN));
+
+/** For a text that is written between square brackets. Cut again: without a bracket between them, two runs of blanks are one. */
+const withoutBrackets = (text: string): string => cutBlanks(text.replace(/[[\]]/g, ''));
+
+/**
+ * Cuts each run of blanks and `<br>` to about MAX_BLANK_RUN: turndown trims with patterns that take the square of the
+ * length of a run. It goes on across elements (`<i>&nbsp;</i><i>&nbsp;</i>`). An image, a frame or a block of code starts
+ * a new one, but may leave nothing behind: all runs up to the next text share one limit.
+ */
+function shortenBlankRuns(document: DomDocument): void {
+  const nodes = document.createTreeWalker(document.body);
+  const surplus: DomNode[] = [];
+  let run = 0;
+  let sinceText = 0;
+  const take = (blanks: number): number => {
+    const room = Math.max(0, Math.min(blanks, MAX_BLANK_RUN - run, MAX_BLANKS_WITHOUT_TEXT - sinceText));
+    run += room;
+    sinceText += room;
+    return room;
+  };
+  for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
+    // The rules write some of these: `alt`, `title`, `href`. Of an image that leads nowhere only the `alt` is left, without its brackets.
+    for (const attr of Array.from<DomAttr>(node.attributes ?? [])) {
+      const onlyBlanks = node.nodeName === 'IMG' && !/[^\s[\]]/.test(attr.value);
+      const kept = onlyBlanks ? '' : cutBlanks(attr.value);
+      if (kept !== attr.value) attr.value = kept;
+    }
+    if (/^(?:IMG|IFRAME|PRE)$/.test(node.nodeName)) run = 0;
+    else if (node.nodeName === 'BR' && take(1) === 0) surplus.push(node);
+    // The text in these elements is never written.
+    if (node.nodeName !== '#text' || /^(?:style|script|iframe)$/i.test(node.parentNode.nodeName)) continue;
+    const text: string = node.nodeValue;
+    let end = 0;
+    const kept = text.replace(/\s+/g, (blanks: string, at: number) => {
+      if (at > end) run = sinceText = 0;
+      end = at + blanks.length;
+      return blanks.slice(0, take(blanks.length));
+    });
+    if (end < text.length) run = sinceText = 0;
+    if (kept !== text) node.nodeValue = kept;
+  }
+  for (const node of surplus) node.remove();
+}
+
 /**
  * Round 16 entry point: runs every export_view DOM preprocessing pass above
  * and returns the resulting HTML as a string for turndown. `ctx` is only
@@ -1989,6 +2092,7 @@ export function preprocessConfluenceDom(html: string, ctx: PageConversionContext
     unwrapListItemParagraphs(document);
     removeAuiCruftNodes(document.body);
     processTables(document, ctx);
+    shortenBlankRuns(document); // last: the passes above remove elements, and with them the text between two runs
     return document.body.innerHTML;
   } finally {
     dom.window.close(); // a full import job can preprocess hundreds of pages in one loop -- don't accumulate jsdom windows
@@ -2233,6 +2337,41 @@ export function buildTurndownService(): TurndownService {
     },
   });
 
+  // Turndown's own rule, but it indents every line once for each level of the list, blank ones too: 200 `<br>` in 100
+  // levels become 80,000 blanks in a row. Here a blank line gets one space, which keeps it from being merged with the next one
+  // below (code needs them all), and levels past the 25th are not indented further.
+  td.addRule('folio-list-item', {
+    filter: 'li',
+    replacement: (content, node, options) => {
+      const parent = node.parentNode;
+      let prefix = `${options?.bulletListMarker}   `;
+      if (parent.nodeName === 'OL') {
+        const start = parent.getAttribute('start') ?? '';
+        const index = Array.prototype.indexOf.call(parent.children, node);
+        prefix = `${/^\d{1,9}$/.test(start) ? Number(start) + index : index + 1}.  `; // longer numbers are no list in Markdown
+      }
+      let level = 0;
+      for (let el = node; el; el = el.parentNode) if (el.nodeName === 'LI') level++;
+      let end = content.length;
+      while (end > 0 && content[end - 1] === '\n') end--;
+      // From the first line with text: an item that starts with two blank lines is empty in Markdown, and what follows is not part of it.
+      const first = Math.max(content.search(/\S/), 0);
+      let text = content.slice(content.lastIndexOf('\n', first) + 1, end) + (end < content.length ? '\n' : '');
+      if (level <= MAX_LIST_INDENTS) {
+        const indent = ' '.repeat(prefix.length);
+        const lines = text.split('\n');
+        for (let i = 1; i < lines.length; i++) {
+          // Text after the list may go on behind the last line.
+          if (/\S/.test(lines[i]) || i === lines.length - 1) lines[i] = indent + lines[i];
+          // Of blanks other than spaces and tabs too: Markdown takes a non-breaking space for text, which would end the list here.
+          else if (!/^[ \t]+$/.test(lines[i])) lines[i] = ' ';
+        }
+        text = lines.join('\n');
+      }
+      return prefix + text + (node.nextSibling ? '\n' : '');
+    },
+  });
+
   td.addRule('confluence-tasks', {
     filter: (node) => node.nodeName === 'LI' && /task-list-item|inline-task/.test((node.parentNode?.className || '') + ' ' + (node.className || '')),
     replacement: (content, node) => {
@@ -2250,7 +2389,7 @@ export function buildTurndownService(): TurndownService {
     replacement: (_c, node) => {
       const src = (node.getAttribute('src') || '').trim();
       if (!src) return '';
-      const title = (node.getAttribute('title') || '').replace(/[[\]]/g, '').trim();
+      const title = withoutBrackets(node.getAttribute('title') || '').trim();
       return `\n\n[${title || src}](${src})\n\n`;
     },
   });
@@ -2314,10 +2453,11 @@ export function emoticonToText(attrs: {
   const emojiId = attrs.emojiId?.trim() ?? '';
   if (CODEPOINTS_RE.test(emojiId)) {
     try {
-      return emojiId
+      const emoji = emojiId
         .split('-')
         .map((h) => String.fromCodePoint(Number.parseInt(h, 16)))
         .join('');
+      if (!/\s/.test(emoji)) return emoji;
     } catch {
       /* not a valid codepoint sequence after all — fall through */
     }
@@ -2405,7 +2545,7 @@ export function convertPageHtml(td: TurndownService, html: string, ctx: PageConv
     filter: (node) => node.nodeName === 'IMG' && !/emoticon|emoji/.test(node.className || ''),
     replacement: (_c, node) => {
       const src = node.getAttribute('src') || '';
-      const alt = (node.getAttribute('alt') || '').replace(/[[\]]/g, '');
+      const alt = withoutBrackets(node.getAttribute('alt') || '');
       if (/\/placeholder\/error/.test(src)) return '';
       const resolved = ctx.resolveImage(src);
       if (resolved) return `![${alt}](${resolved})`;
@@ -2494,6 +2634,7 @@ export function assignPaths(rootId: string, pagesById: Map<string, PathAssignabl
     const kids = page.children.filter((k) => pagesById.has(k));
     const used = new Set<string>(['index']); // the page of the folder itself
     const kept = new Map<string, string>();
+    const nextNumber = new Map<string, number>(); // per slug: counting from 2 for each of many equal titles takes quadratic time
     for (const kid of kids) {
       const stem = own.get(kid);
       const slug = stem?.startsWith(dir) ? stem.slice(dir.length) : '';
@@ -2504,9 +2645,11 @@ export function assignPaths(rootId: string, pagesById: Map<string, PathAssignabl
     }
     for (const kid of kids) {
       const kidPage = pagesById.get(kid)!;
-      let slug = kept.get(kid) ?? translitSlug(kidPage.title);
-      let n = 2;
-      while (!kept.has(kid) && (used.has(slug) || taken.has(`${dir}${slug}`))) slug = `${translitSlug(kidPage.title)}-${n++}`;
+      const base = translitSlug(kidPage.title);
+      let slug = kept.get(kid) ?? base;
+      let n = nextNumber.get(base) ?? 2;
+      while (!kept.has(kid) && (used.has(slug) || taken.has(`${dir}${slug}`))) slug = `${base}-${n++}`;
+      nextNumber.set(base, n);
       used.add(slug);
       const grandkids = kidPage.children.filter((k) => pagesById.has(k));
       rel.set(kid, grandkids.length ? `${dir}${slug}/index.md` : `${dir}${slug}.md`);
@@ -2669,10 +2812,11 @@ async function writeImport(jobId: string, space: string, files: { contentId: str
       const there = await storage.getEntryIdByExactPath(space, relPath);
       if ((there && there !== pageId) || !(await mayWrite(space, closed, priorMap, contentId, relPath))) throw conflict('the target folder changed while the import was running, start the import again');
     }
-    for (const { relPath, text } of files) {
-      const absPath = path.join(storage.getSpaceDir(space), relPath);
+    for (const file of files) {
+      const absPath = path.join(storage.getSpaceDir(space), file.relPath);
       await mkdirInRepo(path.dirname(absPath));
-      await writeFileAtomic(absPath, text);
+      await writeFileAtomic(absPath, file.text);
+      file.text = ''; // indexing needs the memory
     }
     await mergeConfluenceMap(space, map);
     await storage.scanSpace(space);
@@ -2788,7 +2932,8 @@ function credentialToAuth(cred: userConfluenceCredentials.DecryptedConfluenceCre
  *  - credentialId given -> decrypt the CALLER'S OWN saved credential
  *    (ownership enforced by userConfluenceCredentials.getDecryptedTokenById
  *    the exact same way deleteCredential does it elsewhere — id = $1 AND
- *    user_id = $2); missing OR belonging to someone else is a 404,
+ *    user_id = $2, and only for the host of `pageUrl`); missing, of another
+ *    host OR belonging to someone else is a 404,
  *    identical treatment either way, never a 403 that would confirm the id
  *    is real.
  *  - otherwise -> the raw `auth` from the request body is used as-is (the
@@ -2803,10 +2948,10 @@ function credentialToAuth(cred: userConfluenceCredentials.DecryptedConfluenceCre
  */
 export async function resolveImportAuth(
   userId: string,
-  input: { credentialId?: string; auth?: ConfluenceSource['auth'] },
+  input: { pageUrl: string; credentialId?: string; auth?: ConfluenceSource['auth'] },
 ): Promise<ConfluenceSource['auth']> {
   if (input.credentialId) {
-    const cred = await userConfluenceCredentials.getDecryptedTokenById(userId, input.credentialId);
+    const cred = await userConfluenceCredentials.getDecryptedTokenById(userId, input.credentialId, new URL(parseConfluenceUrl(input.pageUrl).base).host);
     if (!cred) throw notFound('a saved Confluence credential');
     return credentialToAuth(cred);
   }
@@ -2837,11 +2982,36 @@ export interface ImportIdentity {
   lang?: string;
 }
 
+const otherImport = () => conflict('another import you started is still running; wait until it has finished');
+
+/** One import per person at a time, waiting ones included, so that nobody fills the queue. */
+function assertNoOtherImport(userId: string): void {
+  for (const job of jobs.values()) {
+    if (job.userId === userId && (job.status === 'queued' || job.status === 'running')) throw otherImport();
+  }
+}
+
+/** People whose import is about to start: its space is created first, and a second request must not get that far. */
+const starting = new Set<string>();
+
+/** Refuses a second import of `userId` from now on, before its job exists. Disposed of once startImportJob was called, or was not reached. */
+export function reserveImport(userId: string): Disposable {
+  assertNoOtherImport(userId);
+  if (starting.has(userId)) throw otherImport();
+  starting.add(userId);
+  return { [Symbol.dispose]: () => void starting.delete(userId) };
+}
+
+/** Imports of pages and boards run one after the other: each may hold MAX_IMPORT_CHARS and has a worker thread, and a container of 1 GB has room for one. */
+let lastImport: Promise<void> = Promise.resolve();
+
 export function startImportJob(source: ConfluenceSource, userId: string, editorIdentity: ImportIdentity, tokenId?: string): ImportJob {
+  assertNoOtherImport(userId);
   const id = randomUUID();
   const job: JobInternal = { id, userId, tokenId, status: 'queued', total: 0, done: 0, currentTitle: null, error: null, targetSpace: source.targetSpace ?? null, warnings: [], boards: 0 };
   jobs.set(id, job);
-  void runImportJob(id, source, editorIdentity).catch((err) => {
+  // The catch keeps the queue going: the next import starts whatever became of this one.
+  lastImport = lastImport.then(() => runImportJob(id, source, editorIdentity)).catch((err) => {
     // Belt-and-suspenders: runImportJob already catches internally and sets
     // status:'error', but if something throws BEFORE its own try/catch is
     // reached (e.g. a bug in this wiring), the job must not just hang at
@@ -2961,6 +3131,89 @@ async function runWhiteboardImportJob(
   setJob(jobId, { status: 'done', done: 1, boards: 1, currentTitle: null, warnings: converted.warnings });
 }
 
+/** What the conversion of a page knows of the rest of the import. A structured clone of it goes to the worker. */
+export interface ConversionLinks {
+  base: string;
+  /** The longest Markdown one page may become. It is checked in the worker, before the text gets to the server's own memory. */
+  maxChars: number;
+  /** Pages of this import by Confluence id. */
+  relPaths: ReadonlyMap<string, string>;
+  /** Pages of earlier imports the importer may read: a path is made of the title, and that of another page stays untold. */
+  priorPaths: ReadonlyMap<string, string>;
+  attachments: ReadonlyMap<string, readonly (UploadedAttachment & { pageId: string })[]>;
+}
+
+export interface PageToConvert {
+  id: string;
+  exportHtml: string;
+  storageXml: string;
+}
+
+/** One page of an import as Markdown. Runs in confluenceConvertWorker.ts. */
+export function convertImportedPage(td: TurndownService, page: PageToConvert, links: ConversionLinks): string {
+  const relPath = links.relPaths.get(page.id)!;
+  /** The attachment stored under this filename tail — this page's own copy wins over another page's. */
+  const pickAttachment = (tail: string): UploadedAttachment | undefined => {
+    const candidates = links.attachments.get(tail);
+    return candidates?.find((c) => c.pageId === page.id) ?? candidates?.[0];
+  };
+  const md = convertPageHtml(td, page.exportHtml, {
+    storageXml: page.storageXml,
+    // Attachment hrefs are handled by the converter itself (resolveHref) —
+    // it checks resolveAsset before ever calling this.
+    resolveLink: (href) => {
+      const ref = extractConfluenceContentId(href);
+      if (!ref || ref.kind === 'database') return undefined; // databases are never imported
+      const targetRel = links.relPaths.get(ref.id) ?? links.priorPaths.get(ref.id);
+      if (!targetRel) return normalizeUnresolvedConfluenceHref(href, links.base);
+      return relLink(relPath, targetRel);
+    },
+    resolveImage: (src) => {
+      const tail = sanitizeFilenameTail(safeDecodeUriComponent(src.split('?')[0].split('/').pop() || ''));
+      const hit = pickAttachment(tail);
+      return hit?.isImage ? hit.url : undefined;
+    },
+    resolveAsset: (url) => {
+      const name = extractConfluenceAttachmentName(url);
+      const hit = name ? pickAttachment(sanitizeFilenameTail(name)) : undefined;
+      return hit ? { url: hit.url, filename: hit.filename, isImage: hit.isImage } : undefined;
+    },
+  });
+  if (md.length > links.maxChars) throw new RemoteLimitError(`Page ${page.id} of this Confluence tree is too large to import`);
+  return md;
+}
+
+/** Time for the pages of one import: an ordinary page takes well below a tenth of a second. */
+const CONVERT_BASE_MS = 30_000;
+const CONVERT_PAGE_MS = 500;
+
+/**
+ * Converts pages in a worker thread. The HTML comes from the remote server, and the patterns, the DOM passes and turndown
+ * take minutes for some small pages (64 KB of nested blocks): here that costs one import, not everybody's requests.
+ */
+export function startPageConverter(links: ConversionLinks, limitMs: number): AsyncDisposable & { convert(page: PageToConvert): Promise<string> } {
+  const worker = new Worker(new URL('./confluenceConvertWorker.ts', import.meta.url), { workerData: links, execArgv: ['--import', 'tsx'], resourceLimits: { maxOldGenerationSizeMb: 320 } });
+  // Without a listener an error between two pages (out of memory, say) would end the server.
+  let failure: Error | undefined;
+  worker.on('error', (err) => { failure = err; });
+  const signal = AbortSignal.timeout(limitMs);
+  return {
+    async convert(page) {
+      if (failure) throw failure;
+      const answer = once(worker, 'message', { signal });
+      worker.postMessage(page);
+      try {
+        return (await answer)[0] as string;
+      } catch (err) {
+        throw signal.aborted ? new Error('The pages of this import take too long to convert; import a smaller part of the tree') : err;
+      }
+    },
+    async [Symbol.asyncDispose]() {
+      await worker.terminate();
+    },
+  };
+}
+
 async function runImportJob(jobId: string, source: ConfluenceSource, editorIdentity: ImportIdentity): Promise<void> {
   setJob(jobId, { status: 'running' });
   // Pages and boards are written to this path below the space's folder: a caller that did not check it is refused here, before a space is created.
@@ -3004,7 +3257,8 @@ async function runImportJob(jobId: string, source: ConfluenceSource, editorIdent
         const stored = await assets.putAsset(buf, { mime, filename: att.title }, null);
         uploaded.push({ filenameTail: sanitizeFilenameTail(att.title), filename: att.title, url: stored.url, isImage: mime.startsWith('image/') });
       } catch {
-        // one bad attachment must not sink the whole page's import
+        // one bad attachment must not sink the whole page's import, one above its size limit included; the deadline ends it
+        timeLeft(auth);
       }
     }
     attachmentsByPage.set(id, uploaded);
@@ -3064,46 +3318,16 @@ async function runImportJob(jobId: string, source: ConfluenceSource, editorIdent
   }
 
   const readableByPath = await readableEntriesByPath(importer, spaceSlug);
-  const td = buildTurndownService();
+  const priorPaths = new Map(Object.entries(priorMap).filter(([, relPath]) => readableByPath.has(relPath)));
   const files: Parameters<typeof writeImport>[2] = [];
+  await using converter = startPageConverter({ base: parsed.base, maxChars: MAX_PAGE_CHARS, relPaths, priorPaths, attachments: allAttachmentsByTail }, CONVERT_BASE_MS + pages.size * CONVERT_PAGE_MS);
   for (const [id, page] of pages) {
     const relPath = relPaths.get(id);
     if (!relPath) continue;
-    const myDir = path.posix.dirname(relPath) === '.' ? '' : `${path.posix.dirname(relPath)}/`;
-
-    /** The attachment stored under this filename tail — this page's own copy wins over another page's. */
-    const pickAttachment = (tail: string): UploadedAttachment | undefined => {
-      const candidates = allAttachmentsByTail.get(tail);
-      if (!candidates?.length) return undefined;
-      return candidates.find((c) => c.pageId === id) ?? candidates[0];
-    };
-    const resolveAsset = (url: string): ResolvedAsset | undefined => {
-      const name = extractConfluenceAttachmentName(url);
-      const hit = name ? pickAttachment(sanitizeFilenameTail(name)) : undefined;
-      return hit ? { url: hit.url, filename: hit.filename, isImage: hit.isImage } : undefined;
-    };
-
-    const ctx: PageConversionContext = {
-      storageXml: page.storageXml,
-      // Attachment hrefs are handled by the converter itself (resolveHref) —
-      // it checks resolveAsset before ever calling this.
-      resolveLink: (href) => {
-        const ref = extractConfluenceContentId(href);
-        if (!ref || ref.kind === 'database') return undefined; // databases are never imported
-        // A path is made of the title: that of a page the importer may not read stays untold.
-        const targetRel = relPaths.get(ref.id) ?? (readableByPath.has(priorMap[ref.id]) ? priorMap[ref.id] : undefined);
-        if (!targetRel) return normalizeUnresolvedConfluenceHref(href, parsed.base);
-        return relLink(relPath, targetRel);
-      },
-      resolveImage: (src) => {
-        const tail = sanitizeFilenameTail(safeDecodeUriComponent(src.split('?')[0].split('/').pop() || ''));
-        const hit = pickAttachment(tail);
-        return hit?.isImage ? hit.url : undefined;
-      },
-      resolveAsset,
-    };
-
-    const md = convertPageHtml(td, page.exportHtml, ctx);
+    const md = await converter.convert({ id, exportHtml: page.exportHtml, storageXml: page.storageXml });
+    // The Markdown can be many times longer than the page: every line of a nested quote repeats all its markers.
+    hold(auth, md.length - page.exportHtml.length - page.storageXml.length);
+    page.exportHtml = page.storageXml = '';
     const siblings = page.parentId ? (pages.get(page.parentId)?.children ?? []).filter((k) => pages.has(k)) : [];
     const order = siblings.indexOf(id);
     // Reuse an EXISTING id if this path is already indexed (always true for the
@@ -3120,9 +3344,9 @@ async function runImportJob(jobId: string, source: ConfluenceSource, editorIdent
     const body = composePageBody(page.title, md, editorIdentity.lang);
     const out = matter.stringify(body, fm);
     files.push({ contentId: id, relPath, pageId, text: out });
-    void myDir; // computed for parity with the hands-run script's per-page asset dir; assets themselves already live in the global store, not alongside the page.
   }
 
+  await converter[Symbol.asyncDispose](); // its memory is needed for indexing
   await writeImport(jobId, spaceSlug, files, `docs: import from Confluence «${root.title}»`, editorIdentity);
 
   setJob(jobId, { status: 'done', currentTitle: null });

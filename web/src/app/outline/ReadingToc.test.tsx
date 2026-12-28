@@ -54,4 +54,11 @@ describe('ReadingWithToc notes and TODOs', () => {
     expect(aside.textContent).toContain('call');
     expect(aside.textContent).toContain('@ann');
   });
+
+  it('draws the first 1,000 TODOs and counts them all', () => {
+    render(<ReadingWithToc markdown={'TODO call\n'.repeat(1_100)}><p>body</p></ReadingWithToc>);
+    const aside = screen.getByTestId('reading-toc');
+    expect(aside.querySelectorAll('button[title="TODO call"]')).toHaveLength(1_000);
+    expect(aside.textContent).toContain('1100');
+  });
 });

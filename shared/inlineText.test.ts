@@ -51,4 +51,12 @@ describe('inlineMarkdownToPlainText', () => {
     expect(plain('==open')).toBe('==open');
     expect(plain(':status[]{color=red}')).toBe(':status[]{color=red}');
   });
+
+  it('returns a line that is too long to parse as it is typed', () => {
+    const long = '*a_ '.repeat(6_000).trim();
+    const started = performance.now();
+    expect(plain(long)).toBe(long);
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(plain(`**${'x'.repeat(900)}**`)).toBe('x'.repeat(900));
+  });
 });

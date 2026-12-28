@@ -5,10 +5,12 @@
  * MappedClaims; everything after that is here, so both protocols follow the same rules.
  *
  * Who gets in (resolveSsoSignIn):
- *  1. an identity (issuer, subject) exists -> that account signs in;
+ *  1. an identity (issuer, subject) of this provider, or of one with the same configured OIDC issuer, exists -> that
+ *     account signs in;
  *  2. else an account with the same email exists -> linked ONLY when the email counts as verified (OIDC:
  *     `email_verified: true`; SAML: the provider is marked authoritative for its allowed domains), the email's
- *     domain is in the provider's allowed domains, and the account has no identity at this provider yet;
+ *     domain is in the provider's allowed domains, the account has no identity at this provider yet, and its own
+ *     address was confirmed (users.email_unconfirmed);
  *  3. else, from an invite -> the account is created with the invite's access;
  *  4. else JIT on -> the account is created (no password, not an admin) and gets the provider's default spaces;
  *     JIT off -> refused ("ask an admin to invite you"). While SCIM provisioning is on for the provider, JIT is off.
@@ -25,7 +27,7 @@
  */
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import type { SsoProviderPublic, SsoTestResult } from '../../shared/contracts.js';
+import type { SsoProviderPublic, SsoTestResult, User } from '../../shared/contracts.js';
 import { HttpError } from '../errors.js';
 import { recordAudit } from '../audit.js';
 import { publicUrlOrOrigin, requestOrigin } from '../publicUrl.js';
@@ -87,10 +89,10 @@ function refuse(reason: SsoErrorCode, userId?: string): SsoOutcome {
   return { kind: 'refuse', reason, userId };
 }
 
-async function applyJitSpaces(userId: string, spaces: AuthProvider['jitDefaultSpaces']): Promise<void> {
+async function applyJitSpaces(user: User, spaces: AuthProvider['jitDefaultSpaces']): Promise<void> {
   for (const [slug, role] of Object.entries(spaces)) {
     if (!(await storage.spaceExists(slug))) continue; // a renamed/removed space is skipped, not an error
-    await store.setMembership(slug, userId, role);
+    await store.changeMembership(user, { space: slug, userId: user.id, role, previousRole: undefined });
   }
 }
 
@@ -116,10 +118,21 @@ export async function resolveSsoSignIn(
 
   const identity = await providers.findIdentity(issuer, m.subject);
   if (identity) {
+    // A provider can declare another's issuer (SAML metadata, a discovery URL elsewhere), so it signs in only the people
+    // linked through it. Two OpenID Connect providers configured with one issuer URL are the same identity provider.
+    if (identity.providerId !== provider.id) {
+      const linkedBy = await providers.getProviderById(identity.providerId);
+      if (provider.kind !== 'oidc' || linkedBy?.kind !== 'oidc' || !providers.sameIssuer(linkedBy.issuer, provider.issuer)) return refuse('already_linked', identity.userId);
+    }
     const user = await store.findStoredUserById(identity.userId);
     if (!user || user.isSystem || user.disabled) return refuse('disabled', identity.userId);
     await providers.touchIdentity(identity.id, m.email, m.groups);
     return { kind: 'login', userId: user.id, how: 'existing' };
+  }
+
+  // Checked after the identity: people already linked keep signing in.
+  if (provider.allowedDomains.length > 0 && providers.isPersonalGoogleAccount(issuer, m.hd, m.email)) {
+    return refuse('domain');
   }
 
   // An account this provider created over SCIM, signing in for the first time with the id SCIM gave it.
@@ -154,6 +167,8 @@ export async function resolveSsoSignIn(
       if (!providers.domainAllowed(provider, m.email)) return refuse('link_domain', existing.id);
       if (await providers.userHasIdentityForProvider(existing.id, provider.id)) return refuse('already_linked', existing.id);
       if (existing.disabled) return refuse('disabled', existing.id);
+      // The provider vouches for the person signing in, not for whoever uses this account already.
+      if (await store.isEmailUnconfirmed(existing.id)) return refuse('link_unverified', existing.id);
       const identity = { issuer, subject: m.subject, email: m.email, groups: m.groups };
       if (!(await completeScimPlaceholder(provider.id, existing.id, identity))) {
         await providers.createIdentity({ userId: existing.id, providerId: provider.id, ...identity });
@@ -161,6 +176,9 @@ export async function resolveSsoSignIn(
       return { kind: 'login', userId: existing.id, how: 'linked' };
     }
   }
+
+  // The same condition as for linking above.
+  const emailVouched = m.emailVerified && m.email !== null && providers.domainAllowed(provider, m.email);
 
   if (opts.inviteToken) {
     const invite = await invites.getInviteByToken(opts.inviteToken);
@@ -170,9 +188,10 @@ export async function resolveSsoSignIn(
     if (invite!.email && invite!.email.trim().toLowerCase() !== m.email) return refuse('invite_email');
     const claimed = await invites.claimInviteUse(opts.inviteToken);
     if (!claimed) return refuse('invite');
-    const user = await store.createUser({ email: m.email, name: m.name || m.email, isAdmin: claimed.isAdmin, passwordHash: null });
+    const user = await store.createUser({ email: m.email, name: m.name || m.email, isAdmin: claimed.isAdmin, passwordHash: null, emailUnconfirmed: !emailVouched && !claimed.emailConfirmed });
     await providers.createIdentity({ userId: user.id, providerId: provider.id, issuer, subject: m.subject, email: m.email, groups: m.groups });
-    for (const ms of claimed.memberships) await store.setMembership(ms.space, user.id, ms.role);
+    if (user.isAdmin) recordAudit(user.id, 'user.admin_grant', user.id, { targetUserId: user.id, email: user.email, name: user.name });
+    for (const ms of claimed.memberships) await store.changeMembership(user, { space: ms.space, userId: user.id, role: ms.role, previousRole: undefined });
     recordAudit(user.id, 'invite.accepted', claimed.id, { email: m.email, via: 'sso', provider: provider.slug });
     return { kind: 'login', userId: user.id, how: 'invite' };
   }
@@ -180,9 +199,9 @@ export async function resolveSsoSignIn(
   if (!provider.jitEnabled || (await isScimEnabled(provider.id))) return refuse('no_account');
   if (!m.email) return refuse('no_email');
   if (m.emailUnverifiedExplicitly || m.emailVouchedForAnother) return refuse('unverified');
-  const user = await store.createUser({ email: m.email, name: m.name || m.email, isAdmin: false, passwordHash: null });
+  const user = await store.createUser({ email: m.email, name: m.name || m.email, isAdmin: false, passwordHash: null, emailUnconfirmed: !emailVouched });
   await providers.createIdentity({ userId: user.id, providerId: provider.id, issuer, subject: m.subject, email: m.email, groups: m.groups });
-  await applyJitSpaces(user.id, provider.jitDefaultSpaces);
+  await applyJitSpaces(user, provider.jitDefaultSpaces);
   return { kind: 'login', userId: user.id, how: 'created' };
 }
 

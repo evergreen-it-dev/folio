@@ -32,6 +32,7 @@ import * as storage from '../storage.js';
 import { isAgentPath } from '../agentPath.js';
 import { pageSourceMarkdown } from '../export/markdown.js';
 import * as pageAccess from '../pageAccess.js';
+import { restrictionUserId } from '../access/roles.js';
 import type { User } from '../../shared/contracts.js';
 import { requireAssistantSpaceAccess } from './access.js';
 
@@ -108,7 +109,7 @@ export function capAgentContext(pages: readonly AgentContextPage[], maxChars: nu
  */
 export async function buildAgentContext(user: User, space: string, baseUrl: string): Promise<CappedAgentContext & { totalPages: number }> {
   await requireAssistantSpaceAccess(user, space);
-  const readable = await pageAccess.readablePageIds(user.id, space, true);
+  const readable = await pageAccess.readablePageIds(restrictionUserId(user), space, true);
   const entries = (await storage.listEntries(space))
     .filter((e) => isAgentPath(e.relPath) && readable.has(e.id))
     .sort((a, b) => a.relPath.localeCompare(b.relPath));

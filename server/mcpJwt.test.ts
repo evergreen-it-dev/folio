@@ -697,6 +697,11 @@ describe('MCP-JWT-AC5, AC6, AC7, AC9, AC10 & AC11: user mapping, 403 boundary, R
     const alreadyLinked = await signJwt({ sub: 'attacker-other-sub', email: alice.email, email_verified: true });
     expect((await resolveExternalMcpJwt(alreadyLinked)).status).toBe('forbidden');
 
+    // An account whose address nobody confirmed may be somebody else's: never linked by email.
+    const unconfirmed = await authStore.createUser({ email: 'unconfirmed@acme.example', name: 'Unconfirmed', passwordHash: 'x', isAdmin: false, emailUnconfirmed: true });
+    const unconfirmedToken = await signJwt({ sub: 'pairwise-unconfirmed', email: unconfirmed.email, email_verified: true });
+    expect((await resolveExternalMcpJwt(unconfirmedToken)).status).toBe('forbidden');
+
     // Unverified email (false, omitted, or string 'true') is refused with 403.
     const unverifiedFalse = await signJwt({ sub: 'unv-1', email: 'bob@acme.example', email_verified: false });
     expect((await resolveExternalMcpJwt(unverifiedFalse)).status).toBe('forbidden');
@@ -723,7 +728,7 @@ describe('MCP-JWT-AC5, AC6, AC7, AC9, AC10 & AC11: user mapping, 403 boundary, R
 
     const usersAfter = (await query<{ c: string }>('SELECT COUNT(*) AS c FROM users'))[0].c;
     const identsAfter = (await query<{ c: string }>('SELECT COUNT(*) AS c FROM user_identities'))[0].c;
-    expect(usersAfter).toBe(usersBefore);
+    expect(Number(usersAfter)).toBe(Number(usersBefore) + 1); // the unconfirmed account made above
     // Only Bob's first match created an identity.
     expect(Number(identsAfter)).toBe(Number(identsBefore) + 1);
   });
@@ -964,6 +969,30 @@ describe('PR #81 review fixes: ID tokens, scopes, JWKS lifetime, subject claim, 
     const otherToken = await signJwt({ sub: 'carol-sub', email: 'bob@acme.example', email_verified: true }, { issuer: OTHER });
     expect((await resolveExternalMcpJwt(otherToken)).status).toBe('forbidden');
     expect(await providers.findIdentity(OTHER, 'carol-sub')).toBeUndefined();
+  });
+
+  it('does not link a personal Google account registered on an address of the domain (no hd)', async () => {
+    const GOOGLE = providers.GOOGLE_ISSUER;
+    const gina = await authStore.createUser({ email: 'gina@acme.example', name: 'Gina', passwordHash: null, isAdmin: false });
+    await providers.createProvider({
+      slug: 'google-hd', kind: 'oidc', displayName: 'Google', issuer: GOOGLE, clientId: 'google-client', allowedDomains: ['acme.example'],
+      jitEnabled: false, jitDefaultSpaces: {}, enforceSso: false, enabled: true,
+    });
+    setJwtEnv({
+      FOLIO_MCP_JWT_ISSUER: GOOGLE,
+      FOLIO_MCP_JWT_AUDIENCE: AUDIENCE,
+      FOLIO_MCP_JWT_JWKS_URI: JWKS_URL,
+      FOLIO_MCP_JWT_ALLOWED_CLIENTS: 'google-client',
+      FOLIO_MCP_JWT_EMAIL_MATCH: 'true',
+      FOLIO_MCP_JWT_ALLOWED_DOMAINS: 'acme.example',
+    });
+    const claims = { azp: 'google-client', email: gina.email, email_verified: true };
+    expect((await resolveExternalMcpJwt(await signJwt({ ...claims, sub: 'personal-gina' }, { issuer: GOOGLE }))).status).toBe('forbidden');
+    expect(await providers.findIdentity(GOOGLE, 'personal-gina')).toBeUndefined();
+
+    // The account the organization manages is linked, and stays in when a later token has no hd.
+    expect((await resolveExternalMcpJwt(await signJwt({ ...claims, sub: 'managed-gina', hd: 'acme.example' }, { issuer: GOOGLE }))).status).toBe('ok');
+    expect((await resolveExternalMcpJwt(await signJwt({ ...claims, sub: 'managed-gina' }, { issuer: GOOGLE }))).status).toBe('ok');
   });
 
   it('email linking is atomic and follows the SSO provider allowlist; the identity path checks it when the token has an email', async () => {

@@ -132,15 +132,20 @@ function charAdvance(ch: string): number {
   return 600;
 }
 
+/** Sum of the advances of a text, in 1/1000 em: whole numbers, so parts of a line add up to exactly the line. */
+function textAdvance(s: string): number {
+  let total = 0;
+  for (const ch of s) total += charAdvance(ch);
+  return total;
+}
+
 /**
  * Width of one line in px. Deliberately biased slightly high: underestimating
  * gets the text clipped by its container, overestimating only wraps a touch
  * earlier.
  */
 export function textWidth(s: string, fontSize: number): number {
-  let total = 0;
-  for (const ch of s) total += charAdvance(ch);
-  return (total * fontSize) / 1000;
+  return (textAdvance(s) * fontSize) / 1000;
 }
 
 const BREAK_AFTER = '/\\-–—';
@@ -165,45 +170,50 @@ function chunksOf(line: string): string[] {
 }
 
 function rstrip(s: string): string {
-  return s.replace(/\s+$/u, '');
+  return s.trimEnd(); // not /\s+$/, which is quadratic in white space that is not at the end
 }
 
 /** Greedy wrap at maxWidth. A chunk longer than the line is split per character. */
 export function wrapText(text: string, fontSize: number, maxWidth: number): string[] {
   if (maxWidth <= 0) return text.split('\n');
   const lines: string[] = [];
+  const fits = (advance: number) => (advance * fontSize) / 1000 <= maxWidth;
   for (const para of text.split('\n')) {
     let cur = '';
+    // Advances of `cur` and of `rstrip(cur)`, kept as the line grows: measuring it again for every chunk is quadratic.
+    let advance = 0;
+    let inked = 0;
     const chunks = chunksOf(para);
     for (const chunk of chunks.length ? chunks : ['']) {
-      const cand = cur + chunk;
-      if (textWidth(rstrip(cand), fontSize) <= maxWidth || !cur.trim()) {
-        if (textWidth(rstrip(cand), fontSize) <= maxWidth) {
-          cur = cand;
-          continue;
-        }
-        if (cur.trim()) {
-          lines.push(rstrip(cur));
-          cur = '';
-        }
+      const bare = rstrip(chunk);
+      const candInked = bare ? advance + textAdvance(bare) : inked;
+      if (fits(candInked)) {
+        cur += chunk;
+        advance += textAdvance(chunk);
+        inked = candInked;
+        continue;
+      }
+      if (!cur.trim()) {
         // the chunk alone is wider than the line — split it per character
-        let piece = Array.from(chunk);
-        while (piece.length) {
-          let take = '';
-          let taken = 0;
-          for (const ch of piece) {
-            if (textWidth(take + ch, fontSize) > maxWidth && take) break;
-            take += ch;
-            taken += 1;
+        cur = '';
+        advance = 0;
+        for (const ch of chunk) {
+          const next = advance + charAdvance(ch);
+          if (cur && !fits(next)) {
+            lines.push(rstrip(cur));
+            cur = ch;
+            advance = charAdvance(ch);
+          } else {
+            cur += ch;
+            advance = next;
           }
-          piece = piece.slice(taken);
-          if (piece.length) lines.push(rstrip(take));
-          else cur = take;
         }
       } else {
         lines.push(rstrip(cur));
         cur = chunk === ' ' ? '' : chunk;
+        advance = textAdvance(cur);
       }
+      inked = textAdvance(rstrip(cur));
     }
     lines.push(rstrip(cur));
   }
@@ -1356,9 +1366,8 @@ function f1(v: number): string {
   return v.toFixed(1);
 }
 
-function textSvg(e: ExcalidrawElement, dx: number, dy: number): string {
+function textSvg(e: ExcalidrawElement, lines: string[], dx: number, dy: number): string {
   const fs = e.fontSize ?? 14;
-  const lines = str(e.text).split('\n');
   const x = e.x - dx;
   const y = e.y - dy;
   const align = e.textAlign ?? 'left';
@@ -1381,7 +1390,7 @@ function textSvg(e: ExcalidrawElement, dx: number, dy: number): string {
   const deco = e.link ? ' text-decoration="underline"' : '';
   return (
     `<text font-family="Helvetica,Arial,sans-serif" font-size="${f1(fs)}" ` +
-    `fill="${e.strokeColor || '#1e1e1e'}" text-anchor="${anchor}"${deco}>${spans}</text>`
+    `fill="${esc(e.strokeColor || '#1e1e1e')}" text-anchor="${anchor}"${deco}>${spans}</text>`
   );
 }
 
@@ -1398,7 +1407,28 @@ export function encodeScenePayload(scene: ExcalidrawScene): string {
   return Buffer.from(wrapper, 'latin1').toString('base64');
 }
 
-/** Inverse of encodeScenePayload — used by the selfcheck and by the tests. */
+/**
+ * What a packed scene may unpack to. A few kilobytes can hold gigabytes, so the size is bounded before inflating: a fixed
+ * allowance for shapes and text, or a multiple of what was sent, for boards with pictures (those do not compress).
+ */
+const SCENE_MAX_BYTES = 32 * 1024 * 1024;
+const SCENE_MAX_RATIO = 8;
+/** Bytes that cost many times their size in memory: values, objects, lists, and what the SVG escapes. Pictures have none. */
+const SCENE_MAX_PARTS = 2_000_000;
+const SCENE_PART = new Uint8Array(256);
+for (const byte of Buffer.from(',{[&<>\'')) SCENE_PART[byte] = 1;
+SCENE_PART['\\'.charCodeAt(0)] = 4; // most of all a line break, which becomes a <tspan>
+/** renderSceneSvg cannot draw more than about 60,000. */
+const SCENE_MAX_ELEMENTS = 100_000;
+
+/** A scene past these limits. Its file may hold a real drawing, so it must not be taken for an empty or a broken one. */
+export class SceneTooLargeError extends Error {
+  constructor() {
+    super('the scene is too large');
+  }
+}
+
+/** Inverse of encodeScenePayload — used by the selfcheck and by the tests. Throws for a scene past the limits above. */
 export function decodeScenePayload(base64: string): ExcalidrawScene {
   const wrapper = JSON.parse(Buffer.from(base64, 'base64').toString('latin1')) as {
     version?: string;
@@ -1407,13 +1437,62 @@ export function decodeScenePayload(base64: string): ExcalidrawScene {
     encoded?: string;
   };
   if (!wrapper.compressed || wrapper.encoding !== 'bstring') throw new Error('unexpected excalidraw payload wrapper');
-  const inflated = zlib.inflateSync(Buffer.from(wrapper.encoded ?? '', 'latin1'));
-  return JSON.parse(inflated.toString('utf8')) as ExcalidrawScene;
+  const packed = Buffer.from(wrapper.encoded ?? '', 'latin1');
+  let inflated: Buffer;
+  try {
+    inflated = zlib.inflateSync(packed, { maxOutputLength: Math.max(SCENE_MAX_BYTES, packed.length * SCENE_MAX_RATIO) });
+  } catch (err) {
+    throw (err as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE' ? new SceneTooLargeError() : err;
+  }
+  let parts = 0;
+  for (let i = 0; i < inflated.length; i++) parts += SCENE_PART[inflated[i]];
+  if (parts > SCENE_MAX_PARTS) throw new SceneTooLargeError();
+  const scene = JSON.parse(inflated.toString('utf8')) as ExcalidrawScene;
+  if (scene?.elements?.length > SCENE_MAX_ELEMENTS) throw new SceneTooLargeError();
+  return scene;
+}
+
+// A shape comes from a browser as it is, and any of its fields can be of the wrong kind: readers go through these.
+
+/** The words of a text element. */
+export function elementText(el: ExcalidrawElement): string {
+  return [el.originalText, el.text].find((t) => typeof t === 'string') ?? '';
+}
+
+/** The id of the text bound to a shape or an arrow. */
+export function boundTextId(el: ExcalidrawElement): string | undefined {
+  const bound: unknown[] = Array.isArray(el.boundElements) ? el.boundElements : [];
+  return (bound as ({ id?: string; type?: string } | null)[]).find((b) => b?.type === 'text')?.id;
+}
+
+export function hasGeometry(el: ExcalidrawElement): boolean {
+  return [el.x, el.y, el.width, el.height].every(Number.isFinite);
+}
+
+/** Smallest and largest of `values`, 0 when there are none. Not `Math.min(...values)`: a board can have more shapes than a call takes arguments. */
+export function extent(values: number[]): { min: number; max: number } {
+  if (values.length === 0) return { min: 0, max: 0 };
+  let min = Infinity;
+  let max = -Infinity;
+  for (const v of values) {
+    if (v < min) min = v;
+    if (v > max) max = v;
+  }
+  return { min, max };
 }
 
 export function extractScenePayload(svg: string): string | null {
   const m = /<!-- payload-start -->([\s\S]+?)<!-- payload-end -->/.exec(svg);
   return m ? m[1] : null;
+}
+
+/** Lines of text drawn in one picture. Each costs a <tspan>, some sixty times its line break. */
+const SVG_MAX_LINES = 100_000;
+/** Characters of pictures drawn again: every element that shows a picture carries its own copy. The first copy is always drawn. */
+const SVG_MAX_REPEATED_PICTURES = 32 * 1024 * 1024;
+/** The board's file as a picture, without the scene in it: that also holds deleted shapes and images, and account ids. Base64 has no `<`. */
+export function boardPicture(svg: string): string {
+  return svg.replace(/<!-- payload-start -->[^<]*/g, '');
 }
 
 /**
@@ -1427,23 +1506,31 @@ export function extractScenePayload(svg: string): string | null {
 export function renderSceneSvg(scene: ExcalidrawScene): string {
   const els = boardDrawOrder(scene.elements.filter((e) => !e.isDeleted));
   const byId = new Map(els.map((e) => [e.id, e]));
-  const bg = (scene.appState?.viewBackgroundColor as string) || '#ffffff';
+  const colour = scene.appState?.viewBackgroundColor;
+  const bg = typeof colour === 'string' && colour ? esc(colour.slice(0, 100)) : '#ffffff'; // repeated under every arrow label
   const FRAME_NAME_GAP = 24; // a frame's label is drawn ABOVE its box
-  const xs = [...els.map((e) => e.x), ...els.map((e) => e.x + e.width)];
-  const ys = [...els.map((e) => (e.type === 'frame' && e.name ? e.y - FRAME_NAME_GAP : e.y)), ...els.map((e) => e.y + e.height)];
+  // A shape comes from a browser as it is: one with a field of the wrong kind must not stop the save of the others.
+  const known = els.filter(hasGeometry);
+  const xs = [...known.map((e) => e.x), ...known.map((e) => e.x + e.width)];
+  const ys = [...known.map((e) => (e.type === 'frame' && e.name ? e.y - FRAME_NAME_GAP : e.y)), ...known.map((e) => e.y + e.height)];
   const pad = 40;
-  const minx = (xs.length ? Math.min(...xs) : 0) - pad;
-  const miny = (ys.length ? Math.min(...ys) : 0) - pad;
-  const w = (xs.length ? Math.max(...xs) - Math.min(...xs) : 0) + 2 * pad;
-  const h = (ys.length ? Math.max(...ys) - Math.min(...ys) : 0) + 2 * pad;
+  const across = extent(xs);
+  const down = extent(ys);
+  const minx = across.min - pad;
+  const miny = down.min - pad;
+  const w = across.max - across.min + 2 * pad;
+  const h = down.max - down.min + 2 * pad;
 
+  let linesLeft = SVG_MAX_LINES;
+  let repeatedLeft = SVG_MAX_REPEATED_PICTURES;
+  const drawnPictures = new Map<string, string>(); // by file id, escaped: that is what each copy costs
   const body: string[] = [];
-  for (const e of els) {
+  const draw = (e: ExcalidrawElement): void => {
     const x = e.x - minx;
     const y = e.y - miny;
     const op = e.opacity !== 100 ? ` opacity="${(e.opacity / 100).toFixed(2)}"` : '';
-    const fill = e.backgroundColor && e.backgroundColor !== 'transparent' ? e.backgroundColor : 'none';
-    const stroke = e.strokeColor && e.strokeColor !== 'transparent' ? e.strokeColor : 'none';
+    const fill = e.backgroundColor && e.backgroundColor !== 'transparent' ? esc(e.backgroundColor) : 'none';
+    const stroke = e.strokeColor && e.strokeColor !== 'transparent' ? esc(e.strokeColor) : 'none';
     if (e.type === 'rectangle' || e.type === 'frame') {
       const dash = e.type === 'frame' ? ' stroke-dasharray="6 4"' : '';
       body.push(`<rect x="${f1(x)}" y="${f1(y)}" width="${f1(e.width)}" height="${f1(e.height)}" rx="6" fill="${fill}" stroke="${stroke}"${dash}${op}/>`);
@@ -1465,14 +1552,20 @@ export function renderSceneSvg(scene: ExcalidrawScene): string {
       const pts = (e.points ?? []).map((p) => `${f1(x + p[0])},${f1(y + p[1])}`).join(' ');
       let marker = e.endArrowhead ? ' marker-end="url(#arr)"' : '';
       if (e.startArrowhead) marker += ' marker-start="url(#arr-start)"';
-      body.push(`<polyline points="${pts}" fill="none" stroke="${e.strokeColor || '#495057'}" stroke-width="${e.strokeWidth}"${marker}/>`);
+      body.push(`<polyline points="${pts}" fill="none" stroke="${esc(e.strokeColor || '#495057')}" stroke-width="${esc(e.strokeWidth)}"${marker}/>`);
     } else if (e.type === 'image') {
       // The picture the scene carries (an image element's `files` entry); a missing one draws a placeholder frame.
       const file = e.fileId ? (scene.files?.[e.fileId] as { dataURL?: unknown } | undefined) : undefined;
-      const href = typeof file?.dataURL === 'string' && file.dataURL.startsWith('data:image/') ? file.dataURL : null;
+      let href = drawnPictures.get(e.fileId!);
+      if (href !== undefined) {
+        if ((repeatedLeft -= href.length) < 0) href = undefined;
+      } else if (typeof file?.dataURL === 'string' && file.dataURL.startsWith('data:image/')) {
+        href = esc(file.dataURL);
+        drawnPictures.set(e.fileId!, href);
+      }
       body.push(
         href
-          ? `<image x="${f1(x)}" y="${f1(y)}" width="${f1(e.width)}" height="${f1(e.height)}" preserveAspectRatio="xMidYMid meet" href="${esc(href)}"${op}/>`
+          ? `<image x="${f1(x)}" y="${f1(y)}" width="${f1(e.width)}" height="${f1(e.height)}" preserveAspectRatio="xMidYMid meet" href="${href}"${op}/>`
           : `<rect x="${f1(x)}" y="${f1(y)}" width="${f1(e.width)}" height="${f1(e.height)}" fill="none" stroke="#adb5bd" stroke-dasharray="4 4"/>`,
       );
     } else if (e.type === 'text') {
@@ -1481,7 +1574,17 @@ export function renderSceneSvg(scene: ExcalidrawScene): string {
         // excalidraw breaks the line under a label — mirror that with a patch of background
         body.push(`<rect x="${f1(x - 4)}" y="${f1(y - 2)}" width="${f1(e.width + 8)}" height="${f1(e.height + 4)}" fill="${bg}"/>`);
       }
-      body.push(textSvg(e, minx, miny));
+      const lines = str(e.text).split('\n', linesLeft);
+      linesLeft -= lines.length;
+      body.push(textSvg(e, lines, minx, miny));
+    }
+  };
+  for (const e of known) {
+    const drawn = body.length;
+    try {
+      draw(e);
+    } catch {
+      body.length = drawn; // not in the picture; the scene in the file keeps it
     }
   }
 
@@ -1513,8 +1616,8 @@ export function selfcheckWhiteboardSvg(svg: string): number {
   const scene = decodeScenePayload(payload);
   const byId = new Map(scene.elements.map((e) => [e.id, e]));
   for (const e of scene.elements) {
-    for (const b of e.boundElements ?? []) {
-      if (!byId.has(b.id)) throw new Error(`whiteboard selfcheck: dangling boundElement ${b.id} on ${e.id}`);
+    for (const b of Array.isArray(e.boundElements) ? e.boundElements : []) {
+      if (b && !byId.has(b.id)) throw new Error(`whiteboard selfcheck: dangling boundElement ${b.id} on ${e.id}`);
     }
     if (e.containerId) {
       const c = byId.get(e.containerId);

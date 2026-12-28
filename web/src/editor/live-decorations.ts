@@ -1153,6 +1153,19 @@ function countMatches(text: string, pattern: RegExp): number {
 export function collectDetailsBlocks(doc: DocText, tree: Tree): DetailsBlock[] {
   const out: DetailsBlock[] = [];
 
+  // Nested openers raise the level, so an inner `</details>` cannot close the outer block early and leave a stray
+  // fragment behind it: a block ends at the next fragment with a lower level. One pass, because this runs on every caret move.
+  const endOf = new Map<number, SyntaxNode>();
+  const waiting: { from: number; level: number }[] = [];
+  let level = 0;
+  for (let node = tree.topNode.firstChild; node; node = node.nextSibling) {
+    if (node.name !== 'HTMLBlock') continue;
+    const text = doc.sliceString(node.from, node.to);
+    level += countMatches(text, /<details\b/gi) - countMatches(text, /<\/details\b/gi);
+    while (waiting.length > 0 && waiting[waiting.length - 1].level > level) endOf.set(waiting.pop()!.from, node);
+    waiting.push({ from: node.from, level });
+  }
+
   for (let child = tree.topNode.firstChild; child; child = child.nextSibling) {
     if (child.name !== 'HTMLBlock') continue;
     const openLine = doc.lineAt(child.from);
@@ -1160,21 +1173,10 @@ export function collectDetailsBlocks(doc: DocText, tree: Tree): DetailsBlock[] {
     const head = parseDetailsOpen(doc.sliceString(child.from, child.to));
     if (!head) continue;
 
-    // Nested openers bump the depth so an inner `</details>` cannot close the
-    // outer block early and leave a stray fragment behind it.
-    let depth = 1;
-    let close: SyntaxNode | null = null;
-    for (let next = child.nextSibling; next; next = next.nextSibling) {
-      if (next.name !== 'HTMLBlock') continue;
-      const text = doc.sliceString(next.from, next.to);
-      depth += countMatches(text, /<details\b/gi) - countMatches(text, /<\/details\b/gi);
-      if (depth > 0) continue;
-      // Only a bare `</details>` line ends the construct: a fragment that
-      // carries more markup would be swallowed by the replacement.
-      if (isDetailsClose(text)) close = next;
-      break;
-    }
-    if (!close) continue;
+    // Only a bare `</details>` line ends the construct: a fragment that
+    // carries more markup would be swallowed by the replacement.
+    const close = endOf.get(child.from);
+    if (!close || !isDetailsClose(doc.sliceString(close.from, close.to))) continue;
 
     const bodyFrom = Math.min(doc.lineAt(child.to).to, doc.lineAt(close.from).from);
     out.push({

@@ -25,6 +25,7 @@ import path from 'node:path';
 import * as yamlModule from 'js-yaml';
 import { readRepoTextFile } from './cluster/lateWrite.js';
 import { PUBLIC_SITE_PATH_PREFIX } from '../shared/contracts.js';
+import { loadYaml } from '../shared/yamlLimits.js';
 import type { PublicPageSeo, PublicSiteMeta } from './pageMeta.js';
 import {
   canonicalPageUrl,
@@ -76,7 +77,7 @@ export function seoFieldsFromMarkdown(raw: string): PageSeoFields {
   if (!m) return { unlisted: false };
   let data: unknown;
   try {
-    data = yaml.load(m[1], { schema: yaml.JSON_SCHEMA });
+    data = loadYaml(yaml.load, m[1], { schema: yaml.JSON_SCHEMA });
   } catch {
     return { unlisted: false };
   }

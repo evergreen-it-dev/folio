@@ -21,6 +21,28 @@ describe('redactUrlUserinfo', () => {
     expect(redactUrlUserinfo('ssh://git:pw@host/x.git')).toBe('ssh://host/x.git');
   });
 
+  it('no character git accepts in a password, and no extra slash, hides the credentials', () => {
+    for (const url of [
+      "https://user:pa'ss@host/x.git",
+      'https://user:pa"ss@host/x.git',
+      "ssh://git:pa'ss@host/x.git",
+      'https://user:pa\u00a0ss@host/x.git',
+      'https:///user:pass@host/x.git',
+      'https:///token@host/x.git',
+    ]) {
+      expect(hasUrlUserinfo(url), url).toBe(true);
+      expect(redactUrlUserinfo(url), url).toMatch(/^(https|ssh):\/\/\/?host\/x\.git$/);
+    }
+    expect(redactUrlUserinfo("fatal: unable to access 'https://a:b'c@host/r.git/': 404")).toBe("fatal: unable to access 'https://host/r.git/': 404");
+  });
+
+  it('a long address is checked in linear time', () => {
+    const started = performance.now();
+    // This took several seconds, and the time grew with the square of the length.
+    expect(hasUrlUserinfo(`https://host/${'a.'.repeat(75_000)}`)).toBe(false);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
   it('passes null and empty through', () => {
     expect(redactUrlUserinfo(null)).toBeNull();
     expect(redactUrlUserinfo('')).toBe('');

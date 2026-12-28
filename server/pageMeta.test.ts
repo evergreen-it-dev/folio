@@ -5,6 +5,7 @@ import {
   DEFAULT_OG_TITLE,
   DEMO_OG_DESCRIPTION,
   DEMO_OG_TITLE,
+  applyPageMeta,
   renderIndexHtml,
 } from './pageMeta.js';
 
@@ -102,4 +103,9 @@ describe('app installation metadata', () => {
       expect(result).not.toContain('rel="apple-touch-icon"');
     }
   });
+});
+
+it('dollar signs in a title are written as they are', () => {
+  const html = applyPageMeta('<html><head><title>Folio</title></head></html>', { title: '$` $& $1', description: 'd' }, 'https://example.com/');
+  expect(html).toContain('<title>$` $&amp; $1</title>');
 });

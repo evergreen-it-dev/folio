@@ -24,6 +24,7 @@
 import type { User } from '../../shared/contracts.js';
 import { query, type Query } from '../db/pool.js';
 import * as roles from '../access/roles.js';
+import * as collab from '../collab.js';
 import * as pageAccess from '../pageAccess.js';
 import { groupInSpaceSql } from '../access/roleSql.js';
 import { dropPageAccessRules, intersectAccessRules } from '../storage.js';
@@ -208,12 +209,49 @@ async function withInheritance(entries: TrashAccessEntry[], space: string, mapPa
 
 /**
  * A trash item leaves for good (purge, empty, retention): the rules it carried must not stay behind as orphans in
- * page_access (they no longer die with the index row, migration 076). Rules of a page that is live again are kept.
+ * page_access (they no longer die with the index row, migration 076), nor its comments, proposals and artifact state,
+ * which a later page of the same id would show. Those of a page that is live again, or in another item, are kept.
+ * `run`: the transaction that deletes the item's row. Until all of this is gone too, the row has to hold the ids: a scan of
+ * another space does not wait for this space's lock.
  */
-export async function dropRulesOfPurgedItem(row: TrashRow): Promise<void> {
+export async function dropRulesOfPurgedItem(row: TrashRow, run: Query): Promise<void> {
   const ids = accessEntriesOf(row)
     .filter((entry) => !entry.inheritedFrom?.length)
     .map((entry) => entry.pageId);
   if (row.kind !== 'space' && row.page_id) ids.push(row.page_id);
-  await dropPageAccessRules(ids);
+  await dropPageAccessRules(ids, run);
+  await dropLeftovers(row, run);
+}
+
+/** Deletes what is kept by page id for the pages a purged item took along, whose row `run` has deleted. */
+async function dropLeftovers(row: TrashRow, run: Query): Promise<void> {
+  const payload = row.payload as { ids?: Array<{ pageId: string }>; pages?: string[] } | null;
+  const ids = [...accessEntriesOf(row).map((entry) => entry.pageId), ...(payload?.ids ?? []).map((entry) => entry.pageId), ...(payload?.pages ?? [])];
+  if (row.kind !== 'space' && row.page_id) ids.push(row.page_id);
+  // Asked first: most pages leave nothing, and the question below reads the whole trash.
+  const kept = await run<{ id: string }>(
+    `SELECT page_id AS id FROM comment_threads WHERE page_id = ANY($1::text[])
+     UNION SELECT page_id FROM page_proposals WHERE page_id = ANY($1::text[])
+     UNION SELECT result_page_id FROM page_proposals WHERE result_page_id = ANY($1::text[])
+     UNION SELECT page_id FROM artifact_state WHERE page_id = ANY($1::text[])`,
+    [ids],
+  );
+  const left = new Set([...kept.map((page) => page.id), ...ids.filter(collab.isDocLive)]);
+  if (left.size === 0) return;
+  // Not of a page that is live again, or that another item can still bring back.
+  const gone = (await run<{ id: string }>(
+    `WITH named AS (
+       SELECT page_id AS id FROM trash_items WHERE kind <> 'space'
+       UNION SELECT e->>'pageId' FROM trash_items, jsonb_array_elements(COALESCE(payload->'access', '[]'::jsonb)) e
+       UNION SELECT e->>'pageId' FROM trash_items, jsonb_array_elements(COALESCE(payload->'ids', '[]'::jsonb)) e
+       UNION SELECT e FROM trash_items, jsonb_array_elements_text(COALESCE(payload->'pages', '[]'::jsonb)) e
+     )
+     SELECT g.id FROM unnest($1::text[]) AS g(id)
+      WHERE NOT EXISTS (SELECT 1 FROM pages_index p WHERE p.id = g.id) AND NOT EXISTS (SELECT 1 FROM named n WHERE n.id = g.id)`,
+    [[...left]],
+  )).map((page) => page.id);
+  gone.forEach(collab.notePurged);
+  await run('DELETE FROM comment_threads WHERE page_id = ANY($1::text[])', [gone]);
+  await run('DELETE FROM page_proposals WHERE page_id = ANY($1::text[]) OR result_page_id = ANY($1::text[])', [gone]);
+  await run('DELETE FROM artifact_state WHERE page_id = ANY($1::text[])', [gone]);
 }

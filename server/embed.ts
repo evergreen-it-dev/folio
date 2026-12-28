@@ -25,7 +25,7 @@ import { matchBlockIdAtEnd } from '../shared/ofm/blockId.js';
 import { matchCalloutMarker } from '../shared/ofm/callout.js';
 import { fragmentInfo } from '../shared/ofm/wikilink.js';
 import { badRequest, notFound } from './errors.js';
-import { parseMarkdownAst } from './markdownAst.js';
+import { parseMarkdownAstAsync } from './markdownAst.js';
 import { buildPageDoc } from './pageDoc.js';
 import type { PageIndexEntry } from './storage.js';
 
@@ -238,11 +238,12 @@ function blockSection(tree: Root, body: string, key: string): string | null {
  * The part of `body` a fragment names (`^id`, a heading slug, or the heading as
  * written), or the whole body for no fragment. Throws 404 `fragment not found`.
  */
-export function sliceEmbedFragment(body: string, fragmentRaw: string | null): string {
+export async function sliceEmbedFragment(body: string, fragmentRaw: string | null): Promise<string> {
   if (fragmentRaw === null || fragmentRaw.trim() === '') return body;
   const info = fragmentInfo(fragmentRaw);
   if (!info) throw notFound('fragment');
-  const tree = parseMarkdownAst(body);
+  // A block may be longer than a chunk: for its id the page is parsed whole, once (a costly tree is remembered).
+  const tree = await parseMarkdownAstAsync(body, info.kind === 'block' ? Infinity : undefined);
   const section = info.kind === 'block' ? blockSection(tree, body, info.key) : headingSection(tree, body, info.key);
   if (section === null) throw notFound('fragment');
   return section;
@@ -257,6 +258,6 @@ export async function buildEmbed(entry: PageIndexEntry, fragment: string | null)
     space: entry.space,
     path: entry.relPath,
     title: entry.title,
-    markdown: sliceEmbedFragment(body, fragment),
+    markdown: await sliceEmbedFragment(body, fragment),
   };
 }

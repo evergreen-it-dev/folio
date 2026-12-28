@@ -49,7 +49,7 @@ export function AcceptInviteView() {
   const { setTheme } = useSettings();
 
   const authState = useQuery({ queryKey: ['auth', 'state'], queryFn: api.getAuthState, retry: false });
-  useOfflineReaderSession(authState);
+  const ended = useOfflineReaderSession(authState);
   const invite = useQuery({
     queryKey: ['invite', token],
     queryFn: () => api.getInvite(token!),
@@ -99,7 +99,7 @@ export function AcceptInviteView() {
     if (!accept.isPending) accept.mutate();
   }
 
-  if (authState.isLoading || invite.isLoading) {
+  if (authState.isLoading || ended || invite.isLoading) {
     return <CenteredCard>{t('ui.loading')}</CenteredCard>;
   }
 

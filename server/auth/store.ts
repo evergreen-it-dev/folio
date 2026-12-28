@@ -182,13 +182,15 @@ export interface CreateUserInput {
   passwordHash?: string | null;
   isAdmin: boolean;
   username?: string;
+  /** Migration 089: nobody vouched for the email, so no sign-in may be linked to the account by it. */
+  emailUnconfirmed?: boolean;
 }
 
 export async function createUser(input: CreateUserInput): Promise<User> {
   try {
     const row = await queryOne<UserRow>(
-      `INSERT INTO users (id, email, name, password_hash, is_admin, username)
-       VALUES ($1, $2, $3, $4, $5, $6)
+      `INSERT INTO users (id, email, name, password_hash, is_admin, username, email_unconfirmed)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
        RETURNING *`,
       [
         randomUUID(),
@@ -197,6 +199,7 @@ export async function createUser(input: CreateUserInput): Promise<User> {
         input.passwordHash ?? null,
         input.isAdmin,
         input.username?.toLowerCase() ?? null,
+        input.emailUnconfirmed ?? false,
       ],
     );
     return toPublicUser(rowToStoredUser(row!));
@@ -208,6 +211,25 @@ export async function createUser(input: CreateUserInput): Promise<User> {
     }
     throw err;
   }
+}
+
+/** Every path that links or adopts an account by its email must ask this first (migration 089). */
+export async function isEmailUnconfirmed(userId: string): Promise<boolean> {
+  return Boolean(await queryOne('SELECT 1 FROM users WHERE id = $1 AND email_unconfirmed', [userId]));
+}
+
+/** The accounts the access screen offers to confirm. */
+export async function listEmailUnconfirmedIds(): Promise<Set<string>> {
+  const rows = await query<{ id: string }>('SELECT id FROM users WHERE email_unconfirmed AND NOT is_system');
+  return new Set(rows.map((r) => r.id));
+}
+
+/**
+ * Confirms `email` only: SCIM may have changed the address of the account since the caller compared it.
+ * True when this call confirmed it, false when the address is another one or was confirmed already.
+ */
+export async function confirmEmail(userId: string, email: string): Promise<boolean> {
+  return Boolean(await queryOne('UPDATE users SET email_unconfirmed = false WHERE id = $1 AND email = $2 AND email_unconfirmed RETURNING id', [userId, email.trim()]));
 }
 
 /** Round 10: PATCH /api/me/preferences {lang}. Set-only — the schema has no way to clear back to "no preference" (matches DEV-PLAN's PATCH .../preferences {lang} shape). */

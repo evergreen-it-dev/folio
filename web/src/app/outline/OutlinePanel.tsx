@@ -18,7 +18,7 @@ import {
 import { scrollActiveEditorToHeading, scrollActiveEditorToOffset } from '../../editor';
 import { extractHeadings, outlineDepths, HEADING_ID_PREFIX } from '../../markdown/headings';
 import { extractNotes, type NoteKind } from '../../markdown/notes';
-import { extractTodos } from '../../markdown/todos';
+import { extractTodos, MAX_TODO_ROWS } from '../../markdown/todos';
 import { flashEditorTodo, flashReadingNote, flashReadingTodo } from './todoFlash';
 import { setPanelHidden, usePanelHidden, useRegisterPanel, useToolbarButtonMounted } from './panelVisibility';
 import { useLocalStorage } from '../hooks';
@@ -417,7 +417,7 @@ export function OutlinePanel({ markdown, pageId, title }: OutlinePanelProps) {
         }
       >
         <ul className="flex flex-col gap-2">
-          {visibleTodos.map((entry) => (
+          {visibleTodos.slice(0, MAX_TODO_ROWS).map((entry) => (
             <li key={entry.index}>
               <button
                 type="button"

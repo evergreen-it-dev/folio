@@ -151,6 +151,23 @@ export interface PageRoleSources {
   restrictions: PageRestriction[];
 }
 
+/** The account of nobody: it owns no restriction and holds no grant. */
+const NOBODY = '00000000-0000-0000-0000-000000000000';
+
+/** `user` in an assistant run whose server a space administrator chose: everything as before, except that no page restriction lets them in. */
+export function openPagesOnly(user: User): User & { openPagesOnly: true } {
+  return { ...user, openPagesOnly: true };
+}
+
+export function seesOpenPagesOnly(user: User): boolean {
+  return 'openPagesOnly' in user;
+}
+
+/** The user id page restrictions are judged for, here and in the SQL twin; space roles go by `user.id`. */
+export function restrictionUserId(user: User): string {
+  return seesOpenPagesOnly(user) ? NOBODY : user.id;
+}
+
 /** The role one restriction gives: its owner `editor`, a grantee the highest of their own grant and their active in-space groups' grants, nobody else anything. */
 export function restrictionRole(userId: string, rule: PageRestriction): SpaceRole | undefined {
   if (rule.ownerId === userId) return 'editor';

@@ -253,6 +253,7 @@
     "pageSlugTaken": "In diesem Ordner gibt es bereits eine Seite mit dieser Adresse.",
     "pageExistsAtDestination": "Im Zielordner gibt es bereits eine Seite mit diesem Namen.",
     "emailTaken": "Es gibt bereits ein Benutzerkonto mit dieser E-Mail-Adresse.",
+    "accountEmailChanged": "Die Adresse dieses Kontos hat sich geändert. Prüfen Sie die neue.",
     "usernameTaken": "Dieser Benutzername ist bereits vergeben.",
     "spaceSlugTaken": "Es gibt bereits einen Bereich mit dieser Adresse.",
     "groupSlugTaken": "Es gibt bereits eine Gruppe mit dieser Adresse.",
@@ -1360,6 +1361,14 @@
       "deactivate": "Deaktivieren",
       "deactivateTitle": "{{name}} deaktivieren?",
       "deactivateBody": "Die Person wird abgemeldet und kann sich erst wieder anmelden, wenn sie reaktiviert wurde.",
+      "filterUnconfirmed": "Unbestätigte Adresse",
+      "emailUnconfirmed": "Adresse nicht bestätigt: Single Sign-on wird nicht mit diesem Konto verknüpft.",
+      "confirmEmail": "Adresse bestätigen",
+      "confirmEmailNamed": "Adresse {{email}} bestätigen",
+      "confirmEmailTitle": "{{email}} bestätigen?",
+      "confirmEmailBody": "Sie bestätigen, dass diese Adresse der Person gehört, die dieses Konto nutzt: {{name}}. Wer sich damit über Ihren Identitätsanbieter anmeldet, öffnet danach dieses Konto.",
+      "confirmEmailWarning": "Fragen Sie zuerst die Person. Hat jemand anderes das Konto angelegt, bestätigen Sie nicht: Dessen Passwort, Sitzungen und API-Token würden neben dem Inhaber der Adresse weiter gelten.",
+      "confirmEmailFailed": "Die Adresse konnte nicht bestätigt werden",
       "groups": "Gruppen"
     },
     "groups": {
@@ -1560,7 +1569,6 @@
       "busy": "Der Assistent bearbeitet gerade eine andere Anfrage.",
       "fix": "Mit Agent beheben",
       "fixHint": "Übergibt diese Befunde an den Agent-Modus, der die Seite bearbeitet",
-      "checkDisplay": "Anhand der Schreibregeln prüfen: {{title}}",
       "fixDisplay": "Mit Agent beheben: die vorgeschlagenen Umformulierungen übernehmen"
     },
     "settings": {
@@ -2985,6 +2993,7 @@
       "user_admin_grant": "Instanz-Administratorrechte erteilt",
       "user_admin_revoke": "Instanz-Administratorrechte entzogen",
       "user_password_set": "Passwort gesetzt",
+      "user_email_confirmed": "Adresse von einem Administrator bestätigt",
       "user_cursor_connected": "Cursor verbunden",
       "user_cursor_disconnected": "Cursor getrennt",
       "user_assistant_provider_connected": "Anbieter für den Assistenten verbunden",

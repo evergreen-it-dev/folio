@@ -59,4 +59,10 @@ describe('findMentionTokens', () => {
   it('returns several tokens in order', () => {
     expect(handles('@ann and @bob.smith ship it')).toEqual(['ann', 'bob.smith']);
   });
+
+  it('reads a handle that a long run of dots follows at once', () => {
+    const started = performance.now();
+    expect(handles(`@ann${'.'.repeat(100_000)}x and @bob...`)).toEqual(['bob']);
+    expect(performance.now() - started).toBeLessThan(500);
+  });
 });

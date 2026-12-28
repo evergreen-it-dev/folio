@@ -115,6 +115,89 @@ describe('SharedPageView — product mark', () => {
   });
 });
 
+describe('SharedPageView — copying', () => {
+  /** Selects `html` on the shared page, copies, and returns what the page put on the clipboard. */
+  async function copy(html: string, handled = false) {
+    stubFetchByUrl({ '/api/share/t1': docPayload({}) });
+    renderShare('/share/t1');
+    const body = await screen.findByTestId('markdown-body');
+    body.innerHTML = html;
+    return copyAll(body, handled);
+  }
+
+  function copyAll(body: HTMLElement, handled = false) {
+    document.getSelection()!.selectAllChildren(body);
+    const data: Record<string, string> = {};
+    const event = Object.assign(new Event('copy', { bubbles: true, cancelable: true }), {
+      clipboardData: { setData: (type: string, value: string) => void (data[type] = value) },
+    });
+    if (handled) event.preventDefault();
+    body.dispatchEvent(event);
+    return { data, event };
+  }
+
+  it('leaves the token of the link out of every address', async () => {
+    const { data, event } = await copy(
+      '<p>Plan <img src="/files/sp/a.png?share=t1"> <a href="/files/sp/r.pdf?share=t1#p2">report</a> <a href="/login?returnTo=%2Fshare%2Ft1">Sign in</a> <a href="/share/t1/p/c1">child</a> <a href="/s/sp/p/9#h">page</a> <a href="https://example.com/?q=1">site</a></p>',
+    );
+    const { origin } = window.location;
+    expect(data['text/html']).toBe(
+      `<p>Plan <img src="${origin}/files/sp/a.png"> <a href="${origin}/files/sp/r.pdf">report</a> <a href="${origin}/login">Sign in</a> <a href="${origin}/share/[token]/p/c1">child</a> <a href="${origin}/s/sp/p/9#h">page</a> <a href="https://example.com/?q=1">site</a></p>`,
+    );
+    expect(data['text/plain']).toContain('report');
+    expect(event.defaultPrevented).toBe(true);
+  });
+
+  it('leaves the token out of the background of a canvas group', async () => {
+    // The canvas waits for a size, which jsdom does not have.
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+    const sizes = (['clientWidth', 'clientHeight'] as const).map((name) => vi.spyOn(HTMLElement.prototype, name, 'get').mockReturnValue(800));
+    const canvas = {
+      document: { nodes: [{ id: 'g', type: 'group', x: 0, y: 0, width: 400, height: 300, label: 'Phase 1', background: 'map (1).png' }], edges: [] },
+      warnings: [],
+      files: {},
+      backgrounds: { g: { status: 'file', path: 'map (1).png' } },
+    };
+    stubFetchByUrl({ '/api/share/tk77': docPayload({ kind: 'canvas', path: 'plan.canvas', markdown: undefined, canvas } as never) });
+    const { container } = renderShare('/share/tk77');
+    await waitFor(() => expect(container.querySelector<HTMLElement>('.folio-canvas-group')?.style.backgroundImage).toContain('?share=tk77'));
+    sizes.forEach((size) => size.mockRestore());
+    const { data } = copyAll(container);
+    expect(data['text/html']).toContain('/files/sp/map%20(1).png');
+    expect(data['text/html']).not.toContain('tk77');
+  });
+
+  it('leaves the token of a shared artifact out of its frame and its link', async () => {
+    const secret = 'eyJwIjoiYSJ9.bWFj-X_1';
+    const artifact = { type: 'html', entry: 'index.html', src: `/art/${secret}/index.html`, capabilities: [], files: [], warnings: [], stateServer: false };
+    stubFetchByUrl({ '/api/share/tk77': docPayload({ kind: 'artifact', path: 'dash.artifact', markdown: undefined, artifact } as never) });
+    const { container } = renderShare('/share/tk77');
+    await waitFor(() => expect(container.querySelector(`iframe[src*="${secret}"]`)).toBeTruthy());
+    // The frame alone, without anything that holds the token of the share link.
+    const frame = container.querySelector('iframe')!.parentElement!;
+    for (const { data } of [copyAll(frame), copyAll(container)]) {
+      expect(data['text/html']).toContain('/art/[token]/index.html');
+      expect(data['text/html']).not.toContain(secret);
+      expect(data['text/html']).not.toContain('tk77');
+    }
+  });
+
+  it('leaves a bare token out, and the links of others as they are', async () => {
+    const { data } = await copy('<p data-key="t1"><a href="//cdn.example.com/x">a</a><a href="https://museum.example.com/art/monet/lilies?room=2">b</a></p>');
+    expect(data['text/html']).toBe('<p data-key="[token]"><a href="//cdn.example.com/x">a</a><a href="https://museum.example.com/art/monet/lilies?room=2">b</a></p>');
+  });
+
+  it('leaves a copy alone that the editor has already written', async () => {
+    expect((await copy('<a href="/files/sp/r.pdf?share=t1">report</a>', true)).data).toEqual({});
+  });
+
+  it('leaves a copy without such an address to the browser', async () => {
+    const { data, event } = await copy('<p>Plan <a href="/s/sp/p/1">page</a></p>');
+    expect(data).toEqual({});
+    expect(event.defaultPrevented).toBe(false);
+  });
+});
+
 describe('SharedPageView — subtree navigation', () => {
   it('renders the compact tree next to the root page, root row highlighted, child rows linking under /share/:token', async () => {
     stubFetchByUrl({ '/api/share/t1': docPayload({}, WITH_TREE) });

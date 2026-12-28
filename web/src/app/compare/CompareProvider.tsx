@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useAuthOptional } from '../auth/AuthProvider';
+import { pageListKey } from '../pageLists';
 import { useToast } from '../ui/Toast';
 import { CompareTray } from './CompareTray';
 import { CompareContext, type CompareStore } from './compareContext';
 import {
-  COMPARE_STORAGE_KEY,
   MAX_COMPARE,
   addCompareItem,
   compareKey,
@@ -15,17 +16,17 @@ import {
 } from './compareList';
 import '../i18n/register';
 
-function readStored(): CompareItem[] {
+function readStored(key: string): CompareItem[] {
   try {
-    return parseStoredList(localStorage.getItem(COMPARE_STORAGE_KEY));
+    return parseStoredList(localStorage.getItem(key));
   } catch {
     return [];
   }
 }
 
-function writeStored(items: CompareItem[]) {
+function writeStored(key: string, items: CompareItem[]) {
   try {
-    localStorage.setItem(COMPARE_STORAGE_KEY, JSON.stringify(items));
+    localStorage.setItem(key, JSON.stringify(items));
   } catch {
     // storage full / unavailable (private mode) — the list still works until the tab closes
   }
@@ -36,31 +37,32 @@ function writeStored(items: CompareItem[]) {
  *
  * App-level, mounted once above the route tree (like AssistantHost): the sidebar row, the page header, the history
  * panel and the floating tray are all different subtrees reading and writing ONE list, and useLocalStorage does not
- * sync between hook instances. Persisted in localStorage (`folio:compare`) — it is this browser's scratchpad, not
+ * sync between hook instances. Persisted in localStorage (`folio:compare:<account>`) — it is this browser's scratchpad, not
  * something the server knows about; a storage event keeps other tabs of the same browser in step.
  */
 export function CompareProvider({ children }: { children: ReactNode }) {
   const { t } = useTranslation('app');
   const showToast = useToast();
-  const [items, setItems] = useState<CompareItem[]>(readStored);
+  const key = pageListKey('folio:compare', useAuthOptional()?.user.id);
+  const [items, setItems] = useState<CompareItem[]>(() => readStored(key));
 
   useEffect(() => {
     function onStorage(event: StorageEvent) {
-      if (event.key === COMPARE_STORAGE_KEY || event.key === null) setItems(readStored());
+      if (event.key === key || event.key === null) setItems(readStored(key));
     }
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-  }, []);
+  }, [key]);
 
   const update = useCallback((next: CompareItem[]) => {
     setItems(next);
-    writeStored(next);
-  }, []);
+    writeStored(key, next);
+  }, [key]);
 
   const add = useCallback(
     (item: CompareItem): AddResult => {
       // Read the stored list, not only the state: another tab may have changed it since the last storage event.
-      const { list, result } = addCompareItem(readStored(), item);
+      const { list, result } = addCompareItem(readStored(key), item);
       if (result === 'added') {
         update(list);
         showToast(t('compare.added', { count: list.length, max: MAX_COMPARE }), 'info');
@@ -71,12 +73,12 @@ export function CompareProvider({ children }: { children: ReactNode }) {
       }
       return result;
     },
-    [showToast, t, update],
+    [key, showToast, t, update],
   );
 
   const remove = useCallback(
-    (ref: CompareRef) => update(readStored().filter((entry) => compareKey(entry) !== compareKey(ref))),
-    [update],
+    (ref: CompareRef) => update(readStored(key).filter((entry) => compareKey(entry) !== compareKey(ref))),
+    [key, update],
   );
   const clear = useCallback(() => update([]), [update]);
   const has = useCallback((ref: CompareRef) => items.some((entry) => compareKey(entry) === compareKey(ref)), [items]);

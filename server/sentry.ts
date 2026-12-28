@@ -23,7 +23,7 @@
 import { createRequire } from 'node:module';
 import * as Sentry from '@sentry/node';
 import type { SentryWebConfig } from '../shared/contracts.js';
-import { scrubEvent } from '../shared/sentryScrub.js';
+import { scrubEvent, scrubTransport } from '../shared/sentryScrub.js';
 
 const DEFAULT_TRACES_SAMPLE_RATE = 0.1;
 const OFF_RE = /^(0|false|no|off)$/i;
@@ -159,7 +159,7 @@ export function initSentry(env: Env = process.env, overrides: InitOverrides = {}
     beforeSend: (event) => scrubEvent(event),
     beforeSendTransaction: (event) => scrubEvent(event),
     beforeBreadcrumb: (crumb) => (crumb.category === 'console' ? null : crumb),
-    ...(overrides.transport ? { transport: overrides.transport } : {}),
+    transport: (options) => scrubTransport((overrides.transport ?? Sentry.makeNodeTransport)(options)),
   });
   // Feedback events skip beforeSend; the processor covers every event type.
   Sentry.addEventProcessor((event) => scrubEvent(event));

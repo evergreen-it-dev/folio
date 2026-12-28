@@ -135,7 +135,7 @@ export function decodeBoardScene(svg: string): Scene | null {
 function elementText(el: SceneElement): string | undefined {
   const raw = el.originalText ?? el.text ?? el.label?.text;
   if (typeof raw !== 'string') return undefined;
-  const trimmed = raw.replace(/\s+$/g, '').replace(/^\s+/g, '');
+  const trimmed = raw.trim();
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
@@ -184,17 +184,8 @@ export interface BoardStructure {
 }
 
 /** The text bound to `el` (a separate text element whose `containerId` is `el.id`), or `el`'s own text for a free-floating text element. */
-function labelFor(el: SceneElement, all: SceneElement[]): string | undefined {
-  const own = elementText(el);
-  if (own !== undefined) return own;
-  if (!el.id) return undefined;
-  for (const cand of all) {
-    if (cand.containerId === el.id) {
-      const bound = elementText(cand);
-      if (bound !== undefined) return bound;
-    }
-  }
-  return undefined;
+function labelFor(el: SceneElement, bound: ReadonlyMap<string, string>): string | undefined {
+  return elementText(el) ?? (el.id ? bound.get(el.id) : undefined);
 }
 
 /**
@@ -206,8 +197,22 @@ function labelFor(el: SceneElement, all: SceneElement[]): string | undefined {
  */
 export function extractBoardStructure(svg: string): BoardStructure {
   const scene = decodeBoardScene(svg);
-  const all = (scene?.elements ?? []).filter((e) => e && !e.isDeleted);
+  // Ids are unique in a real scene. In one made by hand, a label would be repeated for every shape that shares its id.
+  const seen = new Set<string>();
+  const all = (scene?.elements ?? []).filter((e) => {
+    if (!e || e.isDeleted || (e.id && seen.has(e.id))) return false;
+    if (e.id) seen.add(e.id);
+    return true;
+  });
   if (all.length === 0) return { frames: [], nodes: [], edges: [] };
+
+  /** Container id -> the text bound to it (the first one that is not blank). */
+  const bound = new Map<string, string>();
+  for (const e of all) {
+    if (!e.containerId || bound.has(e.containerId)) continue;
+    const text = elementText(e);
+    if (text !== undefined) bound.set(e.containerId, text);
+  }
 
   const frames = all.filter((e) => FRAME_TYPES.has(e.type ?? '')).sort(readingOrder);
   const frameNameById = new Map<string, string>();
@@ -241,7 +246,7 @@ export function extractBoardStructure(svg: string): BoardStructure {
     if (FRAME_TYPES.has(e.type ?? '')) return false;
     if (e.type === ARROW_TYPE) return false;
     if (e.id && boundTextIds.has(e.id)) return false;
-    return labelFor(e, all) !== undefined || (e.id ? referencedByEdge.has(e.id) : false);
+    return labelFor(e, bound) !== undefined || (e.id ? referencedByEdge.has(e.id) : false);
   });
 
   const ordered = [...candidates].sort(readingOrder);
@@ -261,7 +266,7 @@ export function extractBoardStructure(svg: string): BoardStructure {
   });
 
   function toNode(e: SceneElement): BoardStructureNode {
-    const text = labelFor(e, all);
+    const text = labelFor(e, bound);
     return { id: shortIdByNode.get(e)!, type: e.type ?? 'unknown', ...(text !== undefined ? { text } : {}) };
   }
 
@@ -269,10 +274,9 @@ export function extractBoardStructure(svg: string): BoardStructure {
   const ungrouped: BoardStructureNode[] = [];
   for (const e of ordered) {
     const node = toNode(e);
-    const frameName = e.frameId ? frameNameById.get(e.frameId) : undefined;
-    if (frameName) {
-      if (!nodesByFrame.has(frameName)) nodesByFrame.set(frameName, []);
-      nodesByFrame.get(frameName)!.push(node);
+    if (e.frameId && frameNameById.has(e.frameId)) {
+      if (!nodesByFrame.has(e.frameId)) nodesByFrame.set(e.frameId, []);
+      nodesByFrame.get(e.frameId)!.push(node);
     } else {
       ungrouped.push(node);
     }
@@ -285,14 +289,14 @@ export function extractBoardStructure(svg: string): BoardStructure {
   for (const f of frames) {
     if (!f.id) continue;
     const name = frameNameById.get(f.id)!;
-    const nodes = nodesByFrame.get(name);
+    const nodes = nodesByFrame.get(f.id);
     if (nodes && nodes.length > 0) frameList.push({ name, nodes });
   }
 
   const edges: BoardStructureEdge[] = [...arrows].sort(readingOrder).map((a) => {
     const fromId = a.startBinding?.elementId;
     const toId = a.endBinding?.elementId;
-    const text = labelFor(a, all);
+    const text = labelFor(a, bound);
     return {
       from: fromId ? (shortIdByElementId.get(fromId) ?? null) : null,
       to: toId ? (shortIdByElementId.get(toId) ?? null) : null,

@@ -10,7 +10,6 @@ import '../i18n/register';
 export interface WritingRulesButtonProps {
   pageId: string;
   space: string;
-  title: string;
 }
 
 /**
@@ -37,7 +36,7 @@ export function useHasWritingRules(space: string): boolean {
  * The check itself: `start()` asks the assistant; `unavailable` is why it cannot run now (no working key, a run in
  * flight), null when it can. Needs the assistant context — call only where the space has writing rules.
  */
-export function useWritingRulesCheck({ pageId, space, title }: WritingRulesButtonProps) {
+export function useWritingRulesCheck({ pageId, space }: WritingRulesButtonProps) {
   const { t, i18n } = useTranslation('app');
   const assistant = useAssistantUi();
   const run = useAssistantRun();
@@ -51,12 +50,12 @@ export function useWritingRulesCheck({ pageId, space, title }: WritingRulesButto
   function start() {
     if (unavailable) return;
     assistant.ask({
-      message: writingRulesCheckMessage({ pageId, title, uiLanguage: writingRulesLanguageName(i18n.resolvedLanguage ?? i18n.language) }),
+      message: writingRulesCheckMessage({ pageId, uiLanguage: writingRulesLanguageName(i18n.resolvedLanguage ?? i18n.language) }),
       // The chat shows this, not the instruction prompt above (which is what the model gets).
-      displayMessage: t('assistant.writingRules.checkDisplay', { title }),
+      displayMessage: label,
       runMode: 'ask',
       startNew: true,
-      writingRulesCheck: { pageId, title },
+      writingRulesCheck: { pageId },
     });
   }
 

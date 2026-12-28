@@ -22,6 +22,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { PUBLIC_SITE_PATH_PREFIX, type SiteSettings } from '../shared/contracts.js';
 import { isAgentPath } from './agentPath.js';
 import { notFound } from './errors.js';
+import { mayReadFile } from './fileAccess.js';
 import { assembleMarkdown, loadAssembleLookups, type AssembleLookups } from './export/markdown.js';
 import { MAX_EXPORT_PAGES } from './export/limits.js';
 import { singlePage } from './export/collect.js';
@@ -210,6 +211,7 @@ async function markdownOf(ctx: SiteContext, entry: PageIndexEntry, lookups?: Ass
     pageUrl: pageLinker(ctx),
     wikilinks: true,
     lookups,
+    reader: { pageIds: ctx.readable, mayReadFile: (file) => mayReadFile({ kind: 'public' }, entry.space, file) },
   });
   return assembled.markdown;
 }
@@ -225,7 +227,7 @@ export async function llmsFullTxt(record: PublicSpace, originFallback: string): 
   const ctx = await siteContext(record, originFallback);
   if (!ctx) return null;
   const pages = sectionsOf(await listedPages(ctx), 'Pages').flatMap((s) => s.pages);
-  const lookups = await loadAssembleLookups(record.slug);
+  const lookups = await loadAssembleLookups(record.slug, ctx.readable);
   const parts: string[] = [];
   let bytes = 0;
   let included = 0;

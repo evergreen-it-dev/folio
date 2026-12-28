@@ -9,7 +9,8 @@
  * Blank content has nothing to mark and is returned untouched.
  */
 export function wrapFlush(open: string, content: string, close: string = open): string {
-  const parts = /^(\s*)([\s\S]*?)(\s*)$/.exec(content)!;
-  if (!parts[2]) return content;
-  return `${parts[1]}${open}${parts[2]}${close}${parts[3]}`;
+  const text = content.trim();
+  if (!text) return content;
+  const start = content.length - content.trimStart().length;
+  return `${content.slice(0, start)}${open}${text}${close}${content.slice(start + text.length)}`;
 }

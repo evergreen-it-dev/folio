@@ -20,9 +20,14 @@ export interface GuardedFetchOptions {
   resolve?: (host: string) => Promise<Array<{ address: string; family: number }>>;
   /** Hands a 3xx to the caller, who checks the next address itself. Default: a 3xx is an error. */
   returnRedirects?: boolean;
+  /** The largest answer read; past it the body fails and the connection closes. Default: MAX_RESPONSE_BYTES. */
+  maxBytes?: number;
   /** Idle limit of the socket in ms. */
   socketTimeoutMs?: number;
 }
+
+/** Room for the longest streamed model answer (about 350 bytes per token) and for the largest Confluence attachment the import keeps. */
+const MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
 
 const defaultResolve: NonNullable<GuardedFetchOptions['resolve']> = (host) => dns.promises.lookup(host, { all: true });
 
@@ -51,6 +56,21 @@ function makeLookup(scope: EndpointScope, resolve: NonNullable<GuardedFetchOptio
       (error: unknown) => callback(error),
     );
   }) as typeof dns.lookup;
+}
+
+/** A remote server sent more than is taken from it. The message is safe to show. */
+export class RemoteLimitError extends Error {}
+
+/** Passes a body on until it is larger than `maxBytes`; the error then closes the connection as well. */
+function limitBytes(maxBytes: number): TransformStream<Uint8Array, Uint8Array> {
+  let received = 0;
+  return new TransformStream({
+    transform(chunk, controller) {
+      received += chunk.byteLength;
+      if (received > maxBytes) throw new RemoteLimitError(`The answer of the server is larger than ${Math.round(maxBytes / 1024 / 1024)} MB`);
+      controller.enqueue(chunk);
+    },
+  });
 }
 
 /** A `fetch` for one URL policy: POST/GET with string bodies, streaming responses, no redirects. */
@@ -83,17 +103,25 @@ export function createGuardedFetch(scope: EndpointScope, options: GuardedFetchOp
       const req = mod.request(url, { agent: url.protocol === 'https:' ? agents.https : agents.http, method: init.method ?? 'GET', headers, lookup, signal, timeout: options.socketTimeoutMs ?? 120_000 }, (res) => {
         const status = res.statusCode ?? 0;
         if (status >= 300 && status < 400 && !options.returnRedirects) {
-          res.resume();
+          res.destroy(); // its body may have no end
           return reject(new TypeError('The server answered with a redirect, which is not followed'));
         }
-        const responseHeaders = new Headers();
-        for (const [key, value] of Object.entries(res.headers)) {
-          if (Array.isArray(value)) for (const item of value) responseHeaders.append(key, item);
-          else if (value !== undefined) responseHeaders.set(key, value);
+        // Headers and Response refuse what node's parser lets through (a status of 999, a control character in the reason
+        // phrase). Nobody catches an exception thrown in this callback: it would end the process.
+        try {
+          const responseHeaders = new Headers();
+          for (const [key, value] of Object.entries(res.headers)) {
+            if (Array.isArray(value)) for (const item of value) responseHeaders.append(key, item);
+            else if (value !== undefined) responseHeaders.set(key, value);
+          }
+          const empty = status === 204 || status === 205 || status === 304 || req.method === 'HEAD';
+          const init = { status, statusText: res.statusMessage ?? '', headers: responseHeaders };
+          if (empty) res.destroy();
+          resolve(new Response(empty ? null : (Readable.toWeb(res) as unknown as ReadableStream<Uint8Array>).pipeThrough(limitBytes(options.maxBytes ?? MAX_RESPONSE_BYTES)), init));
+        } catch (error) {
+          res.destroy();
+          reject(toTypeError(error));
         }
-        const empty = status === 204 || status === 205 || status === 304 || req.method === 'HEAD';
-        if (empty) res.resume();
-        resolve(new Response(empty ? null : (Readable.toWeb(res) as unknown as ReadableStream<Uint8Array>), { status, statusText: res.statusMessage ?? '', headers: responseHeaders }));
       });
       req.on('timeout', () => req.destroy(new Error('The server did not answer in time')));
       req.on('error', (error) => reject(toTypeError(error)));

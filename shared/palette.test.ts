@@ -27,6 +27,15 @@ describe('the shared palette', () => {
     expect(matchCalloutMarker('[!note|cyan]')).toMatchObject({ color: 'teal' });
   });
 
+  it('takes a name that every object inherits for an unknown colour', () => {
+    for (const name of Object.getOwnPropertyNames(Object.prototype)) {
+      expect(resolvePaletteToken(name), name).toBeNull();
+      expect(resolveStatusColor(name), name).toBe('grey');
+      expect(resolveHighlightColor(name), name).toBe('yellow');
+      expect(matchCalloutMarker(`[!note|${name}]`), name).toMatchObject({ color: null });
+    }
+  });
+
   it('writes the token that was picked', () => {
     expect(serializeStatus('Hold', 'indigo')).toBe(':status[Hold]{color=indigo}');
     expect(serializeStatus('Hold', 'grey')).toBe(':status[Hold]');

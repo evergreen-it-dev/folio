@@ -49,6 +49,9 @@ export function escapeHtmlAttr(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
+/** The start of a text is enough for an excerpt, and several patterns that make one are quadratic. As in linkPreviewMarkdown.ts. */
+export const EXCERPT_SOURCE_LIMIT = 6000;
+
 /**
  * A short plain-text og:description: strips the markdown syntax that would
  * otherwise show up verbatim (fenced code, headings, emphasis, links,
@@ -62,6 +65,7 @@ export function escapeHtmlAttr(value: string): string {
 export function excerptFromMarkdown(markdown: string, maxLen = 180): string {
   const text = (markdown || '')
     .replace(/^---[\s\S]*?---\s*/, '') // leftover frontmatter, if any slipped into the body
+    .slice(0, EXCERPT_SOURCE_LIMIT)
     .replace(/```[\s\S]*?```/g, ' ') // fenced code blocks
     .replace(/!\[([^\]]*)]\([^)]*\)/g, '$1') // images -> alt text
     .replace(/\[([^\]]*)]\([^)]*\)/g, '$1') // links -> label text
@@ -82,7 +86,7 @@ export function excerptFromMarkdown(markdown: string, maxLen = 180): string {
 
 /** Replaces the first match of `re` in `html` with `replacement`, or appends nothing if absent. */
 function replaceTag(html: string, re: RegExp, replacement: string): string {
-  return re.test(html) ? html.replace(re, replacement) : html;
+  return html.replace(re, () => replacement); // a function: `$` in a title is no pattern
 }
 
 export function shareCover(cover: string | undefined, entry: storage.PageIndexEntry, shareUrl: string, token: string): string | undefined {
@@ -143,7 +147,7 @@ function injectShareMeta(html: string, title: string, description: string, url: 
   }
 
   const ogUrlTag = `<meta property="og:url" content="${escUrl}" />`;
-  if (/<meta\s+property="og:url"[^>]*\/>/.test(out)) return out.replace(/<meta\s+property="og:url"[^>]*\/>/, ogUrlTag);
+  if (/<meta\s+property="og:url"[^>]*\/>/.test(out)) return out.replace(/<meta\s+property="og:url"[^>]*\/>/, () => ogUrlTag);
   const headClose = out.indexOf('</head>');
   if (headClose === -1) return out; // no recognizable <head> — nothing sane to inject into
   return `${out.slice(0, headClose)}    ${ogUrlTag}\n  ${out.slice(headClose)}`;

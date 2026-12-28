@@ -149,7 +149,10 @@ function frontmatterTags(frontmatter: Record<string, unknown> | null | undefined
 // HTML links
 // ---------------------------------------------------------------------------
 
-const HTML_LINK_RE = /<(a|img)\b[^>]*?\s(href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))[^>]*>/gi;
+// The last branch takes a tag without such an attribute up to its `>`: no tag that opens before that `>` has one either.
+const HTML_LINK_RE = /<(a|img)\b(?:[^>]*?\s(href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))[^>]*>|[^>]*)/gi;
+/** Where the text of a link ends: at its `</a>`, or at the next `<a`, which closes it too. */
+const LINK_TEXT_END_RE = /<\/a>|<a\b/gi;
 const HTML_ALT_RE = /\salt\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
 
 // ---------------------------------------------------------------------------
@@ -212,7 +215,25 @@ function metaFromTree(body: string, frontmatter: Record<string, unknown> | null 
   const commentRanges: Array<[number, number]> = body.includes('%%')
     ? scanOfm(body, { exclude: codeRanges(tree) }).flatMap((t) => (t.kind === 'comment' ? [[t.from, t.to] as [number, number]] : []))
     : [];
-  const inComment = (offset: number | undefined): boolean => offset !== undefined && commentRanges.some(([from, to]) => offset >= from && offset < to);
+  const inComment = (offset: number | undefined): boolean => {
+    if (offset === undefined) return false;
+    // The first comment that ends after `offset`: they are in order and do not overlap.
+    let lo = 0;
+    let hi = commentRanges.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (commentRanges[mid][1] <= offset) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo < commentRanges.length && commentRanges[lo][0] <= offset;
+  };
+  // Once per line: thousands of links may stand on one long line.
+  const contexts = new Map<number, string>();
+  const contextAt = (line: number): string => {
+    let context = contexts.get(line);
+    if (context === undefined) contexts.set(line, (context = contextOf(lines, line)));
+    return context;
+  };
 
   const pushLink = (syntax: LinkSyntax, href: string, displayText: string | null, line: number, offset?: number): void => {
     if (inComment(offset)) return;
@@ -227,7 +248,7 @@ function metaFromTree(body: string, frontmatter: Record<string, unknown> | null 
       fragmentKey: frag?.key ?? null,
       displayText: displayText && displayText.trim() ? displayText.trim() : null,
       line,
-      context: contextOf(lines, line),
+      context: contextAt(line),
     });
   };
 
@@ -248,13 +269,14 @@ function metaFromTree(body: string, frontmatter: Record<string, unknown> | null 
     const start = node.position?.start;
     if (!start || start.offset === undefined) return;
     const re = new RegExp(HTML_LINK_RE);
-    // Lowercased once per node, and lines counted on from the previous match: one big HTML block with thousands of
-    // anchors was quadratic here (both used to be redone from the node's start for every match).
-    let lower: string | null = null;
+    // Up to the last `>`: behind it no tag ends, and the pattern would look for the end from every attribute.
+    const html = node.value.slice(0, node.value.lastIndexOf('>') + 1);
+    // Lines counted on from the previous match: one big HTML block with thousands of anchors was quadratic here.
     let line = start.line;
-    let lineScan = 0;
+    let nextLine = node.value.indexOf('\n');
     let m: RegExpExecArray | null;
-    while ((m = re.exec(node.value)) !== null) {
+    while ((m = re.exec(html)) !== null) {
+      if (m[2] === undefined) continue;
       const tagName = m[1].toLowerCase();
       const attr = m[2].toLowerCase();
       if ((tagName === 'a') !== (attr === 'href')) continue; // `<a src>` / `<img href>` are no links
@@ -264,14 +286,13 @@ function metaFromTree(body: string, frontmatter: Record<string, unknown> | null 
         const alt = HTML_ALT_RE.exec(m[0]);
         display = alt ? (alt[1] ?? alt[2] ?? alt[3] ?? null) : null;
       } else {
-        lower ??= node.value.toLowerCase();
-        const close = lower.indexOf('</a>', m.index + m[0].length);
-        if (close !== -1) display = node.value.slice(m.index + m[0].length, close).replace(/<[^>]*>/g, '').replace(/\s+/g, ' ');
+        const end = new RegExp(LINK_TEXT_END_RE);
+        end.lastIndex = re.lastIndex;
+        const close = end.exec(node.value)?.index;
+        // A `<` without a `>` stays, with all that follows: no later one has a `>` either.
+        if (close !== undefined) display = node.value.slice(re.lastIndex, close).replace(/<[^>]*(>?)/g, (tag, closed: string) => (closed ? '' : tag)).replace(/\s+/g, ' ');
       }
-      for (let i = node.value.indexOf('\n', lineScan); i !== -1 && i < m.index; i = node.value.indexOf('\n', i + 1)) {
-        line++;
-        lineScan = i + 1;
-      }
+      for (; nextLine !== -1 && nextLine < m.index; nextLine = node.value.indexOf('\n', nextLine + 1)) line++;
       pushLink('html', href, display, line, start.offset + m.index);
     }
   };
@@ -354,7 +375,7 @@ function metaFromTree(body: string, frontmatter: Record<string, unknown> | null 
         fragmentKey: frag?.key ?? null,
         displayText: alias && alias.trim() ? alias.trim() : null,
         line,
-        context: contextOf(lines, line),
+        context: contextAt(line),
       });
     }
     links.sort((a, b) => a.line - b.line);

@@ -114,9 +114,11 @@ function compareStrings(a: string, b: string): number {
  * caller decides whether to filter them (Excalidraw's own updateScene wants
  * them present; DEV-PLAN's whole point is that dropping them lets two clients
  * resurrect a deletion).
+ *
+ * Without `iframe` elements: Excalidraw runs the HTML in their `customData`, and here that is HTML of another person.
  */
 export function orderedElementsFromMap(map: Y.Map<unknown>): ExcalidrawElement[] {
-  const elements = Array.from(map.values()) as ExcalidrawElement[];
+  const elements = (Array.from(map.values()) as ExcalidrawElement[]).filter((el) => el.type !== 'iframe');
   return elements.slice().sort((a, b) => {
     const byIndex = compareStrings((a as { index?: string | null }).index ?? '', (b as { index?: string | null }).index ?? '');
     if (byIndex !== 0) return byIndex;

@@ -33,6 +33,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import i18next from 'i18next';
 import * as Y from 'yjs';
+import { reconcileElements } from '@excalidraw/excalidraw';
 import BoardCanvas from './BoardCanvas';
 import { boardRoots, BOARD_LOCAL_ORIGIN } from './boardYdoc';
 import './i18n/register';
@@ -62,6 +63,8 @@ const state = vi.hoisted(() => ({
   lastExcalidrawProps: {} as {
     excalidrawAPI?: (api: unknown) => void;
     onChange?: (elements: unknown[], appState: Record<string, unknown>, files: unknown) => void;
+    initialData?: { elements?: { id: string }[] };
+    renderEmbeddable?: (element: { link: string | null }) => unknown;
   },
   fakeApi: {
     id: 'fake-excalidraw-api',
@@ -119,6 +122,8 @@ vi.mock('@excalidraw/excalidraw', () => ({
   THEME: { LIGHT: 'light', DARK: 'dark' },
   MIME_TYPES: { excalidraw: 'application/vnd.excalidraw+json', png: 'image/png' },
   useHandleLibrary: vi.fn(),
+  // The part of the real one that matters here: it decodes HTML entities.
+  normalizeLink: (link: string) => link.trim().replace(/&#(\d+);/g, (_all, code: string) => String.fromCharCode(Number(code))),
   // Sticky notes (board plugin): this file's own tests never insert one, so a
   // simple passthrough is enough to keep BoardCanvas's module-level import
   // from resolving to `undefined` — see boardStickyNotes.test.ts for the real
@@ -158,10 +163,10 @@ afterEach(() => {
   state.collabSession = null;
 });
 
-function stubFetch() {
+function stubFetch(mode?: string) {
   vi.stubGlobal(
     'fetch',
-    vi.fn(() => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ title: '', path: '' }) })),
+    vi.fn(() => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ title: '', path: '', user: null, mode, page: {} }) })),
   );
 }
 
@@ -183,25 +188,30 @@ async function flushAll() {
  * bypassing App.tsx entirely, so each mountReady() call supplies its own throwaway
  * client — fresh per mount so no query state leaks between tests.
  */
-function renderBoard(pageId: string) {
+function renderBoard(pageId: string, share: { shareToken?: string; shareMode?: 'view' | 'edit' } = {}) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return (
     <QueryClientProvider client={queryClient}>
-      <BoardCanvas pageId={pageId} />
+      <BoardCanvas pageId={pageId} {...share} />
     </QueryClientProvider>
   );
 }
 
-async function mountReady(pageId = 'board-1'): Promise<{ container: HTMLElement; session: NonNullable<typeof state.collabSession> }> {
-  stubFetch();
+async function mountReady(
+  pageId = 'board-1',
+  elements: FakeElement[] = [],
+  share: Parameters<typeof renderBoard>[1] = {},
+): Promise<{ container: HTMLElement; session: NonNullable<typeof state.collabSession> }> {
+  stubFetch(share.shareMode);
   const session = buildFakeSession(pageId);
+  for (const element of elements) session.elements.set(element.id, element);
   state.collabSession = session;
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
   activeRoots.push({ root, container });
   await act(async () => {
-    root.render(renderBoard(pageId));
+    root.render(renderBoard(pageId, share));
     await flushAll();
   });
   return { container, session };
@@ -228,6 +238,22 @@ describe('remote apply uses captureUpdate: NEVER (audit item 1)', () => {
     const call = state.fakeApi.updateScene.mock.calls[0][0] as { elements?: unknown[]; captureUpdate?: string };
     expect(call.captureUpdate).toBe('NEVER');
     expect(call.elements).toEqual([remoteEl]);
+  });
+
+  it.each([['view', []], ['edit', ['gone']]] as const)('a shape that is not in the room any more leaves a guest of a %s link with %j of their own scene', async (shareMode, kept) => {
+    const { session } = await mountReady('board-1', [], { shareToken: 'tok', shareMode });
+    state.fakeApi.getSceneElementsIncludingDeleted.mockReturnValue([fakeElement({ id: 'gone', version: 1 })]);
+    vi.mocked(reconcileElements).mockClear();
+    act(() => {
+      applyRemoteWrite(session, fakeElement({ id: 'r1', version: 5 }));
+    });
+    expect(vi.mocked(reconcileElements).mock.calls[0][0].map((el) => el.id)).toEqual(kept);
+  });
+
+  it.each([['view', 1], ['edit', 0]] as const)('a guest of a %s link is shown an empty board when nothing is left in the room: %i update(s)', async (shareMode, updates) => {
+    await mountReady('board-1', [], { shareToken: 'tok', shareMode });
+    const cleared = state.fakeApi.updateScene.mock.calls.filter(([scene]) => (scene as { elements?: unknown[] }).elements?.length === 0);
+    expect(cleared).toHaveLength(updates);
   });
 
   it('a Y.Map change tagged with THIS tab\'s own local origin does NOT re-trigger updateScene (no self-echo)', async () => {
@@ -301,4 +327,50 @@ describe('version barrier: the onChange that follows a remote apply does not wri
 
     expect(session.elements.get('r1')).toMatchObject({ version: 6 });
   });
+});
+
+describe('what a shape of somebody else may bring into the page', () => {
+  // Excalidraw draws `customData.generationData.html` of an `iframe` element as a frame that runs scripts, without asking.
+  const generated = {
+    ...fakeElement({ id: 'gen', version: 3, type: 'iframe' }),
+    customData: { generationData: { status: 'done', html: '<script>parent.postMessage("ran", "*")</script>' } },
+  };
+
+  it('a frame with HTML of its author is not in the scene the board opens with', async () => {
+    const { session } = await mountReady('board-1', [fakeElement({ id: 'box', version: 1 }), generated]);
+    expect(state.lastExcalidrawProps.initialData?.elements?.map((el) => el.id)).toEqual(['box']);
+    expect(session.elements.has('gen')).toBe(true); // left in the board, only not drawn
+  });
+
+  it('nor in the scene after a peer adds it', async () => {
+    const { session } = await mountReady('board-1', [fakeElement({ id: 'box', version: 1 })]);
+    act(() => applyRemoteWrite(session, generated));
+    const [{ elements }] = state.fakeApi.updateScene.mock.calls.at(-1) as [{ elements: { id: string }[] }];
+    expect(elements.map((el) => el.id)).toEqual(['box']);
+  });
+
+  it.each([
+    'https://twitter.com/acme/status/1',
+    'https://x.com/acme/status/1',
+    'https://www.reddit.com/r/acme/comments/a1/b2/',
+    // Excalidraw takes these for a post too, and gives the frame our origin because of the host.
+    'https://stackblitz.com/x.com/acme/status/1',
+    'https://www.youtube.com/?twitter.com/acme/status/1',
+    'https://stackblitz.com/x&#46;com/acme/status/1',
+    // Not posts: any other site, which a peer can put in the link of an embed that was checked already.
+    'https://evil.example/',
+    'https://youtube.com.evil.example/watch?v=abc123',
+    'https://evil.example/?https://www.youtube.com/watch?v=abc123',
+  ])('the link %s, which Excalidraw would draw as a script in our origin or as any page, is replaced', async (link) => {
+    await mountReady();
+    expect(state.lastExcalidrawProps.renderEmbeddable?.({ link }) ?? null).not.toBeNull();
+  });
+
+  it.each(['https://www.youtube.com/watch?v=abc123', 'https://www.figma.com/file/abc/Plan', 'https://gist.github.com/acme/a1b2', null])(
+    'the embed %s is still drawn by Excalidraw',
+    async (link) => {
+      await mountReady();
+      expect(state.lastExcalidrawProps.renderEmbeddable?.({ link }) ?? null).toBeNull();
+    },
+  );
 });

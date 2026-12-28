@@ -347,6 +347,9 @@ export async function createScimUser(ctx: ScimContext, body: unknown): Promise<R
       if (ctx.provider.allowedDomains.length === 0) {
         throw scimConflict(`a Folio account with the email ${email} already exists; list its domain in the provider's allowed domains to let SCIM take it over`);
       }
+      if (await store.isEmailUnconfirmed(existing.id)) {
+        throw scimConflict(`a Folio account with the email ${email} exists, but nobody confirmed that the address belongs to the person using it`);
+      }
       await insertPlaceholder(ctx, existing.id, email, doc);
       how = 'adopted';
     }
@@ -382,7 +385,8 @@ async function applyDoc(ctx: ScimContext, row: UserRow, next: UserDoc): Promise<
     assertDomainAllowed(ctx.provider, email);
     const other = await store.findStoredUserByEmail(email);
     if (other && other.id !== row.id) throw scimConflict(`another Folio account already uses the email ${email}`);
-    await query('UPDATE users SET email = $2 WHERE id = $1', [row.id, email]);
+    // Only this provider says so: the new address must not open the account to a sign-in at another one.
+    await query('UPDATE users SET email = $2, email_unconfirmed = true WHERE id = $1', [row.id, email]);
     await query('UPDATE user_identities SET email = $2 WHERE id = $1', [row.identity_id, email]);
     changed.push('email');
   }

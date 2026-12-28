@@ -3,18 +3,14 @@
  * Pure functions on plain objects, so they are easy to test and need no Sentry import.
  *
  * Stripped everywhere: query strings (they carry `?share=`, `?token=`, `guestToken`, search words), tokens inside
- * paths (`/share/<token>`, `/invite/<token>`), cookies, authorization and other request headers, request bodies,
- * form data, and everything about the user except the id. Page content, titles and search text never reach an
+ * paths (`/share/<token>`, `/invite/<token>`, `/art/<token>`, `/a/teams-card/<token>.png`), cookies, authorization
+ * and other request headers, request bodies, form data, and everything about the user except the id. Page content, titles and search text never reach an
  * event in the first place; this is the second line of defence.
  */
 
-const TOKEN_PATH_RES: ReadonlyArray<readonly [RegExp, string]> = [
-  [/(\/share\/)[^/?#]+/g, '$1[token]'],
-  [/(\/invite\/)[^/?#]+/g, '$1[token]'],
-  [/(\/api\/invite\/)[^/?#]+/g, '$1[token]'],
-  [/(\/api\/share\/)[^/?#]+/g, '$1[token]'],
-  [/(\/oauth\/(?:authorize|token)\/)[^/?#]+/g, '$1[token]'],
-];
+/** The slashes may be percent-encoded, as in the value of a `returnTo` parameter. */
+const TOKEN_PATH_RE =
+  /((?:\/|%2f)(?:share|invite|art|a(?:\/|%2f)teams-card|oauth(?:\/|%2f)(?:authorize|token))(?:\/|%2f))[^/?#%\\\s"'<>)]+/gi;
 
 /** The path of a URL, or of a bare path, without query string, fragment or tokens; the origin is kept when there is one. */
 export function scrubUrl(raw: string | undefined | null): string | undefined {
@@ -22,13 +18,51 @@ export function scrubUrl(raw: string | undefined | null): string | undefined {
   let out = raw.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#@\s]*@/i, '$1'); // user:token@host
   const cut = out.search(/[?#]/);
   if (cut !== -1) out = out.slice(0, cut);
-  for (const [re, to] of TOKEN_PATH_RES) out = out.replace(re, to);
-  return out;
+  return out.replace(TOKEN_PATH_RE, '$1[token]');
 }
 
-/** Replaces every URL-looking token in free text (breadcrumb messages, exception messages) by its scrubbed form. */
+/**
+ * Replaces every URL or path in free text (breadcrumb messages, exception messages) by its scrubbed form. Also safe on
+ * serialized JSON: no match reaches over a quote or a backslash. Linear, because recordings of some megabytes pass here.
+ */
 export function scrubText(text: string): string {
-  return text.replace(/(?:https?:\/\/[^\s"'<>)]+|\/[A-Za-z0-9_\-./:%~+=@]*\?[^\s"'<>)]*)/g, (m) => scrubUrl(m) ?? m);
+  return (
+    text
+      .replace(/https?:\/\/[^\s"'<>)\\]+|\/[A-Za-z0-9_\-./:%~+=@]*(?:\?[^\s"'<>)\\]*)?/g, (m) => scrubUrl(m) ?? m)
+      // Parameters behind a character that ended the match above, as in `/files/eng/plan (1).pdf?share=...`.
+      .replace(/[?&][\w.-]+=[^&#\s"'<>)\\]*/g, '')
+      .replace(TOKEN_PATH_RE, '$1[token]')
+  );
+}
+
+/** A copy of a JSON value with the addresses in all its texts and keys scrubbed. */
+export function scrubJson<T>(value: T): T {
+  return value === undefined ? value : (JSON.parse(scrubText(JSON.stringify(value))) as T);
+}
+
+type EnvelopeItem = [{ type?: string; length?: number }, unknown];
+
+function scrubItem([header, payload]: EnvelopeItem): EnvelopeItem {
+  if (payload instanceof Uint8Array) return [header, payload]; // a screenshot
+  const out = typeof payload === 'string' ? scrubText(payload) : scrubJson(payload); // a recording is a string
+  if (header.type === 'feedback') {
+    // The message a person typed into "Report a problem" is sent as typed.
+    const typed = (payload as Eventish).contexts?.feedback?.message;
+    if (typed !== undefined) (out as Eventish).contexts!.feedback!.message = typed;
+  }
+  if (typeof header.length !== 'number') return [header, out];
+  // Sentry reads that many bytes, so a length from before the scrubbing would break the envelope.
+  const sent = typeof out === 'string' ? out : JSON.stringify(out);
+  return [{ ...header, length: new TextEncoder().encode(sent).byteLength }, out];
+}
+
+/**
+ * The last step before the network, for whatever the SDK sends. Recordings and single web vital spans never pass
+ * `beforeSend` or an event processor, and an event holds addresses in more places than scrubEvent knows.
+ */
+export function scrubTransport<T extends { send(envelope: never): unknown }>(transport: T): T {
+  const send = async ([header, items]: [unknown, EnvelopeItem[]]) => transport.send([header, items.map(scrubItem)] as never);
+  return { ...transport, send };
 }
 
 const URL_KEYS = new Set(['url', 'to', 'from', 'http.url', 'url.full', 'http.target', 'url.path', 'request_url', 'page_url']);

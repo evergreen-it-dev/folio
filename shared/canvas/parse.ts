@@ -141,7 +141,7 @@ function readEnd(v: unknown, fallback: CanvasEnd): CanvasEnd {
   return v === 'arrow' || v === 'none' ? v : fallback;
 }
 
-function readEdge(raw: unknown, index: number, nodeIds: ReadonlySet<string>, usedIds: Set<string>, warn: Warnings): CanvasEdge | null {
+function readEdge(raw: unknown, index: number, nodeIds: ReadonlySet<string>, usedIds: Set<string>, nextSuffix: Map<string, number>, warn: Warnings): CanvasEdge | null {
   const at = `edge ${index + 1}`;
   if (!isRecord(raw)) {
     warn.add(`${at}: not an object — skipped`);
@@ -155,8 +155,9 @@ function readEdge(raw: unknown, index: number, nodeIds: ReadonlySet<string>, use
   }
   let id = typeof raw.id === 'string' && raw.id ? raw.id : `edge-${index + 1}`;
   if (usedIds.has(id)) {
-    let n = 2;
+    let n = nextSuffix.get(id) ?? 2;
     while (usedIds.has(`${id}-${n}`)) n++;
+    nextSuffix.set(id, n + 1);
     id = `${id}-${n}`;
   }
   usedIds.add(id);
@@ -202,12 +203,14 @@ export function readCanvasJson(data: unknown): CanvasParseResult {
 
   const edges: CanvasEdge[] = [];
   const edgeIds = new Set<string>();
+  /** The number to try next for an id that is repeated: starting at 2 every time is quadratic. */
+  const nextSuffix = new Map<string, number>();
   for (let i = 0; i < edgeList.length; i++) {
     if (edges.length >= CANVAS_MAX_EDGES) {
       warn.add(`only the first ${CANVAS_MAX_EDGES} connections are shown (the file has ${edgeList.length})`);
       break;
     }
-    const edge = readEdge(edgeList[i], i, ids, edgeIds, warn);
+    const edge = readEdge(edgeList[i], i, ids, edgeIds, nextSuffix, warn);
     if (edge) edges.push(edge);
   }
   return { ok: true, document: { nodes, edges }, warnings: warn.done() };

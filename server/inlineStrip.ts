@@ -114,3 +114,24 @@ export function dropClosingHashes(s: string): string {
   const before = s.slice(0, end).trimEnd();
   return before.length === end ? s : before;
 }
+
+/** `/<\s*(names)\b[\s\S]*?<\s*\/\s*\1\s*>/gi` -> nothing, for `names` like `script|iframe`: a name not closed after one opening is not looked for again. */
+export function stripPaired(s: string, names: string): string {
+  const open = new RegExp(`<\\s*(${names})\\b`, 'gi');
+  const unclosed = new Set<string>();
+  let out = '';
+  let copied = 0;
+  for (let m = open.exec(s); m; m = open.exec(s)) {
+    const name = m[1].toLowerCase();
+    if (unclosed.has(name)) continue;
+    const close = new RegExp(`<\\s*/\\s*${name}\\s*>`, 'gi');
+    close.lastIndex = open.lastIndex;
+    if (!close.test(s)) {
+      unclosed.add(name);
+      continue;
+    }
+    out += s.slice(copied, m.index);
+    copied = open.lastIndex = close.lastIndex;
+  }
+  return out + s.slice(copied);
+}

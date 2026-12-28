@@ -17,10 +17,11 @@ import { emitLocalPageSynced } from '../app/offline/events';
 import { isDocDirty, resetDirtyDocsForTests, setDirtyOwner } from '../app/offline/dirtyDocs';
 import { createLocalPage, localPageMeta, removeLocalPage, resetLocalPagesForTests } from '../app/offline/localPages';
 
-vi.mock('../app/auth/AuthProvider', () => ({ useAuthOptional: () => ({ user: { id: 'u1', name: 'Ivan', username: 'ivan' } }) }));
+const auth = vi.hoisted(() => ({ signedIn: true }));
+vi.mock('../app/auth/AuthProvider', () => ({ useAuthOptional: () => (auth.signedIn ? { user: { id: 'u1', name: 'Ivan', username: 'ivan' } } : null) }));
 
 const providers = vi.hoisted(() => ({
-  created: [] as Array<{ options: Record<string, unknown>; connect: ReturnType<typeof vi.fn>; wsconnected: boolean }>,
+  created: [] as Array<{ options: Record<string, unknown>; connect: ReturnType<typeof vi.fn>; wsconnected: boolean; emit: (event: string, ...args: unknown[]) => void }>,
 }));
 
 vi.mock('y-websocket', () => {
@@ -64,6 +65,7 @@ vi.mock('y-websocket', () => {
 });
 
 const { useBoardCollabSession, useBoardConnectionStatus, useBoardSynced } = await import('./boardCollab');
+const { useTableCollab } = await import('../tables/collab/useTableCollab');
 
 beforeEach(() => {
   // The queue and the local registry belong to the same user as the mocked session.
@@ -87,6 +89,32 @@ function useBoard(pageId: string, params?: Record<string, string>, space?: strin
   const session = useBoardCollabSession(pageId, 'ws://x/collab', params, space);
   return { session, status: useBoardConnectionStatus(session), synced: useBoardSynced(session) };
 }
+
+/** The server builds the document of a guest who only reads anew for each visit: a copy from before must not be merged into it. */
+describe('a guest who only reads', () => {
+  afterEach(() => {
+    auth.signedIn = true;
+  });
+  const reconnect = () =>
+    act(() => {
+      const provider = providers.created.at(-1)!;
+      for (const status of ['connected', 'disconnected', 'connected']) provider.emit('status', { status });
+    });
+
+  it.each([[true, 2], [false, 1]])('a board (read-only: %s) opens %i session(s) over a reconnect', (readOnly, sessions) => {
+    auth.signedIn = false;
+    renderHook(() => useBoardCollabSession('board-g', 'ws://x/collab', { share: 'tok' }, undefined, readOnly), { wrapper });
+    reconnect();
+    expect(providers.created).toHaveLength(sessions);
+  });
+
+  it.each([[true, false, 2], [false, false, 1], [true, true, 1]])('a table (read-only: %s, signed in: %s) opens %i session(s) over a reconnect', (readOnly, signedIn, sessions) => {
+    auth.signedIn = signedIn;
+    renderHook(() => useTableCollab('table-g', 'ws://x/collab', undefined, readOnly), { wrapper });
+    reconnect();
+    expect(providers.created).toHaveLength(sessions);
+  });
+});
 
 describe('useBoardCollabSession offline mode', () => {
   it('a share link is left exactly as it was: the socket opens at once, the session is there at once, nothing is recorded', () => {

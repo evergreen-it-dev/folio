@@ -107,6 +107,11 @@ const sharedKeys = await import('./sharedKeys.js');
 const runs = await import('./runs.js');
 const { buildAssistantTools } = await import('./tools.js');
 const { registerPublicAssistantRoutes } = await import('./publicRoutes.js');
+const { registerPublicSiteRoutes } = await import('../publicSiteRoutes.js');
+const { registerFileRoutes } = await import('../fileAccess.js');
+const { savePageProperties } = await import('../properties.js');
+const { editDocBody } = await import('../collab.js');
+const { createArtifact } = await import('../artifact/service.js');
 
 type Tools = Awaited<ReturnType<typeof buildAssistantTools>>;
 
@@ -120,6 +125,8 @@ async function buildApp(): Promise<FastifyInstance> {
   await app.register(fastifyCookieModule.default);
   registerPublicAuthRoutes(app);
   registerPublicAssistantRoutes(app); // public scope, exactly as server/index.ts registers it
+  registerPublicSiteRoutes(app);
+  await app.register(registerFileRoutes);
   await app.ready();
   return app;
 }
@@ -360,6 +367,72 @@ describe('public-site assistant (real PG, fastify inject, mocked Cursor SDK)', (
     expect(tree).toContain(ids.guide);
     for (const hidden of [ids.secret, ids.rules, ids.template]) expect(tree).not.toContain(hidden);
     expect((await call(handle, 'folio_table_list', { space: other })).text).not.toContain(other);
+  });
+
+  /** Asks the site with a model that calls `tool` and repeats what it said: the run's events, as the visitor reads them. */
+  async function askThrough(tool: string, id: string): Promise<string> {
+    const real = sdkMock.resume.getMockImplementation()!;
+    type SendOptions = { local: { customTools: Tools['tools'] } };
+    const send = async (_prompt: string, { local }: SendOptions) => {
+      const handle = { tools: local.customTools } as Tools;
+      const { text } = handle.tools[tool] ? await call(handle, tool, { id }) : { text: 'no such tool' };
+      return { supports: () => false, wait: async () => ({ status: 'finished', result: text }), cancel: async () => {} };
+    };
+    sdkMock.resume.mockImplementation((async () => ({ reload: async () => {}, close: async () => {}, send })) as never);
+    try {
+      const run = (await startRun(pub, { message: 'What do you know about this page?', pageId: id })).json<PublicAssistantRunStarted>();
+      await waitUntil(() => runs.peek(run.runId)?.status !== 'running');
+      return (await get(`/api/public/spaces/${pub}/assistant/runs/${run.runId}/events?guestToken=${run.guestToken}`)).body;
+    } finally {
+      sdkMock.resume.mockImplementation(real);
+    }
+  }
+
+  it('a visitor does not get the properties of a page, which the site does not publish, from the assistant', async () => {
+    const board = await storage.createPage({ space: pub, parentPath: '', title: 'Roadmap', kind: 'board' });
+    await savePageProperties(await storage.requireEntry(board.id), admin, { properties: { budget: 'internal-budget-7', tags: ['internal-tag-7'] } });
+    // The controls: the page as the site shows it, its sidecar file, and the tool that is refused for the same reason.
+    const shown = await get(`/api/public/spaces/${pub}/pages/${board.id}`);
+    expect(shown.statusCode).toBe(200);
+    expect(shown.body).not.toMatch(/internal-(budget|tag)-7/);
+    expect((await get(`/files/${pub}/.folio/${board.path}.props.yaml`)).statusCode).toBe(404);
+    expect(await askThrough('list_properties', board.id)).toContain('no such tool');
+
+    const answer = await askThrough('get_page_metadata', board.id);
+    expect.soft(answer).not.toContain('internal-budget-7');
+    expect.soft(answer).not.toContain('internal-tag-7');
+  });
+
+  it('a visitor gets the tags in the text of a page from the assistant, not the ones among its properties', async () => {
+    const page = await storage.createPage({ space: pub, parentPath: '', title: 'Tagged', kind: 'doc' });
+    await editDocBody(page.id, '# Tagged\n\nShown #shown-tag-9 here.\n');
+    await savePageProperties(await storage.requireEntry(page.id), admin, { properties: { tags: ['internal-tag-9'] } });
+    const handle = await buildAssistantTools(visitor, 'ask', { runId: 'r', conversationId: 'c', space: pub, pageId: null, publicSpace: pub });
+    try {
+      for (const [tool, args] of [['get_page_metadata', { id: page.id }], ['list_tags', { space: pub }], ['get_graph', { space: pub, tags: true }]] as const) {
+        const { text } = await call(handle, tool, args);
+        expect.soft(text, tool).toContain('shown-tag-9');
+        expect.soft(text, tool).not.toContain('internal-tag-9');
+      }
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('a visitor does not get the source link and the properties of an artifact, which its page withholds, from the assistant', async () => {
+    const { page } = await createArtifact(
+      pub,
+      { parentPath: '', title: 'Dashboard', html: '<html><body>chart</body></html>', origin: 'claude', sourceUrl: 'https://files.acme.example/q3?key=private-download-key', properties: { budget: 'internal-budget-8' } },
+      admin,
+    );
+    const shown = await get(`/api/public/spaces/${pub}/pages/${page.id}`);
+    expect(shown.statusCode).toBe(200);
+    expect(shown.body).not.toMatch(/private-download-key|internal-budget-8/);
+
+    const answer = await askThrough('read_page', page.id);
+    expect(answer).toContain('chart');
+    expect.soft(answer).not.toContain('private-download-key');
+    expect.soft(answer).not.toContain('internal-budget-8');
   });
 
   it('a public run is Ask-only, and the system user never runs unconfined', async () => {

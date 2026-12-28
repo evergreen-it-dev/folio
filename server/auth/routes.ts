@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import {
   createApiTokenBodySchema,
+  confirmUserEmailBodySchema,
   createUserBodySchema,
   loginBodySchema,
   saveGitCredentialBodySchema,
@@ -190,6 +191,29 @@ export function registerProtectedAuthRoutes(app: FastifyInstance): void {
     }
     const passwordHash = body.password !== undefined ? await hashPassword(body.password) : undefined;
     return store.updateUser(id, { name: body.name, username: body.username, isAdmin: body.isAdmin, passwordHash, disabled: body.disabled }, { actorId: caller.id });
+  });
+
+  /**
+   * An instance administrator vouches that the address belongs to the person using the account; from then on a sign-in
+   * with that address may be linked to it (sso.ts, mcpJwt.ts, SCIM).
+   */
+  app.post('/api/users/:id/confirm-email', async (request, reply) => {
+    session.requireCookieAuth(request);
+    session.requireInstanceAdmin(request);
+    const caller = request.authUser!;
+    assertNotDemoAccount(caller, 'Confirming an email address');
+    const { id } = request.params as { id: string };
+    const { email } = parseBody(confirmUserEmailBodySchema, request.body);
+    const target = await store.findStoredUserById(id);
+    if (!target || target.isSystem) throw new HttpError(404, 'user not found');
+    const changed = () => conflict('the email of this account has changed');
+    if (email.toLowerCase() !== target.email.toLowerCase()) throw changed();
+    if (await store.confirmEmail(id, target.email)) {
+      recordAudit(caller.id, 'user.email_confirmed', id, { targetUserId: id, email: target.email, name: target.name });
+    } else if (await store.isEmailUnconfirmed(id)) {
+      throw changed(); // between the two reads
+    }
+    reply.status(204).send();
   });
 
   // --- Space membership (instance admin or space admin: canAdministerSpace, no content access) --------------------------------

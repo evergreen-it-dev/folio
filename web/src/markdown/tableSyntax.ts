@@ -66,6 +66,7 @@ export {
   HEADER_ROW,
   TABLE_ATTR_LINE,
   TABLE_DISPLAYS,
+  addAttrs,
   bgClass,
   cellKey,
   cloneAttrs,

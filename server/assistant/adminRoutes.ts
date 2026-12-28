@@ -13,8 +13,11 @@
  * visible when `ai_runs.space` is one of their spaces; a message is visible when
  * it is the user message or the answer of a visible run (and belongs to the
  * run's own conversation). Messages of other spaces and pre-migration messages
- * without a run/space are hidden. A conversation is listed when it has at least
- * one visible run. Everything computed for a row (space, first question,
+ * without a run/space are hidden. So is the answer of a run that held content
+ * from another private space or from a restricted page (analytics.ts
+ * heldClosedContentSql), and its unanswered reports show the person's own words
+ * only: the administrator writes the rules such a run follows. A conversation is
+ * listed when it has at least one visible run. Everything computed for a row (space, first question,
  * counters, createdAt/updatedAt) is over the visible part only.
  */
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -45,6 +48,7 @@ import { parseBody } from '../validate.js';
 import { recordAudit } from '../audit.js';
 import { assertNotDemo } from '../demo.js';
 import { updateAssistantKeyPolicyBodySchema } from '../../shared/contracts.js';
+import { heldClosedContentSql } from './analytics.js';
 import * as sharedKeys from './sharedKeys.js';
 import { auditHost, buildProviderKeyInfo, deleteProviderCredential, loadOpenAiModels, parseKeyProvider, saveProviderCredential, verifyProviderKeyBody } from './providerCredentials.js';
 
@@ -140,7 +144,7 @@ function visibleMessage(m: string, spacesParam: string): string {
   return `EXISTS (SELECT 1 FROM ai_runs vr
                    WHERE vr.conversation_id = ${m}.conversation_id
                      AND vr.space = ANY(${spacesParam}::text[])
-                     AND (vr.user_message_id = ${m}.id OR vr.message_id = ${m}.id))`;
+                     AND (vr.user_message_id = ${m}.id OR (vr.message_id = ${m}.id AND NOT ${heldClosedContentSql('vr')})))`;
 }
 
 /** A space filter outside the admin's spaces is refused outright (403, not an empty list) so the filter cannot be used to probe other spaces. */
@@ -222,12 +226,16 @@ function toUnansweredItem(row: RawUnansweredRow, names: Map<string, string>): Ad
  */
 function unansweredSelect(spacesParam: string | null): string {
   const scope = spacesParam ? `AND (${spacesParam}::text[] IS NULL OR r.space = ANY(${spacesParam}::text[]))` : '';
+  const own = `(SELECT m.content FROM ai_runs r
+            JOIN ai_messages m ON m.id = r.user_message_id AND m.conversation_id = r.conversation_id
+           WHERE r.id = q.run_id ${scope})`;
+  const closed = spacesParam ? `(${spacesParam}::text[] IS NOT NULL AND EXISTS (SELECT 1 FROM ai_runs c WHERE c.id = q.run_id AND ${heldClosedContentSql('c')}))` : 'false';
   return `
   SELECT q.id, q.conversation_id, q.user_id, u.name AS user_name, u.email AS user_email,
-         q.space, q.page_id, q.question, q.reason, q.missing, q.created_at,
-         (SELECT m.content FROM ai_runs r
-            JOIN ai_messages m ON m.id = r.user_message_id AND m.conversation_id = r.conversation_id
-           WHERE r.id = q.run_id ${scope}) AS user_question
+         q.space, q.page_id, q.reason, q.created_at,
+         CASE WHEN ${closed} THEN COALESCE(${own}, '') ELSE q.question END AS question,
+         CASE WHEN ${closed} THEN NULL ELSE q.missing END AS missing,
+         ${own} AS user_question
     FROM ai_unanswered_questions q
     JOIN users u ON u.id = q.user_id`;
 }

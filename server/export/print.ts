@@ -24,69 +24,16 @@
  */
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
-import rehypeRaw from 'rehype-raw';
-import rehypeStringify from 'rehype-stringify';
-import remarkGfm from 'remark-gfm';
-import remarkParse from 'remark-parse';
-import remarkRehype from 'remark-rehype';
-import { unified } from 'unified';
 import { readFileForExport, type MayReadFile } from '../fileAccess.js';
 import * as storage from '../storage.js';
 import type { PageIndexEntry } from '../storage.js';
-import { rehypeHighlight } from '../../shared/highlight.js';
-import { remarkOfm } from '../../shared/ofm/remark.js';
-import { remarkUnderline } from '../../shared/underline.js';
-import { remarkImageSize } from './imageSize.js';
 import { PALETTE, PALETTE_TOKENS } from '../../shared/palette.js';
-import { STATUS_COLORS, STATUS_PALETTE, remarkStatusInText } from '../../shared/status.js';
+import { STATUS_COLORS, STATUS_PALETTE } from '../../shared/status.js';
 import { escapeHtml, readSpaceExportAssets, renderHeaderFooterTemplate } from './css.js';
+import { runExport } from './exportThread.js';
+import { MAX_EXPORT_PICTURES } from './limits.js';
 
-// ---------------------------------------------------------------------------
-// markdown -> HTML
-// ---------------------------------------------------------------------------
-
-const processor = unified()
-  .use(remarkParse)
-  .use(remarkGfm)
-  // `++underline++` -> <ins> (shared/underline.ts).
-  .use(remarkUnderline)
-  // Obsidian-flavoured markdown (shared/ofm/remark.ts, export mode): `[[wikilink]]` -> its text, `![[Note]]` ->
-  // "[embedded: Note]", a callout -> a quote headed by its title, `%%comments%%` and `^block-ids` gone,
-  // `$tex$` -> the TeX in code. Plain mdast out, so nothing below needs to know Obsidian.
-  .use(remarkOfm, { mode: 'export' })
-  // shared/status.ts: `:status[Text]{color=…}` -> a coloured `<span class="folio-status …">`
-  // (this pipeline has no remark-directive, so the tag is still plain text here).
-  .use(remarkStatusInText)
-  // `![alt|200](url)` / `|200x100` (Obsidian image size) -> an inline width/height on the <img>.
-  .use(remarkImageSize)
-  .use(remarkRehype, { allowDangerousHtml: true })
-  .use(rehypeRaw)
-  // shared/highlight.ts: `==text==`/`==text=={.token}` -> `<mark
-  // class="folio-hl folio-hl-<token>">`; after rehype-raw (so legacy
-  // `<mark>` HTML is already a real element and is left untouched — see
-  // rehypeHighlight's own doc comment) and before stringify.
-  .use(rehypeHighlight)
-  .use(rehypeStringify, { allowDangerousHtml: true });
-
-export async function markdownToHtml(markdown: string): Promise<string> {
-  const file = await processor.process(markdown);
-  return String(file);
-}
-
-/**
- * Raw HTML in a page body is authored by people who can already write to the
- * space's git repo, so this is not a trust boundary in the way css.ts is —
- * but a headless browser is still a browser, so what is plainly executable is
- * dropped. This is tidying, not the control: it knows neither every way to run
- * a script nor the board SVGs inlined after it. JavaScript is off on the page
- * pdf.ts prints, and the HTTP routes send printHeaders().
- */
-function stripExecutable(html: string): string {
-  return html
-    .replace(/<\s*script\b[\s\S]*?<\s*\/\s*script\s*>/gi, '')
-    .replace(/<\s*script\b[^>]*>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
-}
+export { markdownToHtml } from './printHtml.js';
 
 // ---------------------------------------------------------------------------
 // asset inlining
@@ -104,26 +51,46 @@ const MIME_BY_EXT: Record<string, string> = {
   '.ico': 'image/x-icon',
 };
 
-const IMG_RE = /<img\b([^>]*?)\ssrc="([^"]*)"([^>]*)>/gi;
+/** A whole tag: markdownToHtml leaves no `<` or `>` in attributes. Apart from its parts, or a long text of `<img` without an end takes minutes. */
+const IMG_TAG_RE = /<img\b[^<>]*>/gi;
+const IMG_PARTS_RE = /^<img\b([^>]*?)\ssrc="([^"]*)"([^>]*)>$/i;
 
 /**
  * Replaces every `<img>` pointing into this space's own files with inline
- * bytes. A board's `.excalidraw.svg` is inlined as REAL SVG markup, not as a
- * data URI — R23 addendum 3: "the board's SVG is put into the flow as it is
+ * bytes. `html` is markdownToHtml's: the first `>` of a tag ends it. A board's
+ * `.excalidraw.svg` is inlined as REAL SVG markup, not as a data URI — R23 addendum 3: "the board's SVG is put into the flow as it is
  * (chromium renders SVG natively) ... it is not split between pages".
  *
  * A file `mayReadFile` refuses, or one behind a symlink, keeps its original tag: the export shows what the reader sees
- * on the page, a missing image.
+ * on the page, a missing image. A picture that no longer fits MAX_EXPORT_PICTURES keeps its alternative text only: with
+ * its address, a browser would still load it.
  */
 export async function inlineLocalAssets(html: string, space: string, baseUrl: string, mayReadFile: MayReadFile): Promise<string> {
   const prefixes = [`${baseUrl}/files/${space}/`, `/files/${space}/`];
 
-  const matches = [...html.matchAll(IMG_RE)];
-  const replacements = new Map<string, string>();
+  /** By tag; null: does not fit, and never will, as `left` only shrinks. */
+  const replacements = new Map<string, string | null>();
+  const out: string[] = [];
+  let copied = 0;
+  let left = MAX_EXPORT_PICTURES;
+  const withoutSource = (tag: string) => tag.replace(/\s([^\s"=>]+)(?:="[^"]*")?/g, (attribute, name: string) => (/^src(?:set)?$/i.test(name) ? '' : attribute));
+  const put = (m: RegExpMatchArray, inlined: string | null): boolean => {
+    const fits = inlined !== null && inlined.length <= left;
+    if (fits) left -= inlined.length;
+    out.push(html.slice(copied, m.index), fits ? inlined : withoutSource(m[0]));
+    copied = m.index! + m[0].length;
+    return fits;
+  };
 
-  for (const m of matches) {
-    const [whole, before, src, after] = m;
-    if (replacements.has(whole)) continue;
+  for (const m of html.matchAll(IMG_TAG_RE)) {
+    const parts = IMG_PARTS_RE.exec(m[0]);
+    if (!parts) continue;
+    const [whole, before, src, after] = parts;
+    const known = replacements.get(whole);
+    if (known !== undefined) {
+      put(m, known);
+      continue;
+    }
 
     const prefix = prefixes.find((p) => src.startsWith(p));
     if (!prefix) continue;
@@ -140,31 +107,31 @@ export async function inlineLocalAssets(html: string, space: string, baseUrl: st
     const mime = MIME_BY_EXT[path.extname(relPath).toLowerCase()];
     if (!isBoard && !mime) continue;
     try {
-      const data = await readFileForExport(space, relPath, mayReadFile);
+      const data = await readFileForExport(space, relPath, mayReadFile, isBoard ? left : (left * 3) / 4);
       if (!data) continue;
-      if (isBoard) {
+      let inlined: string | null;
+      if (data === 'too large') {
+        inlined = null;
+      } else if (isBoard) {
         const svg = data.toString('utf8');
         const altMatch = /\salt="([^"]*)"/i.exec(`${before} ${after}`);
         const caption = altMatch ? altMatch[1] : '';
         // Drop the leading `<!-- folio-id: … -->` / `<!-- folio-order: … -->`
         // bookkeeping comments; keep the rest verbatim.
         const inlineSvg = svg.replace(/^(?:\s*<!--\s*folio-[a-z-]+:[^>]*-->)+\s*/i, '').trim();
-        replacements.set(
-          whole,
-          `<figure class="folio-board">${inlineSvg}${caption ? `<figcaption>${escapeHtml(caption)}</figcaption>` : ''}</figure>`,
-        );
-        continue;
+        inlined = `<figure class="folio-board">${inlineSvg}${caption ? `<figcaption>${escapeHtml(caption)}</figcaption>` : ''}</figure>`;
+      } else {
+        inlined = `<img${before} src="data:${mime};base64,${data.toString('base64')}"${after}>`;
       }
-      replacements.set(whole, `<img${before} src="data:${mime};base64,${data.toString('base64')}"${after}>`);
+      replacements.set(whole, put(m, inlined) ? inlined : null);
     } catch {
       // Missing/unreadable file: leave the original tag. A broken image is a
       // far better outcome than a failed export.
     }
   }
 
-  let out = html;
-  for (const [from, to] of replacements) out = out.split(from).join(to);
-  return out;
+  out.push(html.slice(copied));
+  return out.join('');
 }
 
 // ---------------------------------------------------------------------------
@@ -222,16 +189,6 @@ figure.folio-board figcaption { font-size: 9pt; color: #52525b; margin-top: 0.4e
 @page { size: A4; margin: 18mm 16mm; }
 `;
 
-/** Tags a table as "wide" so the stylesheet above can shrink it. Threshold picked at the point A4 stops fitting comfortably. */
-const WIDE_TABLE_COLUMNS = 6;
-function markWideTables(html: string): string {
-  return html.replace(/<table>([\s\S]*?)<\/table>/gi, (whole, inner: string) => {
-    const firstRow = /<tr>([\s\S]*?)<\/tr>/i.exec(inner);
-    const columns = firstRow ? (firstRow[1].match(/<t[hd]\b/gi) ?? []).length : 0;
-    return columns >= WIDE_TABLE_COLUMNS ? whole.replace('<table>', '<table class="folio-wide">') : whole;
-  });
-}
-
 export interface PrintDocumentOptions {
   markdown: string;
   entry: PageIndexEntry;
@@ -260,7 +217,7 @@ export async function buildPrintDocument(opts: PrintDocumentOptions): Promise<Pr
     date: new Date().toISOString().slice(0, 10),
   };
 
-  const rendered = markWideTables(stripExecutable(await markdownToHtml(opts.markdown)));
+  const rendered = (await runExport({ kind: 'print', markdown: opts.markdown })) as string;
   const body = await inlineLocalAssets(rendered, opts.entry.space, opts.baseUrl, opts.mayReadFile);
 
   const html = [

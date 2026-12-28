@@ -29,7 +29,7 @@ import { query, queryOne } from './db/pool.js';
 import { isDemoMode } from './demo.js';
 import { badRequest, conflict, notFound } from './errors.js';
 import * as pageAccess from './pageAccess.js';
-import { publicUrlOrOrigin } from './publicUrl.js';
+import { instanceHost, publicUrlOrOrigin } from './publicUrl.js';
 import { readSiteCss, readSiteSettings, siteAssetUrl, statSiteAsset } from './spaceAppearance.js';
 import * as storage from './storage.js';
 
@@ -399,6 +399,12 @@ export async function setSpacePublicSettings(slug: string, input: SpacePublicSet
 
   const sites = sitesDomain();
   const main = mainHost(originFallback);
+  // Without a real PUBLIC_URL nothing says which host is the application's: the Host header is the client's word.
+  const newHost =
+    (settings.domain && settings.domain !== current.settings.domain) || (sites && settings.subdomain && settings.subdomain !== current.settings.subdomain);
+  if (newHost && /^(|localhost|127\.[\d.]+|0\.0\.0\.0|\[::1?\])$/.test(instanceHost())) {
+    throw badRequest('PUBLIC_URL must be set to the address of this instance before a space can have a host of its own');
+  }
   if (settings.domain) {
     if (settings.domain === main) throw badRequest('this domain is the host of the Folio instance itself');
     if (sites && (settings.domain === sites || settings.domain.endsWith(`.${sites}`))) {

@@ -95,7 +95,11 @@ export function BoardShapeHistory({ api, containerRef, elements, reactions, user
   if (!placed) return null;
   const { history: h } = placed;
   const you = t('board.reactions.you');
-  const who = (id: string | null) => (id ? resolveUserName(id, names, userId, you) : null);
+  const who = (id: string | null) => {
+    const name = id ? resolveUserName(id, names, userId, you) : null;
+    // A guest's browser makes the name up, so it may be a member's.
+    return name && id !== userId && id!.startsWith('guest:') ? `${name} (${t('board.history.guest')})` : name;
+  };
   const when = (ms: number | null) => (ms ? new Date(ms).toLocaleString(i18n.language, { dateStyle: 'medium', timeStyle: 'short' }) : null);
   const line = (name: string | null, at: number | null) => [name, when(at)].filter(Boolean).join(' · ');
   const added = h.createdBy || h.createdAt ? line(who(h.createdBy), h.createdAt) : t('board.history.unknown');

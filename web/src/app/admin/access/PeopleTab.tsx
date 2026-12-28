@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { ChevronDown, ChevronRight, Pencil, Plus, ShieldCheck, UserCheck, UserX } from 'lucide-react';
+import { ChevronDown, ChevronRight, MailWarning, Pencil, Plus, ShieldCheck, UserCheck, UserX } from 'lucide-react';
 import type { AccessMatrixResponse, AccessMatrixUser, SpaceRole } from '@shared/contracts';
 import { api } from '../../api';
 import { formatDate } from '../../formatDate';
@@ -14,7 +14,7 @@ import { displayAction } from '../audit/logic';
 import { accessLogDetail, accessLogTarget, chipsForUser, hasNoExplicitAccess, matchesUserQuery } from './logic';
 import '../../i18n/register';
 
-type Filter = 'all' | 'noAccess' | 'admins' | 'disabled';
+type Filter = 'all' | 'noAccess' | 'admins' | 'disabled' | 'unconfirmed';
 
 export interface PeopleTabProps {
   matrix: AccessMatrixResponse;
@@ -29,6 +29,7 @@ export function PeopleTab({ matrix }: PeopleTabProps) {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [deactivateTarget, setDeactivateTarget] = useState<AccessMatrixUser | null>(null);
+  const [confirmTarget, setConfirmTarget] = useState<AccessMatrixUser | null>(null);
   const queryClient = useQueryClient();
   const showToast = useToast();
 
@@ -47,11 +48,22 @@ export function PeopleTab({ matrix }: PeopleTabProps) {
     onError: (err) => showToast(errorText(err, 'admin.editUser.failed')),
   });
 
+  const confirmEmail = useMutation({
+    mutationFn: (user: AccessMatrixUser) => api.confirmUserEmail(user.id, user.email),
+    onError: (err) => showToast(errorText(err, 'access.people.confirmEmailFailed')),
+    // Also after a refusal: the address on the screen is out of date then.
+    onSettled: () => {
+      setConfirmTarget(null);
+      queryClient.invalidateQueries({ queryKey: ['access', 'matrix'] });
+    },
+  });
+
   const filtered = matrix.users.filter((u) => {
     if (!matchesUserQuery(u, query)) return false;
     if (filter === 'noAccess') return hasNoExplicitAccess(matrix.roles[u.id]);
     if (filter === 'admins') return u.isAdmin;
     if (filter === 'disabled') return u.disabled;
+    if (filter === 'unconfirmed') return Boolean(u.emailUnconfirmed);
     return true;
   });
 
@@ -90,6 +102,7 @@ export function PeopleTab({ matrix }: PeopleTabProps) {
                   busy={setDisabled.isPending && setDisabled.variables?.user.id === u.id}
                   onToggle={() => setExpandedId((cur) => (cur === u.id ? null : u.id))}
                   onEdit={() => setEditingId(u.id)}
+                  onConfirmEmail={() => setConfirmTarget(u)}
                   onSetDisabled={(disabled) => (disabled ? setDeactivateTarget(u) : setDisabled.mutate({ user: u, disabled: false }))}
                 />
               ))}
@@ -99,6 +112,18 @@ export function PeopleTab({ matrix }: PeopleTabProps) {
       )}
 
       {editingUser && <EditUserDialog user={editingUser} onClose={() => setEditingId(null)} />}
+      {confirmTarget && (
+        <ConfirmDialog
+          title={t('access.people.confirmEmailTitle', { email: confirmTarget.email })}
+          confirmLabel={t('access.people.confirmEmail')}
+          busy={confirmEmail.isPending}
+          onCancel={() => setConfirmTarget(null)}
+          onConfirm={() => confirmEmail.mutate(confirmTarget)}
+        >
+          <p className="text-sm text-neutral-600 dark:text-neutral-300">{t('access.people.confirmEmailBody', { name: confirmTarget.name })}</p>
+          <p className="mt-2 text-sm text-neutral-600 dark:text-neutral-300">{t('access.people.confirmEmailWarning')}</p>
+        </ConfirmDialog>
+      )}
       {deactivateTarget && (
         <ConfirmDialog
           title={t('access.people.deactivateTitle', { name: deactivateTarget.name })}
@@ -123,6 +148,8 @@ function FilterChips({ matrix, filter, onChange }: { matrix: AccessMatrixRespons
     { key: 'admins', label: t('access.people.filterAdmins'), count: matrix.users.filter((u) => u.isAdmin).length },
     { key: 'disabled', label: t('access.people.filterDisabled'), count: matrix.users.filter((u) => u.disabled).length },
   ];
+  const unconfirmed = matrix.users.filter((u) => u.emailUnconfirmed).length;
+  if (unconfirmed > 0 || filter === 'unconfirmed') options.push({ key: 'unconfirmed', label: t('access.people.filterUnconfirmed'), count: unconfirmed });
   return (
     <div className="flex flex-wrap gap-1.5">
       {options.map((o) => (
@@ -151,11 +178,12 @@ interface PersonRowProps {
   expanded: boolean;
   onToggle: () => void;
   onEdit: () => void;
+  onConfirmEmail: () => void;
   busy: boolean;
   onSetDisabled: (disabled: boolean) => void;
 }
 
-function PersonRow({ user, roles, spaces, expanded, busy, onToggle, onEdit, onSetDisabled }: PersonRowProps) {
+function PersonRow({ user, roles, spaces, expanded, busy, onToggle, onEdit, onConfirmEmail, onSetDisabled }: PersonRowProps) {
   const { t } = useTranslation('app');
   const { shown, overflowCount } = chipsForUser(roles);
 
@@ -220,6 +248,20 @@ function PersonRow({ user, roles, spaces, expanded, busy, onToggle, onEdit, onSe
           </button>
         </div>
       </div>
+      {user.emailUnconfirmed && (
+        <div className="flex flex-wrap items-center gap-2 px-3 pb-2 pl-11 text-xs text-amber-700 max-md:max-w-[calc(100vw-2rem)] dark:text-amber-300">
+          <MailWarning size={12} className="shrink-0" />
+          <span>{t('access.people.emailUnconfirmed')}</span>
+          <button
+            type="button"
+            onClick={onConfirmEmail}
+            aria-label={t('access.people.confirmEmailNamed', { email: user.email })}
+            className="shrink-0 rounded-md border border-amber-300 px-2 py-0.5 hover:bg-amber-50 dark:border-amber-800 dark:hover:bg-amber-950/40"
+          >
+            {t('access.people.confirmEmail')}
+          </button>
+        </div>
+      )}
       {expanded && <PersonPanel userId={user.id} spaces={spaces} />}
     </li>
   );

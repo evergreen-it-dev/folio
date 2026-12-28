@@ -261,6 +261,7 @@
     "pageSlugTaken": "Une page avec cette adresse existe déjà dans ce dossier.",
     "pageExistsAtDestination": "Le dossier de destination contient déjà une page portant ce nom.",
     "emailTaken": "Un utilisateur avec cet e-mail existe déjà.",
+    "accountEmailChanged": "L’adresse de ce compte a changé. Vérifiez la nouvelle.",
     "usernameTaken": "Ce nom d’utilisateur est déjà pris.",
     "spaceSlugTaken": "Un espace avec cette adresse existe déjà.",
     "groupSlugTaken": "Un groupe avec cette adresse existe déjà.",
@@ -1372,6 +1373,14 @@
       "deactivate": "Désactiver",
       "deactivateTitle": "Désactiver {{name}} ?",
       "deactivateBody": "Cette personne sera déconnectée et ne pourra plus se connecter tant qu’elle n’aura pas été réactivée.",
+      "filterUnconfirmed": "Adresse non confirmée",
+      "emailUnconfirmed": "Adresse non confirmée : l’authentification unique n’est pas associée à ce compte.",
+      "confirmEmail": "Confirmer l’adresse",
+      "confirmEmailNamed": "Confirmer l’adresse {{email}}",
+      "confirmEmailTitle": "Confirmer {{email}} ?",
+      "confirmEmailBody": "Vous confirmez que cette adresse appartient à la personne qui utilise ce compte : {{name}}. Toute connexion avec cette adresse via votre fournisseur d’identité ouvrira ensuite ce compte.",
+      "confirmEmailWarning": "Demandez d’abord à la personne. Si quelqu’un d’autre a créé le compte, ne confirmez pas : son mot de passe, ses sessions et ses jetons d’API resteraient valables à côté de ceux du titulaire de l’adresse.",
+      "confirmEmailFailed": "Impossible de confirmer l’adresse",
       "groups": "Groupes"
     },
     "groups": {
@@ -1573,7 +1582,6 @@
       "busy": "L’assistant est occupé avec une autre demande.",
       "fix": "Corriger avec l’agent",
       "fixHint": "Transmet ces constats au mode Agent, qui modifie la page",
-      "checkDisplay": "Vérifier selon les règles de rédaction : {{title}}",
       "fixDisplay": "Corriger avec l’agent : appliquer les reformulations suggérées"
     },
     "settings": {
@@ -3007,6 +3015,7 @@
       "user_admin_grant": "Droits d’administrateur de l’instance accordés",
       "user_admin_revoke": "Droits d’administrateur de l’instance retirés",
       "user_password_set": "Mot de passe défini",
+      "user_email_confirmed": "Adresse confirmée par un administrateur",
       "user_cursor_connected": "Cursor connecté",
       "user_cursor_disconnected": "Cursor déconnecté",
       "user_assistant_provider_connected": "Fournisseur de l’assistant connecté",

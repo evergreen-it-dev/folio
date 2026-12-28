@@ -28,6 +28,7 @@ export async function resolveCopyScope(user: User, source: PageIndexEntry, withC
     hiddenPageIds: new Set(hidden.map((page) => page.id)),
     privateFiles: withChildren ? await filesLeftBehind(user, source.space, hidden) : new Set(),
     skipAgentFolder: !canAdminister,
+    mayEdit: async (entry) => session.roleAtLeast(await session.effectivePageRole(user, entry), 'editor'),
   };
 }
 

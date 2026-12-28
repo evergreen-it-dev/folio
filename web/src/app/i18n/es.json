@@ -261,6 +261,7 @@
     "pageSlugTaken": "Ya existe una página con esta dirección en esta carpeta.",
     "pageExistsAtDestination": "La carpeta de destino ya tiene una página con este nombre.",
     "emailTaken": "Ya existe un usuario con este correo.",
+    "accountEmailChanged": "La dirección de esta cuenta ha cambiado. Comprueba la nueva.",
     "usernameTaken": "Ese nombre de usuario ya está en uso.",
     "spaceSlugTaken": "Ya existe un espacio con esta dirección.",
     "groupSlugTaken": "Ya existe un grupo con esta dirección.",
@@ -1372,6 +1373,14 @@
       "deactivate": "Desactivar",
       "deactivateTitle": "¿Desactivar a {{name}}?",
       "deactivateBody": "Se cerrará su sesión y no podrá iniciar sesión hasta que se reactive.",
+      "filterUnconfirmed": "Dirección sin confirmar",
+      "emailUnconfirmed": "Dirección sin confirmar: el inicio de sesión único no se vincula a esta cuenta.",
+      "confirmEmail": "Confirmar dirección",
+      "confirmEmailNamed": "Confirmar la dirección {{email}}",
+      "confirmEmailTitle": "¿Confirmar {{email}}?",
+      "confirmEmailBody": "Confirmas que esta dirección pertenece a la persona que usa la cuenta: {{name}}. Quien inicie sesión con ella mediante tu proveedor de identidad abrirá esta cuenta.",
+      "confirmEmailWarning": "Pregunta antes a la persona. Si la cuenta la creó otra, no la confirmes: su contraseña, sus sesiones y sus tokens de API seguirían funcionando junto a los del titular de la dirección.",
+      "confirmEmailFailed": "No se pudo confirmar la dirección",
       "groups": "Grupos"
     },
     "groups": {
@@ -1573,7 +1582,6 @@
       "busy": "El asistente está ocupado con otra solicitud.",
       "fix": "Corregir con el agente",
       "fixHint": "Pasa estos hallazgos al modo Agente, que edita la página",
-      "checkDisplay": "Comprobar con las reglas de redacción: {{title}}",
       "fixDisplay": "Corregir con el agente: aplicar las reescrituras sugeridas"
     },
     "settings": {
@@ -3007,6 +3015,7 @@
       "user_admin_grant": "Se concedieron derechos de administrador de la instancia",
       "user_admin_revoke": "Se retiraron los derechos de administrador de la instancia",
       "user_password_set": "Contraseña establecida",
+      "user_email_confirmed": "Dirección confirmada por un administrador",
       "user_cursor_connected": "Cursor conectado",
       "user_cursor_disconnected": "Cursor desconectado",
       "user_assistant_provider_connected": "Proveedor del asistente conectado",

@@ -103,7 +103,7 @@ describe('index: Folio app URLs resolve to pages, across spaces (real PG)', () =
   });
 
   it('every form resolves: path-only and absolute page URLs, a pasted one, the space home, a folder route; other spaces by id; unknown ids unresolved; other hosts external', async () => {
-    expect(INDEX_META_VERSION).toBe(3);
+    expect(INDEX_META_VERSION).toBe(4);
     const rows = await linksOf(id.guide);
     expect(rows.map((r) => [r.kind, r.target_page_id, r.target_path, r.fragment, r.fragment_resolved])).toEqual([
       ['page', id.setup, 'guide/setup.md', 'intro', true],

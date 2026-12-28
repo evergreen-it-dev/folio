@@ -61,6 +61,12 @@ export function artifactBundleOf(relPath: string): string | undefined {
   return undefined;
 }
 
+/** True for the path (in the space) of a bundle's manifest, in any case: the file system may ignore it. */
+export function isArtifactManifest(relPath: string): boolean {
+  const bundle = artifactBundleOf(relPath);
+  return bundle !== undefined && relPath.slice(bundle.length + 1).toLowerCase() === ARTIFACT_MANIFEST_FILE;
+}
+
 /**
  * A path inside a bundle as given by a client / zip / MCP call, normalized to POSIX
  * (`./a//b.js` -> `a/b.js`), or null when it is unsafe or reserved: empty, absolute,
@@ -250,16 +256,37 @@ function sameValue(a: unknown, b: unknown): boolean {
 
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
 
+/** `src` without its scripts, styles, templates and drawings. The end of an element that has none is looked for once. */
+function withoutHiddenElements(src: string): string {
+  const open = /<(script|style|template|noscript|svg)\b/gi;
+  const closers = new Map<string, RegExp | null>(); // null: no closing tag from here on
+  let out = '';
+  let pos = 0;
+  for (let m = open.exec(src); m; m = open.exec(src)) {
+    const name = m[1].toLowerCase();
+    let closer = closers.get(name);
+    if (closer === null) continue;
+    closer ??= new RegExp(`</${name}\\s*>`, 'gi');
+    closer.lastIndex = open.lastIndex;
+    const closed = closer.test(src);
+    closers.set(name, closed ? closer : null);
+    if (!closed) continue;
+    out += `${src.slice(pos, m.index)} `;
+    pos = open.lastIndex = closer.lastIndex;
+  }
+  return out + src.slice(pos);
+}
+
 /** The words a reader sees in `html`: scripts, styles, templates, comments and tags removed, entities decoded, whitespace collapsed, capped. */
 export function htmlVisibleText(html: string, cap = ARTIFACT_TEXT_CAP): string {
   // Work on a bounded prefix: a multi-megabyte bundled script must not cost the scan.
   const src = html.length > cap * 20 ? html.slice(0, cap * 20) : html;
-  const text = src
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<(script|style|template|noscript|svg)\b[\s\S]*?<\/\1\s*>/gi, ' ')
+  // Matching up to the end of the text too, and keeping that match, saves a scan to the end for each later one.
+  const ifClosed = (whole: string, end: string) => (end ? ' ' : whole);
+  const text = withoutHiddenElements(src.replace(/<!--[\s\S]*?(-->|$)/g, ifClosed))
     .replace(/<(script|style)\b[\s\S]*$/gi, ' ')
-    .replace(/<\/?(?:p|div|br|li|h[1-6]|tr|td|th|section|article|header|footer)\b[^>]*>/gi, ' ')
-    .replace(/<[^>]*>/g, ' ')
+    .replace(/<\/?(?:p|div|br|li|h[1-6]|tr|td|th|section|article|header|footer)\b[^>]*(>|$)/gi, ifClosed)
+    .replace(/<[^>]*(>|$)/g, ifClosed)
     .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, code: string) => {
       if (code[0] === '#') {
         const n = code[1] === 'x' || code[1] === 'X' ? parseInt(code.slice(2), 16) : parseInt(code.slice(1), 10);
@@ -274,8 +301,9 @@ export function htmlVisibleText(html: string, cap = ARTIFACT_TEXT_CAP): string {
 
 /** The `<title>` of an HTML page, if it has a non-empty one. */
 export function htmlTitle(html: string): string | undefined {
-  const m = /<title\b[^>]*>([\s\S]*?)<\/title\s*>/i.exec(html.slice(0, 64 * 1024));
-  if (!m) return undefined;
+  // `|$`: a title that is not closed ends the search, instead of starting it again at the next one.
+  const m = /<title\b[^>]*(?:>|$)([\s\S]*?)(<\/title\s*>|$)/i.exec(html.slice(0, 64 * 1024));
+  if (!m?.[2]) return undefined;
   const t = htmlVisibleText(m[1], 200);
   return t || undefined;
 }

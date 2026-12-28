@@ -37,6 +37,9 @@ import { replaceWikilinks, type WikilinkToken } from '../../shared/ofm/scan.js';
 import { loadSpaceFiles } from '../indexV2/store.js';
 import type { FileLookup } from '../indexV2/resolve.js';
 import { buildPagePathIndex, resolveWikilinkPath, type PagePathIndex } from '../wikilinks.js';
+import { closedFiles } from '../closedLinks.js';
+import type { MayReadFile } from '../fileAccess.js';
+import { guestsWroteIn } from '../guestLinks.js';
 import { replaceInlineLinks } from './inlineLinks.js';
 import { dropAngleBrackets, dropClosingHashes, unwrapLinks } from '../inlineStrip.js';
 import { boardStructureYaml } from './boardText.js';
@@ -102,24 +105,25 @@ export function slugifyHeading(text: string): string {
   return slug || 'section';
 }
 
+/** Every anchor of the document, with the first suffix not yet tried for it: counting from 1 again for each equal heading is quadratic. */
+type TakenAnchors = Map<string, number>;
+
 /**
  * A slug that is free across the WHOLE assembled document. GitHub's own
  * convention (`slug`, `slug-1`, `slug-2`), and every produced value is
  * registered so a literal heading that happens to spell "Foo 1" can never
  * collide with the dedup form of a second "Foo".
  */
-function claimAnchor(base: string, taken: Set<string>): string {
-  if (!taken.has(base)) {
-    taken.add(base);
+function claimAnchor(base: string, taken: TakenAnchors): string {
+  let n = taken.get(base);
+  if (n === undefined) {
+    taken.set(base, 1);
     return base;
   }
-  for (let n = 1; ; n++) {
-    const candidate = `${base}-${n}`;
-    if (!taken.has(candidate)) {
-      taken.add(candidate);
-      return candidate;
-    }
-  }
+  while (taken.has(`${base}-${n}`)) n++;
+  taken.set(base, n + 1);
+  taken.set(`${base}-${n}`, 1);
+  return `${base}-${n}`;
 }
 
 interface HeadingPass {
@@ -141,7 +145,7 @@ interface HeadingPass {
  * blank line between the two is required: an HTML block glued straight onto
  * the next line would swallow the heading.
  */
-function processHeadings(body: string, demoteBy: number, taken: Set<string>): HeadingPass {
+function processHeadings(body: string, demoteBy: number, taken: TakenAnchors): HeadingPass {
   const anchors = new Map<string, string>();
   let firstAnchor: string | undefined;
 
@@ -229,6 +233,8 @@ export interface RewriteCtx {
   pagePaths?: PagePathIndex;
   /** The space's files: an attachment that is not at the path as written is looked up by name (Obsidian: `x.png` -> `Attachments/x.png`), as the index did. */
   files?: FileLookup;
+  /** Asked before a file found by name is written with its folder. */
+  mayTellFile?: (relPath: string) => boolean;
 }
 
 /** `notes/x.md` -> the page id it names, honouring the same directory-style fallbacks server/links.ts uses. */
@@ -282,11 +288,14 @@ export function rewriteHref(hrefRaw: string, ctx: RewriteCtx): string {
     return `${ctx.baseUrl}/s/${ctx.space}/p/${pageId}${frag}`;
   }
 
+  // A site leaves a link to a closed page as written, so it does that for a missing one too.
+  if (ctx.pageUrl && /\.mdx?$/i.test(pathPart)) return hrefRaw;
+
   // Asset (or a broken .md link): the file route, absolute, share-token-aware.
   let target = resolved;
   if (ctx.files && !ctx.files.has(resolved)) {
     const byName = resolveWikilinkPath(ctx.files.wikiIndex, ctx.dirPath, decodeURI(pathPart));
-    if (byName !== null) target = byName;
+    if (byName !== null && ctx.mayTellFile?.(byName) !== false) target = byName;
   }
   return withShare(`${ctx.baseUrl}/files/${ctx.space}/${target}${queryPart}${frag}`, ctx.shareToken);
 }
@@ -497,6 +506,16 @@ export interface AssembleOptions {
   wikilinks?: boolean;
   /** Precomputed space lookups (loadAssembleLookups), for callers that assemble many pages of one space in a row. */
   lookups?: AssembleLookups;
+  /**
+   * Who the export is for: the pages they may open and the rule of `/files` for them. A link to anything else is written
+   * like a link to nothing. Every caller that answers a request sets it.
+   */
+  reader?: ExportReader;
+}
+
+export interface ExportReader {
+  pageIds: ReadonlySet<string>;
+  mayReadFile: MayReadFile;
 }
 
 export interface AssembleLookups {
@@ -505,8 +524,9 @@ export interface AssembleLookups {
   files: FileLookup | undefined;
 }
 
-export async function loadAssembleLookups(space: string): Promise<AssembleLookups> {
-  const idByPath = new Map((await storage.listEntryMetadata(space)).map((e) => [e.relPath, e.id]));
+/** `pageIds`: the only pages a link may lead to (ExportReader). */
+export async function loadAssembleLookups(space: string, pageIds?: ReadonlySet<string>): Promise<AssembleLookups> {
+  const idByPath = new Map((await storage.listEntryMetadata(space)).filter((e) => !pageIds || pageIds.has(e.id)).map((e) => [e.relPath, e.id]));
   const files = await loadSpaceFiles(space).catch(() => undefined);
   return { idByPath, pagePaths: buildPagePathIndex(idByPath.keys()), files };
 }
@@ -543,9 +563,9 @@ export async function assembleMarkdown(collected: CollectedSubtree, opts: Assemb
   const flatten = opts.flatten !== false;
   const collating = pages.length > 1;
 
-  const { idByPath, pagePaths, files } = opts.lookups ?? (await loadAssembleLookups(space));
+  const { idByPath, pagePaths, files } = opts.lookups ?? (await loadAssembleLookups(space, opts.reader?.pageIds));
 
-  const taken = new Set<string>();
+  const taken: TakenAnchors = new Map();
   const staged: StagedSection[] = [];
   let truncation: ExportTruncation | null = collected.truncation;
   let bytes = 0;
@@ -589,7 +609,8 @@ export async function assembleMarkdown(collected: CollectedSubtree, opts: Assemb
 
   const included = new Map<string, IncludedPage>(staged.map((s) => [s.page.entry.id, { anchor: s.anchor, anchors: s.anchors }]));
 
-  const sections = staged.map((s) =>
+  const foundByName = new Set<string>();
+  const rewrite = (closed: ReadonlySet<string>) => staged.map((s) =>
     rewriteLinks(s.body, {
       baseUrl: opts.baseUrl,
       space,
@@ -602,8 +623,19 @@ export async function assembleMarkdown(collected: CollectedSubtree, opts: Assemb
       wikilinks: opts.wikilinks,
       pagePaths,
       files,
+      mayTellFile: (relPath) => {
+        foundByName.add(relPath);
+        return !closed.has(relPath);
+      },
     }).trim(),
   );
+  let sections = rewrite(new Set());
+  // Which files the links find by name is known now; whether the reader may have them is a question to the database.
+  // Every one of them is asked for on a page a guest wrote in, and on one whose links by name are not in the index.
+  const doubtful = foundByName.size > 0 && (staged.some((s) => s.page.entry.kind !== 'doc') || (await guestsWroteIn([...included.keys()])));
+  const ask = doubtful ? foundByName : [];
+  const closed = opts.reader ? await closedFiles(space, foundByName, null, { ask, mayRead: opts.reader.mayReadFile }) : undefined;
+  if (closed?.size) sections = rewrite(closed);
 
   // The marker goes FIRST, not last: an agent that stops reading a large
   // document part-way through still sees that it is looking at a cut export.

@@ -7,10 +7,11 @@
  * that assert on an audit row poll briefly for it instead of assuming it's
  * already landed by the time the awaited call above it returns.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { setUpTestSchema, deleteTestSpace } from '../db/testSchema.js';
 import * as storage from '../storage.js';
 import * as authStore from '../auth/store.js';
+import * as providers from '../auth/providers.js';
 import * as groupStore from '../groups/store.js';
 import { updatePublicSettings } from '../publicSiteRoutes.js';
 import { applyAccessBulk, buildAccessMatrix, getSpaceAccessLog, getUserAccess, updateSpaceVisibility } from './routes.js';
@@ -60,6 +61,21 @@ describe('access/routes (round 27, real PG)', () => {
     expect(matrix.users.find((u) => u.id === admin.id)?.isAdmin).toBe(true);
 
     await deleteTestSpace(space.slug);
+  });
+
+  it('buildAccessMatrix: marks an unconfirmed address only when there is a sign-in provider that could link it', async () => {
+    const admin = await authStore.createUser({ email: `mtx-mark-admin-${Date.now()}@t.local`, name: 'Admin', passwordHash: 'x', isAdmin: true });
+    const invited = await authStore.createUser({ email: `mtx-mark-${Date.now()}@t.local`, name: 'Invited', passwordHash: 'x', isAdmin: false, emailUnconfirmed: true });
+    const marks = async () => (await buildAccessMatrix(admin)).users.filter((u) => u.emailUnconfirmed).map((u) => u.id);
+    const providersList = vi.spyOn(providers, 'listProviders');
+    try {
+      providersList.mockResolvedValue([]);
+      expect(await marks()).toEqual([]);
+      providersList.mockResolvedValue([{} as providers.AuthProvider]);
+      expect(await marks()).toEqual([invited.id]);
+    } finally {
+      providersList.mockRestore();
+    }
   });
 
   it('buildAccessMatrix: names the members of each group', async () => {
@@ -252,7 +268,9 @@ describe('access/routes (round 27, real PG)', () => {
     const instanceAdmin = await authStore.createUser({ email: `log-pub-admin-${Date.now()}@t.local`, name: 'A', passwordHash: 'x', isAdmin: true });
     const space = await storage.createSpace(`Log Public Settings ${Date.now()}`, null);
 
+    vi.stubEnv('PUBLIC_URL', 'https://folio.example.com'); // a custom domain needs it
     await updatePublicSettings(instanceAdmin, space.slug, { subdomain: null, domain: 'docs.example.com', allowDownload: true, allowAssistant: false }, 'https://folio.example.com');
+    vi.unstubAllEnvs();
 
     const entry = await pollUntil(async () => (await getSpaceAccessLog(instanceAdmin, space.slug)).find((e) => e.action === 'space.public_settings'));
     expect(entry.actorId).toBe(instanceAdmin.id);

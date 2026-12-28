@@ -100,6 +100,32 @@ describe('AccessAdmin', () => {
     expect(screen.getByText('Deactivated')).toBeTruthy();
   });
 
+  it('offers to confirm only an unconfirmed address, and sends the address on the screen', async () => {
+    currentUser = ADMIN_USER;
+    const users = MATRIX.users.map((u) => (u.id === 'u-3' ? { ...u, emailUnconfirmed: true } : u));
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/access/matrix') return jsonResponse({ ...MATRIX, users: users.map((u) => ({ ...u })) });
+      if (url === '/api/users') return jsonResponse({ users: [] });
+      if (url === '/api/users/u-3/confirm-email') {
+        users[1] = { ...users[1], emailUnconfirmed: false };
+        return jsonResponse(undefined, 204);
+      }
+      return jsonResponse({ error: 'not found' }, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    renderPage();
+
+    const button = await screen.findByRole('button', { name: 'Confirm address editor@t.local' });
+    expect(screen.getAllByRole('button', { name: /^Confirm address/ })).toHaveLength(1);
+    fireEvent.click(button);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/confirm-email'))).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm address' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Confirm address/ })).toBeNull());
+    const call = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/confirm-email'))!;
+    expect(JSON.parse(String(call[1]!.body))).toEqual({ email: 'editor@t.local' });
+  });
+
   it('Spaces tab shows repository, sync metadata, ZIP export and manual sync for a git-backed space', async () => {
     currentUser = ADMIN_USER;
     stubApi([

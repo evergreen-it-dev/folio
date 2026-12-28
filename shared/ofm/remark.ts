@@ -30,7 +30,7 @@ import type { Blockquote, Nodes, Paragraph, PhrasingContent, Root, RootContent, 
 import { matchBlockIdAtEnd } from './blockId.js';
 import { calloutKind, capitalizeType, matchCalloutMarker } from './callout.js';
 import { scanOfm, type OfmToken, type WikilinkToken } from './scan.js';
-import { SourceLines, placeRange, rangesOf, withRange } from './tree.js';
+import { SourceLines, placeRanges, rangesOf, withRange, type PlacedRange } from './tree.js';
 import { baseNameOf, embedTargetKind, noteNameOf, parseImageEmbedAlias, wikilinkDefaultLabel } from './wikilink.js';
 
 export interface RemarkOfmOptions {
@@ -51,6 +51,9 @@ const LINK_TYPES = new Set(['link', 'linkReference', 'image', 'imageReference'])
 // ---------------------------------------------------------------------------
 
 const text = (value: string): Text => ({ type: 'text', value });
+
+/** Tried only where a run of blanks starts: from each blank of a long run inside the text it would take quadratic time. */
+const BLANKS_AT_END_RE = /(?<![ \t])[ \t]+$/;
 
 /** A node mdast-util-to-hast draws as `<hName ...hProperties>` around `children`. */
 function hinted(type: string, hName: string, hProperties: AnyRecord, children: PhrasingContent[], extra: AnyRecord = {}): N {
@@ -143,13 +146,15 @@ type Visitor = (node: N, parent: (N & { children: N[] }) | null, index: number) 
 
 function walk(node: N, visit: Visitor, parent: (N & { children: N[] }) | null = null, index = 0): void {
   visit(node, parent, index);
-  const kids = (node as { children?: N[] }).children;
-  if (!kids) return;
-  // Visitors may remove or insert siblings: re-read the live array by index.
-  for (let i = 0; i < kids.length; i++) {
-    const before = kids.length;
-    walk(kids[i], visit, node as N & { children: N[] }, i);
-    if (kids.length < before) i -= before - kids.length;
+  const holder = node as N & { children: N[] };
+  if (!holder.children) return;
+  // Visitors may remove or replace the child, or insert siblings after it. It is the last one of a list that grows, so that this moves no others.
+  const rest = holder.children.reverse();
+  const kids: N[] = (holder.children = []);
+  for (let kid = rest.pop(); kid; kid = rest.pop()) {
+    const index = kids.push(kid) - 1;
+    walk(kid, visit, holder, index);
+    while (kids.length > index + 1) rest.push(kids.pop()!);
   }
 }
 
@@ -196,7 +201,7 @@ function takeTitle(paragraph: Paragraph, afterMarker: string): PhrasingContent[]
 function trimTitle(title: PhrasingContent[]): PhrasingContent[] {
   const last = title[title.length - 1];
   if (last && last.type === 'text') {
-    const value = last.value.replace(/[ \t]+$/, '');
+    const value = last.value.replace(BLANKS_AT_END_RE, '');
     if (value) title[title.length - 1] = text(value);
     else title.pop();
   }
@@ -253,17 +258,19 @@ function applyCallout(quote: Blockquote, options: RemarkOfmOptions): void {
  */
 function tidyParagraph(node: Paragraph, parent: (N & { children: N[] }) | null, index: number): void {
   const kids = node.children;
-  while (kids.length > 0 && kids[0].type === 'text') {
-    const value = kids[0].value.replace(/^\s+/, '');
-    if (value) {
-      kids[0].value = value;
-      break;
-    }
-    kids.shift();
+  let blank = 0;
+  for (; blank < kids.length; blank++) {
+    const kid = kids[blank];
+    if (kid.type !== 'text') break;
+    const value = kid.value.trimStart();
+    if (!value) continue;
+    kid.value = value;
+    break;
   }
+  kids.splice(0, blank); // at once: each shift() would move all that follows
   while (kids.length > 0 && kids[kids.length - 1].type === 'text') {
     const last = kids[kids.length - 1] as Text;
-    const value = last.value.replace(/\s+$/, '');
+    const value = last.value.trimEnd();
     if (value) {
       last.value = value;
       break;
@@ -279,7 +286,7 @@ function applyBlockId(node: Paragraph, parent: (N & { children: N[] }) | null, i
   if (!last || last.type !== 'text') return;
   const match = matchBlockIdAtEnd(last.value);
   if (!match) return;
-  const kept = last.value.slice(0, match.index).replace(/[ \t]+$/, '');
+  const kept = last.value.slice(0, match.index).replace(BLANKS_AT_END_RE, '');
   if (kept) last.value = kept;
   else node.children.pop();
 
@@ -311,9 +318,9 @@ function asEmbedBlock(node: N): N {
 function trimEnds(kids: PhrasingContent[]): PhrasingContent[] {
   const out = [...kids];
   const head = out[0];
-  if (head && head.type === 'text') out[0] = text(head.value.replace(/^\s+/, ''));
+  if (head && head.type === 'text') out[0] = text(head.value.trimStart());
   const tail = out[out.length - 1];
-  if (tail && tail.type === 'text') out[out.length - 1] = text(tail.value.replace(/\s+$/, ''));
+  if (tail && tail.type === 'text') out[out.length - 1] = text(tail.value.trimEnd());
   return out.filter((c) => !(c.type === 'text' && c.value === ''));
 }
 
@@ -380,13 +387,15 @@ export function remarkOfm(options: RemarkOfmOptions) {
       exclude: rangesOf(tree, CODE_TYPES),
       noTags: options.mode === 'export' ? undefined : rangesOf(tree, LINK_TYPES),
     });
+    const ranges: PlacedRange[] = [];
     for (const token of tokens) {
       const built = options.mode === 'reading' ? readingNodeFor(token, source) : exportNodeFor(token, source);
       if (built === undefined) continue;
       const nodes = built === null ? [] : [withRange(built, token.from, token.to, lines)];
       if (options.mode === 'export' && token.kind === 'math' && token.display && built) displays.set(built, token.tex);
-      placeRange(tree, source, lines, token.from, token.to, nodes, { clip: token.kind === 'comment' });
+      ranges.push({ from: token.from, to: token.to, nodes, clip: token.kind === 'comment' });
     }
+    placeRanges(tree, source, lines, ranges);
 
     // 2.-3. blocks
     walk(tree, (node, parent, index) => {

@@ -2,6 +2,8 @@ import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setUpTestSchema } from '../db/testSchema.js';
 import { getPool, query } from '../db/pool.js';
@@ -21,6 +23,7 @@ vi.mock('node:fs/promises', async (original) => ({ ...await original<typeof impo
  * "pod B" the new one. A write stalled in another process is replayed as what that process leaves behind: its
  * page_inflight_writes row, and later its bytes landing on disk with no lease check at all.
  */
+const runCommand = promisify(execFile);
 let teardown: () => Promise<void>;
 let lease: HeldLease | null = null;
 const fences: string[] = [];
@@ -514,6 +517,23 @@ describe('git provenance (spec §8.3.4)', () => {
     expect(await fs.readFile(s.abs('docs/r.md'), 'utf8')).toBe('R1-restored');
   });
 
+  it('recordExternalFileGeneration takes a page that became a link for gone and does not open what it points to', async () => {
+    await become('pod-a', 1n);
+    const s = await newSpace();
+    await fs.mkdir(s.abs('docs'), { recursive: true });
+    const outside = path.join(tmpRoot, 'pipe');
+    await runCommand('mkfifo', [outside]); // a read of it would never end
+    await fs.symlink(outside, s.abs('docs/linked.md'));
+    await fs.symlink(tmpRoot, s.abs('folder'));
+    await fs.writeFile(path.join(tmpRoot, 'secret.md'), 'OUTSIDE');
+    for (const rel of ['docs/linked.md', 'folder/secret.md']) {
+      await lw.recordExternalFileGeneration(s.abs(rel));
+      const [row] = await query<{ is_tombstone: boolean; content: Buffer | null }>(
+        'SELECT is_tombstone, content FROM page_file_generations WHERE space_slug = $1 AND rel_path = $2', [s.slug, rel]);
+      expect(row).toEqual({ is_tombstone: true, content: null });
+    }
+  }, 10_000);
+
   it('nested .folio sidecar RMW via writeFolioFile repairs a stale sidecar before modifying it', async () => {
     const s = await newSpace();
     await become('pod-b', 2n);
@@ -721,5 +741,29 @@ describe('recovery of multi-path operations', () => {
     await become('pod-c', 3n);
     await lw.reconcileInflightWritesOnAcquire(3n);
     expect(await lw.readRepoTextFile(abs('docs/x.artifact/index.html'))).toBe('original');
+  });
+
+  it('does not follow a link that replaces a file after its boundary check', async () => {
+    const { abs } = await newSpace();
+    await become('pod-a', 1n);
+    const file = abs('docs/linked.md');
+    await writeFileAtomic(file, 'own');
+    const outside = path.join(tmpRoot, 'outside.md');
+    await fs.writeFile(outside, 'OUTSIDE');
+    const { realpath } = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    let swapped = false;
+    const spy = vi.spyOn(fs, 'realpath').mockImplementation((async (at: string) => {
+      const real = await realpath(at);
+      if (at === file && !swapped) {
+        swapped = true;
+        await fs.rm(file);
+        await fs.symlink(outside, file);
+      }
+      return real;
+    }) as typeof fs.realpath);
+    const read = await lw.readRepoTextFile(file).catch((err: { status?: number }) => err.status);
+    spy.mockRestore();
+    expect(swapped).toBe(true);
+    expect(read).toBe(400);
   });
 });

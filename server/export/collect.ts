@@ -7,11 +7,10 @@
  * 1. "Walk the subtree with THE SAME function as the new `/api/pages/:id/subtree`
  *    (do not breed a second algorithm)." So this module never walks `pages_index`
  *    itself: it calls `storage.getSubtree()`, the exact function that route
- *    handler calls, and only stitches its results together. That function
- *    caps itself at storage.SUBTREE_MAX_DEPTH (5), which is a bound on the
- *    DIRECTIVE's needs, not on an export's — so for a node that comes back
- *    at that cap we call the SAME function again rooted at that node rather
- *    than reimplementing a deeper walk. One traversal algorithm, one place.
+ *    handler calls. storage.SUBTREE_MAX_DEPTH (5) is a bound on the
+ *    DIRECTIVE's needs, not on an export's, so it asks for every level, and
+ *    only once: each call reads the whole index of the space. One traversal
+ *    algorithm, one place.
  *
  * 2. "The check is strict: membership in the subtree by the index, not by a
  *    prefix of the path string (otherwise `foo-bar.md` slips under a share of `foo`)." Membership
@@ -74,7 +73,7 @@ export async function collectSubtree(
 
   const entriesById = new Map((await storage.listEntries(root.space)).filter((e) => !allowedPageIds || allowedPageIds.has(e.id)).map((e) => [e.id, e]));
 
-  async function walk(nodes: storage.SubtreeNode[], depth: number): Promise<void> {
+  function walk(nodes: storage.SubtreeNode[], depth: number): void {
     for (const node of nodes) {
       if (ids.has(node.id)) continue; // defensive: a cycle is unreachable through getSubtree, but never loop on one
       if (prunedPageIds?.has(node.id)) continue; // neither counted nor descended into: its whole subtree is out
@@ -85,17 +84,11 @@ export async function collectSubtree(
       if (pages.length >= maxPages) omitted++;
       else pages.push({ entry, depth });
 
-      if (node.children.length > 0) {
-        await walk(node.children, depth + 1);
-      } else if (depth >= storage.SUBTREE_MAX_DEPTH) {
-        // getSubtree stopped at its OWN depth cap, not at a real leaf. Continue
-        // with the same function rooted here (see constraint 1 above).
-        await walk(await storage.getSubtree(entry, storage.SUBTREE_MAX_DEPTH, allowedPageIds), depth + 1);
-      }
+      walk(node.children, depth + 1);
     }
   }
 
-  await walk(await storage.getSubtree(root, storage.SUBTREE_MAX_DEPTH, allowedPageIds), 1);
+  walk(await storage.getSubtree(root, Infinity, allowedPageIds), 1);
 
   return { pages, ids, truncation: omitted > 0 ? pagesTruncation(omitted) : null };
 }

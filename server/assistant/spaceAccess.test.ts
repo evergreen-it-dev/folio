@@ -455,6 +455,8 @@ describe('F-05: the assistant authorizes the client-supplied space before it loa
     expect(fine.statusCode).toBe(202);
     await waitForRunDone((fine.json() as { runId: string }).runId);
     expect(sdkMock.prompts[0]).toContain(pageInA);
+    // The title is text of whoever edits the page: the model gets it from read_page, as data, not among its instructions.
+    expect(sdkMock.prompts[0]).not.toContain('Alpha notes');
   });
 
   // -------------------------------------------------------------------------

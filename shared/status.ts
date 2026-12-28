@@ -88,8 +88,10 @@ export function serializeStatus(label: string, color: string | null | undefined 
 
 /* ------------------------------------------------------------------- parsing */
 
-/** Source form: label = escaped characters or anything but `]`/newline. Sticky/anchored use only. */
-const STATUS_SOURCE = String.raw`:status\[((?:\\.|[^\]\\\n])*)\](?:\{([^}\n]*)\})?`;
+/** Source form: label = escaped characters or anything but `]`/newline. */
+const STATUS_OPEN = String.raw`:status\[((?:\\.|[^\]\\\n])*)`;
+/** No `{` in the attributes: every tag of a line that closes none of its braces would look for the `}` up to the end of the line. */
+const STATUS_CLOSE = String.raw`\](?:\{([^{}\n]*)\})?`;
 
 export interface ParsedStatus {
   /** Label with escapes resolved — what the badge shows (before the CSS upper-casing). */
@@ -101,7 +103,7 @@ export interface ParsedStatus {
 
 /** Parses a tag that STARTS at the beginning of `text`, or returns null. */
 export function parseStatusAt(text: string): ParsedStatus | null {
-  const match = new RegExp(`^${STATUS_SOURCE}`).exec(text);
+  const match = new RegExp(`^${STATUS_OPEN}${STATUS_CLOSE}`).exec(text);
   if (!match) return null;
   return {
     label: unescapeStatusLabel(match[1]),
@@ -120,7 +122,10 @@ export function stripStatusDirectives(markdown: string): string {
   // The cell block directives (`:h1[…]`, `:quote[…]`) flatten the same way.
   markdown = flattenCellBlocks(markdown);
   if (!markdown.includes(':status[')) return markdown;
-  return markdown.replace(new RegExp(STATUS_SOURCE, 'g'), (_whole, label: string) => unescapeStatusLabel(label));
+  // A label that never closes is matched too, and left as it is: whatever opens inside it does not close either.
+  return markdown.replace(new RegExp(`${STATUS_OPEN}(${STATUS_CLOSE})?`, 'g'), (whole: string, label: string, close?: string) =>
+    close === undefined ? whole : unescapeStatusLabel(label),
+  );
 }
 
 /**
@@ -129,7 +134,7 @@ export function stripStatusDirectives(markdown: string): string {
  * Used by the export pipelines, which do not run remark-directive: there a tag
  * is still sitting inside a text node. Global; capture 1 = label, 2 = attrs.
  */
-export const DECODED_STATUS_RE = /:status\[((?:[^[\]\n]|\[[^[\]\n]*\])*)\](?:\{([^}\n]*)\})?/g;
+export const DECODED_STATUS_RE = /:status\[((?:[^[\]\n]|\[[^[\]\n]*\])*)\](?:\{([^{}\n]*)\})?/g;
 
 /* --------------------------------------------------------------- mdast pass */
 

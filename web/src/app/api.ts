@@ -967,6 +967,10 @@ export const api = {
   updateUser: (id: string, body: UpdateUserBody) =>
     request<User>(`/api/users/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) }),
 
+  /** `email` is the address on the screen: the server refuses when the account has another one by now. */
+  confirmUserEmail: (id: string, email: string) =>
+    request<void>(`/api/users/${encodeURIComponent(id)}/confirm-email`, { method: 'POST', body: JSON.stringify({ email }) }),
+
   // ---------- admin: all spaces (round 22, instance admin only) ----------
 
   /**

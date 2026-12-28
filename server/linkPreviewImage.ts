@@ -1,4 +1,3 @@
-import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
@@ -7,11 +6,12 @@ import { Resvg } from '@resvg/resvg-js';
 import { probeImage } from './export/imageSize.js';
 import { resolveShareScope } from './export/shareScope.js';
 import { sanitizeSvgForEmbedding } from './export/headerFooterImages.js';
+import { stripPaired } from './inlineStrip.js';
 import { getPublicSpace, isPublicPage } from './publicSites.js';
 import { previewBlocks, previewTableRows, previewText } from './linkPreviewMarkdown.js';
 import { escapeHtmlAttr } from './shareMeta.js';
 import { getEntry, type PageIndexEntry } from './storage.js';
-import { assertInsideOwnRepo } from './repoBoundary.js';
+import { openInOwnRepo } from './repoBoundary.js';
 
 const PREVIEW_ROUTE = '/api/link-preview/image.png';
 const RENDERER_VERSION = '3';
@@ -168,19 +168,20 @@ function docDrawing(entry: PageIndexEntry): string {
 }
 
 async function boardDrawing(entry: PageIndexEntry): Promise<string | undefined> {
-  await assertInsideOwnRepo(entry.absPath);
-  const file = await fs.open(entry.absPath, 'r');
+  const file = await openInOwnRepo(entry.absPath);
   try {
     const stat = await file.stat();
     if (!stat.isFile() || stat.size > BOARD_SOURCE_LIMIT) return undefined;
     const buf = Buffer.alloc(stat.size);
     const { bytesRead } = await file.read(buf, 0, stat.size, 0);
-    const drawing = sanitizeSvgForEmbedding(buf.subarray(0, bytesRead).toString('utf8'))
-      .replace(/<metadata\b[^>]*>[\s\S]*?<\/metadata\s*>/gi, '')
-      .replace(/<image\b[^>]*(?:\/>|>[\s\S]*?<\/image\s*>)/gi, '');
-    const root = /<svg\b([^>]*)>([\s\S]*)<\/svg\s*>/i.exec(drawing);
+    const drawing = stripPaired(sanitizeSvgForEmbedding(buf.subarray(0, bytesRead).toString('utf8')), 'metadata')
+      .replace(/<\/?image\b[^>]*(?:>|$)/gi, '');
+    // Tried at the first <svg only: from every one of many, the closing tag is looked for through the whole text.
+    const root = /^<svg\b([^>]*)>([\s\S]*)<\/svg\s*>/i.exec(drawing.slice(drawing.search(/<svg\b/i)));
     const viewBox = root && /\bviewBox\s*=\s*["']([^"']+)["']/i.exec(root[1]);
-    if (!root || !viewBox || drawing.length > BOARD_DRAWING_LIMIT || /<!DOCTYPE|<!ENTITY|@import/i.test(drawing)) return undefined;
+    // resvg opens the file an image element names, under any namespace prefix: what the patterns above left over is not drawn.
+    // The prefix ends at XML white space only: \s also takes U+FEFF and U+1680, which XML allows in a name.
+    if (!root || !viewBox || drawing.length > BOARD_DRAWING_LIMIT || /<!DOCTYPE|<!ENTITY|@import|<(?:[^ \t\r\n<>/]+:)?(?:fe)?image[\s/>]/i.test(drawing)) return undefined;
     const bounds = viewBox[1].trim().split(/[\s,]+/).map(Number);
     if (bounds.length !== 4 || bounds.some((n) => !Number.isFinite(n) || Math.abs(n) > 1e6) || bounds[2] <= 1 || bounds[3] <= 1) return undefined;
     // Excalidraw stores the drawing's bounds in its viewBox. Fit that rectangle into a fixed card with a margin.

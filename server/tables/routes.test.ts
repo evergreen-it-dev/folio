@@ -93,6 +93,19 @@ describe('server/tables/routes.ts — local zod schemas', () => {
     });
   });
 
+  it('a new or changed view refuses a filter or sort that is too large and takes one at the limits', () => {
+    const body = (rules: number, values: number) => ({ name: 'V', filter: { op: 'and', rules: Array(rules).fill({ column: 'a', operator: 'is_any_of', value: Array(values).fill('x') }) } });
+    for (const schema of [newViewBodySchema, updateViewBodySchema]) {
+      expect(schema.safeParse(body(100, 1000)).success).toBe(true);
+      expect(schema.safeParse(body(101, 1)).success).toBe(false);
+      expect(schema.safeParse(body(1, 1001)).success).toBe(false);
+      expect(schema.safeParse({ name: 'V', filter: { op: 'and', rules: [{ column: 'a', operator: 'is', value: [['x']] }] } }).success).toBe(false);
+      const sort = (n: number) => ({ name: 'V', sort: Array(n).fill({ column: 'a', dir: 'asc' }) });
+      expect(schema.safeParse(sort(100)).success).toBe(true);
+      expect(schema.safeParse(sort(101)).success).toBe(false);
+    }
+  });
+
   describe('updateColumnBodySchema (PATCH) — no top-level `.default()` on TableColumn, so this one was never at risk, but confirm it too', () => {
     it('an omitted `options` stays undefined on a type-only patch', () => {
       const parsed = updateColumnBodySchema.parse({ type: 'number' });

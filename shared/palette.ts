@@ -25,7 +25,8 @@ export function resolvePaletteToken(raw: string | null | undefined): PaletteToke
   const value = (raw ?? '').trim().toLowerCase();
   if (!value) return null;
   if ((PALETTE_TOKENS as readonly string[]).includes(value)) return value as PaletteToken;
-  return PALETTE_ALIASES[value] ?? null;
+  // A page may name `constructor` or `__proto__`: an inherited property is not a colour.
+  return Object.hasOwn(PALETTE_ALIASES, value) ? PALETTE_ALIASES[value] : null;
 }
 
 export const PALETTE_NAMES: Readonly<Record<PaletteToken, { en: string; uk: string; ko: string; ja: string; es: string; pt: string; fr: string; de: string }>> = {

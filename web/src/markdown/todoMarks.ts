@@ -55,25 +55,17 @@ function splitText(value: string, cursor: TodoCursor | undefined): ElementConten
   return parts;
 }
 
-function walk(children: ElementContent[], cursor: TodoCursor | undefined): void {
-  for (let i = 0; i < children.length; i++) {
-    const node = children[i];
-    if (node.type === 'text') {
-      const parts = splitText(node.value, cursor);
-      if (parts) {
-        children.splice(i, 1, ...parts);
-        i += parts.length - 1;
-      }
-      continue;
-    }
-    if (node.type !== 'element') continue;
-    if (SKIP_TAGS.has(node.tagName) || isBareAddressLink(node)) continue;
-    walk(node.children, cursor);
-  }
+/** The list is built anew: a splice for each TODO would move the rest of a long paragraph every time. */
+function walk(children: ElementContent[], cursor: TodoCursor | undefined): ElementContent[] {
+  return children.flatMap((node) => {
+    if (node.type === 'text') return splitText(node.value, cursor) ?? node;
+    if (node.type === 'element' && !SKIP_TAGS.has(node.tagName) && !isBareAddressLink(node)) node.children = walk(node.children, cursor);
+    return node;
+  });
 }
 
 export function rehypeTodoMarks(cursor: TodoCursor | undefined) {
   return (tree: Root) => {
-    walk(tree.children as ElementContent[], cursor);
+    tree.children = walk(tree.children as ElementContent[], cursor);
   };
 }

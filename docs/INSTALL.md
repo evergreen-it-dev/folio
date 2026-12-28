@@ -99,6 +99,7 @@ All settings live in the `.env` file next to `docker-compose.yml`. Copy
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | — | Turn on "Connect with GitHub" in "Git access" (a GitHub OAuth App). See below. |
 | `FOLIO_SLACK_*`, `FOLIO_TEAMS_*` | — | Link previews in Slack and Microsoft Teams. See [CHAT-PREVIEWS.md](CHAT-PREVIEWS.md). |
 | `FOLIO_CONFLUENCE_PRIVATE_HOSTS` | empty | Confluence import connects to public addresses only. For an on-premises Confluence on a private or loopback address, list its host here (comma-separated; `host:port` allows one port only; an IPv6 address in brackets), together with any host it redirects or links downloads to. Without it the import fails with an error that names this setting. Every signed-in person can then make the server send requests to the listed hosts. Link-local and cloud metadata addresses are refused even when listed. |
+| `FOLIO_GIT_PRIVATE_HOSTS` | empty | Git (spaces from a repository, their sync, the list of repositories) connects to public addresses only. For a Git server on a private or loopback address, list its host here (comma-separated; `host:port` allows one port only; an IPv6 address in brackets). List a host as well when this server cannot resolve its name itself, for example when Git goes through a proxy. Without it, creating or syncing the space fails with an error that names this setting. Every signed-in person can then make the server send requests to the listed hosts. Link-local and cloud metadata addresses are refused even when listed. |
 | `CURSOR_API_KEY` | — | Server-wide fallback key for the AI assistant, used when neither the person, the space nor the instance has a key of their own. Administrators can also set an instance key and per-space keys in the interface; those win over this variable. |
 | `ANTHROPIC_API_KEY` | — | Server-wide fallback key for Claude in the AI assistant, used after the person's, the space's and the instance's keys. Claude runs only on an API key billed by usage, never on a subscription. |
 | `OPENAI_COMPAT_BASE_URL`, `OPENAI_COMPAT_MODELS`, `OPENAI_COMPAT_API_KEY` | — | Server-wide fallback connection for an OpenAI-compatible provider (OpenRouter, Ollama, vLLM, LM Studio, the OpenAI API). The base URL (for example `http://localhost:11434/v1`) and a comma-separated list of model ids are required; the key is optional (Ollama needs none). The operator is trusted here, so a local or private address is allowed. Run content is sent to that address. |
@@ -157,9 +158,11 @@ that you own. It stays off until you set a project key:
 When it is on, the web app sends anonymous events only: which kind of page was
 opened or edited (document, table, board, form, file), the space slug, whether
 a search found anything, and the steps of an AI-app connection. It never sends
-page text, titles, search words, names or e-mail addresses. Visitors are not
-identified and get no person profile; the visit id is kept in the tab's session
-storage, not in a cookie. Session recordings, if you enable them in PostHog,
+page text, titles, search words, names or e-mail addresses, and a page address
+leaves without its query string and without the token of a share link. Feature
+flags are not requested, so a recording rule in PostHog that depends on one has
+no effect. Visitors are not identified and get no person profile; the visit id
+is kept in the tab's session storage, not in a cookie. Session recordings, if you enable them in PostHog,
 mask all inputs and the content of pages, tables, boards, forms and files. The
 browser's Do Not Track setting turns it off. In PostHog, also enable "Discard
 client IP data" for the project.
@@ -209,8 +212,8 @@ labels.
 
 What is never sent: page content or titles, search words, text typed in forms
 and editors, request bodies, cookies, `Authorization` headers, query strings
-(share links and tokens ride in them; a share token in a path is replaced by
-`[token]`). Page text, titles and typed text are masked in any recording, not
+(share links and tokens ride in them; the token of a share link, an invitation
+or an artifact in a path is replaced by `[token]`, in recordings too). Page text, titles and typed text are masked in any recording, not
 removed from the page itself, so treat a recording as personal data of your
 users and keep the Sentry project private. Expected 4xx answers (not found,
 forbidden, validation, rate limits) are not reported. Sentry itself derives a
@@ -277,7 +280,7 @@ A provider is set up in one of two ways:
 | `FOLIO_OIDC_SSO_NAME` | Button text: "Continue with <name>". |
 | `FOLIO_OIDC_SSO_DOMAINS` | Email domains of your organization, comma-separated. Only these may sign in through the provider; the login page sends these emails to it; existing accounts in these domains can be linked. Empty: anyone the provider signs in, no linking. |
 | `FOLIO_OIDC_SSO_JIT` | `true`: a person without an account gets one at first sign-in (no password, not an administrator). Otherwise only existing and invited people get in. |
-| `FOLIO_OIDC_SSO_JIT_SPACES` | Spaces a new account joins, for example `handbook:viewer,engineering:editor`. |
+| `FOLIO_OIDC_SSO_JIT_SPACES` | Spaces a new account joins, for example `handbook:viewer,engineering:editor`. While no such space exists, only an instance administrator can create one under that slug; a space of that name made by somebody else gets the next free slug (`handbook-2`). |
 | `FOLIO_OIDC_SSO_ENFORCE` | `true`: people in those domains cannot use a password at all. Instance administrators keep an emergency password sign-in at `<PUBLIC_URL>/login?local`; every such sign-in is written to the audit log. |
 | `FOLIO_OIDC_SSO_SCOPES` | Default `openid email profile`. |
 | `FOLIO_OIDC_SSO_GROUP_SYNC`, `_GROUP_SYNC_MODE`, `_GROUP_MAP`, `_GROUP_CREATE`, `_GROUP_ALLOW` | Group sync, see [Syncing groups](#syncing-groups-from-the-identity-provider). |
@@ -295,6 +298,24 @@ Folio account. At the first sign-in, an existing Folio account with the same ema
 is linked only when the provider says the email is verified and its domain is in
 the list; otherwise the sign-in is refused with an explanation. An invitation
 pinned to an email of an enforced domain is accepted through the provider.
+Each provider signs in only the people linked through it. Two OpenID Connect
+providers configured with the same issuer count as one here; a SAML provider
+never shares its people with another, even under the same entity ID.
+
+An account whose email nobody confirmed is not linked by email
+(`link_unverified` in the audit log): one made with a password from an invite,
+one made at first sign-in through a provider that does not say the email is
+verified or does not list its domain, and one whose email SCIM changed. To
+confirm it, an instance administrator presses **Confirm address** next to the
+person in the access settings, under **People**, or creates an invite pinned to
+that email, which the person accepts while signed in to the account. Ask the
+person first: whoever made the account keeps its password, sessions and API
+tokens. If that was somebody else, deactivate the account (which ends its
+sessions, tokens and invites), set a new password, activate it again and only
+then confirm; an account that somebody else made by signing in through another
+provider stays linked to them, so leave that one deactivated. An
+invite from an instance administrator that is pinned from the start needs no
+second one.
 
 Provider notes:
 
@@ -366,9 +387,9 @@ sign-in); a skipped sync is `auth.group_sync_skipped` with the reason.
 |---|---|
 | **Sync groups at sign-in** / `FOLIO_OIDC_<SLUG>_GROUP_SYNC`, `FOLIO_SAML_<SLUG>_GROUP_SYNC` | `true` turns it on. |
 | **Groups claim / attribute** / `_GROUPS_CLAIM`, `_GROUPS_ATTR` | Where the groups are, default `groups`. A dotted path such as `realm_access.roles` works for OpenID Connect. |
-| **Match** / `_GROUP_SYNC_MODE` | `name` (default): an IdP group matches the Folio group with the same slug or name (case does not matter). `mapping`: only the table below is used. |
+| **Match** / `_GROUP_SYNC_MODE` | `name` (default): an IdP group matches the Folio group it created earlier, or the one with the same name (case does not matter). A group made by hand in Folio is also matched by its slug. Accents, spaces and punctuation count: `finance_admins` is not `finance-admins`. `mapping`: only the table below is used. |
 | **Table** / `_GROUP_MAP` | `IdP value=folio-group-slug`, comma-separated: `Engineering=eng,3f2a9c1e-…=admins`. Use it when the provider sends ids (Entra ID sends object ids) or names that differ from yours. Setting a map without a mode means `mapping`. |
-| **Create missing groups** / `_GROUP_CREATE` | `true`: an IdP group with no match becomes a new Folio group (marked as coming from OIDC or SAML; its slug is made from the name). |
+| **Create missing groups** / `_GROUP_CREATE` | `true`: an IdP group with no match becomes a new Folio group (marked as coming from OIDC or SAML; its slug is made from the name, with a random ending when another group has that slug). |
 | **Only these IdP groups** / `_GROUP_ALLOW` | Optional filter applied first: prefixes (`folio-,team-`) or a regular expression between slashes (`/^folio-/`). Use it so that unrelated directory groups do not become Folio groups. |
 
 Groups that came from a provider show a badge on the Groups tab of the Access
@@ -450,7 +471,9 @@ goes through the linking rules again: a verified email (OpenID Connect) or an
 authoritative IdP (SAML), a domain in the allowed list, and no identity yet at
 that provider. We recommend one protocol per domain; if you run both while
 migrating, turn on **The IdP is authoritative** on the SAML provider so existing
-accounts link on the first sign-in.
+accounts link on the first sign-in. Accounts that JIT made at a provider that
+sends no `email_verified` (Entra ID) have to be confirmed first, see
+[above](#single-sign-on-openid-connect).
 
 **IdP-initiated sign-in** (starting from the IdP's app portal) is off by
 default: such a response is not tied to anything the browser started. Turn on
@@ -538,15 +561,19 @@ its own provider.
 What the identity provider can do:
 
 - **Users**: create (an account with no password, never an administrator),
-  update the name and email, deactivate (`active: false`, or DELETE) and
-  reactivate. Deactivation ends every session, API token and connected app of
-  the person at once. DELETE never deletes the account: it is deactivated and
-  hidden from SCIM; provisioning the same person again brings it back. The last
-  active instance administrator cannot be deactivated.
+  update the name and email (a changed email no longer links the account at
+  another provider), deactivate (`active: false`, or DELETE) and reactivate.
+  Deactivation ends every session, API token and connected app of the person at
+  once. DELETE never deletes the account: it is deactivated and hidden from
+  SCIM; provisioning the same person again brings it back. The last active
+  instance administrator cannot be deactivated.
 - **An existing Folio account** with the same email is taken over only when its
   domain is in the provider's allowed domains, it is not an instance
-  administrator and it is not linked to another provider; otherwise SCIM gets a
-  409 and you link it by hand (the person signs in through the provider once).
+  administrator, it is not linked to another provider and its email is
+  confirmed; otherwise SCIM gets a 409 and you link it by hand (the person
+  signs in through the provider once). When the email is not confirmed, that
+  sign-in is refused too (`link_unverified`): an instance administrator first
+  confirms the address, see [above](#single-sign-on-openid-connect).
 - **Groups**: create, rename, set members, add and remove members, and DELETE,
   which archives the group (its space roles stop applying; provisioning a group
   with the same `externalId` again restores it). Groups made over SCIM are
@@ -608,9 +635,11 @@ IdP notes:
 Create an OAuth client in the Google Cloud Console, register the redirect URI
 `<PUBLIC_URL>/api/auth/google/callback`, and set the three `GOOGLE_*` values.
 List the email domains that may sign in — with an empty list nobody new gets in
-(people already linked to Google keep signing in). Google is an OpenID Connect
-provider like the others, with the slug `google`; `GOOGLE_ENFORCE_SSO=true`
-makes it mandatory for those domains.
+(people already linked to Google keep signing in). The domains must be managed
+in Google Workspace or Cloud Identity: a personal Google account registered on
+such an address is refused. `gmail.com` can be listed too. Google is an OpenID
+Connect provider like the others, with the slug `google`;
+`GOOGLE_ENFORCE_SSO=true` makes it mandatory for those domains.
 
 ### Connect with GitHub
 
@@ -668,7 +697,8 @@ ordinary certificate. Folio recognizes a site by the `Host` header (behind a
 trusted proxy, `X-Forwarded-Host`), so the proxy must not rewrite it. A domain
 is typed without a scheme or path, cannot be the host of `PUBLIC_URL` and
 cannot lie under `PUBLIC_SITES_DOMAIN` (use the subdomain field for that). A
-subdomain or domain belongs to one space.
+subdomain or domain belongs to one space. Neither can be set while `PUBLIC_URL`
+is empty or a `localhost` address, because Folio then cannot tell its own host.
 
 With the bundled HTTPS proxy, a custom domain is one more block in `Caddyfile`
 followed by `docker compose --profile https restart caddy`:
@@ -754,7 +784,7 @@ then tell the database that the migrations are not applied, and start 0.4.17:
 
 ```sql
 DELETE FROM schema_migrations
-WHERE name IN ('086_space_git_tokens.sql', '087_id_twins.sql', '088_page_access_file_id.sql');
+WHERE name IN ('086_space_git_tokens.sql', '087_id_twins.sql', '088_page_access_file_id.sql', '089_user_email_unconfirmed.sql');
 ```
 
 Leave the table `space_git_tokens` alone: the next update applies the migrations

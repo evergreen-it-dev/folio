@@ -58,7 +58,7 @@ import type { GitIdentity } from './git.js';
 import { resolveCanvasFiles, type CanvasReader } from './canvasView.js';
 import type { CanvasConvertBody, CanvasConvertResult } from '../shared/contracts.js';
 import { parseJsonCanvas } from '../shared/canvas/index.js';
-import { isInsideOwnRepo } from './repoBoundary.js';
+import { isOwnPath } from './repoBoundary.js';
 import { boardAudienceMayRead } from './canvasAudience.js';
 import { mayReadFile, userMayReadFile, type MayReadFile } from './fileAccess.js';
 import { findUserById } from './auth/store.js';
@@ -192,6 +192,13 @@ function encodePath(p: string): string {
   return p.split('/').map(encodeURIComponent).join('/');
 }
 
+/**
+ * The Markdown parser is not linear in the length of a text. A longer card, and every card once a conversion has parsed
+ * this much, keeps its text as it is written.
+ */
+const CARD_MAX_MARKDOWN = 4_000;
+const CONVERSION_MAX_MARKDOWN = 100_000;
+
 /** Builds the board scene and the loss report. Pure: the caller resolved the files and read the pictures. */
 export function convertCanvasDocument(input: CanvasConversionInput): CanvasConversion {
   const { document: doc, files, baseUrl, space } = input;
@@ -199,6 +206,7 @@ export function convertCanvasDocument(input: CanvasConversionInput): CanvasConve
   const lose = (code: CanvasConversionLoss['code'], n = 1) => losses.set(code, (losses.get(code) ?? 0) + n);
 
   const parentOf = groupMembership(doc);
+  let parsed = 0;
   const nodes: Array<BoardSketchNode | BoardSketchImageNode> = [];
   const images = new Map<string, BoardSketchImage>();
   const pageLink = (pageId: string, subpath?: string) =>
@@ -244,7 +252,8 @@ export function convertCanvasDocument(input: CanvasConversionInput): CanvasConve
         if (node.background) lose('groupBackground');
         break;
       case 'text': {
-        const flat = flattenCardMarkdown(node.text);
+        const parse = node.text.length <= CARD_MAX_MARKDOWN && (parsed += node.text.length) <= CONVERSION_MAX_MARKDOWN;
+        const flat = parse ? flattenCardMarkdown(node.text) : node.text.trim();
         if (flat !== node.text.trim()) lose('markdownFlattened');
         nodes.push(card(flat));
         break;
@@ -379,7 +388,7 @@ export async function readCanvasPictures(
     }
     const abs = path.join(root, ...target.path.split('/'));
     if (!abs.startsWith(root + path.sep)) continue;
-    if (!(await isInsideOwnRepo(abs))) continue;
+    if (!(await isOwnPath(abs))) continue;
     const stat = await fs.lstat(abs).catch(() => null);
     if (!stat?.isFile() || stat.size > IMAGE_MAX_BYTES || total + stat.size > IMAGES_MAX_BYTES) continue;
     const bytes = await fs.readFile(abs).catch(() => null);
@@ -419,8 +428,9 @@ export async function canvasConversionReport(entry: PageIndexEntry, reader: Canv
 /**
  * Creates the board next to the canvas (or in `body.parentPath`) and commits it
  * at once, as `author`, in one commit of its own. The canvas file is not
- * touched. Throws 400 when the canvas cannot be read or the scene fails the
- * board selfcheck (nothing is written then).
+ * touched. A restricted canvas gives a board only its maker can open, unless
+ * the board is under the same restriction. Throws 400 when the canvas cannot be
+ * read or the scene fails the board selfcheck (nothing is written then).
  */
 export async function convertCanvasPage(
   entry: PageIndexEntry,
@@ -439,7 +449,8 @@ export async function convertCanvasPage(
   }
   const title = body.title?.trim() || `${entry.title} (board)`;
   const parentPath = body.parentPath ?? entry.dirPath;
-  const board = await storage.createPage({ space: entry.space, parentPath, title, kind: 'board' }, { boardSvg: svg });
+  const madeFrom = reader.kind === 'user' ? { pageId: entry.id, actorId: reader.userId } : undefined;
+  const board = await storage.createPage({ space: entry.space, parentPath, title, kind: 'board' }, { boardSvg: svg, madeFrom });
   await gitSync.commitNow(entry.space, `docs: convert canvas ${entry.relPath} -> ${board.path}`, author);
   return { board, report };
 }

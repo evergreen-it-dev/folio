@@ -20,7 +20,7 @@ import { queryString } from '../validate.js';
 import { collectForExport, singlePage } from './collect.js';
 import { inlineTemplateImages, readSpaceExportSettings, validateExportSettingsBody, writeSpaceExportSettings } from './spaceSettings.js';
 import type { ExportTruncation } from './limits.js';
-import { assembleMarkdown, type AssembledExport } from './markdown.js';
+import { assembleMarkdown, type AssembledExport, type ExportReader } from './markdown.js';
 import { buildPrintHtml, consumePrintTicket, issuePrintTicket, printHeaders, PRINT_TICKET_TTL_MS } from './print.js';
 import { isChromiumAvailable, renderPdf } from './pdf.js';
 import { resolveShareScope } from './shareScope.js';
@@ -114,24 +114,27 @@ async function buildExport(
   request: FastifyRequest,
   entry: PageIndexEntry,
   policy: ChildrenPolicy,
-  shareToken?: string,
+  /** The pages the caller may open, and the files. */
+  reader: ExportReader,
   /** false for PDF/DOCX — see PageSourceOptions.boardText. */
   boardText = true,
-  /** The pages the caller may read, when it is not a signed-in user (a public site passes its public set). Wins over the session. */
-  allowedPageIds?: ReadonlySet<string>,
 ): Promise<ExportRequest> {
   const includeChildren = boolParam(request, 'children', policy.fallback) && policy.allowed;
-  const allowed = allowedPageIds ?? (request.authUser ? await session.readablePageIds(request.authUser, entry.space) : undefined);
-  const collected = await collectForExport(entry, includeChildren, undefined, allowed);
+  const collected = await collectForExport(entry, includeChildren, undefined, reader.pageIds);
   const assembled = await assembleMarkdown(collected, {
     boardText,
     baseUrl: requestBaseUrl(request),
     flatten: boolParam(request, 'flatten', true),
-    shareToken,
+    reader,
     tableViewId: queryString(request.query, 'view') || undefined,
     currentUser: request.authUser?.username ?? undefined,
   });
   return { entry, assembled };
+}
+
+/** The signed-in caller of a route that has checked their role on `entry`. */
+async function sessionReader(request: FastifyRequest, entry: PageIndexEntry): Promise<ExportReader> {
+  return { pageIds: await session.readablePageIds(request.authUser!, entry.space), mayReadFile: sessionMayReadFile(request, entry.space) };
 }
 
 /** Session-authenticated callers may opt into the subtree, but never get it implicitly. */
@@ -147,7 +150,7 @@ export function registerExportRoutes(app: FastifyInstance): void {
     // another space (collect.ts). It is still OPT-IN: `includeChildren`
     // defaults to false everywhere in this round, so `GET .../export.md` with
     // no query means exactly the one page, same as before R23.
-    const { assembled } = await buildExport(request, entry, AUTHENTICATED_CHILDREN);
+    const { assembled } = await buildExport(request, entry, AUTHENTICATED_CHILDREN, await sessionReader(request, entry));
 
     reply.header('Content-Type', 'text/markdown; charset=utf-8');
     reply.header('Content-Disposition', contentDisposition('attachment', `${slugOf(entry)}.md`));
@@ -162,7 +165,7 @@ export function registerExportRoutes(app: FastifyInstance): void {
     if (!(await isChromiumAvailable())) {
       throw badRequest('PDF export is unavailable: no chromium executable found (set CHROMIUM_PATH)');
     }
-    const { assembled } = await buildExport(request, entry, AUTHENTICATED_CHILDREN, undefined, false);
+    const { assembled } = await buildExport(request, entry, AUTHENTICATED_CHILDREN, await sessionReader(request, entry), false);
     const pdf = await renderPdf({
       markdown: assembled.markdown,
       entry,
@@ -181,7 +184,7 @@ export function registerExportRoutes(app: FastifyInstance): void {
   app.get('/api/pages/:id/export.docx', async (request, reply) => {
     const { id } = request.params as { id: string };
     const entry = await session.requirePageRole(request, id, 'viewer');
-    const { assembled } = await buildExport(request, entry, AUTHENTICATED_CHILDREN);
+    const { assembled } = await buildExport(request, entry, AUTHENTICATED_CHILDREN, await sessionReader(request, entry));
     // Lazily imported: the `docx` library is only needed by this one route, and
     // a Stage-1-only deployment should not pay for it at boot.
     const { renderDocx } = await import('./docx.js');
@@ -200,8 +203,10 @@ export function registerExportRoutes(app: FastifyInstance): void {
     const { id } = request.params as { id: string };
     const entry = await session.requirePageRole(request, id, 'viewer');
     const includeChildren = boolParam(request, 'children', AUTHENTICATED_CHILDREN.fallback) && AUTHENTICATED_CHILDREN.allowed;
-    const collected = await collectForExport(entry, includeChildren, undefined, await session.readablePageIds(request.authUser!, entry.space));
+    const reader = await sessionReader(request, entry);
+    const collected = await collectForExport(entry, includeChildren, undefined, reader.pageIds);
     const assembled = await assembleYaml(collected, {
+      reader,
       baseUrl: requestBaseUrl(request),
       flatten: boolParam(request, 'flatten', true),
       tableViewId: queryString(request.query, 'view') || undefined,
@@ -227,7 +232,7 @@ export function registerExportRoutes(app: FastifyInstance): void {
   app.get('/api/pages/:id/print', async (request, reply) => {
     const { id } = request.params as { id: string };
     const entry = await session.requirePageRole(request, id, 'viewer');
-    const { assembled } = await buildExport(request, entry, AUTHENTICATED_CHILDREN);
+    const { assembled } = await buildExport(request, entry, AUTHENTICATED_CHILDREN, await sessionReader(request, entry));
     const html = await buildPrintHtml({ markdown: assembled.markdown, entry, baseUrl: requestBaseUrl(request), mayReadFile: sessionMayReadFile(request, entry.space) });
 
     if (boolParam(request, 'ticket', false)) {
@@ -299,6 +304,7 @@ export function registerPublicExportRoutes(app: FastifyInstance): void {
       baseUrl: requestBaseUrl(request),
       flatten: boolParam(request, 'flatten', true),
       shareToken: token,
+      reader: { pageIds: scope.collected.ids, mayReadFile: (file) => mayReadFile({ kind: 'share', scope }, scope.root.space, file) },
     });
 
     reply.header('Content-Type', 'text/markdown; charset=utf-8');
@@ -341,14 +347,14 @@ function publicExportsPerMinute(): number {
  * global concurrency limit.
  */
 export function registerPublicSiteExportRoutes(app: FastifyInstance): void {
-  async function resolvePublicExport(request: FastifyRequest): Promise<{ entry: PageIndexEntry; allowed: Set<string> }> {
+  async function resolvePublicExport(request: FastifyRequest): Promise<{ entry: PageIndexEntry; reader: ExportReader }> {
     const { slug, id } = request.params as { slug: string; id: string };
     const site = await getPublicSpace(slug);
     if (!site) throw notFound('space');
     if (!site.allowDownload) throw notFound('export');
     const entry = id.startsWith('dir:') ? undefined : await storage.getEntry(id);
     if (!entry || entry.space !== slug || !(await isPublicPage(entry))) throw notFound('page');
-    return { entry, allowed: await publicReadablePageIds(slug) };
+    return { entry, reader: { pageIds: await publicReadablePageIds(slug), mayReadFile: (file) => mayReadFile({ kind: 'public' }, slug, file) } };
   }
 
   /** True (after sending the 429) when this IP already used up its heavy exports for the minute. */
@@ -362,8 +368,8 @@ export function registerPublicSiteExportRoutes(app: FastifyInstance): void {
   }
 
   app.get('/api/public/spaces/:slug/pages/:id/export.md', async (request, reply) => {
-    const { entry, allowed } = await resolvePublicExport(request);
-    const { assembled } = await buildExport(request, entry, AUTHENTICATED_CHILDREN, undefined, true, allowed);
+    const { entry, reader } = await resolvePublicExport(request);
+    const { assembled } = await buildExport(request, entry, AUTHENTICATED_CHILDREN, reader);
     reply.header('Content-Type', 'text/markdown; charset=utf-8');
     reply.header('Content-Disposition', contentDisposition('attachment', `${slugOf(entry)}.md`));
     setExportHeaders(reply, assembled.pageCount, assembled.truncation);
@@ -371,15 +377,15 @@ export function registerPublicSiteExportRoutes(app: FastifyInstance): void {
   });
 
   app.get('/api/public/spaces/:slug/pages/:id/export.pdf', async (request, reply) => {
-    const { entry, allowed } = await resolvePublicExport(request);
+    const { entry, reader } = await resolvePublicExport(request);
     if (!(await isChromiumAvailable())) throw badRequest('PDF export is unavailable: no chromium executable found (set CHROMIUM_PATH)');
     if (exportThrottled(request, reply)) return reply;
-    const { assembled } = await buildExport(request, entry, AUTHENTICATED_CHILDREN, undefined, false, allowed);
+    const { assembled } = await buildExport(request, entry, AUTHENTICATED_CHILDREN, reader, false);
     const pdf = await renderPdf({
       markdown: assembled.markdown,
       entry,
       baseUrl: requestBaseUrl(request),
-      mayReadFile: (file) => mayReadFile({ kind: 'public' }, entry.space, file),
+      mayReadFile: reader.mayReadFile,
       landscape: boolParam(request, 'landscape', false),
     });
     reply.header('Content-Type', 'application/pdf');
@@ -389,11 +395,11 @@ export function registerPublicSiteExportRoutes(app: FastifyInstance): void {
   });
 
   app.get('/api/public/spaces/:slug/pages/:id/export.docx', async (request, reply) => {
-    const { entry, allowed } = await resolvePublicExport(request);
+    const { entry, reader } = await resolvePublicExport(request);
     if (exportThrottled(request, reply)) return reply;
-    const { assembled } = await buildExport(request, entry, AUTHENTICATED_CHILDREN, undefined, true, allowed);
+    const { assembled } = await buildExport(request, entry, AUTHENTICATED_CHILDREN, reader);
     const { renderDocx } = await import('./docx.js');
-    const docx = await renderDocx({ markdown: assembled.markdown, entry, baseUrl: requestBaseUrl(request), mayReadFile: (file) => mayReadFile({ kind: 'public' }, entry.space, file) });
+    const docx = await renderDocx({ markdown: assembled.markdown, entry, baseUrl: requestBaseUrl(request), mayReadFile: reader.mayReadFile });
     reply.header('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
     reply.header('Content-Disposition', contentDisposition('attachment', `${slugOf(entry)}.docx`));
     setExportHeaders(reply, assembled.pageCount, assembled.truncation);

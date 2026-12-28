@@ -13,12 +13,14 @@
  * need to know which; that's exactly the point of reusing it.
  */
 import { createHash } from 'node:crypto';
-import { badRequest, HttpError, notFound } from '../errors.js';
+import { isAgentPath } from '../agentPath.js';
+import { badRequest, forbidden, HttpError, notFound } from '../errors.js';
 import * as storage from '../storage.js';
 import type { PageIndexEntry } from '../storage.js';
 import * as tables from '../tables/service.js';
 import * as collab from '../collab.js';
-import { SUBMITTED_AT_COLUMN_ID, SUBMITTER_COLUMN_ID, buildFormChoices as buildChoicesFor, deriveFieldsFromColumns, formatSubmittedAt, systemColumns, validateSubmission } from '../../shared/forms/index.js';
+import { guestArrives, guestLeaves } from '../guestLinks.js';
+import { SUBMITTED_AT_COLUMN_ID, SUBMITTER_COLUMN_ID, buildFormChoices as buildChoicesFor, deriveFieldsFromColumns, formatSubmittedAt, isFormParseError, parseFormFile, systemColumns, validateSubmission } from '../../shared/forms/index.js';
 import type { FormDoc, FormField, SubmissionError } from '../../shared/forms/index.js';
 import type { FormFieldChoices, PageMeta, TableColumn, User } from '../../shared/contracts.js';
 import { listMentionableUsers } from '../auth/store.js';
@@ -38,27 +40,70 @@ export class FormValidationError extends Error {
  * pair, or an ancestor directory of either, none of which ever rewrite
  * `table:`; see storage.resolvePairedTableEntry's own doc comment for the
  * full mechanics and why the pair's TREE position is what the fallback
- * trusts instead). Only throws 404 when the table is genuinely gone —
- * neither at the stored path nor findable by tree position — which really
+ * trusts instead). Only throws 404 when the table is genuinely gone, or
+ * was never confirmed (`tableId`, same comment) — which really
  * is a dangling reference, not a "try again" case.
  *
- * `heal` rewrites the form file, so only an editor's actions pass it: update_form, and GET /api/forms/:id/table
- * from a web session. Any other read (read_page, the page doc, a submit) leaves the file and its etag alone.
+ * `heal` rewrites the form file, so only GET /api/forms/:id/table from a web session of somebody who may edit the table
+ * passes it. Any other read (read_page, the page doc, a submit) leaves the file and its etag alone. It does not tell
+ * where a closed table went, because everybody who opens the form would read that. A save does (confirmTable).
  */
-export async function resolvePairedTableId(formEntry: PageIndexEntry, tableRelPath: string, { heal = false } = {}): Promise<string> {
-  const tableEntry = await storage.resolvePairedTableEntry(formEntry, tableRelPath);
+export async function resolvePairedTableId(
+  formEntry: PageIndexEntry,
+  tableRelPath: string,
+  { tableId, heal = false }: { tableId?: string; heal?: boolean } = {},
+): Promise<string> {
+  const tableEntry = await storage.resolvePairedTableEntry(formEntry, tableRelPath, { tableId });
   if (!tableEntry) throw notFound(`the table paired with this form was not found (looked for "${tableRelPath}")`);
-  if (heal && tableEntry.relPath !== tableRelPath) {
-    // Found by tree position, not by the stored path: heal it so the next
-    // resolution is the cheap exact-path lookup again. Best-effort — see
+  if (heal && tableEntry.relPath !== tableRelPath && !(await storage.isClosedApart(formEntry, tableEntry))) {
+    // Not at the stored path: heal it so the next resolution is the cheap
+    // lookup again, and the file names the right place. Best-effort — see
     // healFormTablePath's own doc comment for why a failure here must never
     // surface to the caller, who already has the id it asked for.
-    await storage.healFormTablePath(formEntry.id, tableEntry.relPath).catch((err) => {
+    await storage.healFormTablePath(formEntry.id, tableEntry.relPath, tableEntry.id).catch((err) => {
       // eslint-disable-next-line no-console
       console.error(`[forms] could not update the stale table: path in form ${formEntry.id}:`, err);
     });
   }
   return tableEntry.id;
+}
+
+/** The id of the form's table if `actor` may edit it. The role on the form says nothing about that: a closed table below an open form is a supported setup. */
+export async function editablePairedTable(formEntry: PageIndexEntry, actor: User): Promise<string | undefined> {
+  const form = await storage.readFreshFormDoc(formEntry.id);
+  const table = await storage.resolvePairedTableEntry(formEntry, form.table, { tableId: form.tableId, asEditor: true });
+  return table && roleAtLeast(await effectivePageRole(actor, table), 'editor') ? table.id : undefined;
+}
+
+/** Refuses a field that fills another column than the form did, or one as another kind: that is up to who may edit the table. Names no column. */
+function requireKnownFields(current: readonly FormField[], next: ReadonlyArray<{ columnId?: string; kind?: FormField['kind'] }>): void {
+  const kinds = new Map(current.map((field) => [field.columnId, field.kind]));
+  for (const { columnId, kind } of next) {
+    if (columnId !== undefined && kinds.has(columnId) && (kind === undefined || kind === kinds.get(columnId))) continue;
+    throw forbidden('adding a field to this form, or changing the type of one, requires editor access to its table');
+  }
+}
+
+/** The form editor's Save, and the restore of an earlier version: the whole definition as `actor` sent it. */
+export async function saveFormDefinition(formEntry: PageIndexEntry, doc: Omit<FormDoc, 'meta' | 'table' | 'tableId'>, actor: User): Promise<PageMeta> {
+  const editable = await editablePairedTable(formEntry, actor);
+  const meta = await storage.writeFormDoc(formEntry.id, doc, {
+    beforeWrite: (raw) => {
+      const current = parseFormFile(raw);
+      if (!editable && !isFormParseError(current)) requireKnownFields(current.fields, doc.fields);
+    },
+  });
+  if (editable) await confirmTable(formEntry, editable);
+  return meta;
+}
+
+/**
+ * A save by an editor of the table `tableId` records it in the form, also a closed one found by its path or place. It takes
+ * the very table the role was asked for: a second search could find another one by now. Best-effort: the write already succeeded.
+ */
+async function confirmTable(formEntry: PageIndexEntry, tableId: string): Promise<void> {
+  const table = await storage.getEntry(tableId);
+  if (table) await storage.healFormTablePath(formEntry.id, table.relPath, table.id).catch(() => {});
 }
 
 /**
@@ -106,11 +151,12 @@ export async function resolvePairedTableId(formEntry: PageIndexEntry, tableRelPa
  */
 export async function renamePairedTableBestEffort(formEntry: PageIndexEntry, tableRelPath: string, title: string, actor: User): Promise<void> {
   try {
-    const tableEntry = await storage.resolvePairedTableEntry(formEntry, tableRelPath);
+    const { tableId } = await storage.readFreshFormDoc(formEntry.id);
+    const tableEntry = await storage.resolvePairedTableEntry(formEntry, tableRelPath, { tableId, asEditor: true });
     if (!tableEntry || tableEntry.kind !== 'table') return;
     if (!roleAtLeast(await effectivePageRole(actor, tableEntry), 'editor')) return;
-    if (tableEntry.relPath !== tableRelPath) {
-      await storage.healFormTablePath(formEntry.id, tableEntry.relPath).catch(() => {
+    if (tableEntry.relPath !== tableRelPath || tableId !== tableEntry.id) {
+      await storage.healFormTablePath(formEntry.id, tableEntry.relPath, tableEntry.id).catch(() => {
         // Healing is an optimisation for the NEXT lookup; the rename below
         // already has the entry it needs — see healFormTablePath's own note.
       });
@@ -147,6 +193,8 @@ export interface SubmitFormOptions {
    * answer to one is ignored. Defaults to true: the safe side.
    */
   anonymous?: boolean;
+  /** The respondent administers the space. Anybody else gets the 404 of an unknown form when the form or its table is in `.agent`: an answer there is told to the assistant. */
+  administrator?: boolean;
 }
 
 /**
@@ -162,7 +210,7 @@ export async function buildFormChoices(formEntry: PageIndexEntry, viewerIsMember
   try {
     const form = await storage.readFreshFormDoc(formEntry.id);
     if (!form.fields.some((f) => f.kind === 'select' || f.kind === 'status' || f.kind === 'user')) return {};
-    const tableId = await resolvePairedTableId(formEntry, form.table);
+    const tableId = await resolvePairedTableId(formEntry, form.table, { tableId: form.tableId });
     const { columns } = await tables.getTableSnapshot(tableId);
     const needsUsers = viewerIsMember && form.fields.some((f) => f.kind === 'user');
     const users = viewerIsMember ? (needsUsers ? await listMentionableUsers(formEntry.space) : []) : null;
@@ -191,7 +239,8 @@ export async function submitForm(
 ): Promise<SubmitFormResult> {
   if (formEntry.kind !== 'form') throw badRequest('page is not a form');
   const form: FormDoc = await storage.readFreshFormDoc(formEntry.id);
-  const tableId = await resolvePairedTableId(formEntry, form.table);
+  const tableId = await resolvePairedTableId(formEntry, form.table, { tableId: form.tableId });
+  if (!options.administrator && [formEntry, await storage.requireEntry(tableId)].some((page) => isAgentPath(page.relPath))) throw notFound('form');
 
   const { columns } = await tables.getTableSnapshot(tableId);
   let users: Set<string> | null = null;
@@ -210,8 +259,13 @@ export async function submitForm(
     [SUBMITTED_AT_COLUMN_ID]: formatSubmittedAt(new Date()),
     [SUBMITTER_COLUMN_ID]: submitterLabel,
   };
-  const { rows } = await tables.insertRows(tableId, [values]);
-  return { rowId: rows[0].id };
+  if (options.anonymous === false) return { rowId: (await tables.insertRows(tableId, [values])).rows[0].id };
+  try {
+    await guestArrives(tableId);
+    return { rowId: (await tables.insertRows(tableId, [values])).rows[0].id };
+  } finally {
+    await guestLeaves(tableId, () => collab.savedToFile(tableId));
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -337,7 +391,7 @@ async function materializeFields(tableId: string, planned: PlannedField[]): Prom
   return fields;
 }
 
-function applySettings(doc: FormDoc, settings: FormSettingsInput): Omit<FormDoc, 'meta' | 'table'> {
+function applySettings(doc: FormDoc, settings: FormSettingsInput): Omit<FormDoc, 'meta' | 'table' | 'tableId'> {
   const optional = (value: string | null | undefined, current: string | undefined): string | undefined =>
     value === undefined ? current : value === null ? undefined : value.trim() || undefined;
   return {
@@ -355,7 +409,6 @@ export interface FormWriteResult {
   etag: string;
   /** Columns this call added to the paired table. */
   columnsAdded: string[];
-  tableId: string;
 }
 
 /**
@@ -369,7 +422,7 @@ export interface FormWriteResult {
 export async function createFormFromDefinition(
   input: FormSettingsInput & { space: string; parentPath: string; title: string; tableId?: string; fields?: FormFieldInput[] },
   language?: string,
-): Promise<FormWriteResult> {
+): Promise<FormWriteResult & { tableId: string }> {
   storage.requireStorableText(input.title, 'title');
   storage.requireStorableValue(input);
   let meta: PageMeta;
@@ -404,7 +457,7 @@ export async function createFormFromDefinition(
     meta = await storage.createPage({ space: input.space, parentPath: input.parentPath, title: input.title, kind: 'form', columns }, undefined, language);
     const created = await storage.readFreshFormDoc(meta.id);
     const formEntry = await storage.requireEntry(meta.id);
-    tableId = await resolvePairedTableId(formEntry, created.table);
+    tableId = await resolvePairedTableId(formEntry, created.table, { tableId: created.tableId });
     if (columns) {
       fields = planned.map((p, i) => fieldOf(p.input, columns[i]));
       columnsAdded.push(...columns.map((c) => c.id));
@@ -422,10 +475,12 @@ export async function createFormFromDefinition(
  * only when given), one without adds a column to the paired table, and a field left out is removed from the form
  * only (its column and the answers stay). `etag` (from read_page or a previous write) refuses the write with a
  * FormConflictError when the form changed meanwhile; without it the write is guarded by the etag read here.
+ * An `actor` who may not edit the table changes the fields the form has, and learns nothing of the table's columns.
  */
 export async function updateFormDefinition(
   formEntry: PageIndexEntry,
   input: FormSettingsInput & { fields?: FormFieldInput[] },
+  actor: User,
   etag?: string,
 ): Promise<FormWriteResult> {
   if (formEntry.kind !== 'form') throw badRequest('page is not a form');
@@ -435,13 +490,16 @@ export async function updateFormDefinition(
   const expected = etag ?? formEtag(raw);
   if (formEtag(raw) !== expected) throw new FormConflictError(formEtag(raw));
   const doc = await storage.readFreshFormDoc(formEntry.id);
-  const tableId = await resolvePairedTableId(formEntry, doc.table);
+  const editable = await editablePairedTable(formEntry, actor);
   let fields = doc.fields;
   const columnsAdded: string[] = [];
   if (input.fields) {
-    const before = (await tables.getTableSnapshot(tableId)).columns;
+    if (!editable) requireKnownFields(doc.fields, input.fields.map((field) => ({ columnId: field.columnId, kind: field.type })));
+    // Without the table's role, what the form itself says of its columns is all there is to plan with.
+    const before = editable ? (await tables.getTableSnapshot(editable)).columns : doc.fields.map((field) => ({ id: field.columnId, name: field.label, type: field.kind }));
     const planned = planFields(input.fields, before, doc.fields);
-    fields = await materializeFields(tableId, planned);
+    // Without `editable` nothing is added: requireKnownFields has refused a field that has no column yet.
+    fields = await materializeFields(editable ?? '', planned);
     const had = new Set(before.map((c) => c.id));
     columnsAdded.push(...fields.map((f) => f.columnId).filter((id) => !had.has(id)));
   }
@@ -452,9 +510,8 @@ export async function updateFormDefinition(
     },
   });
   // Healed after the write: healing before it changes the file under `expected` and refuses this write with a 409.
-  // Best-effort, like the heal itself: the write already succeeded.
-  await resolvePairedTableId(formEntry, doc.table, { heal: true }).catch(() => {});
-  return { meta, etag: formEtag(await storage.readFreshFormRaw(formEntry.id)), columnsAdded, tableId };
+  if (editable) await confirmTable(formEntry, editable);
+  return { meta, etag: formEtag(await storage.readFreshFormRaw(formEntry.id)), columnsAdded };
 }
 
 /**
@@ -469,7 +526,7 @@ export async function readFormDefinition(formEntry: PageIndexEntry, reader?: Use
   const doc = await storage.readFreshFormDoc(formEntry.id);
   let tableId: string | null = null;
   try {
-    tableId = await resolvePairedTableId(formEntry, doc.table);
+    tableId = (reader && (await editablePairedTable(formEntry, reader))) ?? (await resolvePairedTableId(formEntry, doc.table, { tableId: doc.tableId }));
     if (reader && !roleAtLeast(await effectivePageRole(reader, await storage.requireEntry(tableId)), 'viewer')) tableId = null;
   } catch {
     tableId = null;

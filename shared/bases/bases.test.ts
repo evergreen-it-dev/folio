@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as yamlNS from 'js-yaml';
 import { parseBaseConfig } from './parse';
-import { runBase } from './engine';
+import { formulaProblem, runBase } from './engine';
 import { makeBudget } from './evaluate';
 import { serializeBaseConfig, updateBaseSource } from './writer';
 import { fromFilterNode, parseStatement, printRule, toFilterNode } from './filterModel';
@@ -130,6 +130,19 @@ describe('parse', () => {
     expect(parseBaseConfig('').config).toEqual({ formulas: {}, properties: {}, summaries: {}, views: [] });
   });
 
+  it('reads aliases, and refuses a file that they make far larger than it is', () => {
+    const shared = parseBaseConfig('shared: &f {and: [status == "done"]}\nviews:\n  - {type: table, name: A, filters: *f}\n  - {type: table, name: B, filters: *f}\n');
+    expect(shared.config?.views.map((v) => v.filters)).toEqual([{ and: ['status == "done"'] }, { and: ['status == "done"'] }]);
+    const twice = Array.from({ length: 26 }, (_, i) => `k${i + 1}: &k${i + 1} {and: [*k${i}, *k${i}]}\n`).join('');
+    for (const text of [`k0: &k0 a\n${twice}filters: *k26\n`, `k0: &k0 a\n${twice}views: [{type: table, name: T, other: *k26}]\n`, 'a: &a [*a]\n']) {
+      expect(parseBaseConfig(text)).toMatchObject({ config: null, error: { message: expect.stringMatching(/aliases|nested too deeply/) } });
+      expect(updateBaseSource(text, { formulas: { x: '1' }, properties: {}, summaries: {}, views: [] })).toBe("formulas:\n  x: '1'\n");
+    }
+    // The largest files without an alias are read.
+    for (const text of [`x: [${'0,'.repeat(131_000)}0]`, `x: "${'a'.repeat(262_000)}"`, `x: {${Array.from({ length: 37_000 }, (_, i) => `${i.toString(36).padStart(4, 'a')}: `).join(',')}}`]) expect(parseBaseConfig(text).error).toBeUndefined();
+    expect(parseBaseConfig(`filters: {and: [${'[],'.repeat(500)}]}`).warnings).toHaveLength(100);
+  });
+
   it('reports a broken file with a line, and odd shapes as warnings', () => {
     const bad = parseBaseConfig('views:\n  - type: table\n   name: x\n');
     expect(bad.config).toBeNull();
@@ -232,6 +245,52 @@ views:
     expect(r.rows[0].cells['formula.bad']).toEqual({ t: 'unsupported', v: '.frobnicate()' });
   });
 
+  it('counts the unique values of a long column of texts, dates, links or lists', () => {
+    const rows = Array.from({ length: 5000 }, (_, i): BaseRowData => ({
+      id: `p${i}`, path: `p${i}.md`, title: `P ${i}`, kind: 'doc', size: 1, mtime: 1_700_000_000_000 + i, ctime: null, tags: [], links: [],
+      properties: { text: `Issue #${i}`, link: `[[Person ${i}]]`, list: [`a${i}`, 'b'], number: i % 7 },
+    }));
+    const order = ['note.text', 'note.link', 'note.list', 'note.number', 'file.mtime'];
+    const { config } = parseBaseConfig(JSON.stringify({ views: [{ type: 'table', name: 'T', order, summaries: Object.fromEntries(order.map((id) => [id, 'Unique'])) }] }));
+    const budget = makeBudget();
+    const r = runBase({ config: config!, rows, env: { dateKeys: new Set(), thisRow: null, lookupFile: () => null, nowMs: 0, budget }, canEditRow: () => false, resolveLink: () => null });
+    expect(r.columns.map((c) => c.summary?.value)).toEqual([5000, 5000, 5000, 7, 5000].map((v) => ({ t: 'number', v })));
+    expect(3_000_000 - budget.left).toBeLessThan(100_000);
+  });
+
+  it('charges the budget for the text of the answer', () => {
+    const run = (formulas: Record<string, string>, view: Record<string, unknown> = { order: ['formula.x'] }) => {
+      const { config } = parseBaseConfig(JSON.stringify({ formulas: { big: '"b".repeat(100000)', ...formulas }, views: [{ type: 'table', name: 'T', ...view }] }));
+      const rows = Array.from({ length: 5 }, (_, i): BaseRowData => ({ id: `p${i}`, path: `p${i}.md`, title: 'P', kind: 'doc', size: 1, mtime: 1, ctime: null, tags: [], links: [], properties: { n: i } }));
+      const budget = makeBudget();
+      runBase({ config: config!, rows, env: { dateKeys: new Set(), thisRow: null, lookupFile: () => null, nowMs: 0, budget }, canEditRow: () => false, resolveLink: () => null });
+      return 3_000_000 - budget.left;
+    };
+    const made = 5 * 6250; // the text itself, once for each row
+    expect(run({ x: 'formula.big' })).toBeGreaterThan(2 * made);
+    expect(run({ x: '[formula.big, formula.big, formula.big]' })).toBeGreaterThan(4 * made);
+    expect(run({ x: 'link("https://example.com/" + formula.big.slice(1000), "x")' })).toBeGreaterThan(3.5 * made); // the address of the link too
+    expect(run({ x: '[formula.big, n]' }, { order: ['file.name'], groupBy: 'formula.x' })).toBeGreaterThan(3 * made); // the key of the group and its header
+    expect(run({ x: '"\u0001".repeat(16000)' })).toBeGreaterThan(5 * (1000 + 6000)); // six characters of JSON for each
+    const id = `note.${'c'.repeat(32_000)}`;
+    expect(run({}, { order: [id] })).toBeGreaterThan(6 * 2000); // a long id: the column, and every row again
+    expect(run({}, { order: [id], groupBy: 'n', summaries: { [id]: 'Filled' } })).toBeGreaterThan(11 * 2000); // and every group
+    expect(run({}, { type: 'cards', order: ['file.name'], image: 'formula.big' })).toBeGreaterThan(2 * made);
+    expect(run({}, { filters: 'false', order: Array.from({ length: 50 }, (_, i) => `formula.${'n'.repeat(1600)}${i}`) })).toBeGreaterThan(50 * 200); // why a column cannot be read
+    expect(run({}, { order: ['n'], sort: Array(100).fill('n') })).toBeGreaterThan(5 * 100); // every property read
+    expect(run({}, { order: ['n'], summaries: { n: 'S'.repeat(32_000) } })).toBeGreaterThan(2000);
+    expect(run({ ['c'.repeat(50_000)]: `formula["${'c'.repeat(50_000)}"]`, x: `formula["${'c'.repeat(50_000)}"]` })).toBeGreaterThan(5 * 3000); // an error with a long name
+  });
+
+  it('finds the problem of a formula through the ones it reads, each looked at once', () => {
+    const formulas: Record<string, string> = { f0: '1', f1: '1', bad: 'html("x")', loop: 'formula.back', back: 'formula.loop', viaBad: 'formula.f34 + formula.bad', viaLoop: 'formula.f34 + formula.loop' };
+    for (let i = 2; i <= 34; i++) formulas[`f${i}`] = `formula.f${i - 1} + formula.f${i - 2}`;
+    const config = { formulas, properties: {}, summaries: {}, views: [] };
+    expect(formulaProblem(config, 'f34')).toBeUndefined();
+    expect(formulaProblem(config, 'viaBad')).toBe('html() is not supported');
+    expect(formulaProblem(config, 'viaLoop')).toBe('circular formula: loop');
+  });
+
   it('evaluates a not group as "none of"', () => {
     const r = run({ formulas: {}, properties: {}, summaries: {}, filters: { not: ['file.hasTag("book")', 'file.inFolder("misc")'] }, views: [] });
     expect(r.rows.map((x) => x.id)).toEqual(['c']);
@@ -285,6 +344,12 @@ views:
     expect(reparsed.views[0].sort).toEqual([{ property: 'price', direction: 'DESC' }]);
     expect(reparsed.views[0].rowHeight).toBe('tall');
     expect((yaml.load(next) as Record<string, unknown>).pluginSettings).toEqual({ foo: 1 });
+  });
+
+  it('finds top-level keys with blanks before the colon, quoted or not', () => {
+    const text = 'my key  : 1\n"quoted key" : 2\n\'it\'\'s\'  : 3\nviews:\n  - type: table\n    name: T\n';
+    const { config } = parseBaseConfig(text);
+    expect(updateBaseSource(text, { ...config!, formulas: { x: '1' } })).toBe(`${text}formulas:\n  x: '1'\n`);
   });
 
   it('adds, removes and reorders top-level sections', () => {

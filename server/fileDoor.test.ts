@@ -30,9 +30,9 @@ describe('the one door to the files of a space', () => {
     expect(await users(/\b(shareMayReadFile|publicMayReadFile)\b/)).toEqual(['fileAccess.ts']);
   });
 
-  it('only the git set asks the hidden-pages rule itself; bulk readers ask filesLeftBehind', async () => {
-    // gitRestricted.ts moves over with the held-out-of-git rule (stage 3).
-    expect(await users(/\bfilesOfHiddenPagesOnly\b/)).toEqual(['fileAccess.ts', 'gitRestricted.ts']);
+  it('only the git set and the file list ask the hidden-pages rule itself; bulk readers ask filesLeftBehind', async () => {
+    // gitRestricted.ts moves over with the held-out-of-git rule (stage 3). spaceFiles.ts reads the records in its own query.
+    expect(await users(/\bfilesOfHiddenPagesOnly\b/)).toEqual(['fileAccess.ts', 'gitRestricted.ts', 'spaceFiles.ts']);
   });
 
   it('a new module that builds paths into a space directory is looked at here first', async () => {

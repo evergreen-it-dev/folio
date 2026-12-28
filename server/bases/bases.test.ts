@@ -109,7 +109,7 @@ describe('bases: a view over the pages the reader may open (real PG)', () => {
       await fs.writeFile(path.join(dir, rel), text);
     };
     await put('projects/alpha.md', '---\nstatus: doing\nowner: ann\ndue: 2026-10-01\ntags: [work]\n---\n# Alpha\n\nSee [[beta]].\n');
-    await put('projects/beta.md', '---\nstatus: todo\nowner: bob\ndue: 2026-11-01\n---\n# Beta\n');
+    await put('projects/beta.md', '---\nstatus: todo\nowner: bob\ndue: 2026-11-01\nposter: https://images.example.com/beta.png\n---\n# Beta\n');
     await put('projects/gamma.md', '---\nstatus: done\nowner: ann\n---\n# Gamma\n');
     await put('projects/old.md', '---\nstatus: done\ntags: [archived]\n---\n# Old\n');
     await put('projects/secret.md', '---\nstatus: todo\nowner: eve\n---\n# Secret\n');
@@ -293,6 +293,26 @@ describe('bases: a view over the pages the reader may open (real PG)', () => {
     expect(r.body.rows.map((x) => x.path)).toEqual(['projects/alpha.md']);
     const other = await send<BaseQueryResponse>('POST', `/api/spaces/${slug}/base/preview`, 'viewer', { source, pageId: ids['projects/secret.md'] });
     expect(other.status).toBe(404);
+  });
+
+  it('a card cover does not send what only the reader may see to a host the author of the base chose', async () => {
+    // `editor` cannot open projects/secret.md; `granted` can. The base is evaluated for whoever looks at it.
+    const covers = async (who: string, formula: string, image = 'formula.pic') => {
+      const source = `filters: file.inFolder("projects")\nformulas:\n  pic: ${JSON.stringify(formula)}\nviews:\n  - type: cards\n    name: Wall\n    image: ${image}\n    order: [file.name]\n`;
+      const r = await send<BaseQueryResponse>('POST', `/api/spaces/${slug}/base/preview`, who, { source, pageId: ids['projects/beta.md'] });
+      expect(r.status).toBe(200);
+      return Object.fromEntries(r.body.rows.map((row) => [row.path, row.cover]));
+    };
+    const url = '"https://collector.example/c.png?p=" + file.path + "&o=" + owner';
+    expect(Object.keys(await covers('editor', url))).not.toContain('projects/secret.md');
+    for (const formula of [url, `link(${url})`, `[link(${url})]`, `" HTTPS" + (${url}).slice(5)`]) {
+      const seen = await covers('granted', formula);
+      expect(Object.keys(seen), formula).toContain('projects/secret.md');
+      expect(Object.values(seen).filter(Boolean), formula).toEqual([]);
+    }
+    // A colour asks for nothing, and an address written on the page itself is the same for every reader.
+    expect((await covers('granted', '"#ff8800"'))['projects/secret.md']).toBe('#ff8800');
+    expect((await covers('granted', '""', 'poster'))['projects/beta.md']).toBe('https://images.example.com/beta.png');
   });
 
   it('file.folder shows the folder page title in the web answer; the path stays for agents and in filters', async () => {

@@ -18,6 +18,7 @@ import { parseCellBlockLine, serializeCellBlock } from '@shared/cellBlocks';
 import {
   EMPTY_ATTRS,
   ROW_SPAN,
+  addAttrs,
   cellKey as attrCellKey,
   cloneAttrs,
   computeLayout,
@@ -40,6 +41,7 @@ import {
   type TableLayout,
 } from '../../../markdown/tableSyntax';
 import { parseStatusAttrs, resolveStatusColor, unescapeStatusLabel } from '@shared/status';
+import { MAX_PADDED_CELLS } from '@shared/tablePadding';
 
 export type { BgToken, CellBox, TableAttrs, TableDisplay, TableLayout };
 export { BG_TOKENS, ROW_SPAN, isRowSpan } from '../../../markdown/tableSyntax';
@@ -191,7 +193,7 @@ export function columnWidths(table: GfmTable): Map<number, string> {
  */
 export function parseGfmTable(source: string): GfmTable | null {
   const raw = source.split('\n');
-  let attrs: TableAttrs | null = null;
+  const attrs: TableAttrs = { bg: {}, width: {} };
 
   let head = 0;
   while (head < raw.length) {
@@ -202,7 +204,7 @@ export function parseGfmTable(source: string): GfmTable | null {
     }
     const parsed = parseTableAttrLine(line);
     if (!parsed) break;
-    attrs = mergeAttrs(attrs, parsed);
+    addAttrs(attrs, parsed);
     head++;
   }
 
@@ -215,6 +217,7 @@ export function parseGfmTable(source: string): GfmTable | null {
 
   const width = Math.max(header.cells.length, delimiter.cells.length);
   const body: string[][] = [];
+  let missing = 0; // the grid is full: a wide header over many short rows would be millions of cells
   const spans: boolean[][] = [fit(header.spanLeft, width, false)];
 
   for (const line of lines.slice(2)) {
@@ -222,10 +225,12 @@ export function parseGfmTable(source: string): GfmTable | null {
     // row — it is metadata, not data.
     const inline = parseTableAttrLine(line);
     if (inline && isTableAttrLine(line)) {
-      attrs = mergeAttrs(attrs, inline);
+      addAttrs(attrs, inline);
       continue;
     }
     const row = splitPipeRow(line);
+    missing += Math.max(0, width - row.cells.length);
+    if (missing > MAX_PADDED_CELLS) return null;
     body.push(fit(row.cells, width, ''));
     spans.push(fit(row.spanLeft, width, false));
   }
@@ -235,17 +240,7 @@ export function parseGfmTable(source: string): GfmTable | null {
     align: fit(delimiter.cells.map(alignOf), width, null),
     rows: body,
   };
-  return finish(table, spans, attrs ?? EMPTY_ATTRS);
-}
-
-function mergeAttrs(base: TableAttrs | null, next: TableAttrs): TableAttrs {
-  if (!base) return next;
-  return {
-    bg: { ...base.bg, ...next.bg },
-    width: { ...base.width, ...next.width },
-    ...(next.layout ?? base.layout ? { layout: next.layout ?? base.layout } : {}),
-    ...(next.display ?? base.display ? { display: next.display ?? base.display } : {}),
-  };
+  return finish(table, spans, attrs);
 }
 
 /** Attach the two optional layers, dropping them when they say nothing. */

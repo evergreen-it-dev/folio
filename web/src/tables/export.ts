@@ -1,4 +1,5 @@
 import type { TableColumn, TableDoc, TableRow } from '@shared/contracts';
+import { stringifyDelimited } from '@shared/tables/csv';
 import { formatCellText } from './core';
 
 /**
@@ -29,32 +30,14 @@ export interface ExportInput {
   includeIds?: boolean;
 }
 
-/**
- * RFC 4180 quoting: a field is quoted when it contains the delimiter, a
- * quote or any newline, and embedded quotes are doubled. Applied to the
- * header too — a column named `Goal, Subgoal` would otherwise split the
- * header row and silently shift every column in the importing spreadsheet.
- */
-function csvField(value: string, delimiter: string): string {
-  if (value === '') return '';
-  const needsQuotes = value.includes(delimiter) || value.includes('"') || /[\r\n]/.test(value);
-  if (!needsQuotes) return value;
-  return `"${value.replace(/"/g, '""')}"`;
-}
-
-export function toDelimited({ doc, rows, columns, includeIds }: ExportInput, delimiter: ',' | '\t'): string {
+/** The grid on screen through the shared codec, which quotes the header too and neutralises cells that start a formula. */
+export function toDelimited({ rows, columns, includeIds }: ExportInput, delimiter: ',' | '\t'): string {
   const header = [...columns.map((column) => column.name), ...(includeIds ? ['id'] : [])];
-  const lines = [header.map((cell) => csvField(cell, delimiter)).join(delimiter)];
-  for (const row of rows) {
-    const cells = columns.map((column) =>
-      csvField(formatCellText(column, (row.values[column.id] ?? null) as never), delimiter),
-    );
-    if (includeIds) cells.push(csvField(row.id, delimiter));
-    lines.push(cells.join(delimiter));
-  }
-  // CRLF per RFC 4180. Excel cares; everything else tolerates it.
-  void doc;
-  return `${lines.join('\r\n')}\r\n`;
+  const body = rows.map((row) => [
+    ...columns.map((column) => formatCellText(column, (row.values[column.id] ?? null) as never)),
+    ...(includeIds ? [row.id] : []),
+  ]);
+  return stringifyDelimited([header, ...body], delimiter);
 }
 
 /**

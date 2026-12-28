@@ -86,6 +86,14 @@ export function cloneAttrs(attrs: TableAttrs): TableAttrs {
   };
 }
 
+/** Adds a further metadata line to `attrs`, in place: a table may have thousands of them. */
+export function addAttrs(attrs: TableAttrs, next: TableAttrs): void {
+  Object.assign(attrs.bg, next.bg);
+  Object.assign(attrs.width, next.width);
+  if (next.layout) attrs.layout = next.layout;
+  if (next.display) attrs.display = next.display;
+}
+
 export function hasAttrs(attrs: TableAttrs): boolean {
   return (
     Object.keys(attrs.bg).length > 0 ||
@@ -124,8 +132,9 @@ export function cellKey(row: number, col: number): string {
   return row === HEADER_ROW ? `H${columnLabel(col)}` : `${columnLabel(col)}${row + 1}`;
 }
 
-const BODY_KEY = /^([A-Za-z]+)(\d+)$/;
-const HEADER_KEY = /^[Hh]([A-Za-z]+)$/;
+/** Three letters are 18,278 columns. A few hundred would make a column of `Infinity`, on which `columnLabel` never ends. */
+const BODY_KEY = /^([A-Za-z]{1,3})(\d+)$/;
+const HEADER_KEY = /^[Hh]([A-Za-z]{1,3})$/;
 
 export function parseCellKey(key: string): { row: number; col: number } | null {
   const text = key.trim();

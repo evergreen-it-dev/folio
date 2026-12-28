@@ -33,6 +33,19 @@ import { DEFAULT_GROUP_SYNC, groupSyncFromEnv, groupsColumnValue, normalizeGroup
 
 export const GOOGLE_ISSUER = 'https://accounts.google.com';
 
+/** One issuer, with or without a trailing slash. */
+export function sameIssuer(a: string, b: string): boolean {
+  return a.replace(/\/+$/, '') === b.replace(/\/+$/, '');
+}
+
+/**
+ * A Google token without `hd` for an address outside Gmail: a personal account whose address was confirmed once, by
+ * whoever held it then. It must not open or link an account by that address (sso.ts, mcpJwt.ts).
+ */
+export function isPersonalGoogleAccount(issuer: string, hd: unknown, email: string | null | undefined): boolean {
+  return sameIssuer(issuer, GOOGLE_ISSUER) && !hd && !/@(gmail|googlemail)\.com$/i.test(email ?? '');
+}
+
 export interface AuthProvider {
   id: string;
   slug: string;
@@ -525,6 +538,10 @@ export async function updateProvider(id: string, patch: Partial<ProviderInput>):
     patch = { ...patch, issuer: samlCols.issuer, clientId: samlCols.clientId, clientSecret: undefined };
   }
   const secretChange = patch.clientSecret !== undefined;
+  // The client secret is write-only: kept across a new issuer, it would be sent to whoever answers there.
+  if (current.hasClientSecret && !secretChange && patch.issuer?.trim() && patch.issuer.trim() !== current.issuer) {
+    throw badRequest('enter the client secret again to change the issuer URL');
+  }
   const secretEnc = patch.clientSecret ? encryptOrRefuse(patch.clientSecret) : null;
   try {
     const row = await queryOne<ProviderRow>(

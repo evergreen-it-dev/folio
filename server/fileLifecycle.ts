@@ -2,10 +2,12 @@
  * Records follow the bytes through what Folio does with files (docs/spec-file-owners.md §4): moves, the trash and back,
  * purge, copies, and a space that is deleted and restored.
  */
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { User } from '../shared/contracts.js';
 import { query, queryOne, type Query } from './db/pool.js';
 import * as lateWrite from './cluster/lateWrite.js';
+import { conflict } from './errors.js';
 import { linkTargetsOf, pageReferences } from './fileAccess.js';
 import { mayGrant, pathKey, type FileRecord } from './fileOwners.js';
 import * as storage from './storage.js';
@@ -31,6 +33,12 @@ function placeOf(abs: string): { space: string; path: string } | undefined {
   return rel.startsWith(`${root}/`) ? { space, path: rel.slice(root.length + 1) } : undefined;
 }
 
+/** Whether both paths name one entry of one folder, as two spellings do on a volume that ignores letter case. A link and what it leads to are two: a rename moves only the link. */
+async function isSameEntry(a: string, b: string): Promise<boolean> {
+  const [left, right] = await Promise.all([a, b].map((abs) => fs.lstat(abs).catch(() => null)));
+  return !!left && !!right && left.ino === right.ino && left.dev === right.dev;
+}
+
 /** The records of the file, or of the folder's files, at `from` now speak about `to`. */
 async function moveRecords(from: string, to: string): Promise<void> {
   const source = placeOf(from);
@@ -39,12 +47,37 @@ async function moveRecords(from: string, to: string): Promise<void> {
   if (!source || !target || !source.path || !target.path) return;
   const space = source.path.startsWith(`${TRASHED}/`) ? target.space : source.space;
   const key = pathKey(source.path);
-  const moved = await query<{ id: string; path: string }>(
+  const alike = await query<{ id: string; path: string }>(
     "SELECT id, path FROM page_files WHERE space_slug = $1 AND (path_key = $2 OR left(path_key, length($2) + 1) = $2 || '/')",
     [space, key],
   );
+  // On a case-sensitive volume `hr/` and `HR/` are two folders with one key: only what is in the one that moves goes with it.
+  const depth = source.path.split('/').length;
+  const spellings = new Map<string, boolean>([[source.path, true]]);
+  const moved: typeof alike = [];
+  for (const record of alike) {
+    const place = record.path.split('/').slice(0, depth).join('/');
+    if (!spellings.has(place)) spellings.set(place, await isSameEntry(path.join(storage.getSpaceDir(space), place), from));
+    if (spellings.get(place)) moved.push(record);
+  }
+  const nextOf = (record: { path: string }) => [target.path, ...record.path.split('/').slice(depth)].join('/');
+  // Nor may a record take the place of one, under another spelling there, whose file exists.
+  const met = await query<{ path: string }>('SELECT path FROM page_files WHERE space_slug = $1 AND path_key = ANY($2::text[]) AND id <> ALL($3::bigint[])', [
+    space,
+    moved.map((record) => pathKey(nextOf(record))),
+    moved.map((record) => record.id),
+  ]);
+  const goals = new Set(moved.map(nextOf));
+  for (const other of met) {
+    const there = await fs.lstat(path.join(storage.getSpaceDir(space), other.path)).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return null;
+      throw err;
+    });
+    if (goals.has(other.path) || !there) continue;
+    throw conflict('a folder whose name differs only in letter case has a file of the same name');
+  }
   for (const record of moved) {
-    const next = `${target.path}${record.path.slice(source.path.length)}`;
+    const next = nextOf(record);
     // A record left behind at the destination speaks of a file that is not there: the moved one takes its place.
     await query('DELETE FROM page_files WHERE space_slug = $1 AND path_key = $2 AND id <> $3', [space, pathKey(next), record.id]);
     await query('UPDATE page_files SET path = $2, path_key = $3 WHERE id = $1', [record.id, next, pathKey(next)]);
@@ -62,10 +95,34 @@ export async function renameWithRecords(from: string, to: string, rename: (from:
   }
 }
 
-/** The files of these pages are with the deletion `trashId` from now: it speaks for a page no rule of the item names. */
+/** The files of these pages are with the deletion `trashId` from now: it speaks for a page no rule of the item names. What an earlier deletion took stays with that one. */
 export async function noteTrashedOwners(space: string, pageIds: readonly string[], trashId: string): Promise<void> {
-  await query('UPDATE page_files SET owner_trash_id = $3 WHERE space_slug = $1 AND owner_page_id = ANY($2::text[])', [space, pageIds, trashId]);
-  await query('UPDATE page_file_grants g SET trash_id = $3 FROM page_files f WHERE g.file_id = f.id AND f.space_slug = $1 AND g.page_id = ANY($2::text[])', [space, pageIds, trashId]);
+  await query('UPDATE page_files SET owner_trash_id = $3 WHERE space_slug = $1 AND owner_page_id = ANY($2::text[]) AND owner_trash_id IS NULL', [space, pageIds, trashId]);
+  await query('UPDATE page_file_grants g SET trash_id = $3 FROM page_files f WHERE g.file_id = f.id AND f.space_slug = $1 AND g.page_id = ANY($2::text[]) AND g.trash_id IS NULL', [space, pageIds, trashId]);
+}
+
+/**
+ * Before the pages of a restore are indexed: a page that has one of their ids by now is another page, and the restored one
+ * gets a new id. The files that were restricted go to nobody, and the grants go. `trashId`: only what that deletion took.
+ */
+export async function sealTaken(space: string, trashId: string | null, run: Query): Promise<void> {
+  const taken = (column: string) => `(EXISTS (SELECT 1 FROM pages_index p WHERE p.id = ${column}) OR EXISTS (SELECT 1 FROM page_access a WHERE a.page_id = ${column}))`;
+  await run(
+    `UPDATE page_files SET owner_page_id = NULL, owner_trash_id = NULL
+      WHERE space_slug = $1 AND ($2::uuid IS NULL OR owner_trash_id = $2) AND was_restricted AND ${taken('owner_page_id')}`,
+    [space, trashId],
+  );
+  await run(
+    `DELETE FROM page_file_grants g USING page_files f
+      WHERE g.file_id = f.id AND f.space_slug = $1 AND ($2::uuid IS NULL OR g.trash_id = $2) AND ${taken('g.page_id')}`,
+    [space, trashId],
+  );
+}
+
+/** An item goes because its files are gone, not by a purge: the restricted files it took belong to nobody, and its grants go. No file is deleted, for the trash may only be out of reach. */
+export async function sealFilesOfItem(trashId: string, run: Query): Promise<void> {
+  await run('UPDATE page_files SET owner_page_id = NULL, owner_trash_id = NULL WHERE owner_trash_id = $1 AND was_restricted', [trashId]);
+  await run('DELETE FROM page_file_grants WHERE trash_id = $1', [trashId]);
 }
 
 /** After a restore: what belonged to a deletion whose item is gone belongs to its page again. */
@@ -282,4 +339,5 @@ export async function restoreFileRecords(space: string, snapshot: readonly FileR
       ]);
     }
   }
+  await sealTaken(space, null, run);
 }

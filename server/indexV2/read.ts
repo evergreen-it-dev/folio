@@ -6,8 +6,8 @@
  *  - backlinks, tags, unresolved links and orphans count only SOURCE pages the
  *    caller may read; `_templates/` sources are left out (a template is not
  *    content);
- *  - an outbound link whose target page the caller may not read is reported the
- *    way a missing page is (kind 'unresolved', no id, no fragment check, the
+ *  - an outbound link whose target (page or file) the caller may not read is reported the
+ *    way a missing one is (kind 'unresolved', no id, no fragment check, the
  *    path as written) — the MCP "page not found" rule: a closed page and a page
  *    that does not exist look the same.
  */
@@ -26,8 +26,8 @@ import type {
   UnresolvedLinksResponse,
 } from '../../shared/contracts.js';
 import { query, queryOne } from '../db/pool.js';
-import { sqlParam, visiblePagesSql, type PageViewer } from '../accessSql.js';
-import { APP_LINK_SHAPE, isWikiSyntax, unresolvedWikiPath } from './resolve.js';
+import { publishedTagsSql, sqlParam, visiblePagesSql, type PageViewer } from '../accessSql.js';
+import { closedLinks } from '../closedLinks.js';
 
 const ORDER_SENTINEL = Number.MAX_SAFE_INTEGER;
 
@@ -101,6 +101,7 @@ export async function getVisibleBacklinks(targetPageId: string, viewer: PageView
 interface LinkRow {
   target_path: string;
   link_path: string;
+  id: string;
   target_page_id: string | null;
   syntax: LinkSyntax;
   kind: LinkKind;
@@ -110,37 +111,32 @@ interface LinkRow {
   display_text: string | null;
   line: number;
   context: string;
-  target_visible: boolean;
+  space_slug: string;
 }
 
 /**
  * The typed outbound links of a page, for what `viewer` may read (the route checks the page itself). A target the
- * viewer cannot read is reported like a missing one — kind 'unresolved', no id, no fragment check, the path as
- * written. Used by GET /api/pages/:id/meta (inside PageMetadata) and by the public site's /links route, which
- * sends ONLY this.
+ * viewer cannot read, page or file, is reported like a missing one (closedLinks.ts) — kind 'unresolved', no id, no
+ * fragment check, the path as written. Used by GET /api/pages/:id/meta (inside PageMetadata) and by the public site's
+ * /links route, which sends ONLY this. `viewer` null: a share guest, whose route asks for each file itself.
  */
-export async function getPageLinks(pageId: string, viewer: PageViewer): Promise<PageLinkRef[]> {
-  const linkParams: unknown[] = [pageId];
-  // A link target is "seen" by the same rules as any page, templates included (a link to one is a real link).
-  const targetVisible = visiblePagesSql('t', viewer, linkParams);
+export async function getPageLinks(pageId: string, viewer: PageViewer | null): Promise<PageLinkRef[]> {
   const linkRows = await query<LinkRow>(
-    `SELECT l.target_path, l.link_path, l.target_page_id, l.syntax, l.kind, l.fragment, l.fragment_kind, l.fragment_resolved,
-            l.display_text, l.line, l.context,
-            (t.id IS NOT NULL AND ${targetVisible}) AS target_visible
-       FROM page_links l
-       LEFT JOIN pages_index t ON t.id = l.target_page_id
+    `SELECT l.id, l.target_path, l.link_path, l.target_page_id, l.syntax, l.kind, l.fragment, l.fragment_kind, l.fragment_resolved,
+            l.display_text, l.line, l.context, s.space_slug
+       FROM page_links l JOIN pages_index s ON s.id = l.source_page_id
       WHERE l.source_page_id = $1
       ORDER BY l.line, l.id`,
-    linkParams,
+    [pageId],
   );
+  if (linkRows.length === 0) return [];
+  const closed = await closedLinks(linkRows[0].space_slug, viewer, [pageId]);
   const links: PageLinkRef[] = linkRows.map((l) => {
-    const hidden = l.kind === 'page' && !l.target_visible;
+    const hidden = closed.get(l.id);
     return {
       // The path as written is not a leak, even for a target the caller cannot read; the reading view matches wikilinks by it.
       linkPath: l.link_path,
-      // A hidden app link (`/s/<space>/p/<id>`) was resolved BY ID: its target_path is the closed page's path, which
-      // the link as written does not say — report the route as written instead.
-      targetPath: hidden ? (isWikiSyntax(l.syntax) ? unresolvedWikiPath(l.link_path) : APP_LINK_SHAPE.test(l.link_path) ? l.link_path : l.target_path) : l.target_path,
+      targetPath: hidden ? hidden.targetPath : l.target_path,
       targetPageId: hidden ? null : l.target_page_id,
       syntax: l.syntax,
       kind: hidden ? 'unresolved' : l.kind,
@@ -160,7 +156,7 @@ export async function getPageMetadata(page: { id: string; space: string; relPath
   const row = await queryOne<{ frontmatter: Record<string, unknown> | null; meta_version: number }>('SELECT frontmatter, meta_version FROM pages_index WHERE id = $1', [page.id]);
   const headings = await query<PageHeading>('SELECT level, text, slug, line FROM page_headings WHERE page_id = $1 ORDER BY position', [page.id]);
   const blocks = await query<{ blockId: string; line: number }>('SELECT block_id AS "blockId", line FROM page_blocks WHERE page_id = $1 ORDER BY line, block_id', [page.id]);
-  const tags = await query<PageTagRef>(`SELECT tag, source, line FROM page_tags WHERE page_id = $1 ORDER BY (source = 'body'), line NULLS FIRST, tag`, [page.id]);
+  const tags = await query<PageTagRef>(`SELECT tag, source, line FROM page_tags WHERE page_id = $1${publishedTagsSql('page_tags', viewer)} ORDER BY (source = 'body'), line NULLS FIRST, tag`, [page.id]);
 
   const links = await getPageLinks(page.id, viewer);
 
@@ -181,7 +177,7 @@ export async function getPageMetadata(page: { id: string; space: string; relPath
     headings,
     blocks,
     tags,
-    properties: row?.frontmatter ?? {},
+    properties: viewer.kind === 'public' ? {} : (row?.frontmatter ?? {}),
     links,
     backlinkCount: count?.n ?? 0,
     metaVersion: row?.meta_version ?? 0,
@@ -229,18 +225,21 @@ export async function listSpaceTagCounts(space: string, viewer: PageViewer): Pro
          SELECT array_to_string((string_to_array(t.tag, '/'))[1:n], '/') AS node
            FROM generate_series(1, cardinality(string_to_array(t.tag, '/'))) AS n
        ) a
-      WHERE p.space_slug = $1 AND ${visible}
+      WHERE p.space_slug = $1 AND ${visible}${publishedTagsSql('t', viewer)}
       GROUP BY a.node
       ORDER BY a.node`,
     params,
   );
 }
 
-/** GET /api/spaces/:space/unresolved-links: links to nothing, from sources the caller may read; by target path, then source path. */
+/** GET /api/spaces/:space/unresolved-links: links to nothing, or to what the caller may not open, from sources they may read; by target path, then source path. */
 export async function listUnresolvedLinks(space: string, viewer: PageViewer, page: { limit: number; offset: number }): Promise<UnresolvedLinksResponse> {
-  const params: unknown[] = [space];
+  // Sorted by what is shown: the place of a closed target in the list must not tell its path.
+  const closed = [...(await closedLinks(space, viewer))];
+  const params: unknown[] = [space, closed.map(([id]) => id), closed.map(([, link]) => link.targetPath)];
   const visible = visiblePagesSql('p', viewer, params, { excludeTemplates: true });
-  const from = `FROM page_links l JOIN pages_index p ON p.id = l.source_page_id WHERE p.space_slug = $1 AND l.kind = 'unresolved' AND ${visible}`;
+  const from = `FROM page_links l JOIN pages_index p ON p.id = l.source_page_id LEFT JOIN unnest($2::bigint[], $3::text[]) AS c(id, target_path) ON c.id = l.id
+      WHERE p.space_slug = $1 AND (l.kind = 'unresolved' OR c.id IS NOT NULL) AND ${visible}`;
   const total = await queryOne<{ n: number }>(`SELECT COUNT(*)::int AS n ${from}`, params);
   const listParams = [...params];
   const limit = sqlParam(listParams, page.limit);
@@ -255,9 +254,9 @@ export async function listUnresolvedLinks(space: string, viewer: PageViewer, pag
     line: number;
     context: string;
   }>(
-    `SELECT p.id AS source_id, p.path AS source_path, p.title AS source_title, l.target_path, l.syntax, l.fragment, l.line, l.context
+    `SELECT p.id AS source_id, p.path AS source_path, p.title AS source_title, coalesce(c.target_path, l.target_path) AS target_path, l.syntax, l.fragment, l.line, l.context
        ${from}
-      ORDER BY l.target_path, p.path, l.line, l.id
+      ORDER BY coalesce(c.target_path, l.target_path), p.path, l.line, l.id
       LIMIT ${limit} OFFSET ${offset}`,
     listParams,
   );

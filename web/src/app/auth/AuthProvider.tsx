@@ -88,7 +88,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
     queryKey: ['auth', 'state'],
     queryFn: api.getAuthState,
   });
-  useOfflineReaderSession(auth);
+  const ended = useOfflineReaderSession(auth);
   const { data, isLoading, isError, refetch } = auth;
 
   // Round 10: brings a device that's never set localStorage in line with the
@@ -131,7 +131,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
     },
   });
 
-  if (isLoading) {
+  if (isLoading || ended) {
     return <CenteredMessage>{t('auth.loading')}</CenteredMessage>;
   }
 

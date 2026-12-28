@@ -27,5 +27,9 @@ export const TODO_LENGTH = 'TODO'.length;
  * carry different hrefs, reach the same answer.
  */
 export function isBareAddressText(value: string): boolean {
-  return /^(?:(?:https?|ftp):\/\/|www\.)\S*$/i.test(value) || /^\S+@\S+\.\S+$/.test(value);
+  if (/\s/.test(value)) return false;
+  if (/^(?:(?:https?|ftp):\/\/|www\.)/i.test(value)) return true;
+  // `\S+@\S+\.\S+` by position: as a pattern it takes cubic time on a run of `@.`.
+  const at = value.indexOf('@', 1);
+  return at > 0 && value.lastIndexOf('.', value.length - 2) > at + 1;
 }

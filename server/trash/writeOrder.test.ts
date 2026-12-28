@@ -26,9 +26,8 @@ import { __setTrashRootForTests } from './paths.js';
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   const rename = vi.fn(actual.rename);
-  const readFile = vi.fn(actual.readFile);
-  // propsSidecar reads through the default export.
-  return { ...actual, rename, readFile, default: { ...actual, rename, readFile } };
+  const open = vi.fn(actual.open);
+  return { ...actual, rename, open, default: { ...actual, rename, open } };
 });
 vi.mock('../db/pool.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../db/pool.js')>();
@@ -122,7 +121,7 @@ function onClientQuery(match: (sql: string) => boolean, hook: ClientHook): void 
 
 function resetMocks(): void {
   vi.mocked(fs.rename).mockImplementation(realFs.rename);
-  vi.mocked(fs.readFile).mockImplementation(realFs.readFile);
+  vi.mocked(fs.open).mockImplementation(realFs.open);
   vi.mocked(pool.query).mockImplementation(recordingQuery);
   vi.mocked(pool.queryOne).mockImplementation(recordingQueryOne);
   vi.mocked(pool.getPool).mockImplementation(trackingPool);
@@ -588,13 +587,13 @@ describe('trash write order and space locks', () => {
       const spaceRoot = storage.getSpaceDir(slug);
       await propsSidecar.putSidecarText(spaceRoot, page.path, 'status: draft\n');
       let failed = 0;
-      vi.mocked(fs.readFile).mockImplementation((async (p: Parameters<typeof realFs.readFile>[0], opts?: Parameters<typeof realFs.readFile>[1]) => {
-        if (failed === 0 && String(p).endsWith(`${page.path}${propsSidecar.SIDECAR_SUFFIX}`)) {
+      vi.mocked(fs.open).mockImplementation((async (...args: Parameters<typeof realFs.open>) => {
+        if (failed === 0 && String(args[0]).endsWith(`${page.path}${propsSidecar.SIDECAR_SUFFIX}`)) {
           failed++;
           throw forced('read sidecar');
         }
-        return realFs.readFile(p, opts);
-      }) as typeof realFs.readFile);
+        return realFs.open(...args);
+      }) as typeof realFs.open);
       const trashId = await storage.deletePage(page.id, admin.id, allowDelete);
       expect(failed).toBe(1);
       const row = (await rowById(trashId))!;

@@ -11,11 +11,10 @@
  * Access is accessSql.ts's visiblePagesSql, the same rules as search:
  *  - a node is a page the caller may open; `_templates/` and folder rows are
  *    never nodes;
- *  - a link to a page the caller may NOT open is left out entirely — no node,
- *    no ghost, no edge, not counted in a degree. (getPageLinks reports such a
- *    link as "unresolved" with the path as written; the graph shows nothing,
- *    so a ghost cannot hint that a closed page exists.) Only links the index
- *    itself found no target for become ghost nodes;
+ *  - a link to a page or file the caller may NOT open is a link to nothing, as
+ *    in getPageLinks: no node of its own, and with `unresolved` a ghost by the
+ *    path as written, like that of a missing page (closedLinks.ts). Leaving it
+ *    out there would tell the two apart;
  *  - tags, files and ghosts hang off readable pages only, so a tag used only
  *    on closed pages is not a node.
  *
@@ -36,7 +35,8 @@
 import type { GraphDirection, GraphEdge, GraphNode, GraphOptions, GraphResponse, PageKind, PageStatus } from '../shared/contracts.js';
 import { GRAPH_PAGE_LIMIT } from '../shared/contracts.js';
 import { query } from './db/pool.js';
-import { sqlParam, visiblePagesSql, type PageViewer } from './accessSql.js';
+import { publishedTagsSql, sqlParam, visiblePagesSql, type PageViewer } from './accessSql.js';
+import { closedLinks } from './closedLinks.js';
 import { relPathStem } from './storage.js';
 
 export const DEFAULT_GRAPH_OPTIONS: GraphOptions = { tags: false, files: false, unresolved: false, orphans: true, tree: false };
@@ -186,11 +186,12 @@ function baseName(path: string, stripMd: boolean): string {
 
 /**
  * Nodes and edges for an already ACL-checked set of pages (`pages`, in the order the answer keeps): page→page
- * edges inside the set, the pages' tags, and — per `options` — tag, file and ghost nodes. Four queries at most.
+ * edges inside the set, the pages' tags, and — per `options` — tag, file and ghost nodes. A handful of queries.
  */
 async function buildGraph(
   pages: PageRow[],
   options: GraphOptions,
+  viewer: PageViewer,
   home: { space: string; parents?: Map<string, string> },
 ): Promise<{ nodes: GraphNode[]; edges: GraphEdge[] }> {
   const ids = pages.map((p) => p.id);
@@ -208,18 +209,21 @@ async function buildGraph(
     [ids],
   );
   const tagRows = await query<{ page_id: string; tag: string }>(
-    `SELECT DISTINCT t.page_id, t.tag FROM page_tags t JOIN unnest($1::text[]) AS v(id) ON v.id = t.page_id ORDER BY 1, 2`,
+    `SELECT DISTINCT t.page_id, t.tag FROM page_tags t JOIN unnest($1::text[]) AS v(id) ON v.id = t.page_id${publishedTagsSql('t', viewer)} ORDER BY 1, 2`,
     [homeIds],
   );
   const extraKinds = [options.files ? 'asset' : null, options.unresolved ? 'unresolved' : null].filter((k): k is string => k !== null);
+  const closed = extraKinds.length ? [...(await closedLinks(home.space, viewer, homeIds))] : [];
   const extraRows = extraKinds.length
     ? await query<{ s: string; kind: 'asset' | 'unresolved'; path: string; n: number }>(
-        `SELECT l.source_page_id AS s, l.kind, l.target_path AS path, COUNT(*)::int AS n
-           FROM page_links l
-           JOIN unnest($1::text[]) AS v(id) ON v.id = l.source_page_id
-          WHERE l.kind = ANY($2::text[]) AND l.target_path <> ''
+        `SELECT x.s, x.kind, x.path, COUNT(*)::int AS n
+           FROM (SELECT l.source_page_id AS s, CASE WHEN c.id IS NULL THEN l.kind ELSE 'unresolved' END AS kind, coalesce(c.path, l.target_path) AS path
+                   FROM page_links l
+                   JOIN unnest($1::text[]) AS v(id) ON v.id = l.source_page_id
+                   LEFT JOIN unnest($3::bigint[], $4::text[]) AS c(id, path) ON c.id = l.id) x
+          WHERE x.kind = ANY($2::text[]) AND x.path <> ''
           GROUP BY 1, 2, 3`,
-        [homeIds, extraKinds],
+        [homeIds, extraKinds, closed.map(([id]) => id), closed.map(([, link]) => link.targetPath)],
       )
     : [];
 
@@ -312,7 +316,7 @@ export async function getSpaceGraph(space: string, viewer: PageViewer, options: 
       )
     : [];
   const parents = options.tree ? treeParents(rows) : undefined;
-  const graph = await buildGraph([...rows, ...cross], options, { space, parents });
+  const graph = await buildGraph([...rows, ...cross], options, viewer, { space, parents });
   return { ...graph, totalPages, truncated: totalPages > rows.length, limit };
 }
 
@@ -393,7 +397,7 @@ export async function getLocalGraph(
   const rows = await query<PageRow>(`SELECT ${PAGE_COLUMNS} FROM pages_index p WHERE p.id = ANY($1::text[]) AND p.kind <> 'folder' AND ${visible}`, params);
   const byId = new Map(rows.map((r) => [r.id, r]));
   const pages = kept.map((id) => byId.get(id)).filter((r): r is PageRow => r !== undefined);
-  const graph = await buildGraph(pages, { ...opts.options, orphans: true }, { space: center.space, parents });
+  const graph = await buildGraph(pages, { ...opts.options, orphans: true }, viewer, { space: center.space, parents });
   // A neighbourhood always keeps its centre; `orphans: false` drops only what hangs on nothing.
   const nodes = opts.options.orphans ? graph.nodes : graph.nodes.filter((n) => n.degree > 0 || n.id === center.id);
   return { nodes, edges: graph.edges, totalPages, truncated: totalPages > kept.length, limit, center: center.id };

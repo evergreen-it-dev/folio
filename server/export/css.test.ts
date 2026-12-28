@@ -110,3 +110,29 @@ describe('header/footer templates', () => {
     expect(out).toContain('2026-08-27');
   });
 });
+
+describe('a hostile header or footer template', () => {
+  const timed = (fn: () => void): number => {
+    const start = performance.now();
+    fn();
+    return performance.now() - start;
+  };
+
+  it.each([
+    ['<base ', 160_000],
+    ['<base', 160_000],
+    ['<script>', 400_000],
+  ])('takes linear time on a header that repeats %j', (unit, length) => {
+    expect(timed(() => sanitizeHeaderFooterHtml(unit.repeat(length / unit.length)))).toBeLessThan(1_000);
+  });
+
+  it('what is not closed is taken out up to the end, as a browser reads it', () => {
+    expect(sanitizeHeaderFooterHtml('<b>ok</b><link href=//evil.example/x')).toBe('<b>ok</b>');
+    expect(sanitizeHeaderFooterHtml('a<SCRIPT>b</script >c<script>d')).toBe('acd');
+  });
+
+  it('a title with dollar signs is put into the header as written', () => {
+    const ctx = { title: '$` $& $1', space: "$'", date: '2026-01-02' };
+    expect(renderHeaderFooterTemplate('<b>{{title}}</b>{{space}}', ctx)).toBe("<b>$` $&amp; $1</b>$'");
+  });
+});

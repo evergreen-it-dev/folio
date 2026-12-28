@@ -25,6 +25,7 @@ import {
   placeBoundText,
   textEl,
   textMetrics,
+  textWidth,
   type ExcalidrawElement,
   type ExcalidrawScene,
 } from './confluenceWhiteboard.js';
@@ -171,9 +172,10 @@ function clipToHeight(m: ReturnType<typeof textMetrics>, fontSize: number, maxWi
   const lineHeight = m.height / Math.max(1, lines.length);
   const keep = Math.max(1, Math.floor(maxHeight / lineHeight));
   const kept = lines.slice(0, keep);
-  let last = kept[kept.length - 1] ?? '';
-  while (last && textMetrics(`${last}…`, fontSize).width > maxWidth) last = Array.from(last).slice(0, -1).join('');
-  kept[kept.length - 1] = `${last.replace(/\s+$/u, '')}…`;
+  const last = Array.from(kept[kept.length - 1] ?? '');
+  let width = textWidth(`${last.join('')}…`, fontSize);
+  while (last.length && width > maxWidth) width -= textWidth(last.pop()!, fontSize);
+  kept[kept.length - 1] = `${last.join('').trimEnd()}…`;
   const text = kept.join('\n');
   const clipped = textMetrics(text, fontSize);
   return { text, width: Math.min(clipped.width, maxWidth), height: kept.length * lineHeight };
@@ -352,11 +354,11 @@ export function buildSceneFromSketch(sketch: BoardSketch | BoardSketchWithImages
     const bindable = (e: ExcalidrawElement) => e.type !== 'frame' && e.type !== 'text' && e.type !== 'image';
     if (bindable(fromEl)) {
       el.startBinding = { elementId: fromEl.id, focus: 0, gap: 4, ...fixedPointOf(elbowed, fromFrac) };
-      fromEl.boundElements = [...(fromEl.boundElements ?? []), { id: el.id, type: 'arrow' }];
+      (fromEl.boundElements ??= []).push({ id: el.id, type: 'arrow' });
     }
     if (bindable(toEl)) {
       el.endBinding = { elementId: toEl.id, focus: 0, gap: 4, ...fixedPointOf(elbowed, toFrac) };
-      toEl.boundElements = [...(toEl.boundElements ?? []), { id: el.id, type: 'arrow' }];
+      (toEl.boundElements ??= []).push({ id: el.id, type: 'arrow' });
     }
     elements.push(el);
 

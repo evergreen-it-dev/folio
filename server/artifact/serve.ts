@@ -19,11 +19,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { ARTIFACT_CDN_ALLOWLIST } from '../../shared/contracts.js';
+import * as session from '../auth/session.js';
+import { findUserById } from '../auth/store.js';
+import { shareIdGrantsPage } from '../export/shareScope.js';
+import { isPublicPage } from '../publicSites.js';
 import * as storage from '../storage.js';
 import { readBundleInfo, resolveBundleFile } from './bundle.js';
-import { FOLIO_RESERVED_DIR, scriptJson } from './manifest.js';
+import { ARTIFACT_MANIFEST_FILE, FOLIO_RESERVED_DIR, scriptJson } from './manifest.js';
 import { readArtifactState } from './state.js';
-import { artifactsOrigin, verifyArtifactToken } from './token.js';
+import { artifactsOrigin, verifyArtifactToken, type ArtifactTokenClaims } from './token.js';
 
 const CDN = ARTIFACT_CDN_ALLOWLIST.join(' ');
 
@@ -145,6 +149,15 @@ function fail(reply: FastifyReply, status: number, message: string): FastifyRepl
   return reply.status(status).headers(ARTIFACT_HEADERS).header('cache-control', 'no-store').type('text/plain; charset=utf-8').send(message);
 }
 
+/** Whether the reader a token was made for may still open the page: the token itself outlives a removal, a revoked link and a restriction. */
+async function stillReads(claims: ArtifactTokenClaims, entry: storage.PageIndexEntry): Promise<boolean> {
+  if (claims.userId) {
+    const user = await findUserById(claims.userId);
+    return user !== undefined && (await session.effectivePageRole(user, entry)) !== undefined;
+  }
+  return claims.shareId ? shareIdGrantsPage(claims.shareId, entry.id) : isPublicPage(entry);
+}
+
 export function registerArtifactServeRoutes(app: FastifyInstance): void {
   // One wildcard, split here: a token is longer than the router's 100-character limit for a `:param`.
   app.get('/art/*', async (request, reply) => {
@@ -152,10 +165,12 @@ export function registerArtifactServeRoutes(app: FastifyInstance): void {
     const slash = wildcard.indexOf('/');
     const token = slash === -1 ? wildcard : wildcard.slice(0, slash);
     const rest = slash === -1 ? '' : wildcard.slice(slash + 1);
+    const expired = () => fail(reply, 403, 'This artifact link has expired. Reload the page in Folio.');
     const claims = verifyArtifactToken(token);
-    if (!claims) return fail(reply, 403, 'This artifact link has expired. Reload the page in Folio.');
+    if (!claims) return expired();
     const entry = await storage.getEntry(claims.pageId);
     if (!entry || entry.kind !== 'artifact') return fail(reply, 404, 'not found');
+    if (!(await stillReads(claims, entry))) return expired();
     const rel = (rest ?? '').replace(/^\/+/, '');
 
     if (rel === `${FOLIO_RESERVED_DIR}/bridge.js`) {
@@ -167,7 +182,8 @@ export function registerArtifactServeRoutes(app: FastifyInstance): void {
         .send(code);
     }
 
-    const abs = await resolveBundleFile(entry.absPath, rel);
+    // The manifest names the source and the properties, which the page shows to signed-in readers only.
+    const abs = rel.toLowerCase() === ARTIFACT_MANIFEST_FILE ? null : await resolveBundleFile(entry.absPath, rel);
     if (!abs) return fail(reply, 404, 'not found');
     const info = await readBundleInfo(entry.absPath);
     reply.headers(ARTIFACT_HEADERS).type(artifactContentType(rel));

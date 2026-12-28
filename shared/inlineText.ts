@@ -21,7 +21,6 @@
  * Plain TS, no DOM: importable from `web` and `server` alike.
  */
 import type { Heading, PhrasingContent, Root, Text } from 'mdast';
-import remarkGfm from 'remark-gfm';
 import remarkParse from 'remark-parse';
 import { unified } from 'unified';
 import {
@@ -32,6 +31,7 @@ import {
   type HighlightTextAdapter,
 } from './highlight.js';
 import { flattenCellBlocks } from './cellBlocks.js';
+import remarkGfm from './remarkGfm.js';
 import { DECODED_STATUS_RE, cleanStatusLabel } from './status.js';
 import { remarkUnderline } from './underline.js';
 
@@ -107,6 +107,8 @@ function makeParser() {
 
 /** Characters that can start any inline markup; a line without one is already plain. */
 const MAY_HAVE_MARKUP = /[\\*_~=+`[\]<>&:!]/;
+/** The time to parse one line of emphasis grows with the square of its length: a longer line keeps its markup. */
+const MAX_PARSED_CHARS = 1_000;
 
 /**
  * Plain text of one line of inline markdown — the text of an ATX heading, as
@@ -116,7 +118,7 @@ const MAY_HAVE_MARKUP = /[\\*_~=+`[\]<>&:!]/;
  */
 export function inlineMarkdownToPlainText(markdown: string): string {
   const line = markdown.trim();
-  if (!MAY_HAVE_MARKUP.test(line) || line.includes('\n')) return line;
+  if (line.length > MAX_PARSED_CHARS || !MAY_HAVE_MARKUP.test(line) || line.includes('\n')) return line;
   const tree = (parser ??= makeParser().freeze()).parse(`# ${line}`) as Root;
   const heading = tree.children.length === 1 ? tree.children[0] : undefined;
   if (!heading || heading.type !== 'heading') return line;

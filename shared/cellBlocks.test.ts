@@ -30,6 +30,8 @@ describe('cell block directives', () => {
     expect(flattenCellBlocks('| :h1[Plan]<br>:quote[said \\] so]<br>x |')).toBe('| Plan<br>said ] so<br>x |');
     expect(stripStatusDirectives(':h2[A] :status[B]')).toBe('A B');
     expect(flattenCellBlocks('no directives here')).toBe('no directives here');
+    expect(flattenCellBlocks(':h1[open :h2[a [b] \\[c] ]\n:h1[open :h3[d]')).toBe('open :h2[a [b] [c] \n:h1[open d');
+    expect(flattenCellBlocks(':h1[a\nb]')).toBe(':h1[a\nb]');
   });
 
   it('is flattened in plain text of inline markdown', () => {

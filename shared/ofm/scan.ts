@@ -124,6 +124,8 @@ function findComments(masked: string): CommentToken[] {
 
 function findMath(masked: string, text: string): MathToken[] {
   const out: MathToken[] = [];
+  /** The first line end after `open`, kept until the scan passes it. */
+  let lineEnd = -1;
   let i = 0;
   while (i < masked.length) {
     const open = masked.indexOf('$', i);
@@ -148,7 +150,7 @@ function findMath(masked: string, text: string): MathToken[] {
       i = open + 1;
       continue;
     }
-    let lineEnd = masked.indexOf('\n', open + 1);
+    if (lineEnd <= open) lineEnd = masked.indexOf('\n', open + 1);
     if (lineEnd === -1) lineEnd = masked.length;
     // The first unescaped `$` after the opening one decides: it either closes the formula or this `$` was not an opening (so "$5 and $6" stays prose).
     let close = -1;
@@ -200,9 +202,10 @@ export function scanOfm(text: string, options: ScanOptions = {}): OfmToken[] {
   const noTags = options.noTags ?? [];
 
   const candidates: OfmToken[] = [];
-  if (masked.includes('%%')) candidates.push(...findComments(masked));
-  if (masked.includes('$')) candidates.push(...findMath(masked, text));
-  candidates.push(...findWikilinks(masked, text));
+  // Not `push(...found)`: a page can hold more of them than a call takes arguments.
+  if (masked.includes('%%')) for (const comment of findComments(masked)) candidates.push(comment);
+  if (masked.includes('$')) for (const math of findMath(masked, text)) candidates.push(math);
+  for (const link of findWikilinks(masked, text)) candidates.push(link);
   if (masked.includes('#')) {
     for (const tag of findTags(masked, options.before)) {
       if (inRanges(noTags, tag.index)) continue;

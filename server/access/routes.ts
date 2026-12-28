@@ -34,6 +34,7 @@ import {
 } from '../../shared/contracts.js';
 import * as storage from '../storage.js';
 import * as store from '../auth/store.js';
+import * as providers from '../auth/providers.js';
 import * as groupStore from '../groups/store.js';
 import * as session from '../auth/session.js';
 import { recordAudit } from '../audit.js';
@@ -53,14 +54,19 @@ const ACCESS_LOG_LIMIT = 100;
 export async function buildAccessMatrix(actor: User): Promise<AccessMatrixResponse> {
   if (!actor.isAdmin) throw forbidden('requires instance admin');
 
-  const [users, spaces, memberships, groups, groupRoleRows, groupMemberIds] = await Promise.all([
+  const [users, spaces, memberships, groups, groupRoleRows, groupMemberIds, unconfirmed, ssoProviders] = await Promise.all([
     store.listUsers(),
     storage.listSpaces(),
     store.listAllMemberships(),
     groupStore.listGroups({ includeArchived: true }),
     groupStore.listAllGroupRoles(),
     groupStore.listAllGroupMemberIds(),
+    store.listEmailUnconfirmedIds(),
+    providers.listProviders(),
   ]);
+
+  // The mark only decides what a sign-in provider may link: without one there is nothing to confirm.
+  if (ssoProviders.length === 0) unconfirmed.clear();
 
   const roles: Record<string, Record<string, SpaceRole>> = {};
   for (const m of memberships) {
@@ -70,7 +76,7 @@ export async function buildAccessMatrix(actor: User): Promise<AccessMatrixRespon
   for (const r of groupRoleRows) (groupRoles[r.groupId] ??= {})[r.space] = r.role;
 
   return {
-    users: users.map((u) => ({ id: u.id, name: u.name, email: u.email, isAdmin: u.isAdmin, disabled: Boolean(u.disabled) })),
+    users: users.map((u) => ({ id: u.id, name: u.name, email: u.email, isAdmin: u.isAdmin, disabled: Boolean(u.disabled), ...(unconfirmed.has(u.id) ? { emailUnconfirmed: true } : {}) })),
     spaces: spaces.map((s) => ({ slug: s.slug, name: s.name, visibility: s.visibility ?? 'private' })),
     roles,
     groups: groups.map((g) => ({ id: g.id, slug: g.slug, name: g.name, memberCount: g.memberCount, memberIds: groupMemberIds.get(g.id) ?? [], archived: g.archivedAt !== null })),

@@ -111,6 +111,12 @@ describe('rewriteRelativeLinks (round 22 slug-rename link rewriter, pure — no 
     expect(out).toBe('See [target](new-slug.md) for details.\n');
   });
 
+  it('rewrites the link around an image and the one in open brackets, and keeps what follows', () => {
+    const body = '[![a [b](pic.png)](old-name.md) [open [x](old-name.md) [y](old-name.md tail [z\n';
+    const out = links.rewriteRelativeLinks(body, '', 'old-name.md', 'new-slug.md');
+    expect(out).toBe('[![a [b](pic.png)](old-name.md) [open [x](new-slug.md) [y](old-name.md tail [z\n');
+  });
+
   it('rewrites a cross-directory link (adds/removes the right number of "..")', () => {
     const body = '[target](../../docs/old-name.md)\n'; // from "guides/deep": up twice to root, then down into docs/
     const out = links.rewriteRelativeLinks(body, 'guides/deep', 'docs/old-name.md', 'docs/new-slug.md');

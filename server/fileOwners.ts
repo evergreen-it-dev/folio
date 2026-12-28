@@ -16,6 +16,8 @@ import { childPrefixSql } from './access/roleSql.js';
 import * as roles from './access/roles.js';
 import { findUserById } from './auth/store.js';
 import { query, queryOne } from './db/pool.js';
+import { WRITTEN_BY_GUEST } from './guestLinks.js';
+import { resolveShareScope } from './export/shareScope.js';
 import * as pageAccess from './pageAccess.js';
 import { getPublicSpace } from './publicSites.js';
 import * as storage from './storage.js';
@@ -281,10 +283,32 @@ export type GrantResult = { granted: boolean } | { widens: 'space' | 'page' };
 
 /**
  * Would showing the file on `page` let in somebody who cannot read it now? 'space': the page is open to everybody in
- * the space; 'page': it is restricted, yet some of its readers cannot read the file.
+ * the space; 'page': it is restricted, or read over a share link, yet some of its readers cannot read the file.
  */
 async function widening(record: FileRecord, page: string): Promise<'space' | 'page' | undefined> {
   const holders = [...(record.owner_page_id === null ? [] : [record.owner_page_id]), ...(await grantPages(record))];
+  return (await widensInSpace(record, page, holders)) ?? ((await widensToGuests(page, holders)) ? 'page' : undefined);
+}
+
+/**
+ * Would the guests of a live share link of `page` get the file with it? A reference may be one they typed, and an editor
+ * who moves that passage must not open the file to them unasked.
+ */
+async function widensToGuests(page: string, holders: readonly string[]): Promise<boolean> {
+  // Candidates by path; the scope of the link decides. The root page has no prefix: its link may show the whole space.
+  const links = await query<{ token: string }>(
+    `SELECT l.token FROM share_links l JOIN pages_index r ON r.id = l.page_id JOIN pages_index p ON p.id = $1 AND p.space_slug = r.space_slug
+      WHERE l.revoked_at IS NULL AND (r.id = p.id OR (l.include_children AND starts_with(p.path, COALESCE(${childPrefixSql('r')}, ''))))`,
+    [page],
+  );
+  for (const { token } of links) {
+    const ids = (await resolveShareScope(token))?.collected.ids;
+    if (ids?.has(page) && !holders.some((holder) => ids.has(holder))) return true;
+  }
+  return false;
+}
+
+async function widensInSpace(record: FileRecord, page: string, holders: readonly string[]): Promise<'space' | 'page' | undefined> {
   for (const holder of holders) if ((await pageState(record.space_slug, holder)) === 'open') return undefined;
   if ((await pageState(record.space_slug, page)) !== 'restricted') return 'space';
   for (const userId of await pageAccess.activeMemberIds(record.space_slug)) {
@@ -396,7 +420,7 @@ export async function filesForGit(space: string): Promise<{ hold: Set<string>; r
   const shown = new Set(
     (await query<{ target_path: string }>(
       `SELECT DISTINCT l.target_path FROM page_links l JOIN pages_index p ON p.id = l.source_page_id
-        WHERE p.space_slug = $1 AND l.kind = 'asset' AND p.id <> ALL($2::text[])`,
+        WHERE p.space_slug = $1 AND l.kind = 'asset' AND p.id <> ALL($2::text[]) AND NOT ${WRITTEN_BY_GUEST}`,
       [space, restricted],
     )).map((r) => r.target_path),
   );

@@ -43,8 +43,10 @@ export class FakeIndexeddbPersistence {
     public name: string,
     public doc: Y.Doc,
   ) {
-    for (const update of databases.get(name) ?? []) Y.applyUpdate(doc, update, this);
-    if (!databases.has(name)) databases.set(name, []);
+    const stored = [...(databases.get(name) ?? [])];
+    // The real one stores the whole doc when it opens, so what was typed before is kept.
+    databases.set(name, doc.store.clients.size > 0 ? [...stored, Y.encodeStateAsUpdate(doc)] : stored);
+    for (const update of stored) Y.applyUpdate(doc, update, this);
     this._storeUpdate = (update: Uint8Array, origin: unknown) => {
       if (origin === this || faults.dropWrites.has(this.name)) return;
       databases.get(this.name)?.push(update);

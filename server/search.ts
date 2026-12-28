@@ -583,13 +583,15 @@ export interface SearchOptions extends SearchWindow {
    * EXISTS below. Default false (every caller must say explicitly).
    */
   isInstanceAdmin?: boolean;
+  /** As PageViewer.openPagesOnly (accessSql.ts). */
+  openPagesOnly?: boolean;
 }
 
 export async function searchPages(q: string, options: SearchOptions): Promise<SearchHit[]> {
   const input = searchInput(q, options);
   return runSearch(input.ast, input.window, false, (p) => {
     // Templates stay searchable for members (unchanged); only the index reads hide them.
-    const visible = visiblePagesSql('p', { kind: 'user', userId: options.userId, isInstanceAdmin: options.isInstanceAdmin ?? false }, p);
+    const visible = visiblePagesSql('p', { kind: 'user', userId: options.userId, isInstanceAdmin: options.isInstanceAdmin ?? false, openPagesOnly: options.openPagesOnly }, p);
     if (options.space === undefined) return visible;
     return `${visible}\n        AND p.space_slug = ${sqlParam(p, options.space)}`;
   });

@@ -9,6 +9,7 @@ import { query, queryOne } from './db/pool.js';
 import { linkTargetsOf, pageReferences } from './fileAccess.js';
 import { currentDigest, pathKey } from './fileOwners.js';
 import * as git from './git.js';
+import { WRITTEN_BY_GUEST } from './guestLinks.js';
 import * as storage from './storage.js';
 import { trashedRefs } from './trash/closedFiles.js';
 
@@ -53,7 +54,7 @@ async function unsettledOf(space: string, candidates: Iterable<string>): Promise
         AND NOT EXISTS (SELECT 1 FROM page_files r WHERE r.space_slug = f.space_slug AND r.path_key = lower(normalize(f.path, NFC)))
         AND NOT EXISTS (SELECT 1 FROM page_links l JOIN pages_index s ON s.id = l.source_page_id
                          WHERE l.kind = 'asset' AND l.target_path = f.path AND s.space_slug = f.space_slug
-                           AND s.id <> ALL($3::text[]))`,
+                           AND s.id <> ALL($3::text[]) AND NOT ${WRITTEN_BY_GUEST})`,
     [space, [...new Set(candidates)], closed],
   );
   return rows.map((row) => row.path);
@@ -112,7 +113,7 @@ export async function adoptFiles(space: string, options: AdoptOptions = {}): Pro
   }
   const links = await query<{ target_path: string; source_page_id: string }>(
     `SELECT l.target_path, l.source_page_id FROM page_links l JOIN pages_index s ON s.id = l.source_page_id
-      WHERE s.space_slug = $1 AND l.kind = 'asset'`,
+      WHERE s.space_slug = $1 AND l.kind = 'asset' AND NOT ${WRITTEN_BY_GUEST}`,
     [space],
   );
   for (const link of links) {

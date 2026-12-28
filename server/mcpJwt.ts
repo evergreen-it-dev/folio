@@ -650,10 +650,6 @@ function extractSubject(payload: JWTPayload, claimName: string): string | null {
 
 type UserResolution = { user: User; via: 'identity' | 'email' } | { user: null; reason: string };
 
-function sameIssuer(a: string, b: string): boolean {
-  return a.replace(/\/+$/, '') === b.replace(/\/+$/, '');
-}
-
 /** The SSO domain gate (sso.ts): a non-empty allowlist needs an allowed `email` and, when present, an allowed `hd`. Returns a refusal reason, or null. */
 function domainGate(allowedDomains: string[], payload: JWTPayload): string | null {
   if (allowedDomains.length === 0) return null;
@@ -689,8 +685,11 @@ async function resolveUser(config: McpJwtConfig, payload: JWTPayload, subject: s
   if (denied) return { user: null, reason: denied };
   const email = (payload.email as string).trim().toLowerCase();
 
+  // As in sso.ts: people already linked are found above and keep their access.
+  if (providers.isPersonalGoogleAccount(config.issuer, payload.hd, email)) return { user: null, reason: 'hd_missing' };
+
   // Linking needs the auth_providers row of this issuer (user_identities.provider_id), as in SSO.
-  const provider = (await providers.listEnabledProviders()).find((p) => p.kind === 'oidc' && sameIssuer(p.issuer, config.issuer));
+  const provider = (await providers.listEnabledProviders()).find((p) => p.kind === 'oidc' && providers.sameIssuer(p.issuer, config.issuer));
   if (!provider) return { user: null, reason: 'no_sso_provider_for_issuer' };
   // As sso.ts links an existing account: only when the provider lists the email's domain (an empty allowlist links nobody by email).
   if (!providers.domainAllowed(provider, email)) return { user: null, reason: 'link_domain' };
@@ -703,6 +702,7 @@ async function resolveUser(config: McpJwtConfig, payload: JWTPayload, subject: s
   if (stored.isAdmin) return { user: null, reason: 'admin_requires_sso_link' };
   // sso.ts's already_linked: an account that already owns a subject at this issuer is never matched by email again.
   if (await providers.userHasIdentityForIssuer(stored.id, config.issuer)) return { user: null, reason: 'already_linked' };
+  if (await authStore.isEmailUnconfirmed(stored.id)) return { user: null, reason: 'email_unconfirmed' };
   let linked;
   try {
     // Atomic: a concurrent first request with another subject for this email cannot link as well.

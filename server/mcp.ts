@@ -40,7 +40,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { GetPromptRequestSchema, ListPromptsRequestSchema, type CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import type { ApiTokenScope, PageMeta, RowMoveTarget, SpaceRole, TableColumn, TableRow, TreeNode, User } from '../shared/contracts.js';
-import { tableColumnSchema, tableColumnTypeSchema, tableFilterRuleSchema, tableOptionSchema, uiLanguageSchema } from '../shared/contracts.js';
+import { TABLE_FILTER_TOO_LARGE, TABLE_SORT_MAX, tableColumnSchema, tableColumnTypeSchema, tableFilterFits, tableFilterRuleSchema, tableOptionSchema, uiLanguageSchema } from '../shared/contracts.js';
 import * as storage from './storage.js';
 import { resolveTextLanguage } from './serverText.js';
 import type { PageIndexEntry } from './storage.js';
@@ -50,6 +50,7 @@ import { COMMENT_BODY_MAX, COMMENT_QUOTE_MAX, type CommentThread } from '../shar
 import * as gitSync from './gitSync.js';
 import * as indexRead from './indexV2/read.js';
 import * as graph from './graph.js';
+import { openPagesOnly, seesOpenPagesOnly } from './access/roles.js';
 import { userViewer, type PageViewer } from './accessSql.js';
 import { buildCanvasPayload } from './canvasView.js';
 import { canvasOutline } from '../shared/canvas/index.js';
@@ -68,7 +69,7 @@ import { checkPageAgainstRules } from './writingRules.js';
 import { publicUrlOrOrigin } from './publicUrl.js';
 import * as tableService from './tables/service.js';
 import { encodeCell, withNewColumnDefaults } from '../shared/tables/index.js';
-import { decodeScenePayload, extractScenePayload, renderSceneSvg, selfcheckWhiteboardSvg, type ExcalidrawElement, type ExcalidrawScene } from './confluenceWhiteboard.js';
+import { boundTextId, decodeScenePayload, elementText, extent, extractScenePayload, hasGeometry, renderSceneSvg, selfcheckWhiteboardSvg, type ExcalidrawElement, type ExcalidrawScene } from './confluenceWhiteboard.js';
 import { buildSceneFromSketch, boardSketchSchema } from './boardSketch.js';
 import { outputSchemas } from './mcpOutputSchemas.js';
 import { queryBaseForAgent, AGENT_BASE_MAX_ROWS } from './bases/agent.js';
@@ -79,10 +80,9 @@ import { assertDemoAgentRootIntact, assertNotDemo } from './demo.js';
 import { normalizeRenameTags, renameTag } from './tags.js';
 import { assertNoReservedKey, mergePropertyPatch, PropertiesConflictError, propertiesStoreOf, readPageProperties, savePageProperties } from './properties.js';
 import { listPropertySamples, readSpacePropertyTypes } from './propertyTypes.js';
-import { baseErrorText, BaseConflictError, baseEtag, writeBase } from './bases/service.js';
-import { parseBaseConfig } from '../shared/bases/parse.js';
+import { baseErrorText, BaseConflictError, baseEtag, parseBase, writeBase } from './bases/service.js';
 import { BASE_MAX_BYTES } from '../shared/bases/types.js';
-import { createFormFromDefinition, FormConflictError, readFormDefinition, updateFormDefinition, type FormFieldInput } from './forms/service.js';
+import { createFormFromDefinition, editablePairedTable, FormConflictError, readFormDefinition, updateFormDefinition, type FormFieldInput } from './forms/service.js';
 import { convertCanvasPage } from './canvasToBoard.js';
 import { recordPageChange, snapshotPageChange } from './pageChanges.js';
 import { renamePageTitle } from './pageRename.js';
@@ -221,8 +221,9 @@ export interface McpActor {
   publicSpace?: string;
   /**
    * An assistant run routed through a SPACE-level OpenAI-compatible connection: the connection's URL was chosen by
-   * that space's admin, so the run is confined to that one space. Unlike `publicSpace` the actor keeps its own role
-   * and the full page set of the space, but every other space is `space not found` / `page not found` for every
+   * that space's admin, so the run is confined to that one space. Unlike `publicSpace` the actor keeps its own role in
+   * the space, but a restricted page is closed to it whoever the user is (that admin has no bypass of a restriction,
+   * access/roles.ts openPagesOnly), and every other space is `space not found` / `page not found` for every
    * tool: reads, searches, lists and writes alike (checkSpaceRole, checkPageRole, list_spaces, the searches,
    * folio_table_list, the team skills).
    */
@@ -362,15 +363,16 @@ function clusterByAxis(items: { id: string; pos: number }[], threshold = 40): st
  * replace manual scene surgery with.
  */
 function boardSceneSummary(scene: ExcalidrawScene): Record<string, unknown> {
-  const byId = new Map(scene.elements.filter((e) => !e.isDeleted).map((e) => [e.id, e]));
+  const byId = new Map(scene.elements.filter((e) => !e.isDeleted && hasGeometry(e)).map((e) => [e.id, e]));
   const boundTextOf = (el: ExcalidrawElement): ExcalidrawElement | undefined => {
-    const ref = (el.boundElements ?? []).find((b) => b.type === 'text');
-    return ref ? byId.get(ref.id) : undefined;
+    const id = boundTextId(el);
+    return id === undefined ? undefined : byId.get(id);
   };
   const labelOf = (el: ExcalidrawElement): string => {
     const t = boundTextOf(el);
-    return t ? (t.originalText ?? t.text ?? '') : '';
+    return t ? elementText(t) : '';
   };
+  const idOrNull = (id: unknown): string | null => (typeof id === 'string' ? id : null);
 
   const shapeTypes = new Set(['rectangle', 'ellipse', 'diamond']);
   const shapes = [...byId.values()]
@@ -379,21 +381,21 @@ function boardSceneSummary(scene: ExcalidrawScene): Record<string, unknown> {
 
   const arrows = [...byId.values()]
     .filter((e) => e.type === 'arrow')
-    .map((e) => ({ id: e.id, from: e.startBinding?.elementId ?? null, to: e.endBinding?.elementId ?? null, label: labelOf(e), elbowed: !!e.elbowed }));
+    .map((e) => ({ id: e.id, from: idOrNull(e.startBinding?.elementId), to: idOrNull(e.endBinding?.elementId), label: labelOf(e), elbowed: !!e.elbowed }));
 
   const texts = [...byId.values()]
     .filter((e) => e.type === 'text' && !e.containerId)
-    .map((e) => ({ id: e.id, text: e.originalText ?? e.text ?? '', x: e.x, y: e.y, w: e.width, h: e.height }));
+    .map((e) => ({ id: e.id, text: elementText(e), x: e.x, y: e.y, w: e.width, h: e.height }));
 
   const frames = [...byId.values()]
     .filter((e) => e.type === 'frame')
-    .map((e) => ({ id: e.id, label: e.name ?? '', x: e.x, y: e.y, w: e.width, h: e.height }));
+    .map((e) => ({ id: e.id, label: typeof e.name === 'string' ? e.name : '', x: e.x, y: e.y, w: e.width, h: e.height }));
 
   const visible = [...byId.values()].filter((e) => !e.containerId);
-  const minX = visible.length ? Math.min(...visible.map((e) => e.x)) : 0;
-  const minY = visible.length ? Math.min(...visible.map((e) => e.y)) : 0;
-  const maxX = visible.length ? Math.max(...visible.map((e) => e.x + e.width)) : 0;
-  const maxY = visible.length ? Math.max(...visible.map((e) => e.y + e.height)) : 0;
+  const minX = extent(visible.map((e) => e.x)).min;
+  const minY = extent(visible.map((e) => e.y)).min;
+  const maxX = extent(visible.map((e) => e.x + e.width)).max;
+  const maxY = extent(visible.map((e) => e.y + e.height)).max;
 
   const posById = new Map(shapes.map((s) => [s.id, s]));
   const rows = clusterByAxis(shapes.map((s) => ({ id: s.id, pos: s.cy }))).map((ids) => [...ids].sort((a, b) => posById.get(a)!.x - posById.get(b)!.x));
@@ -506,7 +508,7 @@ async function checkPageRole(actor: McpActor, id: string, min: SpaceRole): Promi
   return { entry };
 }
 
-/** auth/session.ts's requireAgentWriteAllowed as the error text of a tool result: asked by every tool that lets the caller choose a destination directory. */
+/** auth/session.ts's requireAgentWriteAllowed (`.agent`, and folders below a restricted page) as the error text of a tool result: asked by every tool that lets the caller choose a destination directory. */
 async function checkAgentWriteAllowed(user: User, space: string, parentPath: string): Promise<string | null> {
   try {
     await session.requireAgentWriteAllowed(user, space, parentPath);
@@ -582,8 +584,8 @@ const cellValueSchema = z.union([z.string(), z.number(), z.boolean(), z.array(z.
  * `limit` even for a plain rowId update). Fresh, default-free schemas here
  * avoid the ambiguity entirely — optional truly means "absent -> undefined".
  */
-const mcpFilterSchema = z.object({ op: z.enum(['and', 'or']).describe('Match all rules (and) or any rule (or)'), rules: z.array(tableFilterRuleSchema).describe('Conditions: { column, operator, value? }') });
-const mcpSortSchema = z.array(z.object({ column: z.string().describe('Column id'), dir: z.enum(['asc', 'desc']).describe('Sort direction') }));
+const mcpFilterSchema = z.object({ op: z.enum(['and', 'or']).describe('Match all rules (and) or any rule (or)'), rules: z.array(tableFilterRuleSchema).describe('Conditions: { column, operator, value? }') }).refine(tableFilterFits, TABLE_FILTER_TOO_LARGE);
+const mcpSortSchema = z.array(z.object({ column: z.string().describe('Column id'), dir: z.enum(['asc', 'desc']).describe('Sort direction') })).max(TABLE_SORT_MAX);
 
 /** A select/status option as a tool takes it: the plain label, or { value, color?, description? }. */
 const mcpOptionSchema = z.union([z.string().min(1), tableOptionSchema]);
@@ -652,6 +654,7 @@ function trimTree(nodes: TreeNode[], opts: { depth?: number; compact?: boolean }
 
 /** Built fresh per HTTP request by index.ts's /mcp mount, closing directly over that request's already-resolved actor (see the module doc comment for why not one shared instance). */
 export function buildFolioMcpServer(actor: McpActor, options: { origin?: string } = {}): McpServer {
+  if (actor.confineSpace !== undefined) actor = { ...actor, user: openPagesOnly(actor.user) };
   const server = new McpServer({ name: 'folio', version: FOLIO_SERVER_VERSION }, { instructions: FOLIO_MCP_INSTRUCTIONS });
   const hasWriteScope = actor.scopes.includes('write');
   // Agent write mode (migration 062): in a review space the writes without a review path refuse; see mcpReviewGuard.ts.
@@ -671,7 +674,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
         return structuredResult(spaces, { spaces });
       }
       const memberships = await session.membershipsFor(actor.user);
-      const spaces = (await storage.listSpaces())
+      const spaces = (await storage.listSpaces(userViewer(actor.user)))
         .filter((s) => s.slug in memberships && !outsideConfinement(actor, s.slug))
         // The scan-ignore list names folders of the repository: a settings detail for the space admin's UI, not for a token.
         .map((s) => ({ ...s, scanIgnore: undefined, myRole: memberships[s.slug] }));
@@ -788,7 +791,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
       }
       if (entry.kind === 'artifact') {
         // An artifact bundle: manifest, files and the entry page's HTML (cut when long). Replaced whole by publish_artifact.
-        const model = await artifactReadModel(entry);
+        const model = await artifactReadModel(entry, publicSpaceOf(actor) !== undefined);
         return structuredResult({
           ...storage.toPageMeta(entry),
           artifact: { manifest: model.manifest, properties: toClientValue(model.properties), files: model.files, warnings: model.warnings, entryTruncated: model.entryTruncated ?? false },
@@ -859,7 +862,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
       // Freshly created (no live room can possibly exist for a page id that
       // didn't exist a moment ago) — editBoardScene falls straight through to
       // storage.writeBoardSvg, same write it always did.
-      const result = await collab.editBoardScene(meta.id, excalidrawScene);
+      const result = await collab.editBoardScene(meta.id, excalidrawScene, actor.user.id);
       gitSync.noteActivity(space);
       recordAudit(actor.user.id, 'page.created', meta.id, { source: 'mcp', tool: 'create_board' });
       return structuredResult(result);
@@ -899,7 +902,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
       try {
         // Round 29: through the live Y.Doc when a room is open — every open
         // tab sees the agent's update immediately — else straight to disk.
-        result = await collab.editBoardScene(id, excalidrawScene);
+        result = await collab.editBoardScene(id, excalidrawScene, actor.user.id);
       } catch (writeErr) {
         return errorResult(writeErr instanceof Error ? writeErr.message : 'failed to update board');
       }
@@ -958,7 +961,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
 
       gitSync.recordEditor(entry.space, { name: actor.user.name, email: actor.user.email });
       try {
-        await collab.editBoardScene(id, opResult.scene);
+        await collab.editBoardScene(id, opResult.scene, actor.user.id);
       } catch (writeErr) {
         return errorResult(writeErr instanceof Error ? writeErr.message : 'failed to update board');
       }
@@ -989,7 +992,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
       const options = { relax: true, sections: true, lookAhead: true, limit: limit ?? 10 };
       const hits = publicSpace !== undefined
         ? await searchPublicSpace(query, publicSpace, options)
-        : await searchPages(query, { ...options, userId: actor.user.id, space: actor.confineSpace ?? space, isInstanceAdmin: actor.user.isAdmin });
+        : await searchPages(query, { ...options, userId: actor.user.id, space: actor.confineSpace ?? space, isInstanceAdmin: actor.user.isAdmin, openPagesOnly: seesOpenPagesOnly(actor.user) });
       return structuredResult(hits, { hits, ...(hits.at(-1)?.hasMore ? { hasMore: true } : {}), ...(hits.some((hit) => hit.relaxed) ? { relaxed: true } : {}) });
     },
   );
@@ -1013,7 +1016,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
         ? []
         : publicSpace !== undefined
           ? await searchPublicSpace(query, publicSpace, { relax: true })
-          : await searchPages(query, { relax: true, userId: actor.user.id, space: actor.confineSpace, isInstanceAdmin: actor.user.isAdmin });
+          : await searchPages(query, { relax: true, userId: actor.user.id, space: actor.confineSpace, isInstanceAdmin: actor.user.isAdmin, openPagesOnly: seesOpenPagesOnly(actor.user) });
       return jsonResult({ results: hits.map((h) => ({ id: h.id, title: h.title, url: pageUrl(h.space, h.id) })) });
     },
   );
@@ -2335,7 +2338,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
         const { entry: tableEntry, error } = await checkTableRole(actor, table, 'editor');
         if (error || !tableEntry) return errorResult(error ?? 'page not found');
         if (tableEntry.space !== space) return errorResult('the table is in another space');
-        target = tableEntry.dirPath;
+        target = storage.childFolderOf(tableEntry);
       }
       const agentErr = await checkAgentWriteAllowed(actor.user, space, target);
       if (agentErr) return errorResult(agentErr);
@@ -2387,14 +2390,15 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
       // A new field adds a column to the paired table: that is a write to the table, with the table's own access check.
       if (fields?.some((f) => f.columnId === undefined)) {
         const { form } = await readFormDefinition(entry);
-        if (!form.table.id) return errorResult(`the table paired with this form was not found (looked for "${form.table.path}")`);
-        const tableAccess = await checkTableRole(actor, form.table.id, 'editor');
+        const tableId = (await editablePairedTable(entry, actor.user)) ?? form.table.id;
+        if (!tableId) return errorResult(`the table paired with this form was not found (looked for "${form.table.path}")`);
+        const tableAccess = await checkTableRole(actor, tableId, 'editor');
         if (tableAccess.error) return errorResult(`cannot add a column to the paired table: ${tableAccess.error}`);
       }
       gitSync.recordEditor(entry.space, { name: actor.user.name, email: actor.user.email });
       let result;
       try {
-        result = await updateFormDefinition(entry, { title, description, submitButton, public: isPublic, fields: toFieldInputs(fields) }, etag);
+        result = await updateFormDefinition(entry, { title, description, submitButton, public: isPublic, fields: toFieldInputs(fields) }, actor.user, etag);
       } catch (updateErr) {
         if (updateErr instanceof FormConflictError) return errorResult(`the form changed since it was read (current etag: ${updateErr.currentEtag}); read it again with read_page, apply your change and retry with this etag`);
         if (updateErr instanceof HttpError) return errorResult(updateErr.message);
@@ -2403,7 +2407,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
       gitSync.noteActivity(entry.space);
       recordAudit(actor.user.id, 'page.updated', id, { source: 'mcp', tool: 'update_form', columnsAdded: result.columnsAdded.length });
       const { form } = await readFormDefinition(await storage.requireEntry(id), actor.user);
-      return structuredResult({ ...result.meta, form, etag: result.etag, tableId: form.table.id === null ? null : result.tableId, columnsAdded: result.columnsAdded });
+      return structuredResult({ ...result.meta, form, etag: result.etag, tableId: form.table.id, columnsAdded: result.columnsAdded });
     },
   );
 
@@ -2559,7 +2563,7 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
       if (!hasWriteScope) return errorResult('this action requires a token with write scope');
       if ((requestedPath === undefined) === (id === undefined)) return errorResult('provide exactly one of path (create a base) or id (update one)');
       if (etag !== undefined && id === undefined) return errorResult('etag only applies to an update (id)');
-      const parsed = parseBaseConfig(yaml);
+      const parsed = parseBase(yaml);
       if (parsed.error) return errorResult(`not a valid base: ${baseErrorText(parsed.error)}`);
       if (yaml.length > BASE_MAX_BYTES) return errorResult(`the base file would be too large (over ${BASE_MAX_BYTES / 1024} KB)`);
       const warnings = [...parsed.warnings];

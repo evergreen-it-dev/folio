@@ -71,6 +71,28 @@ describe('buildTagTree', () => {
     expect(tree[1]).toMatchObject({ tag: 'project', pages: 3 });
     expect(tree[1].children[0]).toMatchObject({ tag: 'project/alpha', name: 'alpha', pages: 2 });
   });
+
+  it('keeps what a very deep tag has below 50 levels as one name, and leaves the section standing', async () => {
+    const deep = Array(20_000).fill('a').join('/');
+    const [root] = buildTagTree([{ tag: `${deep}/b`, pages: 1 }, { tag: deep, pages: 2 }]);
+    let node = root;
+    for (let level = 1; level < 49; level++) node = node.children[0];
+    expect(node.children).toEqual([
+      { tag: deep, name: deep.slice(49 * 2), pages: 2, children: [] },
+      { tag: `${deep}/b`, name: `${deep.slice(49 * 2)}/b`, pages: 1, children: [] },
+    ]);
+
+    vi.stubGlobal('fetch', vi.fn(async () => json({ tags: [...TAGS, { tag: deep, pages: 1 }] })));
+    renderSection();
+    await userEvent.click(await screen.findByRole('button', { name: /Tags/ }));
+    expect(screen.getByText('zeta')).toBeTruthy();
+  });
+
+  it.each([49, 50])('draws each of %i levels', (levels) => {
+    let [node] = buildTagTree([{ tag: Array(levels).fill('a').join('/'), pages: 1 }]);
+    for (let level = 1; level < levels; level++) node = node.children[0];
+    expect(node).toMatchObject({ name: 'a', pages: 1, children: [] });
+  });
 });
 
 describe('TagsSection', () => {

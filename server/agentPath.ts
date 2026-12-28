@@ -14,6 +14,8 @@
  * is just a dotfile some other feature already skips, not this folder.
  */
 
+import { realpath } from 'node:fs/promises';
+import * as path from 'node:path';
 import { AGENT_FOLDER } from '../shared/contracts.js';
 
 export { AGENT_FOLDER };
@@ -21,4 +23,15 @@ export { AGENT_FOLDER };
 /** True for the `.agent` page/folder itself and everything nested under it. */
 export function isAgentPath(relPath: string): boolean {
   return relPath === AGENT_FOLDER || relPath.startsWith(`${AGENT_FOLDER}/`);
+}
+
+/** Does `dir`, or the nearest folder above it that exists, lead through a symbolic link into the space's `.agent`? */
+export async function linksIntoAgentFolder(root: string, dir: string): Promise<boolean> {
+  const agent = await realpath(path.join(root, AGENT_FOLDER)).catch(() => undefined);
+  if (!agent) return false;
+  for (let at = dir; at !== '' && at !== '.'; at = path.posix.dirname(at)) {
+    const real = await realpath(path.join(root, at)).catch(() => undefined);
+    if (real) return real === agent || real.startsWith(agent + path.sep);
+  }
+  return false;
 }

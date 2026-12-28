@@ -214,3 +214,35 @@ describe('boardStructureYaml', () => {
     expect(order).toEqual([...order].sort((a, b) => a - b)); // frames before nodes before edges, always
   });
 });
+
+describe('the cost of a hostile scene', () => {
+  const timed = (elements: unknown[]) => {
+    const svg = sceneSvg(elements);
+    const start = performance.now();
+    const yamlText = boardStructureYaml(svg);
+    return { ms: performance.now() - start, yamlText };
+  };
+
+  it('takes linear time on spaces inside a text', () => {
+    expect(timed([freeText('t', 0, 0, `a${' '.repeat(100_000)}b`)]).ms).toBeLessThan(1_000);
+  });
+
+  it('takes linear time on many shapes without text', () => {
+    const { ms, yamlText } = timed(Array.from({ length: 60_000 }, (_, i) => ({ id: `s${i}`, type: 'rectangle' })));
+    expect(yamlText).toBeNull();
+    expect(ms).toBeLessThan(1_500);
+  });
+
+  it('frames that share a name keep their own nodes', () => {
+    const frame = (id: string, y: number) => ({ id, type: 'frame', x: 0, y, name: 'Team', isDeleted: false });
+    expect(extractBoardStructure(sceneSvg([frame('f1', 0), frame('f2', 100), freeText('t1', 0, 10, 'one', 'f1'), freeText('t2', 0, 110, 'two', 'f2')])).frames).toEqual([
+      { name: 'Team', nodes: [{ id: 'n1', type: 'text', text: 'one' }] },
+      { name: 'Team', nodes: [{ id: 'n2', type: 'text', text: 'two' }] },
+    ]);
+  });
+
+  it('a label goes to one shape, also when several share its id', () => {
+    const structure = extractBoardStructure(sceneSvg([boundLabel('l', 'a', 0, 0, 'label'), shape('a', 'rectangle', 0, 0), shape('a', 'rectangle', 0, 90)]));
+    expect(structure.nodes).toEqual([{ id: 'n1', type: 'rectangle', text: 'label' }]);
+  });
+});

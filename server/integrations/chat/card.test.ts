@@ -271,3 +271,19 @@ describe('plainExcerpt', () => {
     expect(long.endsWith('…')).toBe(true);
   });
 });
+
+describe('plainExcerpt: the cost of a hostile text', () => {
+  it.each([
+    ['\n', 4_000], // was cubic
+    ['<', 80_000],
+    ['[', 80_000],
+  ])('takes linear time on a long run of %j', (unit, times) => {
+    const start = performance.now();
+    plainExcerpt(`a${unit.repeat(times)}b`, 'T');
+    expect(performance.now() - start).toBeLessThan(1_000);
+  }, 120_000);
+
+  it('drops the separator row of a table, also after blank lines', () => {
+    expect(plainExcerpt('Intro\n\n| A | B |\n  | :--- | --- |\n| 1 | 2 |\n', 'T')).toBe('Intro A B 1 2');
+  });
+});

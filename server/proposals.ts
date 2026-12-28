@@ -350,9 +350,7 @@ async function mayReviewGonePage(user: User, space: string, pageId: string): Pro
 /** A page proposed for `parentPath` would inherit the restrictions of the pages above it: may the user edit there. */
 async function mayReviewBelow(userId: string, space: string, parentPath: string): Promise<boolean> {
   if (!parentPath) return true;
-  for (const id of await pageAccess.restrictionsAbove(space, `${parentPath}/new.md`)) {
-    if (!session.roleAtLeast(resolvePageRole(userId, 'editor', await loadUnindexedRuleSources(userId, id, space)), 'editor')) return false;
-  }
+  if (!session.roleAtLeast(await pageAccess.roleInFolder(userId, space, parentPath), 'editor')) return false;
   return passesTrashedRules(userId, await trashedRulesAbove(space, parentPath));
 }
 
@@ -544,7 +542,14 @@ async function applyAccepted(reviewer: User, row: ProposalRow, baseRevision: str
   const { icon, cover, body } = storage.splitLeadingFrontmatter(row.markdown);
   // A journal day a person (or another agent) already made since the proposal was sent: the proposed text is added to that page, never a second `<date>-2.md`.
   const day = await journalDayAt(space, row.parent_path, title);
+  // A move that finished since the row was loaded took the proposal along (storage.ts moveProposedPages): the old folder may be open now.
+  const confirmFolder = async (): Promise<void> => {
+    if ((await loadRow(row.id))?.parent_path !== row.parent_path) throw changedProposal();
+  };
   if (day) {
+    await confirmFolder();
+    // The reviewer was checked for the folder; the page of the day can have a restriction of its own.
+    if (!session.roleAtLeast(await session.effectivePageRole(reviewer, await storage.requireEntry(day.id)), 'editor')) throw notFound('page');
     const added = body.replace(/^\s*#\s+[^\n]*\n?/, '').trim();
     if (added) {
       // What is on screen, not only what has reached the file; and only if it is still that when written.
@@ -566,6 +571,7 @@ async function applyAccepted(reviewer: User, row: ProposalRow, baseRevision: str
       docCover: cover,
       keepRequestedTitle: true,
       exactName: day === null,
+      confirmFolder,
     },
   );
   gitSync.noteActivity(space);

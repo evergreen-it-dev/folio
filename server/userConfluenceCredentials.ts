@@ -154,8 +154,9 @@ function rowToDecrypted(row: CredRow): DecryptedConfluenceCredential {
 }
 
 /** Server-side only — see module doc comment. Used by confluenceImport.ts's resolveImportAuth (credentialId branch), never wired to an HTTP response. */
-export async function getDecryptedTokenById(userId: string, id: string): Promise<DecryptedConfluenceCredential | undefined> {
-  const row = await queryOne<CredRow>('SELECT * FROM confluence_credentials WHERE id = $1 AND user_id = $2', [id, userId]);
+export async function getDecryptedTokenById(userId: string, id: string, host: string): Promise<DecryptedConfluenceCredential | undefined> {
+  // For its own host only: the import sends it to the host of the page's address, which the caller names.
+  const row = await queryOne<CredRow>('SELECT * FROM confluence_credentials WHERE id = $1 AND user_id = $2 AND host = $3', [id, userId, normalizeHost(host)]);
   if (!row) return undefined;
   return rowToDecrypted(row);
 }

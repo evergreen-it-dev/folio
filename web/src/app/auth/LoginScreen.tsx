@@ -55,6 +55,8 @@ export function safeReturnPath(value: string | null | undefined): string | undef
     return undefined;
   }
   if (url.origin !== window.location.origin) return undefined;
+  // `/.//evil.example` is of this origin, but the path left without its dot segment names another host.
+  if (url.pathname.startsWith('//')) return undefined;
   if (url.pathname === '/login' || url.pathname.startsWith('/api/')) return undefined;
   return `${url.pathname}${url.search}${url.hash}`;
 }

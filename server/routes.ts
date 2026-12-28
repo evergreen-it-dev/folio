@@ -1,7 +1,6 @@
 import { withSpaceWrite } from './spaceWrites.js';
 import { z } from 'zod';
 import { setArtifactTitleIcon } from './artifact/service.js';
-import * as fsSync from 'node:fs';
 import { posix as pathPosix } from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import {
@@ -127,13 +126,14 @@ import { buildSpaceZip } from './export/spaceZip.js';
 import * as importProgress from './spaceImportProgress.js';
 import * as pageAccess from './pageAccess.js';
 import { liveCopyContent, resolveCopyScope } from './copyScope.js';
+import { saveFormDefinition } from './forms/service.js';
 import { journalSettingsBySpace } from './journal.js';
 import { clearTemplateDescription, setTemplateDescription } from './templateMeta.js';
 import { recordPageChange, snapshotPageChange } from './pageChanges.js';
 import * as bootScan from './bootScan.js';
 import { isGitHubConnectEnabled } from './auth/githubConnect.js';
-import { parseBaseConfig } from '../shared/bases/parse.js';
-import { assertInsideOwnRepo } from './repoBoundary.js';
+import { parseBase } from './bases/service.js';
+import { openInOwnRepo } from './repoBoundary.js';
 
 /**
  * Round 29: the shape every board write on this file funnels through — the
@@ -151,8 +151,8 @@ import { assertInsideOwnRepo } from './repoBoundary.js';
  * always had, and this round's whole point is that guard must stay active
  * on every board write path, not just the disk-direct one.
  */
-async function writeBoardSvgLiveAware(id: string, svg: string, force: boolean): Promise<PageMeta> {
-  if (!collab.isLiveBoard(id)) return collab.writeClosedBoard(id, svg, force);
+async function writeBoardSvgLiveAware(id: string, svg: string, force: boolean, author?: string): Promise<PageMeta> {
+  if (!collab.isLiveBoard(id)) return collab.writeClosedBoard(id, svg, force, author);
   const payload = extractScenePayload(svg);
   if (!payload) throw badRequest('no embedded excalidraw scene payload found');
   let scene;
@@ -161,7 +161,7 @@ async function writeBoardSvgLiveAware(id: string, svg: string, force: boolean): 
   } catch (err) {
     throw badRequest(`failed to decode scene payload: ${err instanceof Error ? err.message : String(err)}`);
   }
-  return collab.editBoardScene(id, scene);
+  return collab.editBoardScene(id, scene, author);
 }
 
 /** One member entry as GET /api/admin/spaces reports it — flat (userId/name/email/username?/role), NOT the nested {user, role} shape SpaceMemberInfo uses for the existing members dialog. No shared/contracts.ts type for either shape of this endpoint yet — see the SERVER-round-22 report for what to add there. */
@@ -298,12 +298,13 @@ export function registerRoutes(app: FastifyInstance): void {
     const claimed = await invites.claimInviteUse(token);
     if (!claimed) throw gone('this invite is no longer valid (exhausted, revoked, or expired)');
 
+    if (claimed.emailConfirmed) await authStore.confirmEmail(current.id, claimed.email!);
     let user = current;
     if (claimed.isAdmin && !user.isAdmin) user = await authStore.updateUser(user.id, { isAdmin: true }, { actorId: user.id });
     for (const membership of claimed.memberships) {
       const existing = await authStore.getMembershipRole(membership.space, user.id);
       if (!session.roleAtLeast(existing, membership.role)) {
-        await authStore.setMembership(membership.space, user.id, membership.role);
+        await authStore.changeMembership(user, { space: membership.space, userId: user.id, role: membership.role, previousRole: existing });
       }
     }
     await groupRoutes.joinInviteGroups(user.id, claimed.groupIds);
@@ -327,11 +328,13 @@ export function registerRoutes(app: FastifyInstance): void {
       throw badRequest('invalid repository URL');
     }
     git.assertNoRepoUrlUserinfo(body.repoUrl);
-    const token = await userGitCredentials.resolveGitToken(request.authUser!.id, body.repoUrl, body.token);
+    // The caller's saved git credential is for their own session; an API token brings a git token of its own.
+    const token = request.tokenScopes === undefined ? await userGitCredentials.resolveGitToken(request.authUser!.id, body.repoUrl, body.token) : body.token;
     let raw: { branches: string[]; defaultBranch: string | null };
     try {
       raw = await git.listRemoteBranches(body.repoUrl, token);
-    } catch {
+    } catch (err) {
+      if (err instanceof HttpError) throw err; // a refused address: the message names the setting that allows it
       // Never echo git's own stderr (could reflect the url; never the token, since
       // that only ever travels via askpass, but stay conservative regardless) —
       // a short, fixed human message only.
@@ -345,6 +348,7 @@ export function registerRoutes(app: FastifyInstance): void {
   // caller-supplied token; this route only ever reads what's already saved).
   app.get('/api/git/repos', async (request): Promise<GitProviderRepos> => {
     assertNotDemo('Browsing a remote repository');
+    session.requireCookieAuth(request);
     const host = queryString(request.query, 'host');
     if (!host) throw badRequest('host is required');
     const cred = await userGitCredentials.getDecryptedTokenForHost(request.authUser!.id, host);
@@ -376,6 +380,7 @@ export function registerRoutes(app: FastifyInstance): void {
   // (or one matching an auto-detected saved credential) still works.
   app.get('/api/git/tree', async (request): Promise<GitRepoTreeResponse> => {
     assertNotDemo('Browsing a remote repository');
+    session.requireCookieAuth(request);
     const repoUrl = queryString(request.query, 'repoUrl');
     const branch = queryString(request.query, 'branch');
     const path = queryString(request.query, 'path');
@@ -391,7 +396,7 @@ export function registerRoutes(app: FastifyInstance): void {
 
     let token: string | undefined;
     if (credentialId) {
-      const cred = await userGitCredentials.getDecryptedTokenById(request.authUser!.id, credentialId);
+      const cred = await userGitCredentials.getDecryptedTokenById(request.authUser!.id, credentialId, repoUrl);
       if (!cred) throw notFound('a saved git credential');
       token = cred.token;
     } else {
@@ -404,6 +409,7 @@ export function registerRoutes(app: FastifyInstance): void {
       return dirs.includes('.obsidian') ? { dirs, vault: true } : { dirs };
     } catch (err) {
       if (err instanceof GitTreePathNotFoundError) throw notFound('path');
+      if (err instanceof HttpError) throw err; // a refused address, as above
       // Never echo git's own stderr (could reflect the url; never the token,
       // since that only ever travels via askpass) — a short, fixed message,
       // same style as POST /api/git/branches above.
@@ -416,7 +422,7 @@ export function registerRoutes(app: FastifyInstance): void {
   app.get('/api/spaces', { preHandler: bindOfflineReaderAccount }, async (request) => {
     const user = request.authUser!;
     const myRoles = await session.membershipsFor(user);
-    const memberSpaces = (await storage.listSpaces()).filter((s) => s.slug in myRoles);
+    const memberSpaces = (await storage.listSpaces(userViewer(user))).filter((s) => s.slug in myRoles);
     // `.agent/**` rules (widened 22.09.2026 — owner report: a viewer had no
     // sign that space rules even exist). `used`/`pages` now go to EVERY
     // member — countAgentPages only ever returns a COUNT, never page
@@ -562,7 +568,8 @@ export function registerRoutes(app: FastifyInstance): void {
         }
         git.assertNoRepoUrlUserinfo(body.repoUrl);
         if (body.importId) importProgress.phaseSpaceImport(body.importId, 'checking', 4);
-        const token = await userGitCredentials.resolveGitToken(user.id, body.repoUrl, body.token);
+        // As in POST /api/git/branches: no saved credential for an API token.
+        const token = request.tokenScopes === undefined ? await userGitCredentials.resolveGitToken(user.id, body.repoUrl, body.token) : body.token;
         space = await storage.createSpaceFromRepo({
           name: body.name,
           repoUrl: body.repoUrl,
@@ -627,7 +634,7 @@ export function registerRoutes(app: FastifyInstance): void {
   });
 
   // Graph view (16.10.2026): the space's links as nodes and edges, viewer+, filtered in SQL with the same rules
-  // (server/graph.ts) — a page the caller cannot open is never a node, and a link to it is not drawn at all.
+  // (server/graph.ts) — a page the caller cannot open is never a node, and a link to it is a link to nothing.
   app.get('/api/spaces/:space/graph', async (request) => {
     const { space } = request.params as { space: string };
     await session.requireSpaceRole(request, space, 'viewer');
@@ -1020,9 +1027,9 @@ export function registerRoutes(app: FastifyInstance): void {
     // the same 400 whether or not that id belongs to someone else's page.
     // Only doc and board rooms are seeded from a Y.Doc; for any other kind `ydocState` is ignored.
     const clientState =
-      body.ydocState !== undefined && (body.kind === 'doc' || body.kind === 'board') ? collab.decodeClientState(body.kind, body.ydocState) : undefined;
+      body.ydocState !== undefined && (body.kind === 'doc' || body.kind === 'board') ? collab.decodeClientState(body.kind, body.ydocState, request.authUser!.id) : undefined;
     if (body.kind === 'base' && body.base !== undefined) {
-      const parsed = parseBaseConfig(body.base);
+      const parsed = parseBase(body.base);
       if (parsed.error) throw badRequest(`not a valid base: ${parsed.error.message}`);
     }
 
@@ -1164,8 +1171,7 @@ export function registerRoutes(app: FastifyInstance): void {
     // @fastify/static registered (unlike the separate /files/ scope in
     // server/fileAccess.ts), so a plain read stream is the simplest way to
     // avoid holding a 50MB+ file in memory.
-    await assertInsideOwnRepo(entry.absPath);
-    return reply.send(fsSync.createReadStream(entry.absPath));
+    return reply.send((await openInOwnRepo(entry.absPath)).createReadStream());
   });
 
   /**
@@ -1207,7 +1213,7 @@ export function registerRoutes(app: FastifyInstance): void {
     const baseName = pathPosix.basename(revision.path);
     const asciiName = baseName.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '') || `document.${ext}`;
     reply.header('Content-Type', contentType);
-    reply.header('Cache-Control', 'private, max-age=31536000, immutable'); // a commit never changes
+    reply.header('Cache-Control', 'private, no-store'); // a commit never changes, but who may read it does; no-store also covers the Back button
     reply.header('Content-Disposition', `${download ? 'attachment' : 'inline'}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(baseName)}`);
     return reply.send(revision.bytes);
   });
@@ -1380,7 +1386,7 @@ export function registerRoutes(app: FastifyInstance): void {
       }
       const parsedForm = parseFormFile(body.markdown);
       if (isFormParseError(parsedForm)) throw badRequest(`form file is invalid: ${parsedForm.message}`);
-      const result = await storage.writeFormDoc(id, parsedForm);
+      const result = await saveFormDefinition(entry, parsedForm, user);
       gitSync.noteActivity(entry.space);
       return result;
     }
@@ -1433,7 +1439,7 @@ export function registerRoutes(app: FastifyInstance): void {
     // Round 29: through the live Y.Doc when a room is open (an editor with the
     // board open in another tab, an agent's concurrent MCP edit) — see
     // writeBoardSvgLiveAware's doc comment.
-    const result = await writeBoardSvgLiveAware(id, body.svg, force);
+    const result = await writeBoardSvgLiveAware(id, body.svg, force, user.id);
     gitSync.noteActivity(entry.space);
     return result;
   });
@@ -1747,7 +1753,7 @@ export function registerRoutes(app: FastifyInstance): void {
       if (atSha.markdown === undefined) throw badRequest('revision has no markdown content');
       const parsedForm = parseFormFile(atSha.markdown);
       if (isFormParseError(parsedForm)) throw badRequest(`revision is not a valid form: ${parsedForm.message}`);
-      result = await storage.writeFormDoc(id, parsedForm);
+      result = await saveFormDefinition(entry, parsedForm, user);
     } else {
       if (atSha.markdown === undefined) throw badRequest('revision has no markdown content');
       // Same content-replace path as a normal PUT (never a git checkout of the file) —
@@ -1925,7 +1931,8 @@ export function registerRoutes(app: FastifyInstance): void {
 
     // Round 22b: credentialId (a saved Confluence credential) or a raw `auth`, which `save` persists for next time,
     // only once every check below has passed.
-    const auth = await confluenceImport.resolveImportAuth(user.id, { credentialId: body.credentialId, auth: body.auth });
+    if (body.credentialId) session.requireCookieAuth(request); // as with saved git access: an API token brings its own `auth`
+    const auth = await confluenceImport.resolveImportAuth(user.id, { pageUrl: body.pageUrl, credentialId: body.credentialId, auth: body.auth });
 
     // Round 24: a /whiteboard/<id> URL imports as a BOARD, not a markdown
     // page. The branch itself lives in runImportJob; this call is only here
@@ -1937,6 +1944,7 @@ export function registerRoutes(app: FastifyInstance): void {
     confluenceImport.resolveImportTarget(body.pageUrl, auth);
     const toSave = body.save && body.auth ? confluenceImport.credentialToSave(body.pageUrl, body.auth) : undefined;
 
+    using _reserved = confluenceImport.reserveImport(user.id); // before a space is created for the import
     const targetSpace = existing ?? (body.targetSpace ? await confluenceImport.createTargetSpace(body.targetSpace, user.id) : undefined);
     if (toSave) await userConfluenceCredentials.saveCredential(user.id, toSave.host, toSave.kind, toSave.token, { email: toSave.email });
 
@@ -2056,7 +2064,7 @@ export function registerPublicShareRoutes(app: FastifyInstance): void {
     const spaceName = spaceInfo?.name ?? entry.space;
 
     // A canvas's file cards open what the share itself opens — its own page set.
-    const page: PageDoc = await buildPageDoc(entry, { kind: 'share', pageIds: scope.collected.ids });
+    const page: PageDoc = await buildPageDoc(entry, { kind: 'share', pageIds: scope.collected.ids, shareId: share.id });
 
     const payload: SharedPagePayload = { mode, page, spaceName };
     if (share.includeChildren) {
@@ -2120,7 +2128,7 @@ export function registerPublicShareRoutes(app: FastifyInstance): void {
     reply.header('X-Robots-Tag', 'noindex');
     const pageId = queryString(request.query, 'page') || scope.root.id;
     if (!scope.collected.ids.has(pageId)) throw notFound('share link');
-    const all = await indexRead.getPageLinks(pageId, { kind: 'user', userId: '00000000-0000-0000-0000-000000000000', isInstanceAdmin: true });
+    const all = await indexRead.getPageLinks(pageId, null);
     const links: PageLinkRef[] = [];
     for (const link of all) {
       const isFile = link.kind === 'asset' || (link.kind === 'page' && !/\.mdx?$/i.test(link.targetPath) && /\.[a-z0-9]+$/i.test(link.targetPath));
@@ -2153,7 +2161,7 @@ export function registerPublicShareRoutes(app: FastifyInstance): void {
     const guestIdentity = { name: `Guest via share ${share.id.slice(0, 8)}`, email: 'guest@folio.local' };
     gitSync.recordEditor(entry.space, guestIdentity);
     const force = queryString(request.query, 'force') === '1';
-    const result = await writeBoardSvgLiveAware(share.pageId, body.svg, force);
+    const result = await writeBoardSvgLiveAware(share.pageId, body.svg, force, `guest:${guestIdentity.name}`);
     gitSync.noteActivity(entry.space);
     recordAudit(null, 'share.board_edit', share.pageId, { source: 'share', shareId: share.id });
     return result;
@@ -2236,9 +2244,10 @@ export function registerPublicInviteRoutes(app: FastifyInstance): void {
     if (!claimed) throw gone('this invite is no longer valid (exhausted, revoked, or expired)');
 
     const passwordHash = await hashPassword(body.password);
-    const user = await authStore.createUser({ email, name: body.name.trim(), username: body.username, passwordHash, isAdmin: claimed.isAdmin });
+    const user = await authStore.createUser({ email, name: body.name.trim(), username: body.username, passwordHash, isAdmin: claimed.isAdmin, emailUnconfirmed: !claimed.emailConfirmed });
+    if (user.isAdmin) recordAudit(user.id, 'user.admin_grant', user.id, { targetUserId: user.id, email: user.email, name: user.name });
     for (const m of claimed.memberships) {
-      await authStore.setMembership(m.space, user.id, m.role);
+      await authStore.changeMembership(user, { space: m.space, userId: user.id, role: m.role, previousRole: undefined });
     }
     await groupRoutes.joinInviteGroups(user.id, claimed.groupIds);
 

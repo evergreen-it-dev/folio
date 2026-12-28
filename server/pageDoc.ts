@@ -13,11 +13,12 @@ import * as tables from './tables/service.js';
 import { buildFormChoices } from './forms/service.js';
 import { buildCanvasPayload, type CanvasReader } from './canvasView.js';
 import { buildArtifactPayload } from './artifact/service.js';
+import { boardPicture } from './confluenceWhiteboard.js';
 
 /** No reader named: a canvas's file cards open nothing (the safe default; every route names its reader). */
 const NOBODY: CanvasReader = { kind: 'share', pageIds: new Set() };
 
-/** `reader` decides what a canvas's file cards show (server/canvasView.ts); every other kind ignores it. */
+/** `reader` decides what a canvas's file cards show (server/canvasView.ts), and what a form, an artifact and a whiteboard hold back. */
 export async function buildPageDoc(entry: PageIndexEntry, reader: CanvasReader = NOBODY): Promise<PageDoc> {
   const meta = storage.toPageMeta(entry);
   if (entry.kind === 'doc') {
@@ -45,7 +46,8 @@ export async function buildPageDoc(entry: PageIndexEntry, reader: CanvasReader =
   if (entry.kind === 'base') return { ...meta };
   // An artifact: its manifest and files, with signed /art URLs minted for THIS reader (state on the server only for a signed-in one).
   if (entry.kind === 'artifact') {
-    return { ...meta, artifact: await buildArtifactPayload(entry, reader.kind === 'user' ? { kind: 'user', userId: reader.userId } : { kind: 'anonymous' }) };
+    return { ...meta, artifact: await buildArtifactPayload(entry, reader.kind === 'user' ? { kind: 'user', userId: reader.userId } : { kind: 'anonymous', shareId: reader.kind === 'share' ? reader.shareId : undefined }) };
   }
-  return { ...meta, svg: await storage.readBoardSvg(entry.id) };
+  const svg = await storage.readBoardSvg(entry.id);
+  return { ...meta, svg: reader.kind === 'user' ? svg : boardPicture(svg) };
 }

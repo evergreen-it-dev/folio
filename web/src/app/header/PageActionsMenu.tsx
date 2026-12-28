@@ -156,7 +156,7 @@ function Rows({ space, pageId, pagePath, title, isTable, fileActions, isProse, c
           <AccessRow pageId={pageId} onSelect={open('access')} />
           {title !== undefined && <CompareRow pageId={pageId} space={space} title={title} close={close} />}
           {((canEdit && isTable) || fileActions) && <Separator />}
-          {title !== undefined && isProse && <WritingRulesRow pageId={pageId} space={space} title={title} close={close} />}
+          {title !== undefined && isProse && <WritingRulesRow pageId={pageId} space={space} close={close} />}
           {canEdit && isTable && (
             <Row
               icon={<ClipboardList size={15} />}
@@ -334,13 +334,13 @@ function CompareRow({ pageId, space, title, close }: { pageId: string; space: st
   );
 }
 
-function WritingRulesRow(props: { pageId: string; space: string; title: string; close: () => void }) {
+function WritingRulesRow(props: { pageId: string; space: string; close: () => void }) {
   // The assistant context is only needed where the space has rules (WritingRulesButton.tsx).
   return useHasWritingRules(props.space) ? <WritingRulesAction {...props} /> : null;
 }
 
-function WritingRulesAction({ pageId, space, title, close }: { pageId: string; space: string; title: string; close: () => void }) {
-  const { label, unavailable, start } = useWritingRulesCheck({ pageId, space, title });
+function WritingRulesAction({ pageId, space, close }: { pageId: string; space: string; close: () => void }) {
+  const { label, unavailable, start } = useWritingRulesCheck({ pageId, space });
   return (
     <>
     <Separator />

@@ -253,6 +253,7 @@
     "pageSlugTaken": "이 폴더에 같은 주소의 페이지가 이미 있습니다.",
     "pageExistsAtDestination": "대상 폴더에 같은 이름의 페이지가 이미 있습니다.",
     "emailTaken": "이 이메일을 사용하는 사용자가 이미 있습니다.",
+    "accountEmailChanged": "이 계정의 주소가 변경되었습니다. 새 주소를 확인하세요.",
     "usernameTaken": "이미 사용 중인 사용자 이름입니다.",
     "spaceSlugTaken": "이 주소의 스페이스가 이미 있습니다.",
     "groupSlugTaken": "같은 주소의 그룹이 이미 있습니다.",
@@ -1360,6 +1361,14 @@
       "deactivate": "비활성화",
       "deactivateTitle": "{{name}} 님을 비활성화할까요?",
       "deactivateBody": "로그아웃 처리되며 다시 활성화할 때까지 로그인할 수 없습니다.",
+      "filterUnconfirmed": "미확인 주소",
+      "emailUnconfirmed": "주소가 확인되지 않아 SSO가 이 계정에 연결되지 않습니다.",
+      "confirmEmail": "주소 확인",
+      "confirmEmailNamed": "{{email}} 주소 확인",
+      "confirmEmailTitle": "{{email}} 주소를 확인할까요?",
+      "confirmEmailBody": "이 주소가 이 계정을 사용하는 {{name}} 님의 것임을 확인합니다. 이후 ID 공급자에서 이 주소로 로그인하는 사람은 이 계정을 열게 됩니다.",
+      "confirmEmailWarning": "먼저 본인에게 확인하세요. 다른 사람이 만든 계정이라면 확인하지 마세요. 그 사람의 비밀번호, 세션, API 토큰이 주소 소유자와 함께 계속 유효합니다.",
+      "confirmEmailFailed": "주소를 확인하지 못했습니다",
       "groups": "그룹"
     },
     "groups": {
@@ -1560,7 +1569,6 @@
       "busy": "AI 도우미가 다른 요청을 처리하고 있습니다.",
       "fix": "에이전트로 수정",
       "fixHint": "검사 결과를 에이전트 모드로 전달하여 페이지를 수정합니다",
-      "checkDisplay": "작성 규칙 확인: {{title}}",
       "fixDisplay": "에이전트로 수정: 제안된 수정 사항 적용"
     },
     "settings": {
@@ -2985,6 +2993,7 @@
       "user_admin_grant": "인스턴스 관리자 권한 부여",
       "user_admin_revoke": "인스턴스 관리자 권한 해제",
       "user_password_set": "비밀번호 설정",
+      "user_email_confirmed": "관리자가 주소를 확인함",
       "user_cursor_connected": "Cursor 연결",
       "user_cursor_disconnected": "Cursor 연결 해제",
       "user_assistant_provider_connected": "AI 공급자 연결",

@@ -533,12 +533,20 @@ describe('an interrupted restore keeps the access rules', { timeout: 30_000 }, (
     await storage.scanSpace(space);
   }
 
+  /** `withId` as an earlier version let it happen: a file could take the id of a restricted page in the trash. */
+  async function tookId(item: string, space: string, rel: string, id: string): Promise<void> {
+    await query("UPDATE trash_items SET restoring = '{}' WHERE id = $1", [item]); // an item being restored holds no id
+    await withId(space, rel, id);
+    await query('UPDATE trash_items SET restoring = NULL WHERE id = $1', [item]);
+    expect(await storage.getEntryIdByExactPath(space, rel)).toBe(id);
+  }
+
   it('an id another page of the space holds meanwhile: that page stays open, the restored copy is restricted', async () => {
     const space = await makeSpace();
     const page = await doc(space, '', 'Plan');
     await restrict(page.id);
     const item = await trashPage(page.id);
-    await withId(space, 'plan.md', page.id);
+    await tookId(item, space, 'plan.md', page.id);
 
     await service.restoreTrashItem(owner, item, false);
 
@@ -554,7 +562,7 @@ describe('an interrupted restore keeps the access rules', { timeout: 30_000 }, (
     const page = await doc(space, '', 'Inside');
     await restrict(page.id);
     const item = await trashSpace(space);
-    await withId(elsewhere, 'copy.md', page.id);
+    await tookId(item, elsewhere, 'copy.md', page.id);
 
     await service.restoreTrashItem(owner, item, false);
 

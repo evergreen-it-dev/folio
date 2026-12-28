@@ -62,6 +62,19 @@ describe('isExternalUrl', () => {
     expect(isExternalUrl('//example.com/x')).toBe(true);
   });
 
+  it.each(['/\\example.com/x', '\\\\example.com/x', '\\/example.com/x', '/\t/example.com/x', '\t//example.com/x', ' //example.com/x', '\u0001//example.com/x', ' https://example.com/x', 'ht\ntps://example.com/x'])(
+    'flags %j, which a browser opens on another host',
+    (href) => {
+      expect(new URL(href, 'https://wiki.example/s/eng/p/1').host).toBe('example.com');
+      expect(isExternalUrl(href)).toBe(true);
+    },
+  );
+
+  it.each(['/s/eng/p/1', '/%5Cexample.com', '/.//example.com', '\\a.md', 'a b.md'])('does not flag %j, which stays on this host', (href) => {
+    expect(new URL(href, 'https://wiki.example/s/eng/p/1').host).toBe('wiki.example');
+    expect(isExternalUrl(href)).toBe(false);
+  });
+
   it('does not flag relative paths', () => {
     expect(isExternalUrl('./data-flow.md')).toBe(false);
     expect(isExternalUrl('../onboarding.md')).toBe(false);

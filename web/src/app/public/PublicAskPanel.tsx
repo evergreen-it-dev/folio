@@ -200,7 +200,7 @@ export function PublicAskPanel({ site, pageId }: PublicAskPanelProps) {
                     className="mr-auto min-w-0 max-w-[94%] overflow-x-auto rounded-xl border border-neutral-200 bg-neutral-50 px-3 py-2 text-neutral-800 dark:border-neutral-700 dark:bg-neutral-800/60 dark:text-neutral-100"
                   >
                     <div className={ANSWER_CLASS}>
-                      <Markdown markdown={message.content} space={site.space} pagePath="" publicSite={markdownSite} />
+                      <Markdown markdown={message.content} space={site.space} pagePath="" publicSite={markdownSite} reply />
                     </div>
                   </div>
                 ),

@@ -17,6 +17,7 @@
  * exactly as it did before offline mode existed.
  */
 import { IndexeddbPersistence, clearDocument } from 'y-indexeddb';
+import { ulid } from 'ulidx';
 import * as Y from 'yjs';
 import { hasIndexedDb } from './db';
 import { reserveLegacy, clearVerifiedUpdates } from './retireLegacy';
@@ -42,6 +43,96 @@ export function getPersistenceOwner(): string | undefined {
 export function yPersistName(pageId: string, owner?: string | null): string {
   const who = owner === undefined ? persistenceOwner : (owner ?? undefined);
   return who === undefined ? `folio-y-${pageId}` : `folio-y-${who}:${pageId}`;
+}
+
+/** Set while everything in the copy of a page is known to be on the server. Without it the copy is never deleted unseen. */
+const cleanKey = (pageId: string, owner: string): string => `folio:clean:${owner}:${pageId}`;
+/**
+ * One key for each unconfirmed edit, with the session (`tabId`) that made it. A key is never written twice: whoever has
+ * read one, waited and then removes it cannot hit a later edit. localStorage has nothing to compare and remove at once.
+ */
+const dirtyPrefix = (pageId: string, owner: string): string => `folio:dirty-tabs:${owner}:${pageId}:`;
+
+/** None when localStorage is switched off. No copy is noted or taken as clean then either. */
+function dirtyNotes(pageId: string, owner: string, tabId?: string): string[] {
+  const prefix = dirtyPrefix(pageId, owner) + (tabId === undefined ? '' : `${tabId}:`);
+  try {
+    return Object.keys(localStorage).filter((key) => key.startsWith(prefix));
+  } catch {
+    return [];
+  }
+}
+
+function settle(notes: string[]): void {
+  for (const key of notes) localStorage.removeItem(key);
+}
+
+/** localStorage, because a tab can be closed right after the keystroke. `false`: not noted, the caller has to queue the page. */
+export function noteEdit(pageId: string, owner: string | undefined, tabId: string): boolean {
+  if (owner === undefined) return true;
+  try {
+    localStorage.removeItem(cleanKey(pageId, owner)); // first: this works without free space
+    const earlier = dirtyNotes(pageId, owner, tabId);
+    localStorage.setItem(`${dirtyPrefix(pageId, owner)}${tabId}:${ulid()}`, '1');
+    settle(earlier); // the new note stands for them
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The server has the edits behind `settled`. Any other edit still keeps the copy. */
+function noteClean(pageId: string, owner: string, settled: string[]): void {
+  try {
+    settle(settled);
+    if (dirtyNotes(pageId, owner).length === 0) localStorage.setItem(cleanKey(pageId, owner), '1');
+  } catch {
+    // Not noted as clean: the copy stays.
+  }
+}
+
+export function noteConfirmed(pageId: string, owner: string | undefined, tabId: string): void {
+  if (owner !== undefined) noteClean(pageId, owner, dirtyNotes(pageId, owner, tabId));
+}
+
+const openLock = (pageId: string, owner: string): string => `folio-y-open:${owner}:${pageId}`;
+
+/** Browsers offer locks only over https and on localhost. */
+const locks = (): LockManager | undefined => (typeof navigator === 'undefined' ? undefined : navigator.locks);
+
+/** Says to every tab that the copy is in use, until `release` or until the browser finds this tab gone. No `held`: no locks. */
+function holdOpen(name: string): { held?: Promise<void>; release: () => void } {
+  const manager = locks();
+  if (!manager) return { release: () => undefined };
+  let release!: () => void;
+  const closed = new Promise<void>((resolve) => (release = resolve));
+  const held = new Promise<void>((resolve) => {
+    manager.request(name, { mode: 'shared' }, () => (resolve(), closed)).catch(() => resolve());
+  });
+  return { held, release };
+}
+
+/**
+ * Deletes the copies other accounts left in this browser by closing a tab with the page open: no cleanup runs then.
+ * Only copies noted as clean go. `waiting` holds the `owner:pageId` keys of unsynced pages, which stay in any case.
+ * Without locks nothing goes: nobody can tell then whether a tab is still writing to the copy.
+ */
+export async function dropLeftoverCopies(account: string | null, waiting: () => Promise<Set<string> | null>): Promise<void> {
+  const manager = locks();
+  if (!hasIndexedDb() || !indexedDB.databases || !manager) return;
+  const names = (await indexedDB.databases()).map((db) => db.name ?? '');
+  // Read after the names: whatever was queued before a copy was listed is then known.
+  const keep = await waiting();
+  if (!keep) return;
+  for (const name of names) {
+    const [, owner, pageId] = /^folio-y-([^:]+):(.+)$/.exec(name) ?? [];
+    if (!owner || !pageId || owner === account || keep.has(`${owner}:${pageId}`)) continue;
+    await manager.request(openLock(pageId, owner), { ifAvailable: true }, async (lock) => {
+      if (!lock) return; // a tab still has the page open and may be writing to the copy: it goes the next time
+      if (localStorage.getItem(cleanKey(pageId, owner)) !== '1' || dirtyNotes(pageId, owner).length > 0) return;
+      await clearPersistedState(pageId, owner);
+    });
+  }
 }
 
 /** How long opening one IndexedDB database may take before the caller gives up on it (a blocked or stuck open never resolves). */
@@ -225,7 +316,7 @@ export function persistYDoc(pageId: string, doc: Y.Doc, ownerArg?: string | null
   const owner = ownerArg === undefined ? persistenceOwner : ownerArg;
   if (owner === undefined) return NOOP;
   if (!hasIndexedDb()) return NOOP;
-  let persistence: IndexeddbPersistence;
+  let persistence: IndexeddbPersistence | undefined;
   let done = false;
   let reopens = 0;
 
@@ -286,8 +377,13 @@ export function persistYDoc(pageId: string, doc: Y.Doc, ownerArg?: string | null
     }
   };
 
+  const { held, release } = holdOpen(openLock(pageId, owner ?? ''));
+  // Not before the lock: what is written while another tab deletes the copy goes with it. An edit typed until then is
+  // not lost, because y-indexeddb stores the whole doc when it opens.
+  const start = (): Promise<unknown> | undefined => (done ? undefined : (persistence = open()).whenSynced);
+  let opened: Promise<unknown>;
   try {
-    persistence = open();
+    opened = held ? held.then(start) : Promise.resolve(start());
   } catch (error) {
     // eslint-disable-next-line no-console
     console.warn(`[offline] could not open local storage for page ${pageId}:`, error);
@@ -295,7 +391,7 @@ export function persistYDoc(pageId: string, doc: Y.Doc, ownerArg?: string | null
   }
   // Bounded: a database that is blocked or stuck never reports synced, and nobody waiting on it may hang for good.
   let didLoad = false;
-  const loaded = persistence.whenSynced.then(
+  const loaded = opened.then(
     () => { didLoad = true; },
     (error) => {
       // eslint-disable-next-line no-console
@@ -318,7 +414,11 @@ export function persistYDoc(pageId: string, doc: Y.Doc, ownerArg?: string | null
     isLoaded: () => didLoad,
     isActive: () => !done && didLoad,
     clear: async () => {
-      if (done) return false;
+      if (done || !persistence) {
+        done = true;
+        release();
+        return false;
+      }
       done = true;
       // Freeze the acknowledged history before the first await. Replaying all stored updates
       // detects both inserts and deletions by another tab (vectors alone miss deletions).
@@ -329,10 +429,13 @@ export function persistYDoc(pageId: string, doc: Y.Doc, ownerArg?: string | null
         await persistence.destroy();
         if (!didLoad || owner === null) return false;
         const before = hex(Y.encodeStateAsUpdate(snapshot));
+        const noted = dirtyNotes(pageId, owner);
         const result = await clearVerifiedUpdates(yPersistName(pageId, owner), version, (updates) => {
           for (const update of updates) Y.applyUpdate(snapshot, update);
           return hex(Y.encodeStateAsUpdate(snapshot)) === before;
         }, OPEN_TIMEOUT_MS);
+        // Nothing unconfirmed was on disk, so notes from before (of tabs that were killed) are settled.
+        if (result === 'done') noteClean(pageId, owner, noted);
         return result === 'done';
       } catch (error) {
         // eslint-disable-next-line no-console
@@ -340,12 +443,14 @@ export function persistYDoc(pageId: string, doc: Y.Doc, ownerArg?: string | null
         return false;
       } finally {
         snapshot.destroy();
+        release();
       }
     },
     destroy: () => {
+      release();
       if (done) return;
       done = true;
-      void persistence.destroy();
+      void persistence?.destroy();
     },
   };
 }
@@ -378,7 +483,12 @@ export async function clearPersistedState(pageId: string, ownerArg?: string | nu
   const owner = ownerArg === undefined ? persistenceOwner : ownerArg;
   if (!hasIndexedDb() || owner === undefined) return;
   try {
+    const noted = owner === null ? [] : dirtyNotes(pageId, owner);
     await clearDocument(yPersistName(pageId, owner));
+    if (owner !== null) {
+      localStorage.removeItem(cleanKey(pageId, owner));
+      settle(noted);
+    }
   } catch (error) {
     // eslint-disable-next-line no-console
     console.warn(`[offline] could not delete the local copy of page ${pageId}:`, error);

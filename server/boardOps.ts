@@ -21,9 +21,11 @@
  */
 import { z } from 'zod';
 import {
+  boundTextId,
   boundTextMaxHeight,
   boundTextMaxWidth,
   elbowRoute,
+  elementText,
   fixedPointOf,
   placeBoundText,
   textMetrics,
@@ -75,6 +77,12 @@ export const boardOpSchema = z.discriminatedUnion('op', [
 ]);
 export type BoardOp = z.infer<typeof boardOpSchema>;
 
+/** A scene is JSON somebody sent: a "list" with a length of its own choice counts as nothing. */
+const sizeOf = (value: unknown): number => (typeof value === 'string' || Array.isArray(value) ? value.length : 0);
+
+/** What one call may cost, in elements and characters visited: up to a few seconds. */
+const BOARD_OPS_MAX_WORK = 10_000_000;
+
 type ElementMap = Map<string, ExcalidrawElement>;
 type AlignEdge = 'left' | 'centerX' | 'right' | 'top' | 'centerY' | 'bottom';
 type GraphEdge = { from: string; to: string };
@@ -113,8 +121,8 @@ function resolveIds(ids: string[], byId: ElementMap, opName: string): Excalidraw
 }
 
 function boundTextOf(container: ExcalidrawElement, byId: ElementMap): ExcalidrawElement | undefined {
-  const ref = (container.boundElements ?? []).find((b) => b.type === 'text');
-  return ref ? byId.get(ref.id) : undefined;
+  const id = boundTextId(container);
+  return id === undefined ? undefined : byId.get(id);
 }
 
 function sideAnchor(el: ExcalidrawElement, side: Side): [number, number] {
@@ -210,7 +218,7 @@ function applySafeResize(el: ExcalidrawElement, newW: number, newH: number, byId
   if (label) {
     const fontSize = label.fontSize ?? 16;
     const maxW = boundTextMaxWidth({ ...el, width: w }, fontSize);
-    const m = textMetrics(label.originalText ?? label.text ?? '', fontSize, maxW);
+    const m = textMetrics(elementText(label), fontSize, maxW);
     const maxH = boundTextMaxHeight({ ...el, height: h });
     if (m.height > maxH) h += m.height - maxH;
     label.text = m.text;
@@ -452,7 +460,7 @@ function opAutoLayout(
 ): string {
   const shapeTypes = new Set(['rectangle', 'ellipse', 'diamond']);
   if (idsArg) for (const id of idsArg) if (!byId.has(id)) throw new Error(`auto_layout: unknown element id "${id}"`);
-  const candidateIds = idsArg ?? [...byId.values()].filter((e) => shapeTypes.has(e.type)).map((e) => e.id);
+  const candidateIds = idsArg ? [...new Set(idsArg)] : [...byId.values()].filter((e) => shapeTypes.has(e.type)).map((e) => e.id);
 
   let skippedFrames = 0;
   const nodeIds: string[] = [];
@@ -602,6 +610,26 @@ export function applyBoardOps(scene: ExcalidrawScene, ops: BoardOp[]): { scene: 
   const byId: ElementMap = new Map(elements.map((e) => [e.id, e]));
   const seed = makeSeeder();
   const summaries: string[] = [];
+
+  // Every operation walks the whole board, may reroute every arrow (about ten times the cost of a visit) and wraps the
+  // labels it touches again; auto_layout looks for the node next to each free text.
+  const weights = new Map<string, number>();
+  let weightOfAll = 0;
+  let walk = 0;
+  for (const el of elements) {
+    const label = boundTextOf(el, byId);
+    const weight = 1 + sizeOf(el.boundElements) + sizeOf(el.points) + sizeOf(label?.originalText ?? label?.text);
+    weights.set(el.id, weight);
+    weightOfAll += weight;
+    walk += el.type === 'arrow' ? 10 : 1;
+  }
+  const freeTexts = elements.filter((el) => el.type === 'text' && !el.containerId).length;
+  let work = 0;
+  for (const op of ops) {
+    work += walk + (op.ids ? op.ids.reduce((sum, id) => sum + (weights.get(id) ?? 1), 0) : weightOfAll);
+    if (op.op === 'auto_layout') work += (op.ids?.length ?? elements.length - freeTexts) * freeTexts;
+    if (work > BOARD_OPS_MAX_WORK) throw new Error('too much work for one call on a board of this size: send fewer operations, or fewer ids');
+  }
 
   for (const op of ops) {
     switch (op.op) {

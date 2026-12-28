@@ -60,7 +60,7 @@ export function remarkDirectiveFallback() {
     visit(tree, (node, index, parent) => {
       if (node.type !== 'leafDirective' && node.type !== 'containerDirective' && node.type !== 'textDirective') return;
       const directive = node as unknown as DirectiveNode;
-      const fallbackFor = directive.name ? FALLBACKS[directive.name] : undefined;
+      const fallbackFor = directive.name && Object.hasOwn(FALLBACKS, directive.name) ? FALLBACKS[directive.name] : undefined;
 
       // Nobody declared this one AND it is the inline form: put the author's
       // own characters back and get out of the way (see the module docblock).

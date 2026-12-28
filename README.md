@@ -653,7 +653,8 @@ for an OpenAI-compatible connection that is the address you set. Instance
 administrators may use any http or https address, local ones included (a model
 on your own machine); space administrators and members only public https
 addresses, and cloud metadata addresses are refused for everyone. A run that
-uses a space's connection can see only that space, and the panel shows
+uses a space's connection can see only that space and none of its restricted
+pages, and the panel shows
 "model · via host" next to the reply.
 
 **Models without their own safety harness** (MiniMax and OpenAI-compatible

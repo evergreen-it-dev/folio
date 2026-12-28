@@ -92,6 +92,7 @@ const RULES: { test: RegExp; key: string; values?: (m: RegExpMatchArray) => Reco
   { test: /^a page already exists with this slug at this location$/i, key: 'errors.pageSlugTaken' },
   { test: /^a page already exists at the destination$/i, key: 'errors.pageExistsAtDestination' },
   { test: /^a user with this email already exists$/i, key: 'errors.emailTaken' },
+  { test: /^the email of this account has changed$/i, key: 'errors.accountEmailChanged' },
   { test: /^this username is already taken$/i, key: 'errors.usernameTaken' },
   { test: /^a space with this slug already exists/i, key: 'errors.spaceSlugTaken' },
   { test: /^a group with this slug already exists$/i, key: 'errors.groupSlugTaken' },

@@ -60,8 +60,10 @@ import {
   stringifyCsv,
   stringifyTsv,
   tableToGrid,
+  withFormulaQuote,
   type QueryContext,
 } from '../../shared/tables/index.js';
+import { TABLE_FILTER_TOO_LARGE, tableFilterFits } from '../../shared/contracts.js';
 import type {
   PageMeta,
   RowMoveTarget,
@@ -358,6 +360,7 @@ export async function queryRows(pageId: string, params: RowQueryParams): Promise
     sort = sort ?? view.sort;
   }
 
+  if (filter && !tableFilterFits(filter)) throw badRequest(TABLE_FILTER_TOO_LARGE); // a saved view may hold one
   let rows = applyFilters(doc.rows, doc.columns, filter, params.ctx);
   if (params.q) rows = applySearch(rows, doc.columns, params.q);
   rows = applySort(rows, doc.columns, sort);
@@ -650,6 +653,7 @@ export async function exportTable(
   let columns = doc.columns;
   if (scope === 'view' && opts.view) {
     const view = findView(doc, opts.view);
+    if (!tableFilterFits(view.filter)) throw badRequest(TABLE_FILTER_TOO_LARGE);
     rows = applyFilters(rows, doc.columns, view.filter, opts.ctx);
     rows = applySort(rows, doc.columns, view.sort);
     const hidden = new Set(view.columns.hidden);
@@ -727,22 +731,34 @@ export async function importTable(
   const grid = opts.format === 'csv' ? parseCsv(opts.data) : parseTsv(opts.data);
   if (grid.length === 0) return { imported: 0, columns: doc.columns };
   const [header, ...dataRows] = grid;
-  // Positional alignment matters: `columnForIndex[i]` must stay the column for
-  // HEADER COLUMN i, so an unmatched header cell doesn't shift every later
+  enforceHardLimit(checkRowCount(opts.mode === 'append' ? doc.rows.length + dataRows.length : dataRows.length));
+  // Positional alignment matters: `indexForColumn` must keep the HEADER INDEX
+  // of each column, so an unmatched header cell doesn't shift every later
   // matched column's data left by one (gridToTableValues reads `raw[i]`
   // positionally — filtering `columns` and `dataRows` independently would
   // silently misalign whichever header cells don't match).
-  const columnForIndex = header.map((name) => {
+  const byId = new Map(doc.columns.map((c) => [c.id, c]));
+  const byName = new Map([...doc.columns].reverse().map((c) => [c.name, c])); // of two equal names the first column counts
+  const named = header.map((name) => {
     const mappedId = opts.mapping?.[name];
-    return mappedId ? doc.columns.find((c) => c.id === mappedId) : doc.columns.find((c) => c.name === name);
+    return mappedId ? byId.get(mappedId) : byName.get(name);
   });
-  const matchedIndices = columnForIndex.reduce<number[]>((acc, c, i) => (c ? [...acc, i] : acc), []);
-  if (matchedIndices.length === 0) throw badRequest("no matching columns to import into — provide `mapping` or match header names to the table's columns");
-  const columns = matchedIndices.map((i) => columnForIndex[i] as TableColumn);
+  // An export quotes a name such as `+/-`. The quoted name counts once, and not for a column that another header names.
+  const taken = new Set(named);
+  const byQuotedName = new Map([...doc.columns].reverse().filter((c) => !taken.has(c)).map((c) => [withFormulaQuote(c.name), c]));
+  const indexForColumn = new Map<TableColumn, number>(); // a column named twice takes its last cell
+  const seen = new Set<string>();
+  header.forEach((name, i) => {
+    const column = named[i] ?? (opts.mapping?.[name] || seen.has(name) ? undefined : byQuotedName.get(name));
+    seen.add(name);
+    if (column) indexForColumn.set(column, i);
+  });
+  if (indexForColumn.size === 0) throw badRequest("no matching columns to import into — provide `mapping` or match header names to the table's columns");
+  const columns = [...indexForColumn.keys()];
+  const matchedIndices = [...indexForColumn.values()];
   const alignedDataRows = dataRows.map((row) => matchedIndices.map((i) => row[i] ?? ''));
 
   const valuesList = gridToTableValues(columns, alignedDataRows);
-  enforceHardLimit(checkRowCount(opts.mode === 'append' ? doc.rows.length + valuesList.length : valuesList.length));
   const rows = valuesList.map((values) => newRow(doc.columns, values));
 
   if (opts.mode === 'replace') {
@@ -755,6 +771,8 @@ export async function importTable(
 
 /** POST /api/tables/:pageId/infer — spec §8/§10.1: type preview for a paste, no write. */
 export function inferImportColumns(grid: string[][], opts: { hasHeader?: boolean } = {}): TableColumn[] {
+  enforceHardLimit(checkColumnCount(grid[0]?.length ?? 0));
+  enforceHardLimit(checkRowCount(grid.length - (opts.hasHeader === false ? 0 : 1)));
   return inferColumns(grid, opts);
 }
 

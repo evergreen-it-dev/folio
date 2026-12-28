@@ -70,6 +70,7 @@ describe('copies keyed by account + page', () => {
   it('two accounts keep their own drafts of the same page, side by side', async () => {
     const a = new Y.Doc();
     const pa = persistYDoc('P', a, 'A');
+    await pa.whenLoaded;
     a.getText('content').insert(0, 'draft of A');
     const b = new Y.Doc();
     const pb = persistYDoc('P', b, 'B');

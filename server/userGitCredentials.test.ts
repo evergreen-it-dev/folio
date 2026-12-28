@@ -100,7 +100,7 @@ describe('userGitCredentials.ts (round 11, real PG)', () => {
       const owner = await authStore.createUser({ email: 'by-id-owner@gitcred-test.local', name: 'ById Owner', passwordHash: 'x', isAdmin: false });
       const created = await userGitCredentials.saveCredential(owner.id, 'gitlab.by-id-test.com', 'gitlab', 'by-id-token');
 
-      const resolved = await userGitCredentials.getDecryptedTokenById(owner.id, created.id);
+      const resolved = await userGitCredentials.getDecryptedTokenById(owner.id, created.id, 'https://gitlab.by-id-test.com/x.git');
       expect(resolved).toEqual({ token: 'by-id-token', provider: 'gitlab' });
     });
 
@@ -108,14 +108,15 @@ describe('userGitCredentials.ts (round 11, real PG)', () => {
       const owner = await authStore.createUser({ email: 'by-id-real-owner@gitcred-test.local', name: 'Owner', passwordHash: 'x', isAdmin: false });
       const intruder = await authStore.createUser({ email: 'by-id-intruder@gitcred-test.local', name: 'Intruder', passwordHash: 'x', isAdmin: false });
       const created = await userGitCredentials.saveCredential(owner.id, 'gitlab.by-id-intruder-test.com', 'gitlab', 'owner-only-token');
+      const repoUrl = 'https://gitlab.by-id-intruder-test.com/x.git';
 
-      expect(await userGitCredentials.getDecryptedTokenById(intruder.id, created.id)).toBeUndefined();
+      expect(await userGitCredentials.getDecryptedTokenById(intruder.id, created.id, repoUrl)).toBeUndefined();
       // A well-formed but nonexistent id -- NOT a malformed one: every id-lookup in this
       // codebase (e.g. auth/store.ts's revokeApiToken) assumes a syntactically valid UUID
       // and lets Postgres itself reject anything else, so this isn't special-cased here either.
-      expect(await userGitCredentials.getDecryptedTokenById(intruder.id, randomUUID())).toBeUndefined();
+      expect(await userGitCredentials.getDecryptedTokenById(intruder.id, randomUUID(), repoUrl)).toBeUndefined();
       // ...but the owner's own lookup still works.
-      expect(await userGitCredentials.getDecryptedTokenById(owner.id, created.id)).toEqual({ token: 'owner-only-token', provider: 'gitlab' });
+      expect(await userGitCredentials.getDecryptedTokenById(owner.id, created.id, repoUrl)).toEqual({ token: 'owner-only-token', provider: 'gitlab' });
     });
   });
 

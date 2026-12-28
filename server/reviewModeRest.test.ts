@@ -602,7 +602,9 @@ describe('review mode covers token writes over REST', () => {
 
       const cred = await userConfluenceCredentials.saveCredential(editor.id, 'wiki.example.com', 'pat', 'conf-token');
       saved.mockClear();
-      ok(await importInto(direct, { pat: editorWrite }, { credentialId: cred.id, save: true }));
+      ok(await importInto(direct, { cookie: editorCookie }, { credentialId: cred.id, save: true }));
+      // As with saved git access: whoever holds an API token does not get to use what its owner saved.
+      expect((await importInto(direct, { pat: editorWrite }, { credentialId: cred.id })).statusCode).toBe(403);
       expect(saved).not.toHaveBeenCalled();
 
       const name = `RM Import Fresh ${run}`;

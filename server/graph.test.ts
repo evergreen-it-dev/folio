@@ -142,7 +142,7 @@ describe('graph view: ACL-filtered space and local graphs (real PG)', () => {
 
   it('options: tags, files and unresolved add nodes hanging off readable pages only; orphans=0 drops unlinked pages', async () => {
     const { body, raw } = await get(`/api/spaces/${slug}/graph?tags=1&files=1&unresolved=1&orphans=0`, 'editor');
-    expect(nodePaths(body)).toEqual(['a.md', 'b.md', 'c.md', 'file:assets/pic.png', 'ghost:Ghost.md', 'hub.md', 'tag:team', 'tag:team/x']);
+    expect(nodePaths(body)).toEqual(['a.md', 'b.md', 'c.md', 'file:assets/pic.png', 'ghost:Ghost.md', 'ghost:restricted.md', 'hub.md', 'tag:team', 'tag:team/x']);
     expect(edgeList(body)).toEqual([
       'a.md>b.mdx2',
       'a.md>tag:team/xx1',
@@ -152,12 +152,13 @@ describe('graph view: ACL-filtered space and local graphs (real PG)', () => {
       'hub.md>b.mdx1',
       'hub.md>file:assets/pic.pngx1',
       'hub.md>ghost:Ghost.mdx1',
+      'hub.md>ghost:restricted.mdx1', // [[restricted]] looks like a link to nothing
       'hub.md>tag:teamx1',
     ]);
     expect(body.nodes.find((n) => n.id === 'ghost:Ghost.md')).toMatchObject({ title: 'Ghost', kind: 'unresolved', degree: 1 });
     expect(body.nodes.find((n) => n.id === 'tag:team')).toMatchObject({ title: '#team', kind: 'tag' });
     expect(body.nodes.find((n) => n.id === 'file:assets/pic.png')).toMatchObject({ title: 'pic.png', kind: 'file', path: 'assets/pic.png' });
-    expect(body.nodes.find((n) => n.path === 'hub.md')!.degree).toBe(5); // a, b (both ways), the file, the ghost, #team
+    expect(body.nodes.find((n) => n.path === 'hub.md')!.degree).toBe(6); // a, b (both ways), the file, the two ghosts, #team
     for (const secret of ['Secret ghost', 'secret.png', 'tag:secret', 'Template ghost', 'tag:tpl']) expect(raw).not.toContain(secret);
   });
 
@@ -205,7 +206,7 @@ describe('graph view: ACL-filtered space and local graphs (real PG)', () => {
     // The local graph keeps its centre with orphans=0; a lonely page is just itself.
     expect(nodePaths(await local('lonely.md', 'orphans=0'))).toEqual(['lonely.md']);
     // Options work here too: hub's ghost, file and tag.
-    expect(nodePaths(await local('hub.md', 'direction=out&tags=1&files=1&unresolved=1'))).toEqual(['a.md', 'b.md', 'file:assets/pic.png', 'ghost:Ghost.md', 'hub.md', 'tag:team', 'tag:team/x']);
+    expect(nodePaths(await local('hub.md', 'direction=out&tags=1&files=1&unresolved=1'))).toEqual(['a.md', 'b.md', 'file:assets/pic.png', 'ghost:Ghost.md', 'ghost:restricted.md', 'hub.md', 'tag:team', 'tag:team/x']);
     // A page the caller cannot open and a .agent page: 404 (as everywhere).
     expect((await get(`/api/pages/${ids['restricted.md']}/graph`, 'editor')).status).toBe(404);
     expect((await get(`/api/pages/${ids['.agent/rules.md']}/graph`, 'editor')).status).toBe(404);
@@ -227,7 +228,7 @@ describe('graph view: ACL-filtered space and local graphs (real PG)', () => {
     const whole = await call(actor, { space: slug, unresolved: true });
     expect(whole.isError).toBeFalsy();
     const sc = whole.structuredContent as unknown as GraphResponse;
-    expect(contentPaths(nodePaths(sc))).toEqual(['a.md', 'b.md', 'c.md', 'ghost:Ghost.md', 'hub.md', 'lonely.md']);
+    expect(contentPaths(nodePaths(sc))).toEqual(['a.md', 'b.md', 'c.md', 'ghost:Ghost.md', 'ghost:restricted.md', 'hub.md', 'lonely.md']);
     expect(sc.nodes.every((n) => n.updatedAt === undefined)).toBe(true);
     expect(sc.limit).toBe(300);
     expect(JSON.stringify(whole)).not.toContain('Restricted');

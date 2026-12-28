@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { setUpTestSchema, deleteTestSpace } from '../db/testSchema.js';
 import * as storage from '../storage.js';
 import * as service from './service.js';
+import { newViewBodySchema } from './routes.js';
 import type { TableColumn } from '../../shared/contracts.js';
 
 describe('server/tables/service.ts (real fs + real PG)', () => {
@@ -415,6 +416,27 @@ describe('server/tables/service.ts (real fs + real PG)', () => {
   // Export / import (spec §10)
   // -------------------------------------------------------------------
 
+  it('a table with a saved filter over the limits opens; reading or exporting that view is refused', async () => {
+    const { spaceSlug, pageId } = await makeTable('Large Filter');
+    try {
+      await service.insertRows(pageId, [{ owner: 'alice' }, { owner: 'bob' }]);
+      const { views } = await service.getTableSnapshot(pageId);
+      const view = views[0] ?? (await service.addView(pageId, newViewBodySchema.parse({ name: 'All' })));
+      const rules = Array.from({ length: 101 }, () => ({ column: 'owner', operator: 'is' as const, value: 'alice' }));
+      // As a file from Git or an import brings it: past the checks of the API.
+      await service.updateView(pageId, view.id, { filter: { op: 'and', rules } });
+      expect((await storage.readFreshTableDoc(pageId)).views[0].filter.rules).toHaveLength(101);
+      expect((await service.getTableSnapshot(pageId)).rows).toHaveLength(2);
+      expect((await service.queryRows(pageId, {})).total).toBe(2);
+      await expect(service.queryRows(pageId, { view: view.id })).rejects.toMatchObject({ status: 400 });
+      await expect(service.exportTable(pageId, { format: 'csv', view: view.id })).rejects.toMatchObject({ status: 400 });
+      await service.updateView(pageId, view.id, { filter: { op: 'and', rules: rules.slice(0, 100) } });
+      expect((await service.queryRows(pageId, { view: view.id })).total).toBe(1);
+    } finally {
+      await deleteTestSpace(spaceSlug);
+    }
+  });
+
   describe('export / import', () => {
     it('exportTable(csv) renders exactly the columns/rows of the requested scope', async () => {
       const { spaceSlug, pageId } = await makeTable('Export CSV', [OWNER, WEEK]);
@@ -460,6 +482,24 @@ describe('server/tables/service.ts (real fs + real PG)', () => {
         expect(doc.columns.map((c) => c.id)).toEqual(['owner', 'week']); // schema unchanged (csv import is rows-only)
       } finally {
         await deleteTestSpace(spaceSlug);
+      }
+    });
+
+    it.each(['csv', 'tsv'] as const)('%s: a column whose name the export quotes comes back; a column of exactly that name goes first', async (format) => {
+      const { spaceSlug, pageId } = await makeTable('Quoted Header', [OWNER, { id: 'delta', name: '+/-', type: 'number' }]);
+      const both = await makeTable('Both Headers', [{ id: 'delta', name: '+/-', type: 'text' }, { id: 'quoted', name: "'+/-", type: 'text' }]);
+      try {
+        await service.insertRows(pageId, [{ owner: 'alice', delta: -5 }]);
+        const { data } = await service.exportTable(pageId, { format, scope: 'all' });
+        expect(data.split('\r\n')[0]).toContain("'+/-");
+        await service.importTable(pageId, { format, data, mode: 'replace' });
+        expect((await storage.readFreshTableDoc(pageId)).rows.map((r) => r.values)).toEqual([{ owner: 'alice', delta: -5 }]);
+
+        await service.importTable(both.pageId, { format, data: "'+/-\r\nx\r\n", mode: 'replace' });
+        expect((await storage.readFreshTableDoc(both.pageId)).rows.map((r) => r.values)).toEqual([{ delta: null, quoted: 'x' }]);
+      } finally {
+        await deleteTestSpace(spaceSlug);
+        await deleteTestSpace(both.spaceSlug);
       }
     });
 

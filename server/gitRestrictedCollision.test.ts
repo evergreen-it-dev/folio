@@ -108,7 +108,7 @@ describe('a pushed file at the path of a restricted file', () => {
 
   /** The pusher commits `files` on top of the remote and pushes. */
   async function push(s: Space, files: Record<string, string>) {
-    await git.fetch(s.other);
+    await git.fetch(s.other, 'main');
     await sh(s.other, 'reset', '--hard', 'origin/main');
     for (const [rel, content] of Object.entries(files)) await write(s.other, rel, content);
     await sh(s.other, 'add', '-f', '-A');
@@ -413,7 +413,7 @@ describe('a pushed file at the path of a restricted file', () => {
     return out;
   }
   async function rawPush(s: Space, change: () => Promise<void>) {
-    await git.fetch(s.other);
+    await git.fetch(s.other, 'main');
     await sh(s.other, 'reset', '--hard', 'origin/main');
     await change();
     await sh(s.other, 'add', '-f', '-A');

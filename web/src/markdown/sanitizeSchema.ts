@@ -15,7 +15,8 @@ const defaultTagNames = defaultSchema.tagNames ?? [];
  * Extends rehype-sanitize's GitHub-style default schema for what this
  * renderer additionally produces:
  * - `className` everywhere (GFM alert callouts, mermaid/segment wrappers,
- *   round 15's `.folio-mention` pill — see mentions.ts);
+ *   round 15's `.folio-mention` pill — see mentions.ts); what an author may
+ *   write there is decided before, in authorHtml.ts;
  * - `dataFolioLink`/`dataFolioFile`/`dataAlert`/`dataAlertLabel`/`dataDirectiveLabel`/
  *   `dataCollapseSlug`/`dataCollapseToggle`/`dataNoteIndex`, this renderer's
  *   own data-* hooks (round 5 adds the collapse pair; round 22 adds the

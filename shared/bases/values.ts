@@ -158,6 +158,9 @@ export function fromJson(raw: unknown, isDateKey = false): Value {
 const UNIT_MS: Record<string, number> = { w: 604_800_000, d: 86_400_000, h: 3_600_000, m: 60_000, s: 1000, ms: 1 };
 const DURATION_PART_RE = /([+-]?\d+(?:\.\d+)?)\s*(ms|milliseconds?|y|years?|M|months?|w|weeks?|d|days?|h|hours?|m|minutes?|s|seconds?)(?![A-Za-z])/g;
 
+/** The pattern takes a time that grows with the square of a long run of digits. */
+const MAX_DURATION_TEXT = 100;
+
 function unitOf(raw: string): string {
   if (raw === 'M' || /^months?$/.test(raw)) return 'M';
   if (raw === 'ms' || /^milliseconds?$/.test(raw)) return 'ms';
@@ -168,7 +171,7 @@ function unitOf(raw: string): string {
 /** `"1d"`, `"2 weeks"`, `"1M 4h"`, `"-3h"` → a duration; else null. */
 export function parseDuration(s: string): BDuration | null {
   const text = s.trim();
-  if (!text) return null;
+  if (!text || text.length > MAX_DURATION_TEXT) return null;
   let ms = 0;
   let months = 0;
   let consumed = '';
@@ -310,7 +313,27 @@ export function durationText(d: BDuration): string {
   return parts.join(' ') || '0s';
 }
 
-/** The text of a value (string concatenation, `toString()`, `join`, group labels). */
+/** The longest text an expression may make. */
+export const MAX_TEXT = 100_000;
+
+/** The texts of a list with `sep` between them. Stops soon after MAX_TEXT: a list may hold the same long text, or the same list, many times. */
+export function joinText(list: Value[], sep: string): string {
+  let out = '';
+  for (let i = 0; i < list.length && out.length <= MAX_TEXT; i++) out += (i ? sep : '') + toText(list[i]);
+  return out;
+}
+
+/** JSON of an object, stopped soon after MAX_TEXT for the same reason. */
+function objectText(v: Value): string {
+  let left = MAX_TEXT;
+  return JSON.stringify(v, function (this: unknown, key: string, x: unknown) {
+    if (left < 0) return undefined;
+    left -= (Array.isArray(this) ? 0 : key.length) + (typeof x === 'string' ? x.length + 2 : 1);
+    return x;
+  });
+}
+
+/** The text of a value (string concatenation, `toString()`, `join`, group labels). That of a list or an object may be cut after MAX_TEXT. */
 export function toText(v: Value | undefined): string {
   if (v === null || v === undefined) return '';
   if (typeof v === 'string') return v;
@@ -321,12 +344,19 @@ export function toText(v: Value | undefined): string {
   if (v instanceof BLink) return v.display ?? v.path;
   if (v instanceof BFile) return basenameOf(v.row.path);
   if (v instanceof RegExp) return String(v);
-  if (Array.isArray(v)) return v.map(toText).join(', ');
+  if (Array.isArray(v)) return joinText(v, ', ');
   try {
-    return JSON.stringify(v);
+    return objectText(v);
   } catch {
     return '';
   }
+}
+
+/** Without the slashes at the end. A loop, because `/\/+$/` takes a time that grows with the square of a run of slashes. */
+export function trimEndSlashes(s: string): string {
+  let end = s.length;
+  while (end > 0 && s[end - 1] === '/') end--;
+  return s.slice(0, end);
 }
 
 export function basenameOf(p: string): string {
@@ -385,7 +415,9 @@ function targetOf(v: Value): string | null {
   return null;
 }
 
-export function equals(a: Value | undefined, b: Value | undefined): boolean {
+/** `visit` is called for every pair compared, items of lists and objects included. */
+export function equals(a: Value | undefined, b: Value | undefined, visit?: () => void): boolean {
+  visit?.();
   const x = a ?? null;
   const y = b ?? null;
   if (x === null || y === null) return x === y;
@@ -402,13 +434,42 @@ export function equals(a: Value | undefined, b: Value | undefined): boolean {
   }
   if (x instanceof BDuration && y instanceof BDuration) return x.ms === y.ms && x.months === y.months;
   if (x instanceof RegExp && y instanceof RegExp) return String(x) === String(y);
-  if (Array.isArray(x) && Array.isArray(y)) return x.length === y.length && x.every((item, i) => equals(item, y[i]));
+  if (Array.isArray(x) && Array.isArray(y)) return x.length === y.length && x.every((item, i) => equals(item, y[i], visit));
   if (isPlainObject(x) && isPlainObject(y)) {
     const kx = Object.keys(x);
     const ky = Object.keys(y);
-    return kx.length === ky.length && kx.every((k) => equals(x[k], y[k]));
+    return kx.length === ky.length && kx.every((k) => equals(x[k], y[k], visit));
   }
   return x === y;
+}
+
+/** Equal values have the same key. `mixed`: the list holds texts next to dates or links, which a text may be equal to. */
+function equalityKey(v: Value, mixed: boolean): string {
+  if (typeof v === 'string' && !mixed) return `s${v}`;
+  const target = targetOf(v);
+  const name = target === null ? null : linkKey(target).split('/').pop()!;
+  // A text may equal a date and a link to a page named like it: all of them share a key.
+  if (mixed && (v instanceof BDate || (name !== null && parseDateText(name.toUpperCase())))) return 'date';
+  if (name !== null) return `t${name}`;
+  if (v instanceof BDate) return `d${v.ms}`;
+  if (Array.isArray(v)) return `l${v.length}:${v.slice(0, 5).map((x) => (Array.isArray(x) ? '' : equalityKey(x, true).slice(0, 100))).join()}`;
+  return typeof v === 'object' ? 'o' : `${typeof v}${v}`;
+}
+
+/** The distinct values, the first of each. Only values with the same key are compared, so a long column does not take a time that grows with its square. */
+export function uniqueValues(list: Value[], visit: () => void): Value[] {
+  const mixed = list.some((x) => typeof x === 'string') && list.some((x) => x instanceof BDate || x instanceof BLink || x instanceof BFile);
+  const seen = new Map<string, Value[]>();
+  const out: Value[] = [];
+  for (const x of list) {
+    const key = equalityKey(x, mixed);
+    const alike = seen.get(key);
+    if (alike?.some((y) => equals(x, y, visit))) continue;
+    if (alike) alike.push(x);
+    else seen.set(key, [x]);
+    out.push(x);
+  }
+  return out;
 }
 
 /** a < b → negative, a > b → positive, equal → 0; null when the two cannot be ordered. */

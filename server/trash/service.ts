@@ -50,7 +50,7 @@ import { restoreJournal } from '../journal.js';
 import { canReadTrashedTarget, dropRulesOfPurgedItem, MemberCache, resolveRestoredAccess } from './access.js';
 import { cleanupEmptyTrashDirs, getTrashRoot } from './paths.js';
 import * as restoring from './restoring.js';
-import { planPurge, purgeFiles, renameWithRecords, restoreFileRecords, wakeRestored } from '../fileLifecycle.js';
+import { planPurge, purgeFiles, renameWithRecords, restoreFileRecords, sealFilesOfItem, sealTaken, wakeRestored } from '../fileLifecycle.js';
 import { adoptAfterChange } from '../fileAdoption.js';
 import { markRestrictedOwners } from '../fileOwners.js';
 import type { RestoringMarker, RestoringRule } from './restoring.js';
@@ -205,6 +205,16 @@ function rereadRow(id: string): Promise<TrashRow | undefined> {
   return queryOne<TrashRow>('SELECT * FROM trash_items WHERE id = $1', [id]);
 }
 
+/** The last step of a purge: the row goes, and with it, in one transaction, what is kept under the ids it holds. `sealFiles`: purgeFiles did not run. Returns the rows deleted. */
+async function deletePurgedRow(row: TrashRow, sealFiles = false): Promise<number> {
+  return withTransaction(async (client) => {
+    if (sealFiles) await sealFilesOfItem(row.id, queryOn(client));
+    const deleted = (await client.query('DELETE FROM trash_items WHERE id = $1', [row.id])).rowCount ?? 0;
+    if (deleted) await dropRulesOfPurgedItem(row, queryOn(client));
+    return deleted;
+  });
+}
+
 /**
  * Runs under the space lock, right after a `kind='space'` row was deleted. Page rows trashed before the space went
  * keep its slug reserved for good (nobody but an instance admin sees them, retention is off by default); once no live
@@ -233,8 +243,7 @@ async function purgeDeletedSpaceLeftovers(spaceRow: TrashRow): Promise<number> {
       continue;
     }
     await purgeFiles(row);
-    removed += (await query<{ id: string }>('DELETE FROM trash_items WHERE id = $1 RETURNING id', [row.id])).length;
-    await dropRulesOfPurgedItem(row);
+    removed += await deletePurgedRow(row);
   }
   return removed;
 }
@@ -262,8 +271,7 @@ async function purgeRows(rows: TrashRow[], label: string): Promise<number> {
       }
       await forgetPurgedSpaceToken(row);
       await purgeFiles(row);
-      const deleted = (await query<{ id: string }>('DELETE FROM trash_items WHERE id = $1 RETURNING id', [row.id])).length;
-      if (deleted) await dropRulesOfPurgedItem(row);
+      const deleted = await deletePurgedRow(row);
       return deleted + (deleted ? await purgeDeletedSpaceLeftovers(row) : 0);
     });
   }
@@ -415,7 +423,7 @@ async function requireTrashContent(row: TrashRow): Promise<{ main: string; sibli
     // still on disk keeps the row, so a purge can still remove it.
     if (!sibling && !row.restoring) {
       await forgetPurgedSpaceToken(row);
-      await query('DELETE FROM trash_items WHERE id = $1', [row.id]);
+      await deletePurgedRow(row, true);
       await cleanupEmptyTrashDirs(path.dirname(owned.main));
     }
     throw notFound('trash item content');
@@ -568,6 +576,7 @@ async function movePageItem(actor: User, row: TrashRow, space: string): Promise<
   };
   // The rules exist before the files do: no scan, commit or crash finds the content without them.
   await withTransaction(async (client) => {
+    await sealTaken(space, row.id, queryOn(client));
     await insertMarkerRules(client, space, marker);
     await saveMarker(queryOn(client), row.id, marker);
   });
@@ -974,8 +983,7 @@ export async function purgeTrashItem(actor: User, id: string, viaToken: boolean)
     await removeTrashFiles(row);
     await forgetPurgedSpaceToken(row);
     await purgeFiles(row);
-    await query('DELETE FROM trash_items WHERE id = $1', [row.id]);
-    await dropRulesOfPurgedItem(row);
+    await deletePurgedRow(row);
     await purgeDeletedSpaceLeftovers(row);
   });
   return { ok: true };

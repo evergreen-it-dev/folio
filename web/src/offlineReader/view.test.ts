@@ -39,3 +39,9 @@ it('reads encoded route segments and treats malformed document links as missing'
   expect(parseDocumentPath('/s/my%20wiki/p/%c3%a9')).toEqual({ space: 'my wiki', id: 'é' });
   expect(parseDocumentPath('/s/my-wiki/p/%xx')).toBeUndefined();
 });
+
+it('does not fill a wide table of short rows up with cells far beyond its text', () => {
+  const root = document.createElement('main');
+  renderReader(root, { ...note, markdown: `${'|a'.repeat(800)}|\n${'|-'.repeat(800)}|\n${'|b|\n'.repeat(200)}` }, en, 'en');
+  expect(root.querySelectorAll('td')).toHaveLength(200);
+});

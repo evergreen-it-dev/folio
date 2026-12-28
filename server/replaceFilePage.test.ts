@@ -166,6 +166,17 @@ describe('replace the file of a file page (real PG + fs + git, through the route
     expect((await storage.requireEntry(created.id)).relPath).toBe(created.path);
   });
 
+  it('an old version is not kept by the browser', async () => {
+    const created = await newFilePage('', 'cached.pdf', '.pdf', pdfBytes('v1'));
+    await replace(created.id, 'cached.pdf', pdfBytes('v2'));
+    const url = `/api/pages/${created.id}/history/${(await history(created.id)).at(-1)!.sha}/file`;
+
+    const served = await app.inject({ method: 'GET', url, headers: viewerAuth });
+    expect(served.statusCode).toBe(200);
+    expect(served.headers['cache-control']).toBe('private, no-store');
+    expect((await app.inject({ method: 'GET', url })).statusCode).toBe(401); // what the server says once asked
+  });
+
   it('makes each replace its own commit and keeps the replaced version in the history', async () => {
     const created = await newFilePage('', 'history-deck.pptx', '.pptx', zipBytes('v1'));
     await replace(created.id, 'history-deck.pptx', zipBytes('v2'));

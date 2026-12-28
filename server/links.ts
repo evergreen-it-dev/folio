@@ -64,7 +64,9 @@ function escapeHrefLike(href: string, like: string): string {
     .join('/');
 }
 
-const LINK_RE_CAPTURED = /(\[[^\]]*\])\(([^)]+)\)/gd;
+// The label starts at the last `[` before its `]`, and mapMarkdownLinks cuts the text after the last `)`: from every `[` or
+// `(` of a page that closes none of them, the search would go to the end of the page.
+const LINK_RE_CAPTURED = /(\[[^[\]]*\])\(([^)]+)\)/gd;
 
 /**
  * Applies `fn` to every markdown link `[text](href)` of `body` that is not
@@ -75,7 +77,8 @@ const LINK_RE_CAPTURED = /(\[[^\]]*\])\(([^)]+)\)/gd;
  * nothing changed.
  */
 function mapMarkdownLinks(body: string, fn: (full: string, bracketText: string, hrefRaw: string) => string): string {
-  const masked = maskCode(body);
+  const code = maskCode(body);
+  const masked = code.slice(0, code.lastIndexOf(')') + 1);
   const re = new RegExp(LINK_RE_CAPTURED);
   let out = '';
   let cursor = 0;

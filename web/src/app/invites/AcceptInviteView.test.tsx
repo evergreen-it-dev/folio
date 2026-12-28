@@ -16,9 +16,11 @@ import { MemoryRouter, Route, Routes } from 'react-router';
 import i18next from 'i18next';
 import { SettingsProvider } from '../settings';
 import { AcceptInviteView, inviteSsoStartUrl } from './AcceptInviteView';
+import { resetDocumentAccountForTests } from '../offline/useOfflineReaderSession';
 import '../i18n/register';
 
 beforeEach(async () => {
+  resetDocumentAccountForTests();
   await i18next.changeLanguage('en');
 });
 

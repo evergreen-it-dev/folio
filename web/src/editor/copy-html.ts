@@ -63,7 +63,7 @@ export function clipboardHtml(markdown: string, ctx: PageContext, origin = globa
   const rendered = renderMarkdownToHtml(markdown, {
     space: ctx.space,
     pagePath: ctx.pagePath,
-    shareToken: ctx.shareToken,
+    // No shareToken: whoever reads the place this is pasted into would get the guest's access.
     origin,
     folioLinks: NO_LINK_LOOKUP,
   });

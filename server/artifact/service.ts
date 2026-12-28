@@ -109,7 +109,7 @@ export async function setArtifactTitleIcon(id: string, change: { title?: string;
 }
 
 /** Who reads a page: a signed-in user (state on the server) or a share link / public site reader. */
-export type ArtifactReader = { kind: 'user'; userId: string } | { kind: 'anonymous' };
+export type ArtifactReader = { kind: 'user'; userId: string } | { kind: 'anonymous'; shareId?: string };
 
 /** PageDoc.artifact for this reader: the manifest, the bundle's files and signed URLs minted for them. */
 export async function buildArtifactPayload(entry: PageIndexEntry, reader: ArtifactReader): Promise<ArtifactPayload> {
@@ -119,7 +119,7 @@ export async function buildArtifactPayload(entry: PageIndexEntry, reader: Artifa
 
 function payloadFrom(entry: PageIndexEntry, info: BundleInfo, reader: ArtifactReader): ArtifactPayload {
   const m = info.manifest;
-  const token = signArtifactToken(entry.id, reader.kind === 'user' ? reader.userId : null);
+  const token = signArtifactToken(entry.id, reader.kind === 'user' ? reader.userId : reader.shareId ? { shareId: reader.shareId } : null);
   const payload: ArtifactPayload = {
     type: m.type,
     entry: m.type === 'embed' ? '' : (m.entry ?? ''),
@@ -145,8 +145,8 @@ function payloadFrom(entry: PageIndexEntry, info: BundleInfo, reader: ArtifactRe
 /** Entry HTML returned by MCP read_page is cut at this many characters. */
 export const READ_ENTRY_MAX_CHARS = 60_000;
 
-/** What MCP read_page / fetch say about an artifact: the manifest, the files and the entry's HTML (truncated). */
-export async function artifactReadModel(entry: PageIndexEntry): Promise<{
+/** What MCP read_page says about an artifact: the manifest, the files and the entry's HTML (truncated). `anonymous`: without the source and the properties, like the page. */
+export async function artifactReadModel(entry: PageIndexEntry, anonymous: boolean): Promise<{
   manifest: ArtifactManifest;
   properties: Record<string, unknown>;
   files: Array<{ path: string; size: number }>;
@@ -156,6 +156,10 @@ export async function artifactReadModel(entry: PageIndexEntry): Promise<{
 }> {
   const info = await readBundleInfo(entry.absPath);
   const out: Awaited<ReturnType<typeof artifactReadModel>> = { manifest: info.manifest, properties: info.properties, files: info.files, warnings: info.warnings };
+  if (anonymous) {
+    out.manifest = { ...info.manifest, source: undefined };
+    out.properties = {};
+  }
   if (info.manifest.type !== 'embed' && info.manifest.entry) {
     const abs = await resolveBundleFile(entry.absPath, info.manifest.entry);
     if (abs) {

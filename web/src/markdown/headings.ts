@@ -1,12 +1,13 @@
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
-import remarkGfm from 'remark-gfm';
+import remarkGfm from '@shared/remarkGfm';
 import { remarkUnderline } from '@shared/underline';
 import { phrasingToPlainText } from '@shared/inlineText';
 import { visit } from 'unist-util-visit';
 import type { Root, Heading as MdHeading } from 'mdast';
 import { createSlugDeduper, headingAnchorSource } from '@shared/headingSlug';
 import { stripFrontmatter } from './frontmatter';
+import { orElse } from './orElse';
 
 export type HeadingLevel = 1 | 2 | 3 | 4 | 5 | 6;
 
@@ -49,7 +50,7 @@ export { createSlugDeduper };
  * outline panel for any page with an icon/cover set.
  */
 export function extractHeadings(rawMarkdown: string): HeadingInfo[] {
-  return parseHeadings(stripFrontmatter(rawMarkdown)).map(({ level, text, slug }) => ({ level, text, slug }));
+  return orElse(() => parseHeadings(stripFrontmatter(rawMarkdown)), []).map(({ level, text, slug }) => ({ level, text, slug }));
 }
 
 /** A heading of a parsed document: `extractHeadings`' entry plus the offset it starts at in the text that was parsed. */

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatDelta, ChatModelSeed } from './agentLoop.js';
-import { createOpenAiChatModel, createOpenAiCompatChatModel, listOpenAiCompatModels, verifyOpenAiCompatServer } from './openaiChat.js';
+import { createOpenAiChatModel, createOpenAiCompatChatModel, listOpenAiCompatModels, readSsePayloads, verifyOpenAiCompatServer } from './openaiChat.js';
 
 const seed: ChatModelSeed = {
   system: { stable: 'system', volatile: '' },
@@ -124,6 +124,29 @@ describe('createOpenAiChatModel', () => {
   it('ends a stream that goes quiet', async () => {
     const quiet = new Response(new ReadableStream({ start: () => undefined }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
     await expect(turn(fakeFetch([quiet]).fetchImpl, { chunkIdleMs: 20 })).rejects.toThrow(/stopped responding/);
+  });
+});
+
+describe('readSsePayloads', () => {
+  const read = async (chunks: number, text: string) => {
+    const chunk = new TextEncoder().encode(text);
+    let sent = 0;
+    const body = new ReadableStream<Uint8Array>({ pull: (controller) => { if (sent++ < chunks) controller.enqueue(chunk); else controller.close(); } });
+    const payloads: unknown[] = [];
+    for await (const payload of readSsePayloads(body, 1000, 'Server', { done: false })) payloads.push(payload);
+    return payloads;
+  };
+
+  it('refuses a line without an end and reads any number of ended ones', async () => {
+    const chunk = 'a'.repeat(64 * 1024);
+    await expect(read(200, chunk)).rejects.toThrow('Server sent a line that is too long');
+    expect(await read(200, `data: {"model":"${chunk}"}\n\n`)).toHaveLength(200);
+  });
+
+  it('takes a long line in small chunks without searching all of it for every chunk', async () => {
+    const start = performance.now();
+    await read(30_000, 'a'.repeat(64));
+    expect(performance.now() - start).toBeLessThan(2_000);
   });
 });
 

@@ -23,7 +23,7 @@ import { MDX_COMMENT_LINE_RE, mdxTagAttributes, scanMdxBlocks, type MdxBlock } f
 const MAX_DEPTH = 6;
 const FENCE_RE = /^(\s*)(`{3,}|~{3,})/;
 
-const escapeHtml = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+export const escapeHtml = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 /** `title="x"` / `label='x'` out of an attribute string: what a reader would call the component's heading. */
 function headingAttr(attrs: string): { heading: string | null; rest: string } {

@@ -7,10 +7,11 @@
  * statement is false for that row). Missing properties are null, and most
  * methods on null are null too — the way Obsidian shows an empty cell.
  *
- * Budget: a query evaluates at most `budget` AST nodes in total (all rows), so a
- * hostile base cannot pin the server; regular expressions with nested
- * quantifiers or back-references are refused, and their input is capped; what
- * a single match may still cost is bounded by the server (server/bases/regexLimit.ts).
+ * Budget: a query evaluates at most `budget` AST nodes in total (all rows). The
+ * size of every list and text it makes and every comparison of two values
+ * count too, so a hostile base cannot fill the memory. Regular expressions with
+ * nested quantifiers or back-references are refused, and their input is capped.
+ * The time of the whole evaluation is bounded by the server (server/bases/regexLimit.ts).
  */
 import { calledFunctions, parseExpr, type Expr } from './expr.js';
 import {
@@ -26,6 +27,8 @@ import {
   fromJson,
   isEmptyValue,
   isPlainObject,
+  joinText,
+  MAX_TEXT,
   parseDateText,
   parseDuration,
   parseWikilinkText,
@@ -33,8 +36,10 @@ import {
   sameTarget,
   sortCompare,
   toText,
+  trimEndSlashes,
   truthy,
   typeName,
+  uniqueValues,
   type BaseRowData,
   type Value,
   type ValueObject,
@@ -79,6 +84,22 @@ export interface EvalEnv {
 
 export function makeBudget(nodes = 3_000_000): { left: number } {
   return { left: nodes };
+}
+
+/** Takes `cost` from the budget of the query. */
+export function spend(budget: { left: number }, cost: number): void {
+  budget.left -= cost;
+  if (budget.left < 0) throw new BaseBudgetError();
+}
+
+/** What a text of this length costs. */
+export const textCost = (length: number): number => length >> 4;
+
+/** Charges a value that was just made for its size. */
+function made<T>(v: T, env: EvalEnv): T {
+  if (Array.isArray(v)) spend(env.budget, v.length);
+  else if (typeof v === 'string') spend(env.budget, textCost(v.length));
+  return v;
 }
 
 interface Scope {
@@ -145,8 +166,9 @@ export const KNOWN_METHODS = new Set([
 /** The first function an expression uses that Folio does not implement, or null. */
 export function unsupportedFunctionIn(e: Expr): string | null {
   const { globals, methods } = calledFunctions(e);
-  for (const g of globals) if (!GLOBAL_FUNCTIONS.has(g)) return `${g}()`;
-  for (const m of methods) if (!KNOWN_METHODS.has(m)) return `.${m}()`;
+  // Cut: every column and summary that reads the formula repeats it.
+  for (const g of globals) if (!GLOBAL_FUNCTIONS.has(g)) return `${g.slice(0, 100)}()`;
+  for (const m of methods) if (!KNOWN_METHODS.has(m)) return `.${m.slice(0, 100)}()`;
   return null;
 }
 
@@ -155,7 +177,12 @@ export function unsupportedFunctionIn(e: Expr): string | null {
 // ---------------------------------------------------------------------------
 
 function tick(scope: Scope): void {
-  if (--scope.env.budget.left < 0) throw new BaseBudgetError();
+  spend(scope.env.budget, 1);
+}
+
+/** Equality of two values, charged for every pair compared. */
+function same(a: Value | undefined, b: Value | undefined, scope: Scope): boolean {
+  return equals(a, b, () => tick(scope));
 }
 
 function noteProperty(scope: Scope, key: string): Value {
@@ -169,7 +196,7 @@ function noteProperty(scope: Scope, key: string): Value {
 
 function notePropertiesObject(row: BaseRowData, env: EvalEnv): ValueObject {
   const out: ValueObject = {};
-  for (const [k, v] of Object.entries(row.properties)) out[k] = fromJson(v, env.dateKeys.has(k));
+  for (const [k, v] of made(Object.entries(row.properties), env)) out[k] = fromJson(v, env.dateKeys.has(k));
   return out;
 }
 
@@ -272,9 +299,9 @@ function evalRef(e: Expr, scope: Scope): Ref {
       throw new BaseEvalError(`cannot negate a ${typeName(v)}`);
     }
     case 'binary':
-      return binary(e, scope);
+      return made(binary(e, scope), scope.env);
     case 'call':
-      return call(e, scope);
+      return made(call(e, scope), scope.env);
   }
 }
 
@@ -318,13 +345,13 @@ export function fileField(row: BaseRowData, name: string, env: EvalEnv): Value {
     case 'properties':
       return notePropertiesObject(row, env);
     case 'tags':
-      return [...row.tags];
+      return made([...row.tags], env);
     case 'links':
-      return row.links.map((l) => new BLink(l));
+      return made(row.links.map((l) => new BLink(l)), env);
     case 'embeds':
-      return (row.embeds ?? []).map((l) => new BLink(l));
+      return made((row.embeds ?? []).map((l) => new BLink(l)), env);
     case 'backlinks':
-      return (row.backlinks ?? []).map((l) => new BLink(l));
+      return made((row.backlinks ?? []).map((l) => new BLink(l)), env);
     case 'ctime':
       return row.ctime === null ? (row.mtime === null ? null : new BDate(row.mtime, true)) : new BDate(row.ctime, true);
     case 'mtime':
@@ -411,9 +438,9 @@ function binary(e: Extract<Expr, { type: 'binary' }>, scope: Scope): Value {
   const b = evaluate(e.right, scope);
   switch (e.op) {
     case '==':
-      return equals(a, b);
+      return same(a, b, scope);
     case '!=':
-      return !equals(a, b);
+      return !same(a, b, scope);
     case '<':
     case '>':
     case '<=':
@@ -433,8 +460,6 @@ function binary(e: Extract<Expr, { type: 'binary' }>, scope: Scope): Value {
   }
   return null;
 }
-
-const MAX_TEXT = 100_000;
 
 function capText(s: string): string {
   if (s.length > MAX_TEXT) throw new BaseEvalError('text too long');
@@ -457,7 +482,10 @@ function add(a: Value, b: Value): Value {
   if (typeof a === 'string' || typeof b === 'string') return capText(toText(a) + toText(b));
   if (a === null || b === null) return null;
   if (typeof a === 'number' && typeof b === 'number') return a + b;
-  if (Array.isArray(a) && Array.isArray(b)) return [...a, ...b];
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length + b.length > MAX_LIST) throw new BaseEvalError('list too long');
+    return [...a, ...b];
+  }
   throw new BaseEvalError(`cannot add a ${typeName(b)} to a ${typeName(a)}`);
 }
 
@@ -546,16 +574,18 @@ function num(v: Value, what: string): number {
   throw new BaseEvalError(`${what} must be a number`);
 }
 
+/** A value in an error message: a long text cut, anything else by its type. */
+const quoted = (v: Value | undefined): string => (typeof v === 'string' ? JSON.stringify(v.slice(0, 100)) : typeName(v));
+
 function toDate(v: Value): BDate | null {
   if (v === null) return null;
   if (v instanceof BDate) return v;
   if (typeof v === 'number') return new BDate(v, true);
   if (typeof v === 'string') {
     const d = parseDateText(v);
-    if (!d) throw new BaseEvalError(`not a date: ${JSON.stringify(v)}`);
-    return d;
+    if (d) return d;
   }
-  throw new BaseEvalError(`not a date: ${typeName(v)}`);
+  throw new BaseEvalError(`not a date: ${quoted(v)}`);
 }
 
 function toTargetText(v: Value): string | null {
@@ -584,7 +614,7 @@ export function rowHasTag(row: BaseRowData, tags: Value[]): boolean {
 
 /** `file.inFolder("a/b")`: the file is in `a/b` or below it. `""` and `"/"` are the whole space. */
 export function rowInFolder(row: BaseRowData, folder: Value): boolean {
-  const f = toText(folder).trim().replace(/^\/+|\/+$/g, '');
+  const f = trimEndSlashes(toText(folder).trim().replace(/^\/+/, ''));
   if (f === '') return true;
   return row.path.toLowerCase().startsWith(`${f.toLowerCase()}/`);
 }
@@ -616,7 +646,7 @@ function callGlobal(name: string, e: Extract<Expr, { type: 'call' }>, scope: Sco
       const [v] = args(e, scope);
       if (v instanceof BDuration) return v;
       const d = typeof v === 'string' ? parseDuration(v) : null;
-      if (!d) throw new BaseEvalError(`not a duration: ${JSON.stringify(v)}`);
+      if (!d) throw new BaseEvalError(`not a duration: ${quoted(v)}`);
       return d;
     }
     case 'number': {
@@ -627,7 +657,7 @@ function callGlobal(name: string, e: Extract<Expr, { type: 'call' }>, scope: Sco
       if (v instanceof BDate) return v.ms;
       if (v instanceof BDuration) return v.ms + v.months * 30 * 86_400_000;
       if (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v))) return Number(v);
-      throw new BaseEvalError(`not a number: ${JSON.stringify(toText(v))}`);
+      throw new BaseEvalError(`not a number: ${quoted(v)}`);
     }
     case 'list': {
       const [v] = args(e, scope);
@@ -636,9 +666,16 @@ function callGlobal(name: string, e: Extract<Expr, { type: 'call' }>, scope: Sco
     }
     case 'max':
     case 'min': {
-      const nums = args(e, scope).flat().filter((x): x is number => typeof x === 'number');
-      if (nums.length === 0) return null;
-      return name === 'max' ? Math.max(...nums) : Math.min(...nums);
+      let best: number | null = null;
+      const take = (x: Value) => {
+        if (typeof x === 'number') best = best === null ? x : name === 'max' ? Math.max(best, x) : Math.min(best, x);
+      };
+      // Not joined first: the arguments may be the same long list many times.
+      for (const v of args(e, scope)) {
+        if (Array.isArray(v)) made(v, scope.env).forEach(take);
+        else take(v);
+      }
+      return best;
     }
     case 'link': {
       const [p, display] = args(e, scope);
@@ -709,7 +746,7 @@ function callMethod(receiver: Ref, name: string, e: Extract<Expr, { type: 'call'
       return want === have || (want === 'list' && have === 'list') || (want === 'array' && have === 'list');
     }
     case 'toString':
-      return toText(v);
+      return capText(toText(v));
     case 'isEmpty':
       return v instanceof BDate ? false : isEmptyValue(v);
   }
@@ -786,6 +823,28 @@ function fileMethod(row: BaseRowData, name: string, e: Extract<Expr, { type: 'ca
   throw new BaseUnsupportedError(`.${name}()`);
 }
 
+/** `$&`, `$1`, `$<name>`, … in the replacement of a regular expression. */
+const REPLACEMENT_SEQUENCE_RE = /\$(?:[$&`']|\d\d?|<[^>]*>)/g;
+
+/** Computes the length of the result before it builds it, which could take gigabytes: what each sequence adds is measured alone. */
+function replaceMatches(input: string, pattern: RegExp, rep: string): string {
+  const replaced = (by: string) => {
+    pattern.lastIndex = 0; // a sticky pattern starts at the beginning each time
+    return input.replace(pattern, by);
+  };
+  const kept = replaced('').length;
+  const sequences = new Map<string, number>();
+  let literal = rep.length;
+  for (const [seq] of rep.matchAll(REPLACEMENT_SEQUENCE_RE)) {
+    sequences.set(seq, (sequences.get(seq) ?? 0) + 1);
+    literal -= seq.length;
+  }
+  let length = kept + literal * (replaced('x').length - kept);
+  for (const [seq, count] of sequences) length += count * (replaced(seq).length - kept);
+  if (length > MAX_TEXT) throw new BaseEvalError('text too long');
+  return replaced(rep);
+}
+
 function stringMethod(s: string, name: string, e: Extract<Expr, { type: 'call' }>, scope: Scope): Value {
   const a = () => args(e, scope);
   switch (name) {
@@ -832,8 +891,10 @@ function stringMethod(s: string, name: string, e: Extract<Expr, { type: 'call' }
     case 'replace': {
       const [pattern, replacement] = a();
       const rep = toText(replacement ?? null);
-      if (pattern instanceof RegExp) return regexInput(s).replace(pattern, rep);
-      return s.split(toText(pattern ?? null)).join(rep);
+      if (pattern instanceof RegExp) return replaceMatches(regexInput(s), pattern, rep);
+      const parts = s.split(toText(pattern ?? null));
+      if ((parts.length - 1) * rep.length > MAX_TEXT) throw new BaseEvalError('text too long');
+      return capText(parts.join(rep));
     }
   }
   if (KNOWN_METHODS.has(name)) throw new BaseEvalError(`.${name}() does not apply to text`);
@@ -864,6 +925,8 @@ function numberMethod(n: number, name: string, e: Extract<Expr, { type: 'call' }
   throw new BaseUnsupportedError(`.${name}()`);
 }
 
+const MAX_DATE_FORMAT = 1000;
+
 function dateMethod(d: BDate, name: string, e: Extract<Expr, { type: 'call' }>, scope: Scope): Value {
   switch (name) {
     case 'date': {
@@ -872,7 +935,10 @@ function dateMethod(d: BDate, name: string, e: Extract<Expr, { type: 'call' }>, 
     }
     case 'format': {
       const [f] = args(e, scope);
-      return formatDate(d, toText(f ?? 'YYYY-MM-DD') || 'YYYY-MM-DD');
+      const format = toText(f ?? null) || 'YYYY-MM-DD';
+      // The pattern of formatDate takes a time that grows with the square of a long run of `[`.
+      if (format.length > MAX_DATE_FORMAT) throw new BaseEvalError('date format too long');
+      return formatDate(d, format);
     }
     case 'time':
       return formatDate(d, 'HH:mm:ss');
@@ -887,15 +953,15 @@ function listMethod(list: Value[], name: string, e: Extract<Expr, { type: 'call'
   switch (name) {
     case 'contains': {
       const [x] = args(e, scope);
-      return list.some((item) => equals(item, x ?? null));
+      return list.some((item) => same(item, x, scope));
     }
     case 'containsAll': {
       const xs = args(e, scope);
-      return xs.every((x) => list.some((item) => equals(item, x)));
+      return xs.every((x) => list.some((item) => same(item, x, scope)));
     }
     case 'containsAny': {
       const xs = args(e, scope);
-      return xs.some((x) => list.some((item) => equals(item, x)));
+      return xs.some((x) => list.some((item) => same(item, x, scope)));
     }
     case 'filter': {
       const [arg] = e.args;
@@ -920,6 +986,7 @@ function listMethod(list: Value[], name: string, e: Extract<Expr, { type: 'call'
       const out: Value[] = [];
       const walk = (xs: Value[], depth: number) => {
         for (const x of xs) {
+          tick(scope);
           if (out.length > MAX_LIST) throw new BaseEvalError('list too long');
           if (Array.isArray(x) && depth < 32) walk(x, depth + 1);
           else out.push(x);
@@ -930,7 +997,7 @@ function listMethod(list: Value[], name: string, e: Extract<Expr, { type: 'call'
     }
     case 'join': {
       const [sep] = args(e, scope);
-      return capText(list.map(toText).join(sep === undefined || sep === null ? ',' : toText(sep)));
+      return capText(joinText(list, sep === undefined || sep === null ? ',' : toText(sep)));
     }
     case 'reverse':
       return [...list].reverse();
@@ -940,11 +1007,8 @@ function listMethod(list: Value[], name: string, e: Extract<Expr, { type: 'call'
     }
     case 'sort':
       return [...list].sort(sortCompare);
-    case 'unique': {
-      const out: Value[] = [];
-      for (const x of list) if (!out.some((y) => equals(x, y))) out.push(x);
-      return out;
-    }
+    case 'unique':
+      return uniqueValues(list, () => tick(scope));
     case 'sum': {
       const xs = stats(list);
       return xs.length ? xs.reduce((s, x) => s + x, 0) : null;
@@ -1008,6 +1072,7 @@ export function rowEvaluator(row: BaseRowData, env: EvalEnv, locals?: Record<str
     eval: (src) => evaluate(parseExpr(src), scope),
     evalExpr: (e) => evaluate(e, scope),
     property(id) {
+      tick(scope);
       if (id.startsWith('file.')) {
         const name = id.slice(5);
         return FILE_FIELDS.has(name) ? fileField(row, name, env) : null;

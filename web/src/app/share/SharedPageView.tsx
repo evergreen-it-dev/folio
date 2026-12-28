@@ -15,6 +15,7 @@ import { TablePageView } from '../routes/TablePageView';
 import { FormPageView } from '../routes/FormPageView';
 import { CanvasPane, spaceFileUrl } from '../../canvas';
 import { ArtifactView } from '../../artifact/ArtifactView';
+import { copyWithoutToken } from './copyWithoutToken';
 import { ReadingWithToc } from '../outline/ReadingToc';
 import { FOLIO_PRODUCT_URL } from '../public/publicSite';
 import '../i18n/register';
@@ -87,6 +88,13 @@ export function SharedPageView() {
     const target = `/s/${encodeURIComponent(ownAccess.space)}/p/${encodeURIComponent(ownAccess.pageId)}${window.location.hash}`;
     window.location.replace(target);
   }, [ownAccess]);
+
+  useEffect(() => {
+    if (!token) return;
+    const onCopy = (event: ClipboardEvent) => copyWithoutToken(event, token);
+    document.addEventListener('copy', onCopy);
+    return () => document.removeEventListener('copy', onCopy);
+  }, [token]);
 
   // The nav's root row needs the ROOT page's title, which a child payload
   // doesn't carry — read it from the root query's cache when the guest came

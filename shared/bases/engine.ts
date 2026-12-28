@@ -13,6 +13,8 @@ import {
   evalSummaryFormula,
   makeBudget,
   rowEvaluator,
+  spend,
+  textCost,
   unsupportedFunctionIn,
   type EvalEnv,
   type RowEvaluator,
@@ -31,6 +33,7 @@ import {
   isPlainObject,
   sortCompare,
   toText,
+  uniqueValues,
   type BaseRowData,
   type Value,
 } from './values.js';
@@ -133,7 +136,22 @@ export interface LinkResolution {
 
 const MAX_LIST_CELLS = 200;
 
-export function toCell(v: Value, resolve: (target: string) => LinkResolution | null, depth = 0): BaseCell {
+type Budget = EvalEnv['budget'];
+
+/** What a text or a cell costs in the response: a control character is six characters of JSON. */
+const jsonCost = (v: string | BaseCell): number => textCost(JSON.stringify(v).length);
+
+/** Charges a cell as it is written in the response, with its path and address: a value may hold the same long text, page or list many times, the response repeats it each time. The items of a list are charged on their own. */
+function charged(cell: BaseCell, budget: Budget): BaseCell {
+  spend(budget, 4 + (cell?.t === 'list' ? 0 : jsonCost(cell)));
+  return cell;
+}
+
+export function toCell(v: Value, resolve: (target: string) => LinkResolution | null, budget: Budget, depth = 0): BaseCell {
+  return charged(cellOf(v, resolve, budget, depth), budget);
+}
+
+function cellOf(v: Value, resolve: (target: string) => LinkResolution | null, budget: Budget, depth: number): BaseCell {
   if (v === null || v === undefined) return null;
   if (typeof v === 'string') return { t: 'text', v };
   if (typeof v === 'number') return Number.isFinite(v) ? { t: 'number', v } : null;
@@ -149,7 +167,7 @@ export function toCell(v: Value, resolve: (target: string) => LinkResolution | n
   if (v instanceof RegExp) return { t: 'text', v: String(v) };
   if (Array.isArray(v)) {
     if (depth > 4) return { t: 'text', v: toText(v) };
-    return { t: 'list', v: v.slice(0, MAX_LIST_CELLS).map((x) => toCell(x, resolve, depth + 1)) };
+    return { t: 'list', v: v.slice(0, MAX_LIST_CELLS).map((x) => toCell(x, resolve, budget, depth + 1)) };
   }
   return { t: 'object', v: toText(v) };
 }
@@ -167,7 +185,7 @@ function errorCell(err: unknown): BaseCell {
 
 export const BUILTIN_SUMMARIES = ['Average', 'Min', 'Max', 'Sum', 'Range', 'Median', 'Stddev', 'Earliest', 'Latest', 'Checked', 'Unchecked', 'Empty', 'Filled', 'Unique'] as const;
 
-function builtinSummary(name: string, values: Value[]): Value | undefined {
+function builtinSummary(name: string, values: Value[], budget: Budget): Value | undefined {
   const nums = values.filter((x): x is number => typeof x === 'number' && Number.isFinite(x));
   const dates = values.filter((x): x is BDate => x instanceof BDate);
   switch (name.toLowerCase()) {
@@ -209,11 +227,8 @@ function builtinSummary(name: string, values: Value[]): Value | undefined {
       return values.filter((x) => isEmptyValue(x)).length;
     case 'filled':
       return values.filter((x) => !isEmptyValue(x)).length;
-    case 'unique': {
-      const seen: Value[] = [];
-      for (const x of values) if (!isEmptyValue(x) && !seen.some((y) => equals(x, y))) seen.push(x);
-      return seen.length;
-    }
+    case 'unique':
+      return uniqueValues(values.filter((x) => !isEmptyValue(x)), () => spend(budget, 1)).length;
     default:
       return undefined;
   }
@@ -225,16 +240,16 @@ function summarize(name: string, values: Value[], config: BaseConfig, env: EvalE
     try {
       const expr = parseExpr(custom);
       const unsupported = unsupportedFunctionIn(expr);
-      if (unsupported) return { t: 'unsupported', v: unsupported };
-      return toCell(evalSummaryFormula(custom, values, env), resolve);
+      if (unsupported) return charged({ t: 'unsupported', v: unsupported }, env.budget);
+      return toCell(evalSummaryFormula(custom, values, env), resolve, env.budget);
     } catch (err) {
       if (err instanceof BaseBudgetError) throw err;
-      return errorCell(err);
+      return charged(errorCell(err), env.budget);
     }
   }
-  const builtin = builtinSummary(name, values);
-  if (builtin === undefined) return { t: 'unsupported', v: name };
-  return toCell(builtin, resolve);
+  const builtin = builtinSummary(name, values, env.budget);
+  if (builtin === undefined) return charged({ t: 'unsupported', v: name }, env.budget);
+  return toCell(builtin, resolve, env.budget);
 }
 
 // ---------------------------------------------------------------------------
@@ -293,11 +308,12 @@ export function displayNameOf(config: BaseConfig, id: string): string | undefine
 }
 
 /** Why a formula cannot be evaluated by Folio (itself or a formula it reads), or undefined. */
-export function formulaProblem(config: BaseConfig, name: string, seen = new Set<string>()): string | undefined {
+export function formulaProblem(config: BaseConfig, name: string, seen = new Map<string, 'open' | 'fine'>()): string | undefined {
   const src = config.formulas[name];
   if (src === undefined) return `no formula named ${name}`;
+  if (seen.get(name) === 'fine') return undefined;
   if (seen.has(name)) return `circular formula: ${name}`;
-  seen.add(name);
+  seen.set(name, 'open');
   let expr: Expr;
   try {
     expr = parseExpr(src);
@@ -308,9 +324,10 @@ export function formulaProblem(config: BaseConfig, name: string, seen = new Set<
   if (unsupported) return `${unsupported} is not supported`;
   for (const ref of referencedFormulas(expr)) {
     if (config.formulas[ref] === undefined) continue;
-    const p = formulaProblem(config, ref, new Set(seen));
+    const p = formulaProblem(config, ref, seen);
     if (p) return p;
   }
+  seen.set(name, 'fine');
   return undefined;
 }
 
@@ -341,6 +358,7 @@ export function runBase(input: RunBaseInput): RunBaseResult {
   // Filters: the base's AND the view's.
   const globalFilter = compileFilter(config.filters, 'filters', warnings);
   const viewFilter = compileFilter(view?.filters, `view "${view?.name ?? ''}" filters`, warnings);
+  for (const w of warnings) spend(env.budget, jsonCost(w)); // each repeats the name of the view
 
   // Columns.
   const order = view?.order && view.order.length > 0 ? view.order : DEFAULT_ORDER;
@@ -357,6 +375,7 @@ export function runBase(input: RunBaseInput): RunBaseResult {
       const problem = formulaProblem(config, name);
       if (problem) column.unsupported = problem;
     }
+    spend(env.budget, 4 + jsonCost(label) + jsonCost(column.unsupported ?? ''));
     columns.push(column);
   }
 
@@ -412,6 +431,7 @@ export function runBase(input: RunBaseInput): RunBaseResult {
     for (const w of ordered) {
       const value = safeProperty(w, gb.property);
       const key = groupKeyText(value);
+      spend(env.budget, textCost(key?.length ?? 0));
       const slot = byKey.get(key);
       if (slot) slot.members.push(w);
       else byKey.set(key, { value: isEmptyValue(value) ? null : value, members: [w] });
@@ -434,7 +454,7 @@ export function runBase(input: RunBaseInput): RunBaseResult {
     groups = [];
     const kept: Work[] = [];
     entries.forEach(([, slot], gi) => {
-      const key = toCell(slot.value, input.resolveLink);
+      const key = toCell(slot.value, input.resolveLink, env.budget);
       groups!.push({ key: gb.property === 'file.folder' ? folderCell(key, input.folderLabel) : key, count: slot.members.length });
       groupMembers.push(slot.members);
       for (const w of slot.members) {
@@ -455,6 +475,7 @@ export function runBase(input: RunBaseInput): RunBaseResult {
     if (groups) {
       groups.forEach((g, gi) => {
         const groupValues = groupMembers[gi].map((w) => safeProperty(w, column.id));
+        spend(env.budget, jsonCost(column.id));
         (g.summaries ??= {})[column.id] = summarize(name, groupValues, config, env, input.resolveLink);
       });
     }
@@ -469,16 +490,17 @@ export function runBase(input: RunBaseInput): RunBaseResult {
   const rows: BaseRow[] = page.map((w) => {
     const cells: Record<string, BaseCell> = {};
     for (const column of columns) {
+      spend(env.budget, jsonCost(column.id));
       if (column.id === 'file.name' || column.id === 'file.basename') {
         cells[column.id] = { t: 'link', v: w.row.title || w.row.path, path: w.row.path, pageId: w.row.id };
         continue;
       }
       try {
-        const cell = toCell(w.ev.property(column.id), input.resolveLink);
+        const cell = toCell(w.ev.property(column.id), input.resolveLink, env.budget);
         cells[column.id] = column.id === 'file.folder' ? folderCell(cell, input.folderLabel) : cell;
       } catch (err) {
         if (err instanceof BaseBudgetError) throw err;
-        cells[column.id] = errorCell(err);
+        cells[column.id] = charged(errorCell(err), env.budget);
       }
     }
     const out: BaseRow = { id: w.row.id, title: w.row.title, path: w.row.path, kind: w.row.kind, canEdit: input.canEditRow(w.row), cells };
@@ -487,7 +509,10 @@ export function runBase(input: RunBaseInput): RunBaseResult {
     if (coverProp) {
       const v = safeProperty(w, coverProp);
       const target = v instanceof BLink ? v.path : typeof v === 'string' ? v : Array.isArray(v) && v[0] instanceof BLink ? v[0].path : null;
-      if (target) coverTargets[w.row.id] = target;
+      if (target) {
+        spend(env.budget, jsonCost(target));
+        coverTargets[w.row.id] = target;
+      }
     }
     return out;
   });

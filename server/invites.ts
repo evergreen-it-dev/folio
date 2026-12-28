@@ -220,6 +220,8 @@ export interface ClaimedInvite {
   /** Migration 053: groups to join on acceptance (the acceptor skips any deleted or archived since). */
   groupIds: string[];
   email: string | null;
+  /** Pinned to an email by an instance admin. Any member can pin an invite (through a space of their own), so only this vouches for the address. */
+  emailConfirmed: boolean;
 }
 
 /**
@@ -234,13 +236,14 @@ export interface ClaimedInvite {
  * closing the same race for those — and so is the creator's own authority.
  */
 export async function claimInviteUse(token: string): Promise<ClaimedInvite | undefined> {
-  const row = await queryOne<InviteRow & { live_memberships: InviteMembership[] }>(
+  const row = await queryOne<InviteRow & { live_memberships: InviteMembership[]; email_confirmed: boolean }>(
     `UPDATE invites i SET uses = uses + 1
      WHERE token = $1 AND revoked_at IS NULL AND expires_at > now() AND (max_uses = 0 OR uses < max_uses)
        AND ${creatorMayInviteSql('i')}
-     RETURNING i.*, ${liveMembershipsColumn('i')}`,
+     RETURNING i.*, ${liveMembershipsColumn('i')},
+       (i.email IS NOT NULL AND EXISTS (SELECT 1 FROM users c WHERE c.id = i.created_by AND c.is_admin)) AS email_confirmed`,
     [token],
   );
   if (!row) return undefined;
-  return { id: row.id, isAdmin: row.is_admin, memberships: row.live_memberships, groupIds: row.group_ids ?? [], email: row.email };
+  return { id: row.id, isAdmin: row.is_admin, memberships: row.live_memberships, groupIds: row.group_ids ?? [], email: row.email, emailConfirmed: row.email_confirmed };
 }

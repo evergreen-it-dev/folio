@@ -4,6 +4,7 @@
  * model behind it must not reach the member's other spaces, neither to read nor to write. Real PostgreSQL, real
  * storage, real MCP server over the in-memory transport.
  */
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { User } from '../../shared/contracts.js';
 
@@ -28,7 +29,7 @@ describe('a run confined to one space (space-level OpenAI-compatible connection)
   const markerOut = `outsidemarker${stamp}`;
 
   async function confined(mode: 'ask' | 'agent', confineSpace: string | null): Promise<Tools> {
-    const handle = await buildAssistantTools(member, mode, { runId: 'r', conversationId: 'c', space: slugIn, pageId: null, confineSpace });
+    const handle = await buildAssistantTools(member, mode, { runId: randomUUID(), conversationId: 'c', space: slugIn, pageId: null, confineSpace });
     open.push(handle);
     return handle;
   }

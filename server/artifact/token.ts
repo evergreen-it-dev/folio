@@ -8,7 +8,9 @@
  * a token of one kind can never verify as another. The page is named by id and
  * resolved when the file is requested, so a token survives a rename or a move.
  *
- *   token = base64url(JSON {p: pageId, u: userId | null, e: exp seconds}) "." base64url(mac)
+ * The token names who it was made for; whether they still have the page is asked at every request (serve.ts).
+ *
+ *   token = base64url(JSON {p: pageId, u: userId | null, s?: share link id, e: exp seconds}) "." base64url(mac)
  */
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { ARTIFACT_LIMITS } from '../../shared/contracts.js';
@@ -18,6 +20,8 @@ export interface ArtifactTokenClaims {
   pageId: string;
   /** The signed-in reader the token was minted for; null for a share link / public site reader. */
   userId: string | null;
+  /** The share link (its id) the token was minted through; null for a signed-in or public site reader. */
+  shareId: string | null;
   /** Expiry, seconds since the epoch. */
   exp: number;
 }
@@ -32,8 +36,8 @@ function key(): Buffer {
   return cachedKey.key;
 }
 
-export function signArtifactToken(pageId: string, userId: string | null, now = Date.now(), ttlSeconds: number = ARTIFACT_LIMITS.tokenTtlSeconds): string {
-  const body = Buffer.from(JSON.stringify({ p: pageId, u: userId, e: Math.floor(now / 1000) + ttlSeconds })).toString('base64url');
+export function signArtifactToken(pageId: string, reader: string | null | { shareId: string }, now = Date.now(), ttlSeconds: number = ARTIFACT_LIMITS.tokenTtlSeconds): string {
+  const body = Buffer.from(JSON.stringify({ p: pageId, ...(typeof reader === 'object' && reader ? { u: null, s: reader.shareId } : { u: reader }), e: Math.floor(now / 1000) + ttlSeconds })).toString('base64url');
   const mac = createHmac('sha256', key()).update(body).digest('base64url');
   return `${body}.${mac}`;
 }
@@ -50,11 +54,11 @@ export function verifyArtifactToken(raw: string | undefined, now = Date.now()): 
   const given = Buffer.from(mac, 'base64url');
   if (given.length !== expected.length || !timingSafeEqual(given, expected)) return null;
   try {
-    const p = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as { p?: unknown; u?: unknown; e?: unknown };
+    const p = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as { p?: unknown; u?: unknown; s?: unknown; e?: unknown };
     if (typeof p.p !== 'string' || !p.p || typeof p.e !== 'number') return null;
     if (p.u !== null && typeof p.u !== 'string') return null;
     if (p.e * 1000 <= now) return null;
-    return { pageId: p.p, userId: p.u, exp: p.e };
+    return { pageId: p.p, userId: p.u, shareId: typeof p.s === 'string' ? p.s : null, exp: p.e };
   } catch {
     return null;
   }

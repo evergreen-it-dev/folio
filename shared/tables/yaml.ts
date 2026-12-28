@@ -29,6 +29,7 @@ import {
   type TableView,
 } from '../contracts.js';
 import { type TableParseError } from './codec.js';
+import { loadYaml } from '../yamlLimits.js';
 
 export interface TableYamlDoc {
   meta: { id: string; version: 1; rowIds: 'column' | 'none' };
@@ -67,7 +68,7 @@ export function dumpTableYaml(doc: TableYamlDoc): string {
 export function parseTableYaml(text: string): TableYamlDoc | TableParseError {
   let data: unknown;
   try {
-    data = yaml.load(text);
+    data = loadYaml(yaml.load, text);
   } catch (err) {
     return mkError('Malformed YAML', err);
   }

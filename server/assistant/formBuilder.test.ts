@@ -7,6 +7,7 @@
  *
  * In Ask mode the same script finds no create_form to call — the tool is not offered at all.
  */
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -118,7 +119,7 @@ describe('the assistant builds a form through its tools (runCursorAssistant, scr
   async function run(mode: 'ask' | 'agent'): Promise<string> {
     const conversation = await assistantStore.insertConversation({ userId: maria.id, title: 'forms', cursorAgentId: `agent-${mode}-${stamp}`, model: 'composer-2' });
     return runCursorAssistant({
-      runId: `run-${mode}`,
+      runId: randomUUID(),
       apiKey: 'k',
       user: maria,
       conversation,

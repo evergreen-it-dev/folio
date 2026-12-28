@@ -68,6 +68,7 @@
       "added": "追加者",
       "edited": "最終編集者",
       "unknown": "作成者不明",
+      "guest": "ゲスト",
       "reactions": "リアクション"
     },
     "reload": "再試行",

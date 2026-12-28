@@ -4,8 +4,8 @@
  * Without it, nothing in this file loads posthog-js or contacts anybody, and every `track*` is a no-op.
  *
  * What is sent: event names, page kinds (doc, board, table, ...) and space slugs. Never page text, titles,
- * search words, e-mail addresses or names. Session replay masks every input; page content carries the
- * `ph-mask` or `ph-no-capture` class (editor, tables, forms, boards, files, assistant, search results).
+ * search words, e-mail addresses or names; page addresses lose their query and the token of a share link.
+ * Session replay masks every input; page content carries the `ph-mask` or `ph-no-capture` class (editor, tables, forms, boards, files, assistant, search results).
  * The visitor stays anonymous: there is no identify() call, ever (the demo login is shared).
  *
  * Cross-domain: the marketing site's "Try the demo" link carries `ph_did` (anonymous id) and `ph_sid` (session id).
@@ -15,8 +15,9 @@
  * The id lives in sessionStorage (one tab, gone when the tab closes), not in a cookie, so a reload or the OAuth
  * sign-in round trip keeps the same visitor.
  */
-import type { PostHog as PostHogClient } from 'posthog-js';
+import type { CaptureResult, PostHog as PostHogClient } from 'posthog-js';
 import type { AnalyticsConfig } from '@shared/contracts';
+import { scrubJson } from '@shared/sentryScrub';
 
 type PostHog = Pick<PostHogClient, 'capture' | 'debug' | 'get_distinct_id' | 'get_session_id'>;
 type Props = Record<string, string | number | boolean | null>;
@@ -52,6 +53,12 @@ export function captureHandoff(loc: Location = window.location, hist: History = 
   return handoff;
 }
 
+/** Addresses leave without their query and without the token of a share link: page, referrer, links in a recording. */
+function scrubCapture(event: CaptureResult | null): CaptureResult | null {
+  if (!event) return null;
+  return { ...event, properties: scrubJson(event.properties), $set: scrubJson(event.$set), $set_once: scrubJson(event.$set_once) };
+}
+
 /** posthog-js options. Exported for the tests. */
 export function posthogOptions(config: AnalyticsConfig, ids: Handoff | null) {
   return {
@@ -67,7 +74,11 @@ export function posthogOptions(config: AnalyticsConfig, ids: Handoff | null) {
     capture_pageview: 'history_change' as const,
     capture_pageleave: true,
     disable_surveys: true,
-    session_recording: { maskAllInputs: true },
+    // Not compressed piece by piece, or before_send could not read a recording. The request itself still is compressed.
+    session_recording: { maskAllInputs: true, compress_events: false },
+    before_send: scrubCapture,
+    // The flag request carries the first address of the visit and passes no hook. Folio uses no flags.
+    advanced_disable_feature_flags: true,
     // The visit id handed over by the site is removed from the address before anything is captured (captureHandoff);
     // this masks it in captured URLs as well, should one ever slip through.
     mask_personal_data_properties: true,

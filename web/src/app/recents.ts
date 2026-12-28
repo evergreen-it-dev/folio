@@ -1,5 +1,7 @@
 import { useEffect } from 'react';
 import { useLocalStorage } from './hooks';
+import { useAuthOptional } from './auth/AuthProvider';
+import { pageListKey } from './pageLists';
 
 export interface RecentPage {
   space: string;
@@ -9,7 +11,6 @@ export interface RecentPage {
   visitedAt: string; // ISO
 }
 
-const RECENTS_KEY = 'folio:recents';
 const MAX_RECENTS = 15;
 
 /**
@@ -24,7 +25,7 @@ export function addRecent(list: RecentPage[], entry: Omit<RecentPage, 'visitedAt
 }
 
 export function useRecents() {
-  return useLocalStorage<RecentPage[]>(RECENTS_KEY, []);
+  return useLocalStorage<RecentPage[]>(pageListKey('folio:recents', useAuthOptional()?.user.id), []);
 }
 
 /** Records a visit on mount/whenever the page identity changes — call from PageView/PageContent once the page has loaded. */

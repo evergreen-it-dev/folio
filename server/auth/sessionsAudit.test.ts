@@ -11,6 +11,7 @@ import { HttpError } from '../errors.js';
 import { liveConnectionCount, trackConnection } from '../liveConnections.js';
 import * as oauthStore from '../oauth/store.js';
 import { registerAuditRoutes } from '../auditRoutes.js';
+import { userViewer } from '../accessSql.js';
 import { AUDIT_CSV_HEADER, auditCsvChunks, csvCell, listAuditEvents } from '../auditLog.js';
 import { recordAudit } from '../audit.js';
 import { registerProtectedAuthRoutes } from './routes.js';
@@ -305,6 +306,7 @@ describe('stage 4: deactivation, sessions, audit log (real PG)', () => {
       await query("INSERT INTO spaces (slug, name) VALUES ('namer-space', 'Engineering handbook')");
       await query("INSERT INTO pages_index (id, space_slug, path, kind, title) VALUES ('namer-page-id', 'namer-space', 'a.md', 'doc', 'Release plan')");
       const goneGroupId = '00000000-0000-4000-8000-00000000dead';
+      await store.setMembership('namer-space', admin.id, 'viewer');
       recordAudit(actor.id, 'user.disable', person.id);
       recordAudit(actor.id, 'group.restore', group.id, { groupName: 'Sales team', archived: false });
       recordAudit(actor.id, 'group.delete', goneGroupId, { groupName: 'Old group' });
@@ -315,7 +317,7 @@ describe('stage 4: deactivation, sessions, audit log (real PG)', () => {
         if ((await listAuditEvents({ actor: actor.id })).events.length >= 6) break;
         await new Promise((r) => setTimeout(r, 20));
       }
-      const events = (await listAuditEvents({ actor: actor.id })).events;
+      const events = (await listAuditEvents({ actor: actor.id }, userViewer((await store.findUserById(admin.id))!))).events;
       const nameOf = (target: string) => events.find((e) => e.target === target)?.targetName;
       expect(nameOf(person.id)).toBe(`Target Person (${person.email})`);
       expect(nameOf(group.id)).toBe('Sales team');
@@ -325,7 +327,7 @@ describe('stage 4: deactivation, sessions, audit log (real PG)', () => {
       expect(nameOf('no-such-space')).toBeNull();
 
       let body = '';
-      for await (const chunk of auditCsvChunks({ actor: actor.id })) body += chunk;
+      for await (const chunk of auditCsvChunks({ actor: actor.id }, undefined, userViewer((await store.findUserById(admin.id))!))) body += chunk;
       body = body.replace(/^﻿/, '');
       expect(body.split('\r\n')[0]).toBe(AUDIT_CSV_HEADER.join(','));
       expect(AUDIT_CSV_HEADER).toContain('target_name');

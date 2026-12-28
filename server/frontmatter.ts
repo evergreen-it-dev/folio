@@ -162,7 +162,7 @@ export function keepLineEndings(baseRaw: string, out: string): string {
   return result;
 }
 
-/** gray-matter caches parses by input and keeps a half-parsed entry when YAML throws; passing options bypasses that cache so a bad block throws every time. */
+/** Throws on a bad block (matter() with options). */
 function parseFile(raw: string): { data: Record<string, unknown>; content: string } {
   const parsed = matter(raw, {});
   return { data: structuredClone(parsed.data) as Record<string, unknown>, content: parsed.content };
@@ -274,7 +274,8 @@ function locateBlock(raw: string): Block | undefined | 'unterminated' {
   return 'unterminated';
 }
 
-const KEY_LINE_RE = /^(?:"([^"\\]*)"|'([^']*)'|([^\s#'"\-?:,[\]{}&*!|>%@`][^:#]*?|-[^\s:#][^:#]*?))[ \t]*:(?:[ \t]|$)/;
+// The unquoted key ends at its last character that is not a blank: a lazy `[^:#]*?` tries every blank of a long run again.
+const KEY_LINE_RE = /^(?:"([^"\\]*)"|'([^']*)'|((?:[^\s#'"\-?:,[\]{}&*!|>%@`]|-[^\s:#])(?:[^:#]*[^:# \t])?))[ \t]*:(?:[ \t]|$)/;
 
 /** The top-level key a block line starts, if any (a column-0 `key:` line). */
 function topLevelKey(line: string): string | undefined {

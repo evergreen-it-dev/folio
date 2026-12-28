@@ -22,7 +22,7 @@ export const BLOCKED_BEFORE = /[\p{L}\p{N}_@.+-]/u;
 const HANDLE_IN_TEXT = /@([A-Za-z0-9][A-Za-z0-9._-]*)/g;
 
 /** `.`/`-`/`_` at the end of a token is sentence punctuation, not the handle. */
-const TRAILING_PUNCTUATION = /[._-]+$/;
+const TRAILING_PUNCTUATION = /(?<![._-])[._-]+$/;
 
 export interface MentionToken {
   /** Offset of the `@` itself, within the text passed in. */

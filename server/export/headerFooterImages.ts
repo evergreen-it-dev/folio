@@ -31,15 +31,10 @@
  *     there is no window between "we checked" and "we connected" for a
  *     rebinding DNS answer to land in.
  *
- *     Ranges refused (the ones the owner named, verbatim): `127.0.0.0/8`,
- *     `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`
- *     (link-local — this is also where the cloud-metadata endpoint
- *     `169.254.169.254` lives), `::1`, `fc00::/7`. Refused ADDITIONALLY, as
- *     defence in depth beyond that literal list: `0.0.0.0/8`, the IPv6
- *     unspecified address `::`, IPv6 link-local `fe80::/10`, and an
- *     IPv4-mapped IPv6 literal (`::ffff:127.0.0.1`) — checked by recursing
- *     on the embedded v4 address, since it would otherwise sail past the
- *     v4-shaped checks above by virtue of merely being spelled differently.
+ *     Refused: every address `isPublicAddress` (oauth/cimd.ts) does not call
+ *     public, the one policy of all outbound requests — loopback, private,
+ *     link-local (cloud metadata), shared, reserved and multicast ranges, and
+ *     the IPv6 spellings that carry such an IPv4 address.
  *  3. no redirects: a 3xx is treated as a failure outright rather than
  *     followed — a redirect to an internal URL is the textbook way to slip
  *     a same-origin-looking check past a check like this one.
@@ -77,6 +72,8 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import { badRequest } from '../errors.js';
+import { stripPaired } from '../inlineStrip.js';
+import { isPublicAddress } from '../oauth/cimd.js';
 
 /** Per-image download cap — see the module doc, point 5, for the reasoning. */
 export const MAX_HEADER_FOOTER_IMAGE_BYTES = 300 * 1024;
@@ -86,38 +83,9 @@ const FETCH_TIMEOUT_MS = 5_000;
 
 const ALLOWED_IMAGE_TYPES = new Set(['image/svg+xml', 'image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 
-/**
- * True for any address this process must never connect to on an author's
- * say-so: loopback, the three RFC1918 private ranges, link-local (v4 and
- * v6 — v4 link-local is also where cloud metadata services listen),
- * IPv6 unique-local, and a couple of shapes (`0.0.0.0/8`, `::`, an
- * IPv4-mapped IPv6 literal) that are not on the owner's literal list but are
- * obvious variants of it. Fails CLOSED: an address shape this function does
- * not recognise (should not happen — `dns.lookup` only ever returns valid
- * IPv4/IPv6) is treated as disallowed, never as allowed.
- */
+/** True for any address this process must never connect to on an author's say-so. An address shape it does not recognise counts as one. */
 export function isPrivateOrLoopbackIp(ip: string): boolean {
-  if (net.isIPv4(ip)) {
-    const [a, b] = ip.split('.').map(Number);
-    if (a === 127) return true; // 127.0.0.0/8 — loopback
-    if (a === 10) return true; // 10.0.0.0/8
-    if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
-    if (a === 192 && b === 168) return true; // 192.168.0.0/16
-    if (a === 169 && b === 254) return true; // 169.254.0.0/16 — link-local, incl. 169.254.169.254 (cloud metadata)
-    if (a === 0) return true; // 0.0.0.0/8 — "this network"/unspecified, defence in depth
-    return false;
-  }
-  if (net.isIPv6(ip)) {
-    const norm = ip.toLowerCase();
-    if (norm === '::1') return true; // loopback
-    if (norm === '::') return true; // unspecified, defence in depth
-    if (/^f[cd][0-9a-f]{2}:/.test(norm) || norm === 'fc00::' || norm === 'fd00::') return true; // fc00::/7 — unique local
-    if (/^fe[89ab][0-9a-f]:/.test(norm)) return true; // fe80::/10 — link-local, defence in depth
-    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(norm);
-    if (mapped) return isPrivateOrLoopbackIp(mapped[1]); // IPv4-mapped IPv6 literal — recurse on the embedded v4
-    return false;
-  }
-  return true; // not a recognisable IPv4/IPv6 literal — refuse rather than guess
+  return !isPublicAddress(ip);
 }
 
 /**
@@ -257,8 +225,7 @@ export function fetchViaPinnedIp(url: URL, ip: string): Promise<FetchedImage> {
 // SVG sanitization (same principle as css.ts's sanitizeHeaderFooterHtml)
 // ---------------------------------------------------------------------------
 
-const SVG_STRIP_TAGS_RE = /<\s*(script|iframe|object|embed|link|meta|base|foreignObject)\b[\s\S]*?<\s*\/\s*\1\s*>/gi;
-const SVG_STRIP_SELFCLOSE_RE = /<\s*(script|iframe|object|embed|link|meta|base|foreignObject)\b[^>]*\/?>/gi;
+const SVG_STRIP_SELFCLOSE_RE = /<\s*(script|iframe|object|embed|link|meta|base|foreignObject)\b[^>]*(?:>|$)/gi;
 const SVG_EVENT_ATTR_RE = /\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
 const SVG_EXTERNAL_REF_RE = /\s(href|xlink:href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
 
@@ -272,8 +239,7 @@ const SVG_EXTERNAL_REF_RE = /\s(href|xlink:href|src)\s*=\s*(?:"([^"]*)"|'([^']*)
  * `<use xlink:href="#icon">`).
  */
 export function sanitizeSvgForEmbedding(svg: string): string {
-  return svg
-    .replace(SVG_STRIP_TAGS_RE, '')
+  return stripPaired(svg, 'script|iframe|object|embed|link|meta|base|foreignObject')
     .replace(SVG_STRIP_SELFCLOSE_RE, '')
     .replace(SVG_EVENT_ATTR_RE, '')
     .replace(SVG_EXTERNAL_REF_RE, (whole, _attr: string, dq?: string, sq?: string, bare?: string) => {

@@ -89,6 +89,14 @@ export function assertAllowedAddress(address: string, scope: EndpointScope): voi
   if (privateScope(scope) && !isPublicAddress(address)) throw privateRefusal();
 }
 
+/** Whether the operator listed the host of `url` (`wiki.example.com`, or `wiki.example.com:8443` for one port) as one that may be on a private or loopback address. */
+export function isListedHost(url: URL, list: string | undefined): boolean {
+  const listed = (list ?? '').split(',').map((h) => h.trim().toLowerCase());
+  const port = url.port || ({ 'https:': '443', 'ssh:': '22' }[url.protocol] ?? '80');
+  const host = url.hostname.toLowerCase();
+  return listed.includes(host) || listed.includes(`${host}:${port}`);
+}
+
 const defaultResolver: HostResolver = async (host) => (await lookup(host, { all: true })).map((entry) => entry.address);
 
 /**

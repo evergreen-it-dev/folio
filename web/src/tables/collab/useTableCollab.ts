@@ -12,11 +12,12 @@
  * server, no socket and no mocking. `useTableCollab` is the thin composition
  * on top.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import { WebsocketProvider } from 'y-websocket';
 import * as Y from 'yjs';
 import type { TableDoc } from '@shared/contracts';
 import { anonUser, PALETTE, type AnonUser } from '../../editor/collab';
+import { onReconnect } from '../../app/onReconnect';
 import { useAuthOptional } from '../../app/auth/AuthProvider';
 import { resolveAuthedIdentity } from '../../app/collabIdentity';
 import type { TablePatch, TablePatchSink } from '../types';
@@ -39,11 +40,13 @@ export interface TableCollabSession {
 /** How long a run of keystrokes is folded into ONE undo step (matches the prose editor's 400ms). */
 const UNDO_CAPTURE_MS = 400;
 
-export function useTableCollab(pageId: string, collabUrl: string, collabParams?: Record<string, string>): TableCollabSession | null {
+/** `readOnly`: this tab makes no changes, so there are none to lose when a guest's session starts afresh after a reconnect. */
+export function useTableCollab(pageId: string, collabUrl: string, collabParams?: Record<string, string>, readOnly = false): TableCollabSession | null {
   const [session, setSession] = useState<TableCollabSession | null>(null);
   // null both when genuinely signed out (a share-link guest) and when this
   // renders outside <AuthProvider> altogether — useAuthOptional() covers both.
   const authUser = useAuthOptional()?.user ?? null;
+  const [visit, startAfresh] = useReducer((n: number) => n + 1, 0);
 
   useEffect(() => {
     const doc = new Y.Doc();
@@ -57,6 +60,7 @@ export function useTableCollab(pageId: string, collabUrl: string, collabParams?:
     });
     const user = authUser ? resolveAuthedIdentity(authUser, PALETTE) : anonUser();
     provider.awareness.setLocalStateField('user', user);
+    if (readOnly && !authUser) onReconnect(provider, startAfresh);
 
     // Scope: the five mutable roots, NOT the whole doc — see undoScope.
     // trackedOrigins: only ours, so remote updates (which arrive with the
@@ -76,7 +80,7 @@ export function useTableCollab(pageId: string, collabUrl: string, collabParams?:
       doc.destroy();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- params are serialized into the key
-  }, [pageId, collabUrl, JSON.stringify(collabParams ?? null), authUser?.id]);
+  }, [pageId, collabUrl, JSON.stringify(collabParams ?? null), authUser?.id, readOnly, visit]);
 
   return session;
 }

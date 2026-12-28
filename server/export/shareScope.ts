@@ -52,7 +52,10 @@ export interface ShareScope {
  * that never existed) and for a token whose page has since been deleted.
  */
 export async function resolveShareScope(token: string): Promise<ShareScope | undefined> {
-  const share = await shares.resolveShareToken(token);
+  return scopeOf(await shares.resolveShareToken(token));
+}
+
+async function scopeOf(share: ResolvedShare | undefined): Promise<ShareScope | undefined> {
   if (!share) return undefined;
   const root = await storage.getEntry(share.pageId);
   if (!root) return undefined;
@@ -63,5 +66,11 @@ export async function resolveShareScope(token: string): Promise<ShareScope | und
 /** True when `pageId` is the token's own page, or — with includeChildren — an unrestricted descendant of it per the index (see the module doc). */
 export async function shareGrantsPage(token: string, pageId: string): Promise<boolean> {
   const scope = await resolveShareScope(token);
+  return scope ? scope.collected.ids.has(pageId) : false;
+}
+
+/** shareGrantsPage for the id of a link (an artifact's frame address carries the id, never the token). */
+export async function shareIdGrantsPage(shareId: string, pageId: string): Promise<boolean> {
+  const scope = await scopeOf(await shares.resolveShareId(shareId));
   return scope ? scope.collected.ids.has(pageId) : false;
 }

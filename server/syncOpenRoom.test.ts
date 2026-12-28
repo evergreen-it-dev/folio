@@ -484,7 +484,7 @@ describe('a sync merge into a page with an open collaboration room', () => {
     const text = client.doc.getText('content');
     text.insert(text.toString().indexOf('First paragraph.'), 'Typed during the merge. ');
     await pollUntil(() => (collab.getLiveText(id) ?? '').includes('Typed during the merge.'), 'room received the edit');
-    await git.fetch(dir);
+    await git.fetch(dir, 'main');
     const preMerge = await git.headSha(dir);
     expect((await git.mergeFetchedRemote(dir, 'main')).conflict).toBe(false);
     expect(await git.filesChangedBetween(dir, preMerge, 'HEAD')).toEqual([rel]);
@@ -752,7 +752,12 @@ describe('a sync merge into a page with an open collaboration room', () => {
     expect((await gitSync.performSync(gs.space)).status).toBe('clean');
     const pushed = sceneOf(await remoteFile(gs, rel));
     expect(boardColor(pushed, 'el-a')).toBe('#aa0000');
-    expect(liveContent(pushed.elements.map((e) => (e.id === 'el-a' ? { ...e, backgroundColor: gitScene.elements.find((g) => g.id === 'el-a')!.backgroundColor } : e)))).toEqual(gitLive);
+    // The server signs the shape that was edited, and only that one.
+    const signed = pushed.elements.filter((e) => !e.isDeleted && (e as { customData?: { folioUpdatedBy?: string } }).customData?.folioUpdatedBy);
+    expect(signed.map((e) => e.id)).toEqual(['el-a']);
+    const { backgroundColor, customData } = gitScene.elements.find((g) => g.id === 'el-a') as ExcalidrawElement & { customData?: unknown };
+    const unedited = { backgroundColor, customData };
+    expect(liveContent(pushed.elements.map((e) => (e.id === 'el-a' ? { ...e, ...unedited } : e)))).toEqual(gitLive);
   }
 
   it('board, "Take the version from Git" while the room is open: every element returns to the Git scene although the local versions are higher', async () => {

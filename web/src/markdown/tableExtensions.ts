@@ -30,6 +30,7 @@ import { visit } from 'unist-util-visit';
 import type { Root as MarkdownRoot } from 'mdast';
 import type { Element, ElementContent, Root, Text } from 'hast';
 import {
+  addAttrs,
   bgClass,
   cellKey,
   computeLayout,
@@ -125,20 +126,12 @@ function readTableSource(lines: string[], startLine: number, endLine: number): T
   const block = lines.slice(startLine - 1, endLine);
   if (block.length < 2) return null;
 
-  let attrs: TableAttrs = { bg: {}, width: {} };
-  const merge = (next: TableAttrs) => {
-    attrs = {
-      bg: { ...attrs.bg, ...next.bg },
-      width: { ...attrs.width, ...next.width },
-      ...(next.layout ?? attrs.layout ? { layout: next.layout ?? attrs.layout } : {}),
-      ...(next.display ?? attrs.display ? { display: next.display ?? attrs.display } : {}),
-    };
-  };
+  const attrs: TableAttrs = { bg: {}, width: {} };
 
   const line = metadataLine(lines, startLine);
   if (line !== null) {
     const parsed = parseTableAttrLine(lines[line - 1]);
-    if (parsed) merge(parsed);
+    if (parsed) addAttrs(attrs, parsed);
   }
 
   const header = splitPipeRow(block[0]);
@@ -155,7 +148,7 @@ function readTableSource(lines: string[], startLine: number, endLine: number): T
     // next edit, because inside the body it is a visible row to github.
     if (isTableAttrLine(line)) {
       const parsed = parseTableAttrLine(line);
-      if (parsed) merge(parsed);
+      if (parsed) addAttrs(attrs, parsed);
       dropped.push(index);
       return;
     }
@@ -211,6 +204,9 @@ export function rehypeTableExtensions() {
 
       const rows = tableRows(node);
       if (!rows) return;
+      // Rows of unequal length were not filled up (shared/tablePadding.ts): do not fill them up here either.
+      const columns = elementChildren(rows.head[0]).length;
+      if (rows.body.some((row) => elementChildren(row).length !== columns)) return;
 
       const read = readTableSource(lines, position.start.line, position.end.line);
       if (!read) return;

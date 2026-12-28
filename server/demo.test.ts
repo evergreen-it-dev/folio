@@ -613,7 +613,9 @@ describe('demo mode over HTTP', () => {
         const f = await freshSpace();
         expect((await setVisibility(demoSpaceAdminCookie, f.slug, 'public')).statusCode).toBe(200);
         const domain = `docs-${randomBytes(4).toString('hex')}.example.com`;
+        process.env.PUBLIC_URL = 'https://folio.example.com'; // a host of its own needs it
         const res = await putSettings(demoSpaceAdminCookie, f.slug, { domain });
+        delete process.env.PUBLIC_URL;
         expect(res.statusCode).toBe(200);
         expect(res.json().settings.domain).toBe(domain);
         // A subdomain may still fail for the ordinary reason (no PUBLIC_SITES_DOMAIN), never for the demo one.

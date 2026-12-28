@@ -182,11 +182,12 @@ export async function requireMayDelete(user: User, entry: PageIndexEntry): Promi
   if (isSystemUser(user)) throw denied;
   if (!roleAtLeast(await effectivePageRole(user, entry), 'editor')) throw denied;
   const dir = entry.isIndex ? entry.dirPath : (entry.dirPath ? `${entry.dirPath}/` : '') + storage.relPathStem(entry.relPath, entry.kind);
+  const userId = roles.restrictionUserId(user);
   // A section out of the index goes along unseen: its rule is asked instead of its pages.
   for (const id of await pageAccess.waitingRestrictionsIn(entry.space, dir)) {
-    if (!roleAtLeast(roles.resolvePageRole(user.id, 'editor', await roles.loadUnindexedRuleSources(user.id, id, entry.space)), 'editor')) throw denied;
+    if (!roleAtLeast(roles.resolvePageRole(userId, 'editor', await roles.loadUnindexedRuleSources(userId, id, entry.space)), 'editor')) throw denied;
   }
-  const closed = await pageAccess.closedPageIds(user.id, entry.space, 'editor');
+  const closed = await pageAccess.closedPageIds(userId, entry.space, 'editor');
   if (closed.size === 0) return;
   for (const e of await storage.listEntryMetadata(entry.space)) {
     if (closed.has(e.id) && e.relPath.startsWith(`${dir}/`)) throw denied;
@@ -202,10 +203,13 @@ export async function readablePageIds(user: User, space: string, knownRole?: Spa
   const role = knownRole ?? (await effectiveRole(user, space));
   if (!role) return new Set();
   if (isSystemUser(user)) return publicReadablePageIds(space);
-  return pageAccess.readablePageIds(user.id, space, user.isAdmin || role === 'admin');
+  return pageAccess.readablePageIds(roles.restrictionUserId(user), space, user.isAdmin || role === 'admin');
 }
 
 /**
+ * Throws unless an editor of `space` may put a page into `targetDirPath`. Below a restricted page they need the role
+ * `editor` under every restriction above, as on the pages there: 404 for somebody they are hidden from, 403 for a reader.
+ *
  * Throws (403) unless `targetDirPath` is outside `.agent/**`, or the caller
  * can administer `space`. Read access is only half of ".agent is
  * admin-only" — its content is injected into the assistant's own system
@@ -219,20 +223,25 @@ export async function readablePageIds(user: User, space: string, knownRole?: Spa
  */
 export async function requireAgentWriteAllowed(user: User, space: string, targetDirPath: string): Promise<void> {
   const dir = storage.normalizeDirParam(targetDirPath);
+  const root = storage.getSpaceDir(space);
+  const landing = await landingFolder(root, dir);
+  const agent = await realpath(path.join(root, AGENT_FOLDER)).catch(() => undefined);
   // A volume that ignores case opens `.AGENT` as `.agent`; elsewhere such a hidden folder is of no use to anybody.
-  const inside = isAgentPath(dir.toLowerCase()) || (await linksIntoAgentFolder(storage.getSpaceDir(space), dir));
+  const inside = isAgentPath(dir.toLowerCase()) || (agent !== undefined && (landing === agent || landing.startsWith(agent + path.sep)));
   if (inside && !(await canAdministerSpace(user, space))) throw forbidden('.agent is admin-only');
+  const role = await pageAccess.roleInFolder(roles.restrictionUserId(user), space, path.relative(await landingFolder(root, ''), landing).split(path.sep).join('/'));
+  if (!role) throw notFound('page');
+  if (!roleAtLeast(role, 'editor')) throw forbidden('requires editor+ role on this page');
 }
 
-/** Does `dir`, or the nearest folder above it that exists, lead through a symbolic link into the space's `.agent`? */
-async function linksIntoAgentFolder(root: string, dir: string): Promise<boolean> {
-  const agent = await realpath(path.join(root, AGENT_FOLDER)).catch(() => undefined);
-  if (!agent) return false;
-  for (let at = dir; at !== '' && at !== '.'; at = path.posix.dirname(at)) {
+/** Where a write into `dir` lands: the real path of the nearest folder that exists, and the rest of `dir` below it. */
+async function landingFolder(root: string, dir: string): Promise<string> {
+  for (let at = dir; at !== '.'; at = path.posix.dirname(at)) {
     const real = await realpath(path.join(root, at)).catch(() => undefined);
-    if (real) return real === agent || real.startsWith(agent + path.sep);
+    if (real) return path.join(real, dir.slice(at.length));
+    if (at === '') return path.join(root, dir);
   }
-  return false;
+  return path.join(await landingFolder(root, ''), dir);
 }
 
 // ---------------------------------------------------------------------------

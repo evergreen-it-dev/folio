@@ -42,8 +42,8 @@ const hasIndex = (el: ExcalidrawElement): boolean => typeof el.index === 'string
  */
 export function orderBoardElements(elements: readonly ExcalidrawElement[]): ExcalidrawElement[] {
   const sorted = [...elements].sort((a, b) => {
-    const ai = a.index ?? '';
-    const bi = b.index ?? '';
+    const ai = hasIndex(a) ? (a.index as string) : '';
+    const bi = hasIndex(b) ? (b.index as string) : '';
     return ai === bi ? 0 : ai < bi ? -1 : 1;
   });
   return placeBoundTexts(sorted);
@@ -126,14 +126,12 @@ function incrementInteger(x: string): string | null {
   return nextHead + digits.join('');
 }
 
-/** A key that sorts after `key`. */
-function nextKey(key: string): string {
+/** The next key after `key`, or null past the largest one and after a key this module did not make. */
+function nextKey(key: string): string | null {
   const length = integerLength(key[0] ?? '');
   const integer = length !== null && length <= key.length ? key.slice(0, length) : null;
   const wellFormed = integer !== null && [...integer.slice(1)].every((c) => DIGITS.includes(c));
-  const next = wellFormed ? incrementInteger(integer) : null;
-  // Past the largest integer part, or a key this module did not make: extend the key itself.
-  return next ?? `${key}V`;
+  return wellFormed ? incrementInteger(integer) : null;
 }
 
 /**
@@ -146,7 +144,8 @@ function nextKey(key: string): string {
  * bottom to top, an element keeps its key while the keys keep rising, and from
  * the first one that has none (or breaks the sequence) on, each gets the next
  * key. So elements an agent adds without an index land on top, and a scene with
- * no indexes at all gets `a0`, `a1`, … in the order it was written in.
+ * no indexes at all gets `a0`, `a1`, … in the order it was written in. So does
+ * a scene in which a key to continue from has no successor.
  *
  * Returns copies only for the elements it changes; never modifies its input.
  */
@@ -162,7 +161,10 @@ export function withBoardIndexes(elements: readonly ExcalidrawElement[]): Excali
       continue;
     }
     rekeying = true;
-    last = last === null ? FIRST_KEY : nextKey(last);
+    const next: string | null = last === null ? FIRST_KEY : nextKey(last);
+    // Extending a key that has no successor would copy it, one character longer each time, into every element that follows.
+    if (next === null) return withBoardIndexes(elements.map((e) => ({ ...e, index: null })));
+    last = next;
     out.push({ ...el, index: last });
   }
   return out;

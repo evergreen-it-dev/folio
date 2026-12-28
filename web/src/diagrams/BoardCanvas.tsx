@@ -14,6 +14,7 @@ import {
   THEME,
   MIME_TYPES,
   useHandleLibrary,
+  normalizeLink,
 } from '@excalidraw/excalidraw';
 import type {
   ExcalidrawImperativeAPI,
@@ -163,6 +164,30 @@ const SYNC_FULL_SCENE_INTERVAL_MS = 20_000;
  * land as a SINGLE transaction instead of a burst.
  */
 const ELEMENTS_WRITE_THROTTLE_MS = 250;
+
+/**
+ * Excalidraw draws a post of these sites as their script in a frame of OUR origin. It looks for the address anywhere in
+ * the link, and `validateEmbeddable` is asked once per element, not again when a peer changes the link: hence here, on
+ * the link as Excalidraw reads it, at every render.
+ */
+const SCRIPT_EMBED_RE = /(?:twitter|x|reddit)\.com\//i;
+/** Excalidraw's own list of sites it embeds (ALLOWED_DOMAINS), without those of SCRIPT_EMBED_RE. */
+const EMBED_HOST_RE = /^(?:youtube\.com|youtu\.be|(?:player\.)?vimeo\.com|figma\.com|link\.excalidraw\.com|gist\.github\.com|[^.]+\.simplepdf\.eu|stackblitz\.com|val\.town|giphy\.com)$/;
+
+function mayEmbed(link: string): boolean {
+  const url = normalizeLink(link);
+  if (SCRIPT_EMBED_RE.test(url)) return false;
+  try {
+    return EMBED_HOST_RE.test(new URL(url).hostname.replace(/^www\./, ''));
+  } catch {
+    return false;
+  }
+}
+
+function renderEmbeddable({ link }: { link: string | null }) {
+  if (!link || mayEmbed(link)) return null;
+  return <div className="flex h-full items-center justify-center break-all p-2 text-center text-sm">{link}</div>;
+}
 
 /** The canvas container's size when it has been laid out, else null (jsdom, a hidden or collapsed container). */
 function measuredCanvasSize(container: HTMLElement | null): CanvasSize | null {
@@ -525,7 +550,7 @@ export default function BoardCanvas({ pageId, shareToken, shareMode, startInEdit
   // the unsynced-pages list — so the session reads it lazily and a late
   // answer never rebuilds it.
   const [pageSpace, setPageSpace] = useState<string | undefined>(undefined);
-  const session = useBoardCollabSession(pageId, collabUrl, collabParams, pageSpace);
+  const session = useBoardCollabSession(pageId, collabUrl, collabParams, pageSpace, load.status === 'ready' && !load.editable);
   /** Share link only: what the share endpoint said about the link — null until it answers. */
   const [shareAccess, setShareAccess] = useState<{ editable: boolean; path: string; title: string } | null>(null);
   // Fix/share-identity: a share-link visitor who's ALSO logged in (session
@@ -929,9 +954,9 @@ export default function BoardCanvas({ pageId, shareToken, shareMode, startInEdit
   useEffect(() => {
     if (!useCollab || !session || !excalidrawApi) return;
 
-    const onElementsEvent = (event: Y.YMapEvent<unknown>) => {
-      if (event.transaction.origin === BOARD_LOCAL_ORIGIN) return;
-      const local = excalidrawApi.getSceneElementsIncludingDeleted();
+    const showElements = () => {
+      // A tab that cannot write has nothing of its own to keep, and a guest's room drops a deleted shape without a trace.
+      const local = canWrite ? excalidrawApi.getSceneElementsIncludingDeleted() : [];
       const remoteRaw = orderedElementsFromMap(session.elements);
       const remote = restoreElements(
         remoteRaw as unknown as Parameters<typeof restoreElements>[0],
@@ -954,6 +979,11 @@ export default function BoardCanvas({ pageId, shareToken, shareMode, startInEdit
         captureUpdate: CaptureUpdateAction.NEVER,
       });
     };
+    const onElementsEvent = (event: Y.YMapEvent<unknown>) => {
+      if (event.transaction.origin !== BOARD_LOCAL_ORIGIN) showElements();
+    };
+    // After a reconnect the scene on screen is from the session before, and an empty board sends no event.
+    if (synced && !canWrite) showElements();
     const onBoardEvent = (event: Y.YMapEvent<unknown>) => {
       if (event.transaction.origin === BOARD_LOCAL_ORIGIN) return;
       const fields = boardFieldsFromMap(session.board);
@@ -985,7 +1015,7 @@ export default function BoardCanvas({ pageId, shareToken, shareMode, startInEdit
       session.board.unobserve(onBoardEvent);
       session.files.unobserve(onFilesEvent);
     };
-  }, [useCollab, session, excalidrawApi]);
+  }, [useCollab, session, excalidrawApi, canWrite, synced]);
 
   // Collab path: reflect every OTHER peer's cursor through Excalidraw's own
   // `collaborators` appState (the same mechanism the package's own
@@ -1753,6 +1783,7 @@ export default function BoardCanvas({ pageId, shareToken, shareMode, startInEdit
           setExcalidrawApi(api);
         }}
         initialData={load.initialData}
+        renderEmbeddable={renderEmbeddable}
         theme={scheme === 'dark' ? THEME.DARK : THEME.LIGHT}
         viewModeEnabled={resolveViewModeEnabled(boardMode, load.editable)}
         UIOptions={excalidrawUIOptions}

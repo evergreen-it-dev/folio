@@ -177,7 +177,7 @@ export function AssistantPanel({ open, onClose, pendingAsk = null, onAskHandled 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   // The conversation that holds a writing-rules check (set by `send`), so its findings can be handed to Agent mode.
-  const [writingRulesCheck, setWritingRulesCheck] = useState<{ conversationId: string; pageId: string; title: string } | null>(null);
+  const [writingRulesCheck, setWritingRulesCheck] = useState<{ conversationId: string; pageId: string } | null>(null);
   // Survey card: `engagedSurveyId` keeps it on screen after the first answer
   // (the server stops reporting the survey as due at once, but the optional
   // comment step and the "Thanks!" line still follow); `finishedSurveyIds`
@@ -316,7 +316,7 @@ export function AssistantPanel({ open, onClose, pendingAsk = null, onAskHandled 
    * Sends `message` as a run. `fresh` starts a new conversation (a check of one page should not be tangled with
    * an old chat); `check` remembers that this conversation holds a writing-rules check, for "Fix with Agent".
    */
-  async function send(message: string, mode: AssistantRunMode, opts: { fresh?: boolean; displayMessage?: string; check?: { pageId: string; title: string } } = {}): Promise<boolean> {
+  async function send(message: string, mode: AssistantRunMode, opts: { fresh?: boolean; displayMessage?: string; check?: { pageId: string } } = {}): Promise<boolean> {
     const fresh = opts.fresh ?? startNew;
     const now = new Date().toISOString();
     const optimistic: AssistantMessage = { id: `optimistic-${Date.now()}`, role: 'user', content: opts.displayMessage ?? message, createdAt: now };
@@ -397,8 +397,7 @@ export function AssistantPanel({ open, onClose, pendingAsk = null, onAskHandled 
 
   async function fixWithAgent() {
     if (!writingRulesCheck || busy) return;
-    const { pageId: checkedPageId, title } = writingRulesCheck;
-    await send(writingRulesFixMessage({ pageId: checkedPageId, title, uiLanguage: writingRulesLanguageName(i18n.resolvedLanguage ?? i18n.language) }), 'agent', { fresh: false, displayMessage: t('assistant.writingRules.fixDisplay') });
+    await send(writingRulesFixMessage({ pageId: writingRulesCheck.pageId, uiLanguage: writingRulesLanguageName(i18n.resolvedLanguage ?? i18n.language) }), 'agent', { fresh: false, displayMessage: t('assistant.writingRules.fixDisplay') });
   }
 
   return (

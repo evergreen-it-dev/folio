@@ -261,6 +261,7 @@
     "pageSlugTaken": "Já existe uma página com este endereço nesta pasta.",
     "pageExistsAtDestination": "A pasta de destino já tem uma página com este nome.",
     "emailTaken": "Já existe um usuário com este e-mail.",
+    "accountEmailChanged": "O endereço desta conta mudou. Verifique o novo.",
     "usernameTaken": "Esse nome de usuário já está em uso.",
     "spaceSlugTaken": "Já existe um espaço com este endereço.",
     "groupSlugTaken": "Já existe um grupo com este endereço.",
@@ -1372,6 +1373,14 @@
       "deactivate": "Desativar",
       "deactivateTitle": "Desativar {{name}}?",
       "deactivateBody": "A pessoa será desconectada e não poderá entrar até ser reativada.",
+      "filterUnconfirmed": "Endereço não confirmado",
+      "emailUnconfirmed": "Endereço não confirmado: o login único não é vinculado a esta conta.",
+      "confirmEmail": "Confirmar endereço",
+      "confirmEmailNamed": "Confirmar o endereço {{email}}",
+      "confirmEmailTitle": "Confirmar {{email}}?",
+      "confirmEmailBody": "Você confirma que este endereço pertence à pessoa que usa a conta: {{name}}. Quem entrar com ele pelo seu provedor de identidade abrirá esta conta.",
+      "confirmEmailWarning": "Pergunte antes à pessoa. Se outra pessoa criou a conta, não confirme: a senha, as sessões e os tokens de API dela continuariam valendo ao lado dos do dono do endereço.",
+      "confirmEmailFailed": "Não foi possível confirmar o endereço",
       "groups": "Grupos"
     },
     "groups": {
@@ -1573,7 +1582,6 @@
       "busy": "O assistente está ocupado com outra solicitação.",
       "fix": "Corrigir com o Agente",
       "fixHint": "Passa esses resultados para o modo Agente, que edita a página",
-      "checkDisplay": "Verificar com as regras de escrita: {{title}}",
       "fixDisplay": "Corrigir com o Agente: aplicar as reescritas sugeridas"
     },
     "settings": {
@@ -3007,6 +3015,7 @@
       "user_admin_grant": "Direitos de administrador da instância concedidos",
       "user_admin_revoke": "Direitos de administrador da instância removidos",
       "user_password_set": "Senha definida",
+      "user_email_confirmed": "Endereço confirmado por um administrador",
       "user_cursor_connected": "Cursor conectado",
       "user_cursor_disconnected": "Cursor desconectado",
       "user_assistant_provider_connected": "Provedor do assistente conectado",

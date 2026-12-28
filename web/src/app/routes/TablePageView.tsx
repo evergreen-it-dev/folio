@@ -106,7 +106,7 @@ export function TablePageView({ pageId, role, space, collabParams, onViewState }
   // window.location, not the router's — `location` above is a router Location
   // (pathname/search/hash only) and has no protocol/host.
   const collabUrl = `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/collab`;
-  const session = useTableCollab(pageId, collabUrl, collabParams);
+  const session = useTableCollab(pageId, collabUrl, collabParams, role === 'viewer');
   const { doc, error, seeded } = useTableDoc(session?.doc ?? null);
   const onPatch = useTablePatchSink(session?.doc ?? null);
   const undo = useTableUndo(session?.undoManager ?? null);

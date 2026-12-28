@@ -109,23 +109,32 @@ export async function closeBrowser(): Promise<void> {
 
 const MAX_CONCURRENT = Number(process.env.EXPORT_PDF_CONCURRENCY ?? 2);
 const QUEUE_LIMIT = Number(process.env.EXPORT_PDF_QUEUE_LIMIT ?? 20);
-let active = 0;
-const waiting: (() => void)[] = [];
 
-async function acquire(): Promise<() => void> {
-  if (active >= MAX_CONCURRENT) {
-    if (waiting.length >= QUEUE_LIMIT) throw new HttpError(503, 'export queue is full, try again shortly');
-    await new Promise<void>((resolve) => waiting.push(resolve));
-  }
-  active++;
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    active--;
-    waiting.shift()?.();
+function slots(max: number): () => Promise<() => void> {
+  let active = 0;
+  const waiting: (() => void)[] = [];
+  return async () => {
+    if (active >= max) {
+      if (waiting.length >= QUEUE_LIMIT) throw new HttpError(503, 'export queue is full, try again shortly');
+      await new Promise<void>((resolve) => waiting.push(resolve));
+    }
+    active++;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      active--;
+      waiting.shift()?.();
+    };
   };
 }
+
+const acquire = slots(MAX_CONCURRENT);
+/**
+ * Not the slots of the PDFs: a PDF waits in its slot for the export thread (exportThread.ts), and a DOCX in that thread
+ * waits for its pictures. With slots in common each would wait for the other for good.
+ */
+const acquireForPicture = slots(1);
 
 // ---------------------------------------------------------------------------
 // rendering
@@ -233,9 +242,10 @@ export interface RenderPdfOptions {
 }
 
 export async function renderPdf(opts: RenderPdfOptions): Promise<Buffer> {
-  const doc = await buildPrintDocument(opts);
+  // Before the document is built: it can hold MAX_EXPORT_PICTURES, and the queue is longer than the memory for that.
   const release = await acquire();
   try {
+    const doc = await buildPrintDocument(opts);
     const browser = await getBrowser();
     const { page, setHtml, close } = await openLockedPage(browser, { allowRemote: allowRemoteAssets() });
     try {
@@ -267,7 +277,7 @@ export async function renderPdf(opts: RenderPdfOptions): Promise<Buffer> {
  */
 export async function rasterizeSvg(svg: string, width = 1000): Promise<Buffer | null> {
   if (!(await isChromiumAvailable())) return null;
-  const release = await acquire();
+  const release = await acquireForPicture();
   try {
     const browser = await getBrowser();
     // Always locked, whatever EXPORT_ALLOW_REMOTE_ASSETS says: the SVG is author-controlled, and the

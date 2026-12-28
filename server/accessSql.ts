@@ -27,10 +27,12 @@
  * no `_templates/` (publicSites.ts publicReadablePageIds / isPublicPage).
  */
 
+import type { User } from '../shared/contracts.js';
+import { seesOpenPagesOnly } from './access/roles.js';
 import { notClosedSql, spacesWithRoleSql } from './access/roleSql.js';
 
 export type PageViewer =
-  | { kind: 'user'; userId: string; isInstanceAdmin: boolean }
+  | { kind: 'user'; userId: string; isInstanceAdmin: boolean; /** No restriction lets this reader in (access/roles.ts openPagesOnly). */ openPagesOnly?: boolean }
   | { kind: 'public'; space: string };
 
 export interface VisiblePagesOptions {
@@ -39,8 +41,8 @@ export interface VisiblePagesOptions {
 }
 
 /** The viewer for a signed-in user (REST session / PAT, MCP actor without a public space). */
-export function userViewer(user: { id: string; isAdmin?: boolean }): PageViewer {
-  return { kind: 'user', userId: user.id, isInstanceAdmin: user.isAdmin === true };
+export function userViewer(user: User): PageViewer {
+  return { kind: 'user', userId: user.id, isInstanceAdmin: user.isAdmin === true, openPagesOnly: seesOpenPagesOnly(user) };
 }
 
 /** Adds `value` to `params` and returns its `$n` placeholder. */
@@ -74,7 +76,7 @@ export function visiblePagesSql(alias: string, viewer: PageViewer, params: unkno
   // evaluated once per query, never turned into a join that would reorder the caller's plan.
   return `(
         ${p}.space_slug = ANY (ARRAY(${spacesWithRoleSql(user)}))
-        AND ${notClosedSql(`${p}.id`, { user })}
+        AND ${notClosedSql(`${p}.id`, viewer.openPagesOnly ? {} : { user })}
         AND (
           -- Mirrors agentPath.ts's isAgentPath (can't call it from SQL) — keep both in sync.
           NOT (${p}.path = '.agent' OR ${p}.path LIKE '.agent/%')
@@ -82,4 +84,9 @@ export function visiblePagesSql(alias: string, viewer: PageViewer, params: unkno
           OR ${p}.space_slug = ANY (ARRAY(${spacesWithRoleSql(user, 'admin')}))
         )${options.excludeTemplates ? `\n        AND ${notTemplate}` : ''}
       )`;
+}
+
+/** To AND into a read of `page_tags`. Properties are not part of a public site, so neither are the tags that come from them (search.ts has the same rule). */
+export function publishedTagsSql(alias: string, viewer: PageViewer): string {
+  return viewer.kind === 'public' ? ` AND ${alias}.source = 'body'` : '';
 }

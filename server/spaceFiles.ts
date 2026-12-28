@@ -32,8 +32,14 @@
 import fs from 'node:fs/promises';
 import type { SpaceFileInfo, SpaceFilesResponse } from '../shared/contracts.js';
 import { sqlParam, visiblePagesSql, type PageViewer } from './accessSql.js';
+import * as session from './auth/session.js';
+import { findUserById } from './auth/store.js';
 import { query, queryOne } from './db/pool.js';
+import { filesOfHiddenPagesOnly } from './fileAccess.js';
+import { LIVE_GRANT, pathKey, unrecordedOf } from './fileOwners.js';
+import { WRITTEN_BY_GUEST } from './guestLinks.js';
 import * as pageIndex from './indexV2/store.js';
+import { hiddenPages } from './pageAccess.js';
 
 export interface ScannedFile {
   /** POSIX path relative to the content root. */
@@ -181,10 +187,20 @@ export interface ListFilesOptions {
   offset: number;
 }
 
-/** The asset links into `f.path` from pages of the space; `visible` narrows the sources. */
-function referencingSources(visible: string | null): string {
+/** The asset links into `f.path` from pages of the space, but for those a guest wrote; `visible` narrows the sources. */
+export function referencingSources(visible: string | null): string {
   return `SELECT 1 FROM page_links l JOIN pages_index s ON s.id = l.source_page_id
-           WHERE l.kind = 'asset' AND l.target_path = f.path AND s.space_slug = f.space_slug${visible ? ` AND ${visible}` : ''}`;
+           WHERE l.kind = 'asset' AND l.target_path = f.path AND s.space_slug = f.space_slug AND NOT ${WRITTEN_BY_GUEST}${visible ? ` AND ${visible}` : ''}`;
+}
+
+/**
+ * The files without a record that only pages closed to `viewer` name, by the text of the pages: the index has neither the
+ * pages in the trash nor what stands in a code block. Asked once for all files, not file by file.
+ */
+async function closedByText(space: string, viewer: PageViewer): Promise<string[]> {
+  const user = viewer.kind === 'user' ? await findUserById(viewer.userId) : undefined;
+  const hidden = user ? await hiddenPages(user.id, space, await session.canAdministerSpace(user, space)) : [];
+  return unrecordedOf(space, await filesOfHiddenPagesOnly(space, hidden, user?.id ?? null));
 }
 
 export async function listSpaceFiles(space: string, viewer: PageViewer, options: ListFilesOptions): Promise<SpaceFilesResponse> {
@@ -197,9 +213,18 @@ export async function listSpaceFiles(space: string, viewer: PageViewer, options:
   // A file only hidden pages reference is hidden too (fileAccess.ts would not serve it to this caller either).
   const anyVisible = visiblePagesSql('s', viewer, params);
   // An owned file (fileOwners.ts) is listed for those who see its owner or a grant page, whatever links to it.
-  const record = 'SELECT 1 FROM page_files r WHERE r.space_slug = f.space_slug AND r.path_key = lower(normalize(f.path, NFC))';
-  const holder = `EXISTS (SELECT 1 FROM pages_index s WHERE s.space_slug = f.space_slug AND (s.id = r.owner_page_id
-      OR s.id IN (SELECT g.page_id FROM page_file_grants g WHERE g.file_id = r.id)) AND ${anyVisible})`;
+  // The key is made in JavaScript, and PostgreSQL lowers some letters otherwise (İ, a final Σ): such paths bring their key.
+  const letters = await query<{ path: string; key: string }>(
+    `SELECT path, lower(normalize(path, NFC)) AS key FROM space_files
+      WHERE space_slug = $1 AND (octet_length(path) <> length(path) OR octet_length(lower(path)) <> length(lower(path)))`,
+    [space],
+  );
+  const odd = letters.filter((r) => pathKey(r.path) !== r.key).map((r) => r.path);
+  const oddKey = `SELECT o.key FROM unnest(${sqlParam(params, odd)}::text[], ${sqlParam(params, odd.map(pathKey))}::text[]) AS o(path, key) WHERE o.path = f.path`;
+  const record = `SELECT 1 FROM page_files r WHERE r.space_slug = f.space_slug AND r.path_key = COALESCE((${oddKey}), lower(normalize(f.path, NFC)))`;
+  const holder = `EXISTS (SELECT 1 FROM pages_index s WHERE s.space_slug = f.space_slug AND ((s.id = r.owner_page_id AND r.owner_trash_id IS NULL)
+      OR s.id IN (SELECT g.page_id FROM page_file_grants g WHERE g.file_id = r.id AND ${LIVE_GRANT})) AND ${anyVisible})`;
+  conditions.push(`f.path <> ALL(${sqlParam(params, await closedByText(space, viewer))}::text[])`);
   conditions.push(`CASE WHEN EXISTS (${record}) THEN EXISTS (${record} AND ${holder})
       ELSE (NOT EXISTS (${referencingSources(null)}) OR EXISTS (${referencingSources(anyVisible)})) END`);
   const where = conditions.join(' AND ');

@@ -45,11 +45,14 @@ import {
   registerOpenSession,
   isDocDirty,
   dirtyDocsLoaded,
+  noteConfirmed,
+  noteEdit,
 } from './offline';
 import { localOwnershipKnown, localPagesReady } from './offline/localPages';
 import { hasIndexedDb } from './offline/db';
 import { adoptOrphanLegacyCopy, ensureOwnedCopy, needsOwnedCopyMigration } from './offline/copyMigration';
 import { useSyncExternalStore } from 'react';
+import { ulid } from 'ulidx';
 import { trackServerAck, type ServerAck } from './collabAck';
 
 /**
@@ -204,6 +207,7 @@ export function attachOfflineSession({ pageId, kind, doc, provider, getSpace, ow
   // it syncs itself, and its copy is in use (offline/openSessions.ts).
   const releaseOpen = registerOpenSession(pageId);
   const unprotectedToken = {};
+  const tabId = ulid();
 
   /**
    * Any update that did not come from the socket (`provider`) or from the
@@ -220,9 +224,10 @@ export function attachOfflineSession({ pageId, kind, doc, provider, getSpace, ow
     // went nowhere (see `dispose`).
     edited = true;
     refreshUnprotected();
-    if (local || provider.wsconnected) return;
+    const noted = noteEdit(pageId, sessionOwner, tabId);
+    if (local || (provider.wsconnected && noted)) return;
     const space = getSpace();
-    if (space) markDocDirty(pageId, kind, space, sessionOwner);
+    if (space || !noted) markDocDirty(pageId, kind, space ?? '', sessionOwner);
   };
   doc.on('update', onUpdate);
 
@@ -234,6 +239,7 @@ export function attachOfflineSession({ pageId, kind, doc, provider, getSpace, ow
   const onConfirmed = (): void => {
     refreshUnprotected();
     if (!serverHasAll() || persistence?.isLoaded?.() === false) return;
+    noteConfirmed(pageId, sessionOwner, tabId);
     cleanWhenReady(pageId, () => !disposed && serverHasAll(), sessionOwner);
   };
   provider.on('sync', onConfirmed);

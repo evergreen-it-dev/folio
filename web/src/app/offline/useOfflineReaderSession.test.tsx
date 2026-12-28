@@ -7,7 +7,7 @@ import { api, UNAUTHORIZED_EVENT } from '../api';
 import { reportRequest, resetConnectivityForTests } from './connectivity';
 import { clearOfflineReaderAccount, setOfflineReaderAccount } from './savedDocuments';
 import { verifyOfflineDocuments } from './readerAccess';
-import { useOfflineReaderSession } from './useOfflineReaderSession';
+import { resetDocumentAccountForTests, useOfflineReaderSession } from './useOfflineReaderSession';
 
 vi.mock('./savedDocuments', () => ({
   setOfflineReaderAccount: vi.fn(async () => {}), clearOfflineReaderAccount: vi.fn(async () => {}),
@@ -22,7 +22,7 @@ function auth(user: string | null, confirmed: boolean, success = true) {
   } as unknown as UseQueryResult<AuthState>;
 }
 
-beforeEach(() => { vi.clearAllMocks(); resetConnectivityForTests(); });
+beforeEach(() => { vi.clearAllMocks(); resetConnectivityForTests(); resetDocumentAccountForTests(); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 it('changes the device account only after a confirmed auth read and revalidates its saved pages', async () => {
@@ -30,14 +30,17 @@ it('changes the device account only after a confirmed auth read and revalidates 
   expect(setOfflineReaderAccount).not.toHaveBeenCalled();
   rerender({ state: auth('alice', true) });
   await waitFor(() => expect(verifyOfflineDocuments).toHaveBeenCalledWith('alice', expect.any(AbortSignal)));
+  window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+  expect(clearOfflineReaderAccount).toHaveBeenCalledWith('alice');
   rerender({ state: auth(null, true, false) });
   expect(setOfflineReaderAccount).not.toHaveBeenCalledWith(null);
+  const reload = vi.fn();
+  vi.stubGlobal('location', { ...window.location, reload });
   rerender({ state: auth('bob', true) });
-  await waitFor(() => expect(verifyOfflineDocuments).toHaveBeenCalledWith('bob', expect.any(AbortSignal)));
-  window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
-  expect(clearOfflineReaderAccount).toHaveBeenCalledWith('bob');
-  rerender({ state: auth(null, true) });
-  await waitFor(() => expect(setOfflineReaderAccount).toHaveBeenCalledWith(null));
+  expect(setOfflineReaderAccount).toHaveBeenCalledWith('bob');
+  // The rest of the work for bob is done by the document that is loaded for him.
+  await waitFor(() => expect(reload).toHaveBeenCalled());
+  expect(verifyOfflineDocuments).not.toHaveBeenCalledWith('bob', expect.anything());
 });
 
 it('rechecks the session once when the server returns with the network interface still online', async () => {

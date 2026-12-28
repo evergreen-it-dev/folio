@@ -32,7 +32,8 @@ const KIND_OF_TYPE: Record<string, CalloutKind> = {
 
 /** How a callout of this type looks. Unknown types are notes. */
 export function calloutKind(type: string): CalloutKind {
-  return KIND_OF_TYPE[type.toLowerCase()] ?? 'note';
+  const name = type.toLowerCase();
+  return Object.hasOwn(KIND_OF_TYPE, name) ? KIND_OF_TYPE[name] : 'note';
 }
 
 /** Types that have a translated name (the `alerts.<type>` keys of the markdown i18n bundle); the rest are shown as typed. */

@@ -44,6 +44,7 @@ const liveTexts = vi.hoisted(() => new Map<string, string>());
 vi.mock('./collab.js', () => ({
   isDocLive: (id: string) => liveTexts.has(id),
   getLiveText: (id: string) => liveTexts.get(id),
+  isPurgedRoomOpen: () => false,
 }));
 
 async function buildApp(): Promise<FastifyInstance> {

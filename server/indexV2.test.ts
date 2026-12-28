@@ -252,7 +252,14 @@ describe('index v2: two-phase link index, fragments, re-parse, ACL-filtered read
       expect((await get(`/api/spaces/${s.slug}/tags`, ownerAuth)).body.tags.map((x: any) => x.tag)).toEqual(['open', 'secret', 'spec']);
 
       const memberUnresolved = (await get(`/api/spaces/${s.slug}/unresolved-links`, memberAuth)).body;
-      expect(memberUnresolved).toMatchObject({ total: 1, links: [{ sourceId: ids['open.md'], sourcePath: 'open.md', sourceTitle: 'Open', targetPath: 'Ghost open.md', syntax: 'wikilink', line: 3 }] });
+      // the link to the restricted page is one of them, as in the page metadata above
+      expect(memberUnresolved).toMatchObject({
+        total: 2,
+        links: [
+          { sourceId: ids['open.md'], sourcePath: 'open.md', sourceTitle: 'Open', targetPath: 'Ghost open.md', syntax: 'wikilink', line: 3 },
+          { sourceId: ids['open.md'], targetPath: 'restricted.md', syntax: 'md', line: 3 },
+        ],
+      });
       const ownerPage = (await get(`/api/spaces/${s.slug}/unresolved-links?limit=1&offset=1`, ownerAuth)).body;
       expect(ownerPage.total).toBe(2);
       expect(ownerPage.links.map((l: any) => l.targetPath)).toEqual(['Ghost secret.md']);
@@ -287,7 +294,7 @@ describe('index v2: two-phase link index, fragments, re-parse, ACL-filtered read
       const hidden = await call(memberActor, 'get_page_metadata', { id: ids['restricted.md'] });
       expect(hidden.isError).toBe(true);
       expect((hidden.content as Array<{ text: string }>)[0].text).toBe('page not found');
-      expect((await call(memberActor, 'list_unresolved_links', { space: s.slug, limit: 10 })).structuredContent).toMatchObject({ total: 1 });
+      expect((await call(memberActor, 'list_unresolved_links', { space: s.slug, limit: 10 })).structuredContent).toMatchObject({ total: 2 });
       expect(((await call(memberActor, 'list_orphans', { space: s.slug })).structuredContent as any).pages.map((p: any) => p.path)).toEqual(['lonely.md', 'open.md']);
       const backlinks = (await call(memberActor, 'get_backlinks', { id: t })).structuredContent as any;
       expect(backlinks.backlinks).toEqual([expect.objectContaining({ id: ids['open.md'], syntax: 'md', fragment: 'usage', line: 3, context: expect.stringContaining('[the target]') })]);
@@ -296,7 +303,7 @@ describe('index v2: two-phase link index, fragments, re-parse, ACL-filtered read
       try {
         const visitor = await authStore.findUserById(authStore.PUBLIC_VISITOR_USER_ID);
         const publicActor: McpActor = { user: visitor!, scopes: ['read'], tokenId: 'idx-public', publicSpace: s.slug };
-        expect((await call(publicActor, 'list_unresolved_links', { space: s.slug })).structuredContent).toMatchObject({ total: 1, links: [{ targetPath: 'Ghost open.md' }] });
+        expect((await call(publicActor, 'list_unresolved_links', { space: s.slug })).structuredContent).toMatchObject({ total: 2, links: [{ targetPath: 'Ghost open.md' }, { targetPath: 'restricted.md' }] });
         expect(((await call(publicActor, 'get_backlinks', { id: t })).structuredContent as any).backlinks.map((b: any) => b.id)).toEqual([ids['open.md']]);
         expect((await call(publicActor, 'list_orphans', { space: 'some-other-space' })).isError).toBe(true);
       } finally {

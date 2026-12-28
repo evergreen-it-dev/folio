@@ -80,6 +80,11 @@ function nodeLines(node: CanvasNode, files: Record<string, CanvasFileTarget>, in
   }
 }
 
+/** Groups deeper than this keep its indent, which is repeated on every line of a card. */
+const OUTLINE_MAX_DEPTH = 8;
+/** The name of a card is repeated on each of its connections. */
+const OUTLINE_MAX_NAME = 200;
+
 /** The canvas as Markdown text, for a model or a reader without the picture. */
 export function canvasOutline(title: string, doc: CanvasDocument, files: Record<string, CanvasFileTarget>, warnings: readonly string[] = []): string {
   const lines: string[] = [];
@@ -98,8 +103,8 @@ export function canvasOutline(title: string, doc: CanvasDocument, files: Record<
   }
   const walk = (parent: string, depth: number) => {
     for (const node of children.get(parent) ?? []) {
-      const indent = '  '.repeat(depth);
-      lines.push(...nodeLines(node, files, indent));
+      const indent = '  '.repeat(Math.min(depth, OUTLINE_MAX_DEPTH));
+      for (const line of nodeLines(node, files, indent)) lines.push(line);
       if (node.type === 'group') walk(node.id, depth + 1);
     }
   };
@@ -110,17 +115,22 @@ export function canvasOutline(title: string, doc: CanvasDocument, files: Record<
   else walk('', 0);
 
   if (doc.edges.length > 0) {
-    const byId = new Map(doc.nodes.map((n) => [n.id, n]));
+    const names = new Map(
+      doc.nodes.map((n) => {
+        const name = shortName(n, files);
+        return [n.id, name.length > OUTLINE_MAX_NAME ? `${name.slice(0, OUTLINE_MAX_NAME - 1)}…` : name];
+      }),
+    );
     lines.push('');
     lines.push('## Connections');
     lines.push('');
     for (const edge of doc.edges) {
-      const from = byId.get(edge.fromNode);
-      const to = byId.get(edge.toNode);
+      const from = names.get(edge.fromNode);
+      const to = names.get(edge.toNode);
       if (!from || !to) continue;
       const arrow = edge.fromEnd === 'arrow' && edge.toEnd === 'arrow' ? '<->' : edge.toEnd === 'arrow' ? '->' : edge.fromEnd === 'arrow' ? '<-' : '--';
       const sides = edge.fromSide || edge.toSide ? ` [${edge.fromSide ?? 'auto'} to ${edge.toSide ?? 'auto'}]` : '';
-      lines.push(`- ${shortName(from, files)} ${arrow} ${shortName(to, files)}${edge.label ? `: "${edge.label}"` : ''}${colorNote(edge.color)}${sides}`);
+      lines.push(`- ${from} ${arrow} ${to}${edge.label ? `: "${edge.label}"` : ''}${colorNote(edge.color)}${sides}`);
     }
   }
   if (warnings.length > 0) {

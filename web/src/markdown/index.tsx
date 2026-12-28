@@ -6,7 +6,8 @@ import { useTranslation } from 'react-i18next';
 import type { PageMeta } from '@shared/contracts';
 import { splitMermaidFences } from './mermaidSplit';
 import { stripFrontmatter } from './frontmatter';
-import { isMdxPagePath, mdxToMarkdown } from './mdx';
+import { escapeHtml, isMdxPagePath, mdxToMarkdown } from './mdx';
+import { orElse } from './orElse';
 import { splitPagetreeDirectives } from './pagetreeSplit';
 import { splitFormDirectives } from './formSplit';
 import { renderMarkdownToHtml } from './pipeline';
@@ -111,6 +112,11 @@ export interface MarkdownProps {
    * heading and note numbering alone.
    */
   embedded?: { depth: number; chain: readonly string[] };
+  /**
+   * The answer of an assistant, which a page it has read may have steered: nothing in it loads from another host.
+   * Remote images become links, diagrams and bases stay code (both can name images), notes are not embedded.
+   */
+  reply?: boolean;
 }
 
 /** A click that asks for a new tab: Cmd (macOS) or Ctrl, or Shift (a new window). */
@@ -185,7 +191,7 @@ interface EmbedHost {
   label: string;
 }
 
-export function Markdown({ markdown, space, pagePath, pageId, shareLinksPageId, shareToken, publicSite, canCreate, onCreatePage, embedded }: MarkdownProps) {
+export function Markdown({ markdown, space, pagePath, pageId, shareLinksPageId, shareToken, publicSite, canCreate, onCreatePage, embedded, reply }: MarkdownProps) {
   const navigate = useNavigate();
   const location = useLocation();
   // What belongs to the page being SHOWN: its saved collapse/table state and its backlinks. A note drawn inside another page has neither.
@@ -303,8 +309,13 @@ export function Markdown({ markdown, space, pagePath, pageId, shareLinksPageId, 
   // An `.mdx` page is rewritten into plain Markdown first (mdx.ts): ESM lines out, JSX components as labelled boxes.
   const isMdx = isMdxPagePath(pagePath);
   const segments = useMemo(
-    () => splitFormDirectives(splitPagetreeDirectives(splitMermaidFences(isMdx ? mdxToMarkdown(stripFrontmatter(markdown)) : markdown))),
-    [markdown, isMdx],
+    () => reply
+      ? [{ type: 'text' as const, value: markdown }]
+      : orElse(
+          () => splitFormDirectives(splitPagetreeDirectives(splitMermaidFences(isMdx ? mdxToMarkdown(stripFrontmatter(markdown)) : markdown))),
+          [{ type: 'text', value: stripFrontmatter(markdown) }],
+        ),
+    [markdown, isMdx, reply],
   );
   const headings = useMemo(() => extractHeadings(markdown), [markdown]);
   const rendered = useMemo(() => {
@@ -333,7 +344,7 @@ export function Markdown({ markdown, space, pagePath, pageId, shareLinksPageId, 
     const origin = typeof window !== 'undefined' ? window.location.origin : undefined;
     return segments.map((segment) => {
       if (segment.type === 'mermaid' || segment.type === 'base' || segment.type === 'pagetree' || segment.type === 'form-embed') return segment;
-      const html = renderMarkdownToHtml(
+      const draw = () => renderMarkdownToHtml(
         segment.value,
         {
           space,
@@ -345,6 +356,7 @@ export function Markdown({ markdown, space, pagePath, pageId, shareLinksPageId, 
           wikilinks,
           pageUrl: publicSite?.pageUrl,
           embedsEnabled: !shareToken,
+          reply,
           tagsClickable: !shareToken && !publicSite,
           embedded: isEmbedded,
         },
@@ -353,6 +365,8 @@ export function Markdown({ markdown, space, pagePath, pageId, shareLinksPageId, 
         noteCursor,
         todoCursor,
       );
+      // Text that cannot be drawn is shown as it was written: the page, its buttons and the pages that embed it stay.
+      const html = orElse(draw, `<pre>${escapeHtml(segment.value)}</pre>`);
       return {
         type: 'html' as const,
         html,
@@ -398,7 +412,7 @@ export function Markdown({ markdown, space, pagePath, pageId, shareLinksPageId, 
     // this is only here to force the SECOND pass that shows a title once it lands.
     //
     // wikilinks, same reasoning: the page's link answers arrive after the first render.
-  }, [segments, headings, space, pagePath, shareToken, publicSite, mentionsVersion, linksVersion, wikilinks, isEmbedded, pageId, i18n.language]);
+  }, [segments, headings, space, pagePath, shareToken, publicSite, mentionsVersion, linksVersion, wikilinks, isEmbedded, reply, pageId, i18n.language]);
 
   // The collapsible wrapper/body/stub structure is baked into `rendered`'s
   // HTML by the pipeline's rehypeCollapsibleSections — this only ever
@@ -452,7 +466,7 @@ export function Markdown({ markdown, space, pagePath, pageId, shareLinksPageId, 
   // Embedded notes (`![[Note]]`): rehypeOfmLinks leaves a placeholder per resolvable embed; each gets an <EmbedView> portal. Hosts that belong to a note embedded further down are theirs (that <Markdown> collects them), hence the closest() check.
   useEffect(() => {
     const root = containerRef.current;
-    if (!root) return;
+    if (!root || reply) return; // raw HTML of an answer can carry the placeholder's attribute
     const hosts: EmbedHost[] = [];
     for (const el of Array.from(root.querySelectorAll<HTMLElement>('[data-folio-embed]'))) {
       if (el.closest('.folio-markdown') !== root) continue;
@@ -465,7 +479,7 @@ export function Markdown({ markdown, space, pagePath, pageId, shareLinksPageId, 
       el.textContent = ''; // the label was only for the moment before the note arrives
     }
     setEmbedHosts(hosts);
-  }, [rendered]);
+  }, [rendered, reply]);
 
   // Formulas (`$x$`): KaTeX, loaded the first time a page has one (math.ts).
   useEffect(() => {

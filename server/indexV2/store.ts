@@ -80,11 +80,23 @@ function clean(s: string | null): string | null {
   return s === null || !s.includes('\u0000') ? s : s.replace(/\u0000/g, '');
 }
 
-/** The front matter as jsonb text: JSON-safe (dates become ISO strings), never failing the index over an odd value. */
+/** The most bytes an indexed column gets: a B-tree entry over 2,704 bytes makes the whole write of the page fail. */
+const INDEXED_MAX_BYTES = 2600;
+
+/** `clean` for a column with a B-tree index. Nothing that long names a page or a file. */
+function indexed(s: string): string;
+function indexed(s: string | null): string | null;
+function indexed(s: string | null): string | null {
+  const text = clean(s);
+  return text === null || Buffer.byteLength(text) <= INDEXED_MAX_BYTES ? text : Buffer.from(text).subarray(0, INDEXED_MAX_BYTES).toString();
+}
+
+/** The front matter as jsonb text: JSON-safe (dates become ISO strings), never failing the index over an odd value. PostgreSQL takes neither a NUL nor half a surrogate pair, which JSON.stringify writes as escapes: both are left out. */
 function frontmatterJson(frontmatter: Record<string, unknown> | null | undefined): string {
   if (!frontmatter) return '{}';
   try {
-    return JSON.stringify(frontmatter).replace(/\\u0000/g, '');
+    // An escaped backslash is matched first: in the text `\\u0000` the escape is only spelled out.
+    return JSON.stringify(frontmatter).replace(/\\(?:\\|u0000|ud[89a-f][0-9a-f]{2})/g, (escape) => (escape === '\\\\' ? escape : ''));
   } catch {
     return '{}';
   }
@@ -152,7 +164,7 @@ async function writePagesMeta(items: readonly ParsedMetaItem[]): Promise<void> {
           headings.map((r) => r.h.position),
           headings.map((r) => r.h.level),
           headings.map((r) => clean(r.h.text)),
-          headings.map((r) => clean(r.h.slug)),
+          headings.map((r) => indexed(r.h.slug)),
           headings.map((r) => r.h.line),
         ],
       );
@@ -162,7 +174,7 @@ async function writePagesMeta(items: readonly ParsedMetaItem[]): Promise<void> {
       await client.query(
         `INSERT INTO page_blocks (page_id, block_id, line)
          SELECT * FROM unnest($1::text[], $2::text[], $3::int[]) ON CONFLICT (page_id, block_id) DO NOTHING`,
-        [blocks.map((r) => r.id), blocks.map((r) => r.b.blockId), blocks.map((r) => r.b.line)],
+        [blocks.map((r) => r.id), blocks.map((r) => indexed(r.b.blockId)), blocks.map((r) => r.b.line)],
       );
     }
     const tags = rowsOf((c) => c.meta.tags.map((t) => ({ id: c.page.id, t })));
@@ -170,7 +182,7 @@ async function writePagesMeta(items: readonly ParsedMetaItem[]): Promise<void> {
       await client.query(
         `INSERT INTO page_tags (page_id, tag, source, line)
          SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::int[])`,
-        [tags.map((r) => r.id), tags.map((r) => clean(r.t.tag)), tags.map((r) => r.t.source), tags.map((r) => r.t.line)],
+        [tags.map((r) => r.id), tags.map((r) => indexed(r.t.tag)), tags.map((r) => r.t.source), tags.map((r) => r.t.line)],
       );
     }
     const links = rowsOf((c) => c.links.map((l) => ({ id: c.page.id, l })));
@@ -180,13 +192,13 @@ async function writePagesMeta(items: readonly ParsedMetaItem[]): Promise<void> {
          SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::int[], $11::text[])`,
         [
           links.map((r) => r.id),
-          links.map((r) => clean(r.l.target.targetPath)),
+          links.map((r) => indexed(r.l.target.targetPath)),
           links.map((r) => clean(r.l.linkPath)),
           links.map((r) => r.l.syntax),
           links.map((r) => r.l.target.kind),
           links.map((r) => clean(r.l.fragment)),
           links.map((r) => r.l.fragmentKind),
-          links.map((r) => clean(r.l.fragmentKey)),
+          links.map((r) => indexed(r.l.fragmentKey)),
           links.map((r) => clean(r.l.displayText)),
           links.map((r) => r.l.line),
           links.map((r) => clean(r.l.context)),

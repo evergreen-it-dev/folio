@@ -7,6 +7,7 @@ import { Readable } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
 import { auditLogQuerySchema } from '../shared/contracts.js';
 import type { AuditLogPage } from '../shared/contracts.js';
+import { userViewer } from './accessSql.js';
 import * as session from './auth/session.js';
 import { recordAudit } from './audit.js';
 import { auditCsvChunks, listAuditEvents, type AuditExportResult } from './auditLog.js';
@@ -20,7 +21,7 @@ function guard(request: Parameters<typeof session.requireCookieAuth>[0]): void {
 export function registerAuditRoutes(app: FastifyInstance): void {
   app.get('/api/admin/audit', async (request): Promise<AuditLogPage> => {
     guard(request);
-    return listAuditEvents(parseBody(auditLogQuerySchema, request.query));
+    return listAuditEvents(parseBody(auditLogQuerySchema, request.query), userViewer(request.authUser!));
   });
 
   app.get('/api/admin/audit/export.csv', async (request, reply) => {
@@ -28,7 +29,7 @@ export function registerAuditRoutes(app: FastifyInstance): void {
     const filters = parseBody(auditLogQuerySchema, request.query);
     const actorId = request.authUser!.id;
     const result: AuditExportResult = { rows: 0, truncated: false };
-    const stream = Readable.from(auditCsvChunks(filters, result));
+    const stream = Readable.from(auditCsvChunks(filters, result, userViewer(request.authUser!)));
     stream.on('end', () => {
       recordAudit(actorId, 'audit.export', undefined, { rows: result.rows, truncated: result.truncated, filters: { ...filters, cursor: undefined, limit: undefined } });
     });

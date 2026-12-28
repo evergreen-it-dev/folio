@@ -21,7 +21,6 @@ export interface CompareItem extends CompareRef {
 
 /** The most columns the compare view shows side by side. */
 export const MAX_COMPARE = 5;
-export const COMPARE_STORAGE_KEY = 'folio:compare';
 
 const PAGE_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const SHA = /^[0-9a-f]{7,64}$/i;

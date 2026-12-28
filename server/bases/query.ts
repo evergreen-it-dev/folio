@@ -24,11 +24,12 @@ import { basenameOf, parseWikilinkText, type BaseRowData } from '../../shared/ba
 import { query } from '../db/pool.js';
 import { sqlParam, visiblePagesSql, type PageViewer } from '../accessSql.js';
 import { notClosedSql } from '../access/roleSql.js';
+import { closedFiles, closedLinks } from '../closedLinks.js';
 import { buildPagePathIndex, resolveWikilinkPath } from '../wikilinks.js';
 import { readDeclaredTypes } from '../propertyTypes.js';
 import * as storage from '../storage.js';
 import { prefilterSql } from './sql.js';
-import { runWithRegexLimit } from './regexLimit.js';
+import { runWithTimeLimit } from './regexLimit.js';
 
 export interface BaseQueryOptions {
   space: string;
@@ -88,15 +89,16 @@ function canEditSql(viewer: PageViewer, params: unknown[], spaceEditor: boolean)
 
 const ROW_COLUMNS = 'p.id, p.path, p.title, p.kind, p.file_size, p.file_mtime, p.updated_at, p.frontmatter';
 
-/** Tags and links of `rows` (in place). Links to pages outside `readable` are kept as written. */
-async function attachTagsAndLinks(rows: BaseRowData[], readable: Map<string, string>): Promise<void> {
+/** Tags and links of `rows` (in place). Links to pages outside `readable`, and to files `viewer` may not open, are kept as written. */
+async function attachTagsAndLinks(rows: BaseRowData[], readable: Map<string, string>, space: string, viewer: PageViewer): Promise<void> {
   if (rows.length === 0) return;
   const ids = rows.map((r) => r.id);
   const byId = new Map(rows.map((r) => [r.id, r]));
   const tagRows = await query<{ page_id: string; tag: string }>('SELECT DISTINCT page_id, tag FROM page_tags WHERE page_id = ANY($1::text[]) ORDER BY 1, 2', [ids]);
   for (const t of tagRows) byId.get(t.page_id)?.tags.push(t.tag);
-  const linkRows = await query<{ s: string; kind: string; target_path: string; link_path: string; target_page_id: string | null; syntax: string }>(
-    `SELECT source_page_id AS s, kind, target_path, link_path, target_page_id, syntax
+  const closed = await closedLinks(space, viewer, ids);
+  const linkRows = await query<{ id: string; s: string; kind: string; target_path: string; link_path: string; target_page_id: string | null; syntax: string }>(
+    `SELECT id, source_page_id AS s, kind, target_path, link_path, target_page_id, syntax
        FROM page_links
       WHERE source_page_id = ANY($1::text[]) AND kind <> 'external'
       ORDER BY id`,
@@ -106,7 +108,7 @@ async function attachTagsAndLinks(rows: BaseRowData[], readable: Map<string, str
     const row = byId.get(l.s);
     if (!row) continue;
     const open = l.target_page_id !== null && readable.has(l.target_page_id);
-    const target = l.kind === 'page' ? (open ? (readable.get(l.target_page_id!) ?? l.target_path) : l.link_path) : l.kind === 'asset' ? l.target_path : l.link_path;
+    const target = l.kind === 'page' ? (open ? (readable.get(l.target_page_id!) ?? l.target_path) : l.link_path) : l.kind === 'asset' && !closed.has(l.id) ? l.target_path : l.link_path;
     if (!target) continue;
     if (!row.links.includes(target)) row.links.push(target);
     if (open && !row.linkIds!.includes(l.target_page_id!)) row.linkIds!.push(l.target_page_id!);
@@ -154,7 +156,7 @@ export async function queryBase(opts: BaseQueryOptions): Promise<BaseQueryRespon
   // The candidates: readable, prefiltered, at most BASE_SCAN_CAP (+1 to know there were more).
   const params: unknown[] = [space];
   const visible = visiblePagesSql('p', viewer, params, { excludeTemplates: true });
-  const prefilter = prefilterSql([config.filters, view?.filters], params);
+  const prefilter = runWithTimeLimit(() => prefilterSql([config.filters, view?.filters], params));
   const canEdit = canEditSql(viewer, params, opts.spaceEditor && opts.tokenMayWrite);
   const cap = sqlParam(params, BASE_SCAN_CAP + 1);
   const sqlRows = await query<PageRowSql>(
@@ -180,14 +182,14 @@ export async function queryBase(opts: BaseQueryOptions): Promise<BaseQueryRespon
   // The titles of the folders' pages (readable ones; a closed page shows its slug).
   const folderTitles = opts.folderTitles ? folderTitleMap(all) : null;
 
-  await attachTagsAndLinks(rows, readable);
+  await attachTagsAndLinks(rows, readable, space, viewer);
   const extra = baseReadsFields(config, ['backlinks', 'ctime']);
   if (extra.has('backlinks')) await attachBacklinks(rows, space, viewer);
   if (extra.has('ctime')) await attachCtime(rows, space);
 
   const rowByPath = new Map(rows.map((r) => [r.path, r]));
   const thisRow = opts.thisPageId ? await loadOne(opts.thisPageId, viewer) : null;
-  if (thisRow) await attachTagsAndLinks([thisRow], readable);
+  if (thisRow) await attachTagsAndLinks([thisRow], readable, space, viewer);
 
   const resolvePath = (target: string): string | null => {
     const clean = (parseWikilinkText(target)?.path ?? target).trim();
@@ -213,8 +215,8 @@ export async function queryBase(opts: BaseQueryOptions): Promise<BaseQueryRespon
   const declared = (await readDeclaredTypes(space)).types;
   const dateKeys = new Set(Object.entries(declared).filter(([, t]) => t === 'date' || t === 'datetime').map(([k]) => k));
 
-  // Synchronous from here: a base with a regular expression is under a time limit (regexLimit.ts).
-  const result = runWithRegexLimit(config, () =>
+  // Synchronous from here, under a time limit (regexLimit.ts).
+  const result = runWithTimeLimit(() =>
     runBase({
       config,
       viewName: opts.viewName,
@@ -232,6 +234,8 @@ export async function queryBase(opts: BaseQueryOptions): Promise<BaseQueryRespon
   );
 
   // Card covers: a URL or a colour as they are; a link to a file of the space → its /files/ URL.
+  // Not a URL made by a formula: a browser fetches it unasked, with what only this reader may see in the address.
+  const coverFromFormula = String(view?.image).startsWith('formula.');
   const { coverTargets, ...response } = result;
   if (coverTargets) {
     const byRow = new Map(response.rows.map((r) => [r.id, r]));
@@ -241,17 +245,21 @@ export async function queryBase(opts: BaseQueryOptions): Promise<BaseQueryRespon
         ? await query<{ path: string }>('SELECT path FROM space_files WHERE space_slug = $1', [space])
         : [];
     const fileIndex = buildPagePathIndex(files.map((f) => f.path));
+    const covers = new Map<string, string>();
     for (const [id, raw] of Object.entries(coverTargets)) {
       const t = raw.trim();
       const row = byRow.get(id);
       if (!row) continue;
       if (/^(https?:\/\/|#[0-9a-f]{3,8}$)/i.test(t)) {
-        row.cover = t;
+        if (t.startsWith('#') || !coverFromFormula) row.cover = t;
         continue;
       }
       const p = fileIndex.paths.has(t) ? t : resolveWikilinkPath(fileIndex, path.posix.dirname(row.path) === '.' ? '' : path.posix.dirname(row.path), t);
-      if (p) row.cover = `/files/${encodeURIComponent(space)}/${p.split('/').map(encodeURIComponent).join('/')}`;
+      if (p) covers.set(id, p);
     }
+    // A cover is a property, not a link: that the page is open says nothing of the file.
+    const closed = await closedFiles(space, covers.values(), viewer, { ask: covers.values() });
+    for (const [id, p] of covers) if (!closed.has(p)) byRow.get(id)!.cover = `/files/${encodeURIComponent(space)}/${p.split('/').map(encodeURIComponent).join('/')}`;
   }
   if (truncated) response.warnings.push(`More than ${BASE_SCAN_CAP} pages match; the view covers the first ${BASE_SCAN_CAP} by path. Narrow the filters to see the rest.`);
   return { ...response, truncated };

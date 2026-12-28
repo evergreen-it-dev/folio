@@ -105,6 +105,12 @@ export function dirtyDocsReady(): Promise<void> {
   return ready;
 }
 
+/** `owner:pageId` of every account's entries as they are on disk now (other tabs write too). `null`: the disk cannot tell. */
+export async function storedDirtyKeys(): Promise<string[] | null> {
+  const stored = (await Promise.all([ownedStore.getAll(), legacyStore.getAll()])).flat();
+  return ownedStore.isDurable?.() === false || legacyStore.isDurable?.() === false ? null : stored.map(keyOfDoc);
+}
+
 /** An empty fallback store is not evidence that a draft has no owner. */
 export function dirtyOwnershipKnown(owner: string | null = currentOwner): boolean {
   return currentOwner === owner && loaded && legacyStore.isDurable?.() !== false && ownedStore.isDurable?.() !== false;

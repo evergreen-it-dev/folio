@@ -16,7 +16,7 @@ import type { PageIndexEntry } from './storage.js';
 import * as notificationStore from './notifications/store.js';
 import * as notifications from './notifications/dispatch.js';
 import * as collab from './collab.js';
-import { decodeScenePayload, extractScenePayload, type ExcalidrawElement, type ExcalidrawScene } from './confluenceWhiteboard.js';
+import { boundTextId, decodeScenePayload, elementText, extractScenePayload, type ExcalidrawElement, type ExcalidrawScene } from './confluenceWhiteboard.js';
 import * as storage from './storage.js';
 import * as tableService from './tables/service.js';
 import { findMentionTokens } from '../shared/mentions.js';
@@ -313,11 +313,11 @@ export async function readBoardScene(pageId: string): Promise<ExcalidrawScene | 
 
 /** What an element is called in a thread: its own text, the text bound to it (a labelled shape), a frame's name, else its type. */
 export function elementLabel(scene: ExcalidrawScene, element: ExcalidrawElement): string {
-  const own = element.type === 'text' ? (element.originalText ?? element.text ?? '') : '';
-  const bound = element.boundElements?.find((b) => b.type === 'text');
-  const boundEl = bound ? scene.elements.find((e) => e.id === bound.id && !e.isDeleted) : undefined;
-  const text = own || (boundEl ? (boundEl.originalText ?? boundEl.text ?? '') : '') || (element.type === 'frame' ? (element.name ?? '') : '');
-  const label = (text.trim() || element.type).replace(/\s+/g, ' ');
+  const own = element.type === 'text' ? elementText(element) : '';
+  const bound = boundTextId(element);
+  const boundEl = bound ? scene.elements.find((e) => e.id === bound && !e.isDeleted) : undefined;
+  const text = own || (boundEl ? elementText(boundEl) : '') || (element.type === 'frame' && typeof element.name === 'string' ? element.name : '');
+  const label = (text.trim() || String(element.type)).replace(/\s+/g, ' ');
   return label.length > COMMENT_LABEL_MAX ? `${label.slice(0, COMMENT_LABEL_MAX - 1)}…` : label;
 }
 

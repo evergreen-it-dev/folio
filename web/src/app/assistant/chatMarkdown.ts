@@ -1,12 +1,14 @@
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
-import remarkGfm from 'remark-gfm';
+import remarkGfm from '@shared/remarkGfm';
+import { remarkTablePadding } from '@shared/tablePadding';
 import { remarkUnderline } from '@shared/underline';
 import remarkRehype from 'remark-rehype';
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
 import rehypeStringify from 'rehype-stringify';
 import { visit } from 'unist-util-visit';
 import type { Root, Element } from 'hast';
+import { rehypeReplyImages } from '../../markdown/replyImages';
 
 /**
  * Rehype plugin: external links open in a new tab. Deliberately not reusing
@@ -38,7 +40,7 @@ function rehypeChatLinkTargets(options: { allLinksNewTab?: boolean } = {}) {
  * the minimal slice of that same pipeline: remark-parse -> remark-gfm ->
  * remark-rehype -> rehype-sanitize (default GitHub-style schema, unmodified
  * — chat replies never need this renderer's extra tags/attributes) ->
- * rehypeChatLinkTargets (new-tab external links) -> rehype-stringify.
+ * rehypeReplyImages (remote images become links) -> rehypeChatLinkTargets (new-tab external links) -> rehype-stringify.
  *
  * Synchronous (`.processSync`) — called from a `useMemo` keyed on the
  * message text, including during streaming when that text changes on every
@@ -51,8 +53,10 @@ export function renderChatMarkdown(markdown: string, options: { allLinksNewTab?:
     .use(remarkParse)
     .use(remarkGfm)
     .use(remarkUnderline)
+    .use(remarkTablePadding)
     .use(remarkRehype)
     .use(rehypeSanitize, defaultSchema)
+    .use(rehypeReplyImages)
     .use(rehypeChatLinkTargets, { allLinksNewTab: options.allLinksNewTab })
     .use(rehypeStringify)
     .processSync(markdown);

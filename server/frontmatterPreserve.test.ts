@@ -158,4 +158,20 @@ describe('front matter preservation (real PG + fs)', () => {
     await storage.scanSpace(slug);
     expect(await fs.readFile(abs, 'utf8')).toBe(raw);
   });
+
+  it.each([
+    ['that YAML refuses', 'title: Fix: logout'],
+    ['whose aliases stand for too much data', `a: &a [${Array(200).fill('1').join(',')}]\nb: &b [${Array(200).fill('*a').join(',')}]`],
+  ])('a page with front matter %s opens and saves as text, the first time too', async (_, block) => {
+    const raw = `---\n${block}\n---\n# Text\n`;
+    await fs.writeFile(path.join(dir, 'text.md'), raw, 'utf8');
+    await storage.scanSpace(slug);
+    const id = (await storage.getEntryIdByExactPath(slug, 'text.md'))!;
+    expect(await storage.readFreshDocBody(id)).toBe(raw);
+    const edited = `${raw}\nMore.\n`;
+    expect(await storage.rewriteDocBody(id, (body) => `${body}\nMore.\n`)).toMatchObject({ before: raw, after: edited });
+    expect(await fs.readFile(path.join(dir, 'text.md'), 'utf8')).toBe(edited);
+    // A client that sends such a block with the page is not refused either.
+    expect(storage.splitLeadingFrontmatter(edited.replace('Text', 'Sent'))).toEqual({ body: edited.replace('Text', 'Sent') });
+  });
 });

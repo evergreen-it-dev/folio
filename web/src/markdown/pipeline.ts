@@ -1,6 +1,6 @@
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
-import remarkGfm from 'remark-gfm';
+import remarkGfm from '@shared/remarkGfm';
 import remarkBreaks from 'remark-breaks';
 import remarkDirective from 'remark-directive';
 import remarkRehype from 'remark-rehype';
@@ -15,6 +15,7 @@ import { remarkGlossaryTerms } from './glossaryTerms';
 import { remarkDirectiveFallback } from './directiveFallback';
 import { remarkStatus } from './status';
 import { remarkCellBlocks } from './cellBlocks';
+import { rehypeAuthorHtml } from './authorHtml';
 import { rehypeRelativeLinks } from './relativeLinks';
 import { rehypeFolioPageLinks } from './rehypeFolioLinks';
 import type { FolioPageLinksOptions } from './rehypeFolioLinks';
@@ -32,9 +33,11 @@ import { createTodoCursor, rehypeTodoMarks } from './todoMarks';
 import type { TodoCursor } from './todoMarks';
 import type { MentionLookup } from './mentions';
 import { rehypeHighlight } from '@shared/highlight';
+import { remarkTablePadding } from '@shared/tablePadding';
 import { remarkUnderline } from '@shared/underline';
 import { folioSanitizeSchema } from './sanitizeSchema';
 import type { MarkdownPublicSite } from './publicSite';
+import { rehypeReplyImages } from './replyImages';
 
 export interface RenderOptions {
   space: string;
@@ -76,6 +79,8 @@ export interface RenderOptions {
   tagsClickable?: boolean;
   /** Rendering a note embedded in another page: the host's note numbering is left alone. */
   embedded?: boolean;
+  /** Rendering the answer of an assistant: remote images become links (replyImages.ts). */
+  reply?: boolean;
   /** Test-only override for rehypeFolioPageLinks' resolve/hasFailed/ensureResolve — see its own doc comment. Production callers never pass this, defaulting to the real folioLinkIndex.ts cache. */
   folioLinks?: Pick<FolioPageLinksOptions, 'resolve' | 'hasFailed' | 'ensureResolve'>;
 }
@@ -104,7 +109,8 @@ export interface RenderOptions {
  * directive still in the tree at this point; ::pagetree is normally already
  * gone by here, see that plugin's own comment) -> remark-rehype
  * (allowDangerousHtml, so inline HTML survives as raw nodes) -> rehype-raw
- * (parses those raw nodes into real elements) -> rehypeFolioPageLinks
+ * (parses those raw nodes into real elements) -> rehypeAuthorHtml (drops the
+ * attributes and classes only the plugins below may set) -> rehypeFolioPageLinks
  * (round 22.09.2026: an absolute/root-relative URL to another Folio page —
  * e.g. a pasted "Copy link" link — becomes an in-app page link
  * showing its title, see rehypeFolioLinks.ts; must run BEFORE
@@ -187,8 +193,10 @@ export function renderMarkdownToHtml(
     .use(remarkStatus)
     .use(remarkCellBlocks)
     .use(remarkDirectiveFallback)
+    .use(remarkTablePadding, tableIndexCursor.padding)
     .use(remarkRehype, { allowDangerousHtml: true })
     .use(rehypeRaw)
+    .use(rehypeAuthorHtml)
     .use(rehypeFolioPageLinks, { origin: options.origin, shareToken: options.shareToken, publicSite: options.publicSite, ...options.folioLinks })
     .use(rehypeOfmLinks, {
       space: options.space,
@@ -209,6 +217,7 @@ export function renderMarkdownToHtml(
     .use(rehypeTodoMarks, options.embedded ? undefined : todoCursor)
     .use(rehypeHighlight)
     .use(rehypeSanitize, folioSanitizeSchema)
+    .use(options.reply ? [rehypeReplyImages] : [])
     .use(rehypeStringify)
     .processSync(markdown);
   return String(file);

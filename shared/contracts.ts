@@ -960,8 +960,9 @@ export interface CanvasConvertResult {
 /**
  * 3 (16.10.2026): Folio's own app URLs (`/s/<space>/p/<id>`, the space home, absolute on PUBLIC_URL's host, bare
  * pasted ones) are page links, across spaces too — every document is parsed again once.
+ * 4: a page with a very long heading or tag, or the text `\u0000` in a property, kept the rows of an earlier text.
  */
-export const INDEX_META_VERSION = 3;
+export const INDEX_META_VERSION = 4;
 
 // ---------- Obsidian brief, wave 3 (14.10.2026) — the orchestrator's contract ----------
 // Owner's decisions (14.10.2026): (1) files of a space (assets/, attachments, any
@@ -1217,6 +1218,8 @@ export interface AccessMatrixUser {
   email: string;
   isAdmin: boolean;
   disabled: boolean;
+  /** Nobody confirmed that the email belongs to this person: no sign-in is linked to the account by it (migration 089). Only on an instance with a sign-in provider. */
+  emailUnconfirmed?: boolean;
 }
 export interface AccessMatrixSpace {
   slug: string;
@@ -1810,6 +1813,8 @@ export const updateUserBodySchema = z.object({
   password: z.string().min(8).optional(),
   disabled: z.boolean().optional(),
 });
+/** POST /api/users/:id/confirm-email: the address the administrator saw, so that one changed meanwhile is not confirmed. */
+export const confirmUserEmailBodySchema = z.object({ email: z.string().trim().min(1).max(254) });
 export const setMemberBodySchema = z.object({ role: spaceRoleSchema });
 
 export const starsSchema = z.object({
@@ -2558,6 +2563,28 @@ export const tableFilterRuleSchema = z.object({
   operator: tableFilterOperatorSchema,
   value: z.unknown().optional(),
 });
+
+/**
+ * How large a filter may be: it runs for every row. NOT part of tableViewSchema, which also reads saved tables: one
+ * with a larger filter must still open. What is sent is refused, and shared/tables/query.ts matches no row.
+ */
+export const TABLE_FILTER_TOO_LARGE = 'the filter is too large (at most 100 rules, 1,000 values in a rule and 100,000 characters), or a value in it is not a text, a number, true, false or a list of those';
+export function tableFilterFits(filter: { rules: Array<{ value?: unknown }> }): boolean {
+  if (filter.rules.length > 100) return false;
+  let chars = 0;
+  for (const { value } of filter.rules) {
+    const values: unknown[] = Array.isArray(value) ? value : [value];
+    if (values.length > 1000) return false;
+    for (const v of values) {
+      if (typeof v === 'string') chars += v.length;
+      else if (v && typeof v === 'object' && !(v instanceof Date)) return false; // a Date: an unquoted date in a file
+    }
+  }
+  return chars <= 100_000;
+}
+
+/** Sort keys in a request. A table has at most 80 columns, and a second key for the same column decides nothing. */
+export const TABLE_SORT_MAX = 100;
 
 export const tableViewLayoutSchema = z.enum(['table', 'kanban']);
 export type TableViewLayout = z.infer<typeof tableViewLayoutSchema>;
@@ -3480,6 +3507,8 @@ export interface FormDoc {
   meta: { id: string; version: 1 };
   /** The paired table's page path, POSIX, relative to the SPACE content root — survives a same-space move of either file. */
   table: string;
+  /** Id of that table, and what decides when both are there. Only the server writes it (server/storage.ts resolvePairedTableEntry); one in a request is ignored. */
+  tableId?: string;
   title: string;
   description?: string;
   /** Owner's decision: default false. Anonymous submission additionally needs a valid share token for the FORM's own page (server/forms/routes.ts). */

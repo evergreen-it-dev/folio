@@ -55,7 +55,8 @@ describe('tokens go only to the repository host', () => {
     const redirectorPort = await listen(redirector);
     redirectUrl = `http://127.0.0.1:${redirectorPort}/repo.git`;
     git.__allowLocalRepoPathsForTests();
-    for (const k of ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM']) savedEnv[k] = process.env[k];
+    for (const k of ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'FOLIO_GIT_PRIVATE_HOSTS']) savedEnv[k] = process.env[k];
+    process.env.FOLIO_GIT_PRIVATE_HOSTS = '127.0.0.1';
     process.env.GIT_CONFIG_GLOBAL = path.join(tmp, 'empty-config');
     process.env.GIT_CONFIG_NOSYSTEM = '1';
   });
@@ -103,7 +104,7 @@ describe('tokens go only to the repository host', () => {
     await execFileAsync('git', ['init', '-q', '-b', 'main', dir]);
     await execFileAsync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init']);
     await execFileAsync('git', ['-C', dir, 'remote', 'add', 'origin', redirectUrl]);
-    await expect(git.fetch(dir, askpass, SPACE)).rejects.toThrow();
+    await expect(git.fetch(dir, 'main', askpass, SPACE)).rejects.toThrow();
     await expect(git.push(dir, 'main', askpass, SPACE)).rejects.toThrow();
     await expect(git.checkPushToken(dir, askpass, TOKEN)).rejects.toThrow();
     expect(thiefHits).toEqual([]);
@@ -176,7 +177,7 @@ describe('tokens go only to the repository host', () => {
       expect(await git.isEmptyRemote(url, askpass, undefined, TOKEN)).toBe(true);
       const dir = path.join(tmp, 'plain-clone');
       await git.cloneEmptyAndBootstrap(url, dir, 'main', '# Hi\n', askpass, SPACE);
-      await git.fetch(dir, askpass, SPACE);
+      await git.fetch(dir, 'main', askpass, SPACE);
       await git.checkPushToken(dir, askpass, TOKEN);
       await expect(git.checkPushToken(dir, askpass, 'wrong')).rejects.toThrow();
     });
@@ -189,7 +190,7 @@ describe('tokens go only to the repository host', () => {
       for (const k of ['GIT_TRACE', 'GIT_TRACE_SETUP', 'GIT_TRACE2_EVENT']) vi.stubEnv(k, trace);
       try {
         await git.clone(url, dir, 'main', askpass, SPACE);
-        await git.fetch(dir, askpass, SPACE);
+        await git.fetch(dir, 'main', askpass, SPACE);
         await git.push(dir, 'main', askpass, SPACE);
         await git.showFileAt(dir, 'HEAD', 'README.md', askpass, SPACE);
       } finally {

@@ -18,7 +18,7 @@ const OTHER_PROGRAMS: Record<string, string> = {
   'assistant/nativeCheck.mjs': 'the assistant binaries, at image build',
 };
 /** Test helpers the server never imports. */
-const TEST_HELPERS = ['testGitHttp.ts', 'fileTestKit.ts'];
+const TEST_HELPERS = ['testGitHttp.ts', 'testGitSpace.ts', 'fileTestKit.ts', 'serverProcessKit.ts', 'serverStallKit.ts', 'testServerProcess.ts'];
 /** Started by git, not by the server: it asks the git around it for the address of the remote. */
 const RUN_BY_GIT = 'askpass.mjs';
 

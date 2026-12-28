@@ -15,7 +15,6 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { BaseConfig, BaseQueryResponse, BaseSourceResponse } from '../../shared/bases/types.js';
 import { BASE_MAX_BYTES } from '../../shared/bases/types.js';
-import { parseBaseConfig } from '../../shared/bases/parse.js';
 import { userViewer } from '../accessSql.js';
 import { recordAudit } from '../audit.js';
 import * as session from '../auth/session.js';
@@ -25,7 +24,7 @@ import * as storage from '../storage.js';
 import type { PageIndexEntry } from '../storage.js';
 import { parseBody } from '../validate.js';
 import { queryBase } from './query.js';
-import { BaseConflictError, sourceResponse, writeBase } from './service.js';
+import { BaseConflictError, parseBase, sourceResponse, writeBase } from './service.js';
 
 const viewSchema = z.object({ type: z.string().min(1).max(100), name: z.string().min(1).max(200) }).passthrough();
 const configSchema = z.object({
@@ -71,7 +70,7 @@ export async function answerBase(
   thisPageId: string | null,
   window: { view?: string; offset?: number; limit?: number },
 ): Promise<BaseQueryResponse> {
-  const parsed = parseBaseConfig(text);
+  const parsed = parseBase(text);
   if (!parsed.config) return emptyResponse(parsed.error ?? { message: 'The base file could not be read.' });
   const user = request.authUser!;
   const role = await session.effectiveRole(user, space);

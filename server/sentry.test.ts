@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as Sentry from '@sentry/node';
 import { HttpError } from './errors.js';
-import { __resetSentryForTests, flushSentry, initSentry, sentryConfig, sentryEnabled, sentryWebConfig, setSentryUser, shouldCaptureStatus } from './sentry.js';
+import { __resetSentryForTests, captureServerException, flushSentry, initSentry, sentryConfig, sentryEnabled, sentryWebConfig, setSentryUser, shouldCaptureStatus } from './sentry.js';
 
 const DSN = 'https://abc123@o1.ingest.de.sentry.io/42';
 
@@ -133,6 +133,14 @@ describe('what leaves the process', () => {
     expect(ev?.request?.cookies).toBeUndefined();
     expect(ev?.request?.data).toBeUndefined();
     expect((ev?.breadcrumbs ?? []).some((b: { category?: string }) => b.category === 'console')).toBe(false);
+  });
+
+  it('hides a token wherever the event holds it, also in a thrown value that is not an error', async () => {
+    captureServerException({ url: '/art/SECRET-TOKEN/index.html', status: 502 });
+    await flushSentry(500);
+    const extra = rec.items.find((i) => i.header.type === 'event')?.payload.extra;
+    expect(JSON.stringify(extra)).toContain('/art/[token]/index.html');
+    expect(JSON.stringify(extra)).not.toContain('SECRET-TOKEN');
   });
 
   it('captures a 500 from a route and ignores 4xx (HttpError and fastify validation)', async () => {

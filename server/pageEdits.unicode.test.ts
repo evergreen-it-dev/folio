@@ -11,4 +11,10 @@ describe('edit_page on decomposed Korean and Cyrillic', () => {
     const exact = JSON.parse(/JSON string: (".*")/.exec(message)![1]) as string;
     expect(await replace(page, exact)).toBe('a x b\n');
   });
+
+  it('gives no near miss for a text with more than 30 combining marks in a row', async () => {
+    const message = (marks: number) => replace(`a e${'\u0301'.repeat(marks)} b\n`, `\u00e9${'\u0301'.repeat(marks - 1)}`).catch((err: Error) => err.message);
+    expect(await message(30)).toContain('differs from it only in');
+    expect(await message(31)).toContain('oldText was not found in the page. Copy it exactly');
+  });
 });

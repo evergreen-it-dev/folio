@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { Suspense, lazy, useEffect, useMemo } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import { PUBLIC_SITE_PATH_PREFIX } from '@shared/contracts';
@@ -109,6 +109,16 @@ function LoginReturn() {
   return target ? null : <Navigate to="/" replace />;
 }
 
+/** Addresses any site may frame (server/appFraming.ts): share links and published spaces. */
+function framedAnywhere(pathname: string): boolean {
+  return pathname.startsWith('/share/') || pathname === PUBLIC_SITE_PATH_PREFIX || pathname.startsWith(`${PUBLIC_SITE_PATH_PREFIX}/`);
+}
+
+function ReloadDocument() {
+  useEffect(() => window.location.reload(), []);
+  return null;
+}
+
 /**
  * Branches *before* mounting AuthProvider at all, rather than adding
  * `/share/:token` as one more <Route> inside AuthProvider's tree. AuthProvider
@@ -126,6 +136,10 @@ function AppRoutes() {
   const location = useLocation();
   // Set by the server in index.html when this host is a published space's own subdomain / custom domain.
   const hostSiteSlug = useMemo(() => readHostSiteSlug(), []);
+  const [openedAt] = useState(location.pathname);
+
+  // The framing policy belongs to the document: the app must not open in one that any site may frame.
+  if (!hostSiteSlug && framedAnywhere(openedAt) && !framedAnywhere(location.pathname)) return <ReloadDocument />;
 
   if (location.pathname.startsWith('/share/')) {
     return (

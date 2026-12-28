@@ -15,6 +15,7 @@
  *    a claudeusercontent.com URL or a pasted `<iframe>` -> type embed;
  *  - any other http(s) link -> downloaded (fetchUrl.ts) and handled as above.
  */
+import { crc32 } from 'node:zlib';
 import JSZip from 'jszip';
 import {
   ARTIFACT_DEFAULT_ENTRY,
@@ -141,7 +142,9 @@ const BASE_STYLE = `<style>
 </style>`;
 
 export function wrapSvg(svg: string, title: string): string {
-  const inline = svg.replace(/^﻿/, '').replace(/<\?xml[\s\S]*?\?>/i, '').replace(/<!DOCTYPE[\s\S]*?>/i, '').trim();
+  // `|$`: one that is not closed ends the search, instead of starting it again at the next one.
+  const ifClosed = (whole: string, end: string) => (end ? '' : whole);
+  const inline = svg.replace(/^﻿/, '').replace(/<\?xml[\s\S]*?(\?>|$)/i, ifClosed).replace(/<!DOCTYPE[\s\S]*?(>|$)/i, ifClosed).trim();
   return page(title, `<style>html,body{margin:0;height:100%}body{display:flex;align-items:center;justify-content:center}svg{max-width:100%;max-height:100vh;height:auto}</style>`, inline);
 }
 
@@ -204,12 +207,51 @@ function wrapText(type: ArtifactType, text: string, title: string): { entry: str
 
 const S_IFMT = 0o170000;
 const S_IFLNK = 0o120000;
+/** Entries an archive may list, skipped ones (dot files, `__MACOSX/`) included: JSZip reads the whole list in one go. */
+const MAX_ZIP_RECORDS = 10_000;
+/** JSZip makes an object for each extra field, which may have four bytes. Ordinary entries have up to 40 bytes of them. */
+const MAX_ZIP_EXTRA_BYTES = 1024 * 1024;
+/** Names of all entries together, with their Unicode paths and comments, as JSZip decodes them. */
+const MAX_ZIP_TEXT_BYTES = 32 * 1024 * 1024;
+
+/**
+ * Refuses an archive whose list of entries costs JSZip far more than its size. Looks at every place that may be a
+ * record, a stored zip inside the archive included: which ones JSZip reads depends on fields that may say anything.
+ */
+function checkZipRecords(bytes: Buffer): void {
+  const u16 = (at: number) => (at + 2 <= bytes.length ? bytes.readUInt16LE(at) : 0);
+  const find = (signature: string) => {
+    const found: number[] = [];
+    for (let at = bytes.indexOf(signature, 0, 'latin1'); at !== -1; at = bytes.indexOf(signature, at + 4, 'latin1')) {
+      if (found.push(at) > MAX_ZIP_RECORDS) throw new ArtifactImportError('tooManyFiles', `The archive holds more than ${ARTIFACT_LIMITS.maxFiles} files.`);
+    }
+    return found;
+  };
+  const tooMuch = () => new ArtifactImportError('badZip', 'The archive cannot be read: the names or extra fields of its files are too long.');
+  // Data after the 44 fixed bytes of a ZIP64 end record can send JSZip into an endless loop. It reads one only with a locator.
+  for (const at of bytes.includes('PK\x06\x07', 0, 'latin1') ? find('PK\x06\x06') : []) {
+    if (at + 12 > bytes.length || bytes.readBigUInt64LE(at + 4) !== 44n) throw new ArtifactImportError('badZip', 'The archive cannot be read: unsupported ZIP64 record.');
+  }
+  const records = find('PK\x01\x02');
+  if (records.reduce((sum, at) => sum + u16(at + 30), 0) > MAX_ZIP_EXTRA_BYTES) throw tooMuch();
+  // The name comes from the local header, and many records may point to the same one.
+  let text = records.length * find('PK\x03\x04').reduce((longest, at) => Math.max(longest, u16(at + 26)), 0);
+  for (const at of records) {
+    // A Unicode path or comment is read to the length it gives, also past the end of the extra fields.
+    const end = at + 46 + u16(at + 28) + u16(at + 30);
+    for (let field = end - u16(at + 30); field + 4 < end; field += 4 + u16(field + 2)) {
+      if (u16(field) === 0x7075 || u16(field) === 0x6375) text += u16(field + 2);
+    }
+  }
+  if (text > MAX_ZIP_TEXT_BYTES) throw tooMuch();
+}
 
 /** Reads one entry, refusing to inflate past `budget` bytes (a zip bomb stops at the limit, not at the end of memory). */
 function inflateEntry(entry: JSZip.JSZipObject, budget: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
+    let crc = 0;
     let done = false;
     // internalStream is JSZip's streaming reader; typed loosely in its d.ts.
     const stream = (entry as unknown as { internalStream(type: 'uint8array'): { on(ev: string, fn: (arg?: unknown) => void): unknown; pause(): void; resume(): void } }).internalStream('uint8array');
@@ -223,6 +265,7 @@ function inflateEntry(entry: JSZip.JSZipObject, budget: number): Promise<Buffer>
         reject(new ArtifactImportError('tooLarge', `The archive unpacks to more than ${ARTIFACT_LIMITS.maxBundleBytes / 1024 / 1024} MB.`));
         return;
       }
+      crc = crc32(buf, crc);
       chunks.push(buf);
     });
     stream.on('error', (err) => {
@@ -233,7 +276,10 @@ function inflateEntry(entry: JSZip.JSZipObject, budget: number): Promise<Buffer>
     stream.on('end', () => {
       if (done) return;
       done = true;
-      resolve(Buffer.concat(chunks));
+      // JSZip keeps the record here, except for an empty file.
+      const expected = (entry as unknown as { _data: { crc32?: number } })._data.crc32;
+      if (expected !== undefined && expected >>> 0 !== crc) reject(new ArtifactImportError('badZip', 'The archive cannot be read: CRC32 mismatch'));
+      else resolve(Buffer.concat(chunks));
     });
     stream.resume();
   });
@@ -241,9 +287,11 @@ function inflateEntry(entry: JSZip.JSZipObject, budget: number): Promise<Buffer>
 
 /** The files of a zip, with the single top-level folder stripped when the root has neither artifact.yaml nor index.html. */
 export async function unpackZip(bytes: Buffer): Promise<Map<string, Buffer>> {
+  checkZipRecords(bytes);
   let zip: JSZip;
   try {
-    zip = await JSZip.loadAsync(bytes, { checkCRC32: true });
+    // Without `checkCRC32`, which unpacks every entry here, before any limit: inflateEntry checks it.
+    zip = await JSZip.loadAsync(bytes);
   } catch (err) {
     throw new ArtifactImportError('badZip', `The archive cannot be read: ${err instanceof Error ? err.message : 'not a zip'}`);
   }

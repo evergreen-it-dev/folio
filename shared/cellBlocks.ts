@@ -23,23 +23,27 @@ export type CellBlockKind = (typeof CELL_BLOCK_KINDS)[number];
 
 const OPEN_RE = /:(h[1-3]|quote)\[/g;
 
-/** Index of the `]` closing a label that starts at `from` (just after `[`), or -1. Honours `\` escapes and nested pairs. */
-function closeOfLabel(text: string, from: number): number {
-  let depth = 1;
-  for (let i = from; i < text.length; i++) {
+/**
+ * For the index of each `[`, that of the `]` closing it on the same line; 0 when nothing does. Honours `\` escapes and
+ * nested pairs. All in one pass: a line of openings that never close would be read again to its end for each of them.
+ */
+function closingBrackets(text: string): Int32Array {
+  const closeOf = new Int32Array(text.length);
+  const open: number[] = [];
+  for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (ch === '\\') i++;
-    else if (ch === '[') depth++;
-    else if (ch === ']' && --depth === 0) return i;
-    else if (ch === '\n') return -1;
+    else if (ch === '[') open.push(i);
+    else if (ch === ']' && open.length > 0) closeOf[open.pop()!] = i;
+    else if (ch === '\n') open.length = 0;
   }
-  return -1;
+  return closeOf;
 }
 
 /** Label text -> what goes between the brackets. */
 export function escapeBlockLabel(text: string): string {
   const label = text.trim();
-  if (closeOfLabel(`${label}]`, 0) === label.length) return label;
+  if (closingBrackets(`[${label}]`)[0] === label.length + 1) return label;
   return label.replace(/(?<!\\)[[\]]/g, '\\$&');
 }
 
@@ -63,7 +67,7 @@ export function parseCellBlockLine(line: string): ParsedCellBlock | null {
   const trimmed = line.trim();
   const open = /^:(h[1-3]|quote)\[/.exec(trimmed);
   if (!open) return null;
-  const close = closeOfLabel(trimmed, open[0].length);
+  const close = closingBrackets(trimmed)[open[0].length - 1];
   if (close !== trimmed.length - 1) return null;
   const text = unescapeBlockLabel(trimmed.slice(open[0].length, close));
   return text.trim() === '' ? null : { kind: open[1] as CellBlockKind, text };
@@ -78,11 +82,12 @@ export function flattenCellBlocks(markdown: string): string {
   if (!markdown.includes(':h') && !markdown.includes(':quote[')) return markdown;
   let out = '';
   let last = 0;
+  const closeOf = closingBrackets(markdown);
   for (const open of markdown.matchAll(OPEN_RE)) {
     const start = open.index!;
     if (start < last) continue;
-    const close = closeOfLabel(markdown, start + open[0].length);
-    if (close < 0) continue;
+    const close = closeOf[start + open[0].length - 1];
+    if (close === 0) continue;
     out += markdown.slice(last, start) + unescapeBlockLabel(markdown.slice(start + open[0].length, close));
     last = close + 1;
   }

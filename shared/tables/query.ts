@@ -20,6 +20,7 @@
  */
 import { z } from 'zod';
 import {
+  tableFilterFits,
   tableFilterRuleSchema,
   type TableCellValue,
   type TableColumn,
@@ -105,7 +106,8 @@ function compareForOrder(col: TableColumn, a: TableCellValue, b: TableCellValue)
 export function applySort(rows: TableRow[], cols: TableColumn[], sort: TableSort | undefined): TableRow[] {
   if (!sort || sort.length === 0) return rows;
   const colMap = new Map(cols.map((c) => [c.id, c]));
-  const withKeys = sort.map((s) => ({ ...s, col: colMap.get(s.column) })).filter((s) => s.col);
+  const seen = new Set<string>(); // a second key for the same column decides nothing
+  const withKeys = sort.map((s) => ({ ...s, col: colMap.get(s.column) })).filter((s) => s.col && !seen.has(s.column) && seen.add(s.column));
   if (withKeys.length === 0) return rows;
 
   const out = [...rows];
@@ -157,7 +159,39 @@ function lastNDaysRange(now: Date, n: number): [string, string] {
   return [utcDateOnly(start), utcDateOnly(end)];
 }
 
-function evaluateRule(row: TableRow, col: TableColumn | undefined, rule: TableFilterRule, ctx: Required<QueryContext>): boolean {
+/** The value of a rule as evaluateRule compares it. Made once for each filter, not again for every row. */
+function ruleOperand(col: TableColumn | undefined, { operator, value }: TableFilterRule): unknown {
+  if (!col) return undefined;
+  switch (operator) {
+    case 'is':
+    case 'is_not':
+      if (col.type === 'checkbox' || col.type === 'number') return value;
+      if (col.multiple) return new Set(Array.isArray(value) ? value.map(String) : []);
+      return normalizeSearchText(String(value ?? ''));
+    case 'contains':
+    case 'not_contains':
+    case 'starts_with':
+      return normalizeSearchText(String(value ?? ''));
+    case 'gt':
+    case 'lt':
+    case 'gte':
+    case 'lte':
+      return col.type === 'number' ? Number(value) : String(value ?? '');
+    case 'between':
+      return (Array.isArray(value) ? value.slice(0, 2) : []).map((v: unknown) => (v == null ? null : col.type === 'number' ? Number(v) : String(v)));
+    case 'is_any_of':
+    case 'is_none_of':
+    case 'has_all':
+    case 'has_any':
+      return new Set(Array.isArray(value) ? value.map(String) : []);
+    case 'last_n_days':
+      return Number(value ?? 0);
+    default:
+      return value;
+  }
+}
+
+function evaluateRule(row: TableRow, col: TableColumn | undefined, rule: TableFilterRule, operand: unknown, ctx: Required<QueryContext>): boolean {
   if (!col) return false;
   const value = row.values[col.id] ?? null;
 
@@ -186,44 +220,41 @@ function evaluateRule(row: TableRow, col: TableColumn | undefined, rule: TableFi
     }
     case 'last_n_days': {
       if (isEmptyCellValue(col, value)) return false;
-      const n = typeof rule.value === 'number' ? rule.value : Number(rule.value ?? 0);
-      const [start, end] = lastNDaysRange(ctx.now, n);
+      const [start, end] = lastNDaysRange(ctx.now, operand as number);
       const d = dateOnly(String(value));
       return d >= start && d <= end;
     }
     case 'is':
     case 'is_not': {
       let equal: boolean;
-      if (col.type === 'checkbox') equal = value === rule.value;
-      else if (col.type === 'number') equal = typeof value === 'number' && value === rule.value;
+      if (col.type === 'checkbox') equal = value === operand;
+      else if (col.type === 'number') equal = typeof value === 'number' && value === operand;
       else if (col.multiple) {
         const a = new Set(toLabelArray(value));
-        const b = new Set(Array.isArray(rule.value) ? rule.value.map(String) : []);
+        const b = operand as Set<string>;
         equal = a.size === b.size && [...a].every((v) => b.has(v));
       } else {
-        equal = normalizeSearchText(String(value ?? '')) === normalizeSearchText(String(rule.value ?? ''));
+        equal = normalizeSearchText(String(value ?? '')) === operand;
       }
       return rule.operator === 'is' ? equal : !equal;
     }
     case 'contains':
     case 'not_contains': {
       const haystack = normalizeSearchText(encodeCell(col, value));
-      const needle = normalizeSearchText(String(rule.value ?? ''));
+      const needle = operand as string;
       const has = needle.length > 0 && haystack.includes(needle);
       return rule.operator === 'contains' ? has : !has;
     }
     case 'starts_with': {
       const haystack = normalizeSearchText(encodeCell(col, value));
-      const needle = normalizeSearchText(String(rule.value ?? ''));
-      return haystack.startsWith(needle);
+      return haystack.startsWith(operand as string);
     }
     case 'gt':
     case 'lt':
     case 'gte':
     case 'lte': {
       if (isEmptyCellValue(col, value)) return false;
-      const target = col.type === 'number' ? Number(rule.value) : String(rule.value ?? '');
-      const cmp = col.type === 'number' ? (value as number) - (target as number) : compareForOrder(col, value, target as TableCellValue);
+      const cmp = col.type === 'number' ? (value as number) - (operand as number) : compareForOrder(col, value, operand as string);
       if (rule.operator === 'gt') return cmp > 0;
       if (rule.operator === 'lt') return cmp < 0;
       if (rule.operator === 'gte') return cmp >= 0;
@@ -231,33 +262,19 @@ function evaluateRule(row: TableRow, col: TableColumn | undefined, rule: TableFi
     }
     case 'between': {
       if (isEmptyCellValue(col, value)) return false;
-      const [lo, hi] = Array.isArray(rule.value) ? rule.value : [undefined, undefined];
-      if (col.type === 'number') {
-        const v = value as number;
-        return (lo == null || v >= Number(lo)) && (hi == null || v <= Number(hi));
-      }
-      const v = String(value);
-      return (lo == null || v >= String(lo)) && (hi == null || v <= String(hi));
+      const [lo, hi] = operand as Array<string | number | null>;
+      const v = col.type === 'number' ? (value as number) : String(value);
+      return (lo == null || v >= lo) && (hi == null || v <= hi);
     }
-    case 'is_any_of': {
-      const wanted = Array.isArray(rule.value) ? rule.value.map(String) : [];
-      const labels = toLabelArray(value);
-      return labels.some((l) => wanted.includes(l));
-    }
-    case 'is_none_of': {
-      const wanted = Array.isArray(rule.value) ? rule.value.map(String) : [];
-      const labels = toLabelArray(value);
-      return !labels.some((l) => wanted.includes(l));
-    }
+    case 'is_any_of':
+    case 'has_any':
+      return toLabelArray(value).some((l) => (operand as Set<string>).has(l));
+    case 'is_none_of':
+      return !toLabelArray(value).some((l) => (operand as Set<string>).has(l));
     case 'has_all': {
-      const wanted = Array.isArray(rule.value) ? rule.value.map(String) : [];
       const labels = new Set(toLabelArray(value));
-      return wanted.every((w) => labels.has(w));
-    }
-    case 'has_any': {
-      const wanted = Array.isArray(rule.value) ? rule.value.map(String) : [];
-      const labels = toLabelArray(value);
-      return wanted.some((w) => labels.includes(w));
+      const wanted = operand as Set<string>;
+      return wanted.size <= labels.size && [...wanted].every((w) => labels.has(w));
     }
     default:
       return false;
@@ -271,11 +288,13 @@ export function applyFilters(
   ctx: QueryContext = {},
 ): TableRow[] {
   if (!filter || filter.rules.length === 0) return rows;
+  if (!tableFilterFits(filter)) return []; // a saved view: never more rows than its filter lets through
   const colMap = new Map(cols.map((c) => [c.id, c]));
   const fullCtx: Required<QueryContext> = { now: ctx.now ?? new Date(), currentUser: ctx.currentUser ?? '' };
+  const rules = filter.rules.map((rule) => ({ rule, col: colMap.get(rule.column), operand: ruleOperand(colMap.get(rule.column), rule) }));
   return rows.filter((row) => {
-    const results = filter.rules.map((rule) => evaluateRule(row, colMap.get(rule.column), rule, fullCtx));
-    return filter.op === 'or' ? results.some(Boolean) : results.every(Boolean);
+    const matches = ({ rule, col, operand }: (typeof rules)[number]) => evaluateRule(row, col, rule, operand, fullCtx);
+    return filter.op === 'or' ? rules.some(matches) : rules.every(matches);
   });
 }
 

@@ -20,6 +20,7 @@ import * as storage from './storage.js';
 import type { PageIndexEntry } from './storage.js';
 import * as collab from './collab.js';
 import * as pageAccess from './pageAccess.js';
+import { restrictionUserId } from './access/roles.js';
 import { badRequest, conflict } from './errors.js';
 import { serverText } from './serverText.js';
 import { requireAssistantSpaceAccess } from './assistant/access.js';
@@ -50,7 +51,7 @@ export async function loadWritingRules(user: User, space: string): Promise<Writi
   await requireAssistantSpaceAccess(user, space);
   const entry = await findWritingRulesEntry(space);
   if (!entry) return null;
-  const readable = await pageAccess.readablePageIds(user.id, space, true);
+  const readable = await pageAccess.readablePageIds(restrictionUserId(user), space, true);
   if (!readable.has(entry.id)) return null;
   return { id: entry.id, path: entry.relPath, title: entry.title, markdown: (await docMarkdown(entry)).trim() };
 }

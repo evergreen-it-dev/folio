@@ -15,6 +15,7 @@
 import { parseExpr, type Expr } from '../../shared/bases/expr.js';
 import { unsupportedFunctionIn } from '../../shared/bases/evaluate.js';
 import type { BaseFilter } from '../../shared/bases/types.js';
+import { trimEndSlashes } from '../../shared/bases/values.js';
 import { sqlParam } from '../accessSql.js';
 
 interface Sql {
@@ -59,7 +60,7 @@ function tagCondition(tags: string[], params: unknown[]): Sql | null {
 }
 
 function folderCondition(folder: string, params: unknown[]): Sql {
-  const f = folder.trim().replace(/^\/+|\/+$/g, '');
+  const f = trimEndSlashes(folder.trim().replace(/^\/+/, ''));
   if (f === '') return { sql: 'TRUE', exact: true };
   return { sql: `lower(p.path) LIKE ${sqlParam(params, `${escapeLike(f.toLowerCase())}/%`)}`, exact: true };
 }
@@ -131,7 +132,7 @@ function comparison(e: Extract<Expr, { type: 'binary' }>, params: unknown[]): Sq
       case 'name':
         return lit.includes('/') ? { sql: 'FALSE', exact: true } : { sql: `(p.path = ${sqlParam(params, lit)} OR p.path LIKE ${sqlParam(params, `%/${escapeLike(lit)}`)})`, exact: true };
       case 'folder': {
-        const f = lit.replace(/\/+$/, '');
+        const f = trimEndSlashes(lit);
         if (lit === '/' || lit === '') return { sql: `strpos(p.path, '/') = 0`, exact: lit === '/' };
         return { sql: `(p.path LIKE ${sqlParam(params, `${escapeLike(f)}/%`)} AND strpos(substr(p.path, ${sqlParam(params, f.length + 2)}::int), '/') = 0)`, exact: true };
       }

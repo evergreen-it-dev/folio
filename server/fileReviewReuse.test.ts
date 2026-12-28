@@ -1,4 +1,6 @@
 /** Review finding 3: a new page inherits no grant and no file of an earlier page that had its id. */
+import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as authStore from './auth/store.js';
 import { query } from './db/pool.js';
@@ -37,7 +39,8 @@ describe('a page id taken again', { timeout: 90_000 }, () => {
     await storage.deletePage(q.id, k.owner.id, async () => {});
     if (when === 'purged') await trash.purgeTrashItem((await authStore.findUserById(k.owner.id))!, await trashRow(q.id), false);
     if (when === 'purged') expect(await query('SELECT 1 FROM page_file_grants WHERE page_id = $1', [q.id])).toEqual([]);
-    await k.page(space, 'Taken', '', '', q.id);
+    if (when === 'trashed') await expect(k.page(space, 'Taken', '', '', q.id)).rejects.toThrow('already exists');
+    else await k.page(space, 'Taken', '', '', q.id);
     expect(await k.reads(k.mallory, space, file)).toBe(false);
   });
 
@@ -55,7 +58,10 @@ describe('a page id taken again', { timeout: 90_000 }, () => {
     const p = await k.page(space, 'Draft');
     const file = await k.upload(k.owner, space, p.id, 'd.png', 'DRAFT');
     await storage.deletePage(p.id, k.owner.id, async () => {});
-    const taken = await k.page(space, 'Taken', '', '', p.id);
+    // Not over the API, which refuses the id: in a file that arrives.
+    await fs.writeFile(path.join(storage.getSpaceDir(space), 'taken.md'), `---\nid: ${p.id}\n---\n# Taken\n`);
+    await storage.scanSpace(space);
+    const taken = await storage.requireEntry(p.id);
     await k.restrict(taken, k.owner);
     // The file follows the trashed page's rules (none: open), not the newcomer's.
     expect(await k.reads(k.mallory, space, file)).toBe(true);

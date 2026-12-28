@@ -749,3 +749,12 @@ describe('renderMarkdownToHtml: blocks in a toggle body', () => {
     expect(details).toContain('folio-directive-fallback');
   });
 });
+
+describe('renderMarkdownToHtml: long runs of dots', () => {
+  it.each([['a word', 'a', 60_000], ['a mention', '@ann', 60_000], ['a URL', 'https://example.com/', 20_000]])('shows a page with one after %s at once', (_name, start, dots) => {
+    const text = `${start}${'.'.repeat(dots)}b`;
+    const started = performance.now();
+    expect(renderMarkdownToHtml(`# Dots\n\n${text}\n`, opts)).toContain(text);
+    expect(performance.now() - started).toBeLessThan(1_500);
+  });
+});

@@ -102,6 +102,8 @@ function handle(execPath: string, projectRoot: string, req: http.IncomingMessage
 
 /** `auth.token` is read on every request, so a test can rotate it. */
 export async function startGitHttpServer(auth?: { token: string; receiveOnly?: boolean }): Promise<GitHttpServer> {
+  // It listens on loopback, where git connects only to hosts the operator listed. A test of that refusal sets the list itself.
+  process.env.FOLIO_GIT_PRIVATE_HOSTS ??= '127.0.0.1';
   const execPath = (await execFileAsync('git', ['--exec-path'])).stdout.trim();
   const projectRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'folio-test-githttp-'));
 

@@ -234,9 +234,48 @@ export function sanitizeSiteCss(input: string, opts: SanitizeSiteCssOptions): Sa
 
 /** url()/src() inside an image-set() body (strings there were already handled). */
 function sanitizeNested(body: string, judge: (raw: string) => TargetVerdict): string {
-  return body.replace(/(^|[^\w-])(url|src)\(\s*(?:"([^"]*)"|'([^']*)'|([^)'"]*))\s*\)/gi, (_w, pre: string, _fn, dq?: string, sq?: string, bare?: string) => {
-    const target = dq ?? sq ?? bare ?? '';
+  return replaceCssUrls(body, (target) => {
     const v = judge(target);
-    return pre + (v.kind === 'keep' ? `url(${quoteCssString(target.trim())})` : v.kind === 'rewrite' ? `url(${quoteCssString(v.url)})` : 'none');
+    return v.kind === 'keep' ? `url(${quoteCssString(target.trim())})` : v.kind === 'rewrite' ? `url(${quoteCssString(v.url)})` : 'none';
   });
+}
+
+/**
+ * `css` with every `url(...)` / `src(...)` replaced by what `replace` returns for its target; undefined leaves it as written.
+ * The end of the text closes one that is open, as in a browser.
+ * Not one pattern: that takes quadratic time on a run of blanks or of `url(`.
+ */
+export function replaceCssUrls(css: string, replace: (target: string) => string | undefined): string {
+  const open = /(?:url|src)\(\s*/gi;
+  // As in CSS: a backslash escapes the next character, and a line break ends a string or a bare address.
+  const quoted = /(["'])((?:(?!\1)[^\\\r\n\f]|\\[\s\S])*)(?:\1\s*(?:\)|$)|$)/y;
+  const bare = /((?:[^)'"\\\r\n\f]|\\[\s\S])*)\s*/y;
+  let out = '';
+  let pos = 0;
+  let deadEnd = 0; // no bare target that starts before this index is closed
+  for (let m = open.exec(css); m; m = open.exec(css)) {
+    if (m.index > 0 && /[\w-]/.test(css[m.index - 1])) continue;
+    const start = open.lastIndex;
+    quoted.lastIndex = start;
+    const q = quoted.exec(css);
+    let target = q?.[2];
+    let end = quoted.lastIndex;
+    if (target === undefined) {
+      if (start < deadEnd) continue;
+      bare.lastIndex = start;
+      target = bare.exec(css)![1];
+      end = bare.lastIndex + 1;
+      if (end <= css.length && css[end - 1] !== ')') {
+        deadEnd = end - 1;
+        continue;
+      }
+    }
+    const replacement = replace(target.replace(/\\([\s\S])/g, '$1'));
+    // The `url(` may itself stand in a string that this quote or line break ends: then look at what follows it too.
+    open.lastIndex = replacement === undefined && (q || /[\r\n\f]/.test(m[0])) ? start : end;
+    if (replacement === undefined) continue;
+    out += css.slice(pos, m.index) + replacement;
+    pos = end;
+  }
+  return out + css.slice(pos);
 }

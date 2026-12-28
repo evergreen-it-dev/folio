@@ -20,7 +20,7 @@ vi.mock('../../editor', () => ({
 }));
 vi.mock('../../diagrams', () => ({ BoardEditor: () => null }));
 vi.mock('../Shell', () => ({ useSetHeaderInfo: () => undefined }));
-vi.mock('../auth/AuthProvider', () => ({ useSpaceRole: () => 'editor' }));
+vi.mock('../auth/AuthProvider', () => ({ useSpaceRole: () => 'editor', useAuthOptional: () => null }));
 
 beforeAll(async () => {
   await i18next.changeLanguage('en');

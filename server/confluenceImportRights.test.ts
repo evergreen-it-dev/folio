@@ -60,8 +60,12 @@ describe('the rights of a Confluence import', () => {
       const below = (await storage.getEntryIdByExactPath(kit.team, 'handbook/salaries.md'))!;
       await expectHidden(below);
 
-      const { job } = await kit.importInto(as(kit.editor), { targetSpaceMode: 'existing', targetSpace: kit.team, targetPath: 'handbook' });
-      expect(job).toMatchObject({ status: 'done', error: null });
+      const target = { targetSpaceMode: 'existing', targetSpace: kit.team, targetPath: 'handbook' };
+      const before = await kit.filesOf(kit.team);
+      expect((await kit.importInto(as(kit.editor), target)).job).toBeUndefined();
+      expect(await kit.filesOf(kit.team)).toEqual(before);
+      // Somebody the restriction admits.
+      expect((await kit.importInto(as(kit.owner), target)).job).toMatchObject({ status: 'done', error: null });
       // A later change of the README is what makes a scan look at its folder again.
       await fs.appendFile(path.join(dir, 'README.md'), '\nmore\n');
       await storage.scanSpace(kit.team);

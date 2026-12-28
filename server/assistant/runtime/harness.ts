@@ -4,6 +4,9 @@
  * history of the conversation (Cursor keeps that in its own agent state).
  */
 import type { SDKMessage } from '@cursor/sdk';
+import { openPagesOnly } from '../../access/roles.js';
+import { effectivePageRole } from '../../auth/session.js';
+import { requireEntry } from '../../storage.js';
 import { buildAssistantTools } from '../tools.js';
 import { prepareAssistantWorkspace } from '../workspace.js';
 import * as assistantStore from '../store.js';
@@ -17,17 +20,20 @@ import { providerHarnessTier } from './tier.js';
 import type { RunAssistantInput } from './types.js';
 
 export async function runWithChatModel(input: RunAssistantInput, createModel: (seed: ChatModelSeed) => ChatModel): Promise<string> {
+  const confineSpace = confinementOf(input);
+  const user = confineSpace === null ? input.user : openPagesOnly(input.user);
+  // The page that is open may be a restricted one: the model is then not told about it.
+  const pageId = input.pageId && confineSpace !== null && !(await effectivePageRole(user, await requireEntry(input.pageId))) ? null : input.pageId;
   const workspace = await prepareAssistantWorkspace({
-    user: input.user,
+    user,
     conversationId: input.conversation.id,
     runMode: input.runMode,
     currentPath: input.currentPath,
     localDate: input.localDate,
     space: input.space,
-    pageId: input.pageId,
+    pageId,
     publicSpace: input.publicSpace ?? null,
   });
-  const confineSpace = confinementOf(input);
   const toolsHandle = await buildAssistantTools(input.user, input.runMode, {
     runId: input.runId,
     conversationId: input.conversation.id,

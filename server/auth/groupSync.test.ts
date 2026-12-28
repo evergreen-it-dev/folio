@@ -183,6 +183,114 @@ describe('group sync at sign-in (real PG)', () => {
     expect((await query('SELECT 1 FROM groups WHERE slug = $1', ['data-science'])).length).toBe(1);
   });
 
+  describe('a name that only looks like the name of a group', () => {
+    const groupOf = async (externalId: string) =>
+      (await query<{ id: string; slug: string; name: string }>('SELECT id, slug, name FROM groups WHERE external_id = $1', [externalId]))[0];
+
+    it.each([
+      ['punctuation', 'a-finance-admins', 'a_finance.admins'],
+      ['accents and spaces', 'c-finance-admins', '\u00e7 f\u00ednance admins'],
+      ['the Kelvin sign', 'bank-staff', 'ban\u212a-staff'],
+      ['the end of a long value', 'd'.repeat(63), `${'d'.repeat(63)} interns`],
+    ])('does not join a group made by hand: %s', async (_what, slug, similar) => {
+      const p = await provider({ createMissing: true });
+      const byHand = await groupStore.createGroup({ slug, name: `Closed ${slug}`, description: '' }, (await person()).id);
+      const stranger = await person();
+      // Put there by a sign-in before the update: the next one takes them out.
+      await query("INSERT INTO group_members (group_id, user_id, source, source_provider_id) VALUES ($1, $2, 'oidc', $3)", [byHand.id, stranger.id, p.id]);
+      expect(await syncIdpGroups(stranger.id, p.id, 'oidc', [similar], { provider: p })).toMatchObject({ status: 'synced', added: 1, created: 1, removed: 1 });
+      expect((await members(stranger.id)).map((m) => m.slug)).toEqual([(await groupOf(similar))!.slug]);
+
+      const member = await person();
+      await syncIdpGroups(member.id, p.id, 'oidc', [slug.toUpperCase()], { provider: p });
+      expect((await members(member.id)).map((m) => m.slug)).toEqual([slug]);
+    });
+
+    it('does not join a group whose name is the same but for the Kelvin sign, nor one the table maps to such a value', async () => {
+      const team = await groupStore.createGroup({ slug: 'kelvin-team', name: 'Desk', description: '' }, (await person()).id);
+      const byName = await provider();
+      const byTable = await provider({ mode: 'mapping', mapping: { Desk: team.slug } });
+      for (const p of [byName, byTable]) {
+        const stranger = await person();
+        expect(await syncIdpGroups(stranger.id, p.id, 'oidc', ['Des\u212a'], { provider: p })).toMatchObject({ added: 0, unmatched: 1 });
+        const member = await person();
+        expect(await syncIdpGroups(member.id, p.id, 'oidc', ['DESK'], { provider: p })).toMatchObject({ added: 1 });
+      }
+    });
+
+    it.each(['acme_ledger', 'acme-ledger'])('does not join the group made from another value: %s', async (similar) => {
+      const p = await provider({ createMissing: true });
+      const [a, b, c] = [await person(), await person(), await person()];
+      const real = 'acme/ledger';
+      await syncIdpGroups(a.id, p.id, 'oidc', [real], { provider: p });
+      const ledger = (await groupOf(real))!;
+      expect(ledger.slug).toBe('acme-ledger');
+
+      const quiet = await provider();
+      expect(await syncIdpGroups(b.id, quiet.id, 'oidc', [similar], { provider: quiet })).toMatchObject({ added: 0, unmatched: 1 });
+      await syncIdpGroups(b.id, p.id, 'oidc', [similar], { provider: p });
+      const own = (await members(b.id)).map((m) => m.slug);
+      expect(own).toEqual([(await groupOf(similar))!.slug]);
+      expect(own[0]).toMatch(/^acme-ledger-[0-9a-f]{8}$/);
+
+      await syncIdpGroups(c.id, p.id, 'oidc', [real], { provider: p });
+      expect((await members(c.id)).map((m) => m.slug)).toEqual(['acme-ledger']);
+    });
+
+    it('keeps two values with one slug apart when they arrive together', async () => {
+      const p = await provider({ createMissing: true });
+      const values = ['join/now', 'join_now', 'join now'];
+      const people = await Promise.all(values.map(() => person()));
+      const results = await Promise.all(people.map((u, i) => syncIdpGroups(u.id, p.id, 'oidc', [values[i]], { provider: p })));
+      expect(results.map((r) => [r.status, r.created])).toEqual(values.map(() => ['synced', 1]));
+      const joined = await Promise.all(people.map(async (u) => (await members(u.id))[0]!.slug));
+      expect(joined).toEqual(await Promise.all(values.map(async (v) => (await groupOf(v))!.slug)));
+      expect(new Set(joined).size).toBe(3);
+    });
+
+    it('puts values that the table maps to one missing group into that one group when they arrive together', async () => {
+      const values = ['g-1', 'g-2', 'g-3', 'g-4', 'g-5', 'g-6'];
+      const p = await provider({ mode: 'mapping', createMissing: true, mapping: Object.fromEntries(values.map((v) => [v, 'one-team'])) });
+      const people = await Promise.all(values.map(() => person()));
+      await Promise.all(people.map((u, i) => syncIdpGroups(u.id, p.id, 'oidc', [values[i]], { provider: p })));
+      expect(await Promise.all(people.map(async (u) => (await members(u.id)).map((m) => m.slug)))).toEqual(values.map(() => ['one-team']));
+    });
+
+    it('follows a changed table to a group that does not exist yet, not back to the group made for the value before', async () => {
+      const p = await provider({ mode: 'mapping', createMissing: true, mapping: { 'g-moved': 'eng-old' } });
+      const u = await person();
+      await syncIdpGroups(u.id, p.id, 'oidc', ['g-moved'], { provider: p });
+      expect((await members(u.id)).map((m) => m.slug)).toEqual(['eng-old']);
+      const changed = await providers.updateProvider(p.id, { groupSync: { ...p.groupSync, mapping: { 'g-moved': 'eng-new' } } });
+      expect(await syncIdpGroups(u.id, p.id, 'oidc', ['g-moved'], { provider: changed })).toMatchObject({ status: 'synced', added: 1, removed: 1, created: 1 });
+      expect((await members(u.id)).map((m) => m.slug)).toEqual(['eng-new']);
+      const other = await person();
+      expect(await syncIdpGroups(other.id, p.id, 'oidc', ['g-moved'], { provider: changed })).toMatchObject({ added: 1, created: 0 });
+      expect((await members(other.id)).map((m) => m.slug)).toEqual(['eng-new']);
+    });
+
+    it.each([
+      ['a letter', `${'n'.repeat(120)} administrators`, 'n'.repeat(120)],
+      ['an emoji', `${'e'.repeat(119)}\u{1f600} administrators`, `${'e'.repeat(119)}\ufffd`],
+    ])('does not join by a name that was cut to 120 characters, at %s', async (_what, long, cut) => {
+      const p = await provider({ createMissing: true });
+      const [a, b] = [await person(), await person()];
+      await syncIdpGroups(a.id, p.id, 'oidc', [long], { provider: p });
+      expect((await groupOf(long))!.name).toBe(cut);
+      await syncIdpGroups(b.id, p.id, 'oidc', [cut], { provider: p });
+      expect((await members(b.id)).map((m) => m.slug)).toEqual([(await groupOf(cut))!.slug]);
+      expect((await groupOf(cut))!.id).not.toBe((await groupOf(long))!.id);
+    });
+
+    it('joins a group from SCIM by its name, not by the slug Folio made of it', async () => {
+      await query("INSERT INTO groups (slug, name, source, external_id) VALUES ('acme-audit', 'Acme / Audit', 'scim', 'scim-id-1')");
+      const p = await provider();
+      const [a, b] = [await person(), await person()];
+      expect(await syncIdpGroups(a.id, p.id, 'oidc', ['acme-audit'], { provider: p })).toMatchObject({ added: 0, unmatched: 1 });
+      expect(await syncIdpGroups(b.id, p.id, 'oidc', ['ACME / audit'], { provider: p })).toMatchObject({ added: 1 });
+    });
+  });
+
   it('removes memberships this provider no longer asserts, and nothing else', async () => {
     const p = await provider();
     const other = await provider();

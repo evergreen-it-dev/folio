@@ -14,6 +14,9 @@ function startMockProvider(handler: (req: http.IncomingMessage, res: http.Server
   });
 }
 
+// The mock providers listen on loopback, which only listed hosts may use (server/gitRemoteAddress.test.ts tests the refusal).
+process.env.FOLIO_GIT_PRIVATE_HOSTS = '127.0.0.1';
+
 describe('gitProviders.ts (round 11, real local mock HTTP server -- no real network)', () => {
   let openServer: http.Server | undefined;
   afterEach(async () => {
@@ -53,9 +56,11 @@ describe('gitProviders.ts (round 11, real local mock HTTP server -- no real netw
   it('listRepos(github): hits /api/v3/user/repos (GitHub Enterprise shape for a non-github.com host) with a Bearer Authorization header', async () => {
     let receivedPath = '';
     let receivedAuth: string | undefined;
+    let userAgent: string | undefined;
     const { host, server } = await startMockProvider((req, res) => {
       receivedPath = req.url ?? '';
       receivedAuth = req.headers.authorization;
+      userAgent = req.headers['user-agent'];
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify([{ name: 'repo', full_name: 'org/repo', clone_url: 'https://github.example.com/org/repo.git', default_branch: 'main', description: 'A repo' }]));
     });
@@ -65,6 +70,7 @@ describe('gitProviders.ts (round 11, real local mock HTTP server -- no real netw
 
     expect(receivedPath).toContain('/api/v3/user/repos');
     expect(receivedAuth).toBe('Bearer ghp-mock-token');
+    expect(userAgent).toBeTruthy(); // the GitHub API refuses a request without one
     expect(result.provider).toBe('github');
     expect(result.repos).toEqual([{ name: 'org/repo', url: 'https://github.example.com/org/repo.git', defaultBranch: 'main', description: 'A repo' }]);
   });

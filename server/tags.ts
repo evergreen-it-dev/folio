@@ -211,7 +211,7 @@ function renamedToken(token: BodyTagToken, from: string, to: string): string | u
   // A token written plainly (lowercase already, no stray slashes): keep the case of whatever follows the prefix.
   if (token.raw.toLowerCase() === token.tag && token.raw.length === token.tag.length) return `#${to}${token.raw.slice(from.length)}`;
   const lead = /^\/+/.exec(token.raw)?.[0] ?? '';
-  const trail = /\/+$/.exec(token.raw)?.[0] ?? '';
+  const trail = /(?<!\/)\/+$/.exec(token.raw)?.[0] ?? '';
   return `#${lead}${renamed}${trail}`;
 }
 
@@ -223,9 +223,13 @@ export function renameTagInBody(body: string, from: string, to: string): { body:
     if (text !== undefined) edits.push({ start: token.start, end: token.end, text });
   }
   if (edits.length === 0) return { body, renamed: 0 };
-  let out = body;
-  for (const edit of edits.reverse()) out = out.slice(0, edit.start) + edit.text + out.slice(edit.end);
-  return { body: out, renamed: edits.length };
+  let out = '';
+  let cursor = 0;
+  for (const edit of edits) {
+    out += body.slice(cursor, edit.start) + edit.text;
+    cursor = edit.end;
+  }
+  return { body: out + body.slice(cursor), renamed: edits.length };
 }
 
 // ---------------------------------------------------------------------------
@@ -343,8 +347,10 @@ function renamedValue(value: unknown, from: string, to: string): unknown {
 
 /** Splits `text` into the value part and a trailing ` # comment` (YAML needs the space before `#`). */
 function splitComment(text: string): { value: string; comment: string } {
-  const m = /^(.*?)(\s+#.*)$/.exec(text);
-  return m ? { value: m[1], comment: m[2] } : { value: text, comment: '' };
+  // Not one pattern for the blanks and the `#`: on a long run of blanks it would start again at each of them.
+  const at = text.search(/\s#/);
+  const value = at === -1 ? text : text.slice(0, at).trimEnd();
+  return { value, comment: text.slice(value.length) };
 }
 
 function canonical(value: unknown): string {

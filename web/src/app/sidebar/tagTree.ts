@@ -10,11 +10,14 @@ export interface TagNode {
   children: TagNode[];
 }
 
+/** Levels drawn as a tree. The tree is sorted and drawn by recursion, and each level repeats the path before it. */
+const MAX_LEVELS = 50;
+
 /**
  * The flat `GET /tags` list as the tree its `/` hierarchy describes. A parent nobody tagged
  * directly still gets a node (so `project/alpha` has somewhere to hang) but no count — the
  * server counts distinct pages per tag, and summing children would count a page twice.
- * Siblings are sorted by name.
+ * Siblings are sorted by name. What a tag has below MAX_LEVELS stays together as its last name.
  */
 export function buildTagTree(tags: readonly SpaceTag[]): TagNode[] {
   const roots: TagNode[] = [];
@@ -31,6 +34,7 @@ export function buildTagTree(tags: readonly SpaceTag[]): TagNode[] {
 
   for (const { tag, pages } of tags) {
     const segments = tag.split('/').filter(Boolean);
+    if (segments.length > MAX_LEVELS) segments.push(segments.splice(MAX_LEVELS - 1).join('/'));
     let parent: TagNode | undefined;
     let path = '';
     for (const segment of segments) {

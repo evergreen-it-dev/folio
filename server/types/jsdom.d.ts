@@ -71,6 +71,7 @@ declare module 'jsdom' {
     body: DomElement;
     createElement(tag: string): DomElement;
     createTextNode(text: string): DomNode;
+    createTreeWalker(root: DomNode): { nextNode(): DomNode | null };
     getElementById(id: string): DomElement | null;
     querySelectorAll<T extends DomElement = DomElement>(selector: string): ArrayLike<T>;
   }

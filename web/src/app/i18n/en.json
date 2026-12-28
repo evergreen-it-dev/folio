@@ -253,6 +253,7 @@
     "pageSlugTaken": "A page with this address already exists in this folder.",
     "pageExistsAtDestination": "The destination folder already has a page with this name.",
     "emailTaken": "A user with this email already exists.",
+    "accountEmailChanged": "The address of this account has changed. Check the new one.",
     "usernameTaken": "That username is already taken.",
     "spaceSlugTaken": "A space with this address already exists.",
     "groupSlugTaken": "A group with this address already exists.",
@@ -1360,6 +1361,14 @@
       "deactivate": "Deactivate",
       "deactivateTitle": "Deactivate {{name}}?",
       "deactivateBody": "They will be signed out and will not be able to sign in until reactivated.",
+      "filterUnconfirmed": "Unconfirmed address",
+      "emailUnconfirmed": "Address not confirmed: single sign-on is not linked to this account.",
+      "confirmEmail": "Confirm address",
+      "confirmEmailNamed": "Confirm address {{email}}",
+      "confirmEmailTitle": "Confirm {{email}}?",
+      "confirmEmailBody": "You confirm that this address belongs to {{name}}, who uses this account. Whoever signs in with it through your identity provider will then open this account.",
+      "confirmEmailWarning": "Ask the person first. If somebody else made the account, do not confirm it: their password, sessions and API tokens would keep working next to the owner of the address.",
+      "confirmEmailFailed": "Could not confirm the address",
       "groups": "Groups"
     },
     "groups": {
@@ -1560,7 +1569,6 @@
       "busy": "The assistant is busy with another request.",
       "fix": "Fix with Agent",
       "fixHint": "Hands these findings to Agent mode, which edits the page",
-      "checkDisplay": "Check against writing rules: {{title}}",
       "fixDisplay": "Fix with Agent: apply the suggested rewrites"
     },
     "settings": {
@@ -2985,6 +2993,7 @@
       "user_admin_grant": "Instance administrator right granted",
       "user_admin_revoke": "Instance administrator right removed",
       "user_password_set": "Password set",
+      "user_email_confirmed": "Address confirmed by an administrator",
       "user_cursor_connected": "Cursor connected",
       "user_cursor_disconnected": "Cursor disconnected",
       "user_assistant_provider_connected": "Assistant provider connected",

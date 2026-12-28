@@ -33,10 +33,11 @@ function compileEntry(entry: string): CompiledEntry | null {
   if (normalized === null) return null; // a malformed stored value must never abort a scan
   const dirOnly = normalized.endsWith('/');
   const name = dirOnly ? normalized.slice(0, -1) : normalized;
-  const source = name
-    .split('*')
-    .map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&'))
-    .join('[^/]*');
+  const [first, ...rest] = name.split('*').map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&'));
+  const last = rest.pop();
+  // Each part is taken at its first place and kept there (a lookahead is not entered again): `[^/]*` for each `*` tries every combination.
+  const middle = rest.map((part, i) => `(?=([^/]*?${part}))\\${i + 1}`).join('');
+  const source = first + middle + (last === undefined ? '' : `[^/]*${last}`);
   return { dirOnly, re: new RegExp(`^${source}$`, 'i') };
 }
 

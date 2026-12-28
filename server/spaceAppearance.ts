@@ -44,7 +44,7 @@ import {
   type SiteSettings,
   type SpaceAppearanceResponse,
 } from '../shared/contracts.js';
-import { sanitizeSiteCss, siteAssetNameFromRef } from '../shared/siteCss.js';
+import { replaceCssUrls, sanitizeSiteCss, siteAssetNameFromRef } from '../shared/siteCss.js';
 import { withSpaceLock } from './db/redis.js';
 import { ensureSidecarDirs } from './propsSidecar.js';
 import { badRequest, conflict, HttpError, notFound } from './errors.js';
@@ -409,7 +409,8 @@ export async function readPdfChromeSource(space: string): Promise<PdfChromeSourc
   return { css: c.value, headerHtml: h.value, footerHtml: f.value, cssSource: c.source, headerSource: h.source, footerSource: f.source };
 }
 
-const IMG_SRC_ATTR_RE = /(<img\b[^>]*?\ssrc\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
+// `(?!<img\b)`: a tag that is not closed ends at the next one. Without it, each `<img` is scanned to the end.
+const IMG_SRC_ATTR_RE = /(<img\b(?:(?!<img\b)[^>])*?\ssrc\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
 
 /** `<img src="logo.png">` (a `.folio/assets/` name) → the asset as a `data:` URI; other srcs untouched. */
 export async function inlineAssetImages(space: string, html: string): Promise<string> {
@@ -431,25 +432,24 @@ export async function inlineAssetImages(space: string, html: string): Promise<st
   });
 }
 
-const CSS_URL_RE = /url\(\s*(['"]?)([^'")]*)\1\s*\)/gi;
-
 /** `url(logo.png)` / `url(assets/font.woff2)` in an already sanitized print stylesheet → `data:` URIs from `.folio/assets/`. */
 export async function inlineAssetUrlsInCss(space: string, css: string): Promise<string> {
   const names = new Set<string>();
-  for (const m of css.matchAll(CSS_URL_RE)) {
-    const name = siteAssetNameFromRef(m[2]);
+  replaceCssUrls(css, (target) => {
+    const name = siteAssetNameFromRef(target);
     if (name) names.add(name);
-  }
+    return undefined;
+  });
   if (names.size === 0) return css;
   const uris = new Map<string, string>();
   for (const name of names) {
     const uri = await assetDataUri(space, name);
     if (uri) uris.set(name, uri);
   }
-  return css.replace(CSS_URL_RE, (whole, _q: string, target: string) => {
+  return replaceCssUrls(css, (target) => {
     const name = siteAssetNameFromRef(target);
     const uri = name ? uris.get(name) : undefined;
-    return uri ? `url("${uri}")` : whole;
+    return uri ? `url("${uri}")` : undefined;
   });
 }
 
@@ -593,17 +593,19 @@ export async function readAppearance(space: string): Promise<SpaceAppearanceResp
 /** A planned change, by path relative to the content root: text/bytes to write, null to delete. */
 type Plan = Map<string, string | Buffer | null>;
 
-const DATA_IMG_RE = /(<img\b[^>]*?\ssrc\s*=\s*)(["'])data:(image\/(?:png|jpeg|jpg|gif|webp|svg\+xml));base64,([A-Za-z0-9+/=\s]+)\2/gi;
+const DATA_IMG_RE = /(<img\b(?:(?!<img\b)[^>])*?\ssrc\s*=\s*)(["'])data:(image\/(?:png|jpeg|jpg|gif|webp|svg\+xml));base64,([A-Za-z0-9+/=\s]+)\2/gi;
 const DATA_EXT: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'image/svg+xml': 'svg' };
 
 interface AssetPool {
   /** name -> bytes of every asset (existing on disk + planned), for dedupe and naming. */
   byName: Map<string, Buffer | null>;
   bySha: Map<string, string>;
+  /** Extension -> the first number for `pdf-image-N` that may be free. */
+  nextImage: Map<string, number>;
 }
 
 async function loadAssetPool(space: string): Promise<AssetPool> {
-  const pool: AssetPool = { byName: new Map(), bySha: new Map() };
+  const pool: AssetPool = { byName: new Map(), bySha: new Map(), nextImage: new Map() };
   for (const entry of await listAssetEntries(space)) {
     const bytes = await fs.readFile(path.join(assetsDirAbs(space), entry.name)).catch(() => null);
     pool.byName.set(entry.name, bytes);
@@ -625,8 +627,9 @@ function extractDataImages(html: string, pool: AssetPool, plan: Plan): string {
     const digest = sha1(bytes);
     let name = pool.bySha.get(digest);
     if (!name) {
-      let n = 1;
+      let n = pool.nextImage.get(ext) ?? 1;
       while (pool.byName.has(`pdf-image-${n}.${ext}`)) n++;
+      pool.nextImage.set(ext, n);
       const candidate = `pdf-image-${n}.${ext}`;
       if (!verifiedAssetType(candidate, bytes)) return whole;
       name = candidate;

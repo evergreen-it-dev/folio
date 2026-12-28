@@ -68,6 +68,7 @@
       "added": "Added by",
       "edited": "Last edited by",
       "unknown": "Author unknown",
+      "guest": "guest",
       "reactions": "Reactions"
     },
     "reload": "Retry",

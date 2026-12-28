@@ -24,7 +24,8 @@
  *   <!-- folio:table:end -->
  *   <tail — free prose, preserved byte-for-byte>
  *
- * `head`/`tail` are stored and reproduced as opaque, verbatim strings — this
+ * `head`/`tail` are stored and reproduced as opaque, verbatim strings (but for
+ * a line that is itself a marker, see proseWithoutMarkers) — this
  * module never reformats user prose. `parseTableFile` always produces a
  * `head` that is either '' or ends with '\n' (it is exactly the text before
  * the begin-marker's own line, which by construction ends where that line's
@@ -132,6 +133,20 @@ function writeCell(text: string): string {
   return text.replace(/\r\n|\r|\n/g, '<br>').replace(/\|/g, '\\|');
 }
 
+/**
+ * Prose may spell a marker of this format (a table file pasted into the text above the table) or of a git conflict.
+ * As typed it would make the file unreadable, or hold it for an unresolved merge, so such a line is changed a little:
+ * a comment stays an invisible comment, a conflict mark gets a Markdown escape.
+ */
+function proseWithoutMarkers(text: string): string {
+  const lines = text.replace(/(^|\n)(?=(?:<<<<<<<|>>>>>>>) )/g, '$1\\');
+  if (!lines.includes('<!-- folio:table:')) return lines;
+  return lines
+    .split('\n')
+    .map((line) => ([BEGIN_MARKER, END_MARKER].includes(line.trim()) ? line.replace('folio:table:', 'folio:table ') : line))
+    .join('\n');
+}
+
 // ---------- marker location ----------
 
 interface MarkerMatch {
@@ -176,7 +191,7 @@ export function parseTableFile(raw: string): TableDoc | TableParseError {
 
   let parsed: { data: Record<string, unknown>; content: string };
   try {
-    parsed = matter(raw);
+    parsed = matter(raw, {});
   } catch (err) {
     return parseError('Malformed YAML frontmatter', err);
   }
@@ -245,13 +260,18 @@ export function parseTableFile(raw: string): TableDoc | TableParseError {
   }
 
   const expectedCellCount = columns.length + (rowIds === 'column' ? 1 : 0);
-  const headerCells = splitRowCells(tableLines[0]);
+  // A row of a table without columns and ids is one empty cell, not none.
+  const cellsOf = (line: string): string[] => {
+    const cells = splitRowCells(line);
+    return expectedCellCount === 0 && cells.length === 1 && cells[0] === '' ? [] : cells;
+  };
+  const headerCells = cellsOf(tableLines[0]);
   if (headerCells.length !== expectedCellCount) {
     return parseError(
       `Header row has ${headerCells.length} cell(s), expected ${expectedCellCount} (${columns.length} column(s)${rowIds === 'column' ? ' + id' : ''})`,
     );
   }
-  const sepCells = splitRowCells(tableLines[1]);
+  const sepCells = cellsOf(tableLines[1]);
   if (sepCells.length !== expectedCellCount) {
     return parseError(`Separator row has ${sepCells.length} cell(s), expected ${expectedCellCount}`);
   }
@@ -259,7 +279,7 @@ export function parseTableFile(raw: string): TableDoc | TableParseError {
   const dataLines = tableLines.slice(2);
   const rows: TableRow[] = [];
   for (let i = 0; i < dataLines.length; i++) {
-    const cells = splitRowCells(dataLines[i]);
+    const cells = cellsOf(dataLines[i]);
     if (cells.length !== expectedCellCount) {
       return parseError(`Row ${i + 1} has ${cells.length} cell(s), expected ${expectedCellCount} — refusing to drop data silently`);
     }
@@ -335,11 +355,13 @@ export function serializeTableFile(doc: TableDoc): string {
   const sepLine = `| ${sepCells.join(' | ')} |`;
   const tableLines = [headerLine, sepLine, ...dataLines];
 
-  const body = `${doc.head}${BEGIN_MARKER}\n\n${tableLines.join('\n')}\n\n${END_MARKER}\n${doc.tail}`;
+  const body = `${proseWithoutMarkers(doc.head)}${BEGIN_MARKER}\n\n${tableLines.join('\n')}\n\n${END_MARKER}\n${proseWithoutMarkers(doc.tail)}`;
 
   // `lineWidth: -1` disables js-yaml's default 80-col folding of long scalars
   // (column `description`, long select-option labels) — folding is lossless
   // for parsing, but keeping it off avoids any risk of a folding edge case
   // (leading/trailing whitespace inside a folded block) affecting round-trip.
-  return matter.stringify(body, frontmatter, { lineWidth: -1 } as Parameters<typeof matter.stringify>[2]);
+  // The body goes below the block by itself: text that starts with a `---` of its own would be taken for another block.
+  const block = matter.stringify('', frontmatter, { lineWidth: -1 } as Parameters<typeof matter.stringify>[2]);
+  return `${block.trimEnd()}\n${body}${body.endsWith('\n') ? '' : '\n'}`;
 }

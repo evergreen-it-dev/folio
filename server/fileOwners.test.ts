@@ -263,7 +263,7 @@ describe('a file belongs to a page', { timeout: 60_000 }, () => {
     expect(await status(space, file, mallory)).toBe(404);
     expect(await status(space, file, friend)).toBe(404);
     expect(await status(space, file, owner)).toBe(200);
-    await storage.createPage({ space, parentPath: '', title: 'Again', kind: 'doc', id: h.id });
+    await expect(storage.createPage({ space, parentPath: '', title: 'Again', kind: 'doc', id: h.id })).rejects.toThrow('already exists');
     expect(await status(space, file, mallory)).toBe(404);
   });
 

@@ -40,9 +40,13 @@ export function resolveRelativePath(pagePath: string, relPath: string): string {
   return stack.join('/');
 }
 
-/** True for URLs with an explicit scheme (http:, mailto:, ...) or protocol-relative ("//host/..."). */
+/**
+ * True for URLs with an explicit scheme (http:, mailto:, ...) or protocol-relative ("//host/..."), as a browser reads
+ * them: it takes a backslash for a slash, drops tabs and newlines, and skips blanks and control characters in front.
+ */
 export function isExternalUrl(href: string): boolean {
-  return /^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith('//');
+  // eslint-disable-next-line no-control-regex
+  return /^[\0- ]*(?:[a-z][a-z0-9+.-]*:|[\\/]{2})/i.test(href.replace(/[\t\n\r]/g, ''));
 }
 
 /** Splits a query/fragment off a relative URL, e.g. "./x.md#sec?y=1" -> { path: "./x.md", hash: "#sec?y=1" }. */

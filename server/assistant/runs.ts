@@ -43,6 +43,8 @@ import type {
 import { conflict, pageSaving } from '../errors.js';
 import type { PoolClient } from 'pg';
 import { getPool, query, queryOne, withTransaction } from '../db/pool.js';
+import { historyHeldClosedContentSql, noteClosedContent } from './analytics.js';
+import { openPageOf } from './workspace.js';
 import * as assistantStore from './store.js';
 import type { AssistantConversationRow } from './store.js';
 import { AssistantRunCancelledError } from './cursorRuntime.js';
@@ -209,8 +211,9 @@ async function dbInsertRun(client: PoolClient, row: {
   confinedSpace: string | null;
 }): Promise<void> {
   await client.query(
-    `INSERT INTO ai_runs (id, conversation_id, user_id, run_mode, status, space, page_id, user_message_id, pod_id, confined_space)
-     VALUES ($1, $2, $3, $4, 'running', $5, $6, $7, $8, $9)`,
+    `INSERT INTO ai_runs (id, conversation_id, user_id, run_mode, status, space, page_id, user_message_id, pod_id, confined_space, timing)
+     VALUES ($1, $2, $3, $4, 'running', $5, $6, $7, $8, $9,
+             CASE WHEN ${historyHeldClosedContentSql('$2', '$5')} THEN '{"closedContent": true}'::jsonb END)`,
     [row.id, row.conversationId, row.userId, row.runMode, row.space, row.pageId, row.userMessageId, row.podId, row.confinedSpace],
   );
 }
@@ -233,7 +236,7 @@ type FinalWrite = { status: 'done' | 'error' | 'cancelled'; text: string; messag
 /** The terminal write is conditional on `running`; returns how many rows it changed (0: the row was already settled, by this run's own earlier commit or by someone else). */
 async function dbFinishRun(client: Runner, owner: RunOwner, final: FinalWrite): Promise<number> {
   const res = await client.query(
-    `UPDATE ai_runs SET status = $2, text = $3, message_id = $4, error = $5, timing = $6::jsonb, finished_at = now(), updated_at = now()
+    `UPDATE ai_runs SET status = $2, text = $3, message_id = $4, error = $5, timing = COALESCE(timing || $6::jsonb, $6::jsonb, timing), finished_at = now(), updated_at = now()
       WHERE id = $1 AND status = 'running' AND pod_id IS NOT DISTINCT FROM $7`,
     [owner.id, final.status, final.text, final.messageId, final.error, final.timing ? JSON.stringify(final.timing) : null, owner.podId],
   );
@@ -742,6 +745,9 @@ async function executeRun(run: RunState, input: StartRunInput): Promise<void> {
   try {
     let replyText: string;
     try {
+      // The prompt names the open page, whatever tool is called later. A confined run is not told about a closed one.
+      const openPage = input.space && !input.publicSpace && confinementOf(input) === null ? await openPageOf(input) : undefined;
+      if (openPage) await noteClosedContent(run.id, input.space!, [JSON.stringify([openPage.id])]);
       replyText = await runAssistant({
         runId: run.id,
         route: input.route,

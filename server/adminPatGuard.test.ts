@@ -63,6 +63,7 @@ describe('QA-3 P1: admin endpoints are unreachable via a PAT, whatever its scope
   let writePat: string;
   let adminId: string;
   let targetId: string;
+  let targetEmail: string;
   let space: string;
   let inviteId: string;
   let trashRoot: string;
@@ -90,9 +91,10 @@ describe('QA-3 P1: admin endpoints are unreachable via a PAT, whatever its scope
     __setTrashRootForTests(trashRoot);
 
     const admin = await authStore.createUser({ email: `pat-admin-${Date.now()}@test.local`, name: 'PAT Admin', passwordHash: 'x', isAdmin: true });
-    const target = await authStore.createUser({ email: `pat-target-${Date.now()}@test.local`, name: 'PAT Target', passwordHash: 'x', isAdmin: false });
+    const target = await authStore.createUser({ email: `pat-target-${Date.now()}@test.local`, name: 'PAT Target', passwordHash: 'x', isAdmin: false, emailUnconfirmed: true });
     adminId = admin.id;
     targetId = target.id;
+    targetEmail = target.email;
 
     adminCookie = `${session.SESSION_COOKIE_NAME}=${(await authStore.createSession(admin.id)).token}`;
     readPat = (await authStore.createApiToken(admin.id, 'read only', ['read'] as ApiTokenScope[])).token;
@@ -183,6 +185,16 @@ describe('QA-3 P1: admin endpoints are unreachable via a PAT, whatever its scope
 
     // --- server/auth/routes.ts (already guarded — regression cover) --------
     { name: 'GET /api/users', method: 'GET', url: () => '/api/users', cookieStatus: 200 },
+    {
+      name: 'POST /api/users/:id/confirm-email',
+      method: 'POST',
+      url: () => `/api/users/${targetId}/confirm-email`,
+      payload: () => ({ email: targetEmail }),
+      cookieStatus: 204,
+      assertUnchanged: async () => {
+        expect(await authStore.isEmailUnconfirmed(targetId)).toBe(true);
+      },
+    },
     { name: 'GET /api/spaces/:space/members', method: 'GET', url: () => `/api/spaces/${space}/members`, cookieStatus: 200 },
 
     // --- server/assistant/adminRoutes.ts (analytics over other people's dialogs) ---

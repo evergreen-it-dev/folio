@@ -17,6 +17,8 @@ import rehypeStringify from 'rehype-stringify';
 import { renderMarkdownToHtml } from './pipeline';
 import { folioSanitizeSchema } from './sanitizeSchema';
 import { cellHasList } from './tableSyntax';
+import { createTableIndexCursor } from './tables';
+import { renderChatMarkdown } from '../app/assistant/chatMarkdown';
 
 const opts = { space: 'engineering', pagePath: 'notes/tables.md' };
 
@@ -441,5 +443,25 @@ describe('renderMarkdownToHtml: lists inside cells', () => {
   // an em-dash mid-sentence all come out exactly as they went in.
   it('does not touch a cell that has no items, line breaks and dashes included', () => {
     expect(html).toContain('<td>Line <strong>one</strong><br>-5 degrees — and that is it</td>');
+  });
+});
+
+describe('a wide table with short rows', () => {
+  const wide = (columns: number, rows: number) => `${'|a'.repeat(columns)}|\n${'|-'.repeat(columns)}|\n${'|b|\n'.repeat(rows)}`;
+  const cells = (html: string) => html.split('<td').length - 1;
+
+  it('is not filled up with cells far beyond its text', () => {
+    expect(cells(renderMarkdownToHtml(wide(800, 200), opts))).toBe(200);
+    expect(cells(renderMarkdownToHtml(wide(10, 200), opts))).toBe(2_000); // an ordinary one is
+  });
+
+  it('counts for the page, not for each segment of it', () => {
+    const cursor = createTableIndexCursor();
+    const segment = () => cells(renderMarkdownToHtml(wide(140, 100), opts, undefined, cursor));
+    expect([segment(), segment()]).toEqual([14_000, 100]);
+  });
+
+  it('is not filled up in a chat reply either', () => {
+    expect(cells(renderChatMarkdown(wide(800, 200)))).toBe(200);
   });
 });

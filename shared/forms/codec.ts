@@ -12,6 +12,7 @@
  *   version: 1
  *   id: <ulid>
  *   table: relative/path/to/data.table.md   # space-root-relative, POSIX
+ *   tableId: <ulid>                         # optional, written by the server
  *   title: ...
  *   description: ...                        # optional
  *   public: false
@@ -24,7 +25,8 @@
  * file's own directory): it survives either file being moved WITHIN the
  * same space without becoming a dangling relative path, at the cost of
  * going stale on a cross-space copy — see server/storage.ts's form copy
- * path for that documented trade-off.
+ * path for that documented trade-off. `tableId` goes before it: to give a
+ * form another table by hand, take `tableId` out as well.
  *
  * BUGFIX (post-merge, owner repro: a just-created form's own page showed
  * "Malformed YAML frontmatter" — every time, 100% reproducible): this
@@ -51,6 +53,7 @@
  */
 import * as yamlModule from 'js-yaml';
 import { formFieldSchema, type FormDoc, type FormField } from '../contracts.js';
+import { loadYaml } from '../yamlLimits.js';
 
 // js-yaml is CJS; cjs-module-lexer's ESM named-export detection is
 // Node-version-dependent (see shared/tables/yaml.ts's own doc comment for
@@ -111,7 +114,7 @@ export function parseFormFile(raw: string): FormDoc | FormParseError {
 
   let data: unknown;
   try {
-    data = yamlText.trim() === '' ? {} : yaml.load(yamlText);
+    data = yamlText.trim() === '' ? {} : loadYaml(yaml.load, yamlText);
   } catch (err) {
     return parseError('Malformed YAML frontmatter', err);
   }
@@ -144,6 +147,7 @@ export function parseFormFile(raw: string): FormDoc | FormParseError {
   return {
     meta: { id: fm.id, version: 1 },
     table: fm.table,
+    ...(typeof fm.tableId === 'string' && fm.tableId ? { tableId: fm.tableId } : {}),
     title: fm.title,
     description: typeof fm.description === 'string' && fm.description.trim() ? fm.description : undefined,
     public: fm.public === true,
@@ -167,6 +171,7 @@ export function serializeFormFile(doc: FormDoc): string {
       version: doc.meta.version,
       id: doc.meta.id,
       table: doc.table,
+      tableId: doc.tableId,
       title: doc.title,
       description: doc.description,
       public: doc.public,

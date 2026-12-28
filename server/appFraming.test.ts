@@ -17,6 +17,12 @@ describe('appShellFramingCsp', () => {
     expect(appShellFramingCsp('/', { slug: 'docs', name: 'Docs', hostMode: true })).toBeUndefined();
   });
 
+  it('keeps the policy at /share without a token, which the client opens as the signed-in app', () => {
+    expect(appShellFramingCsp('/share', undefined)).toBeDefined();
+    expect(appShellFramingCsp('/share/', undefined)).toBeDefined();
+    expect(appShellFramingCsp('/share//x', undefined)).toBeDefined();
+  });
+
   it('does not treat lookalike prefixes as exempt', () => {
     expect(appShellFramingCsp('/publication', undefined)).toBeDefined();
     expect(appShellFramingCsp('/sharex', undefined)).toBeDefined();

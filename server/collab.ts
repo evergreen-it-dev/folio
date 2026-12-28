@@ -29,6 +29,7 @@ import * as syncProtocol from 'y-protocols/sync';
 import * as storage from './storage.js';
 import * as session from './auth/session.js';
 import * as gitSync from './gitSync.js';
+import { guestArrives, guestLeaves, rememberGuest, rewritingLinks } from './guestLinks.js';
 import { translitSlug } from './translit.js';
 import * as links from './links.js';
 import * as pageIndex from './indexV2/store.js';
@@ -62,11 +63,13 @@ import {
   serializeTableFile,
   type RankRequest,
 } from '../shared/tables/index.js';
-import { decodeScenePayload, extractScenePayload, renderSceneSvg } from './confluenceWhiteboard.js';
+import { decodeScenePayload, encodeScenePayload, extractScenePayload, renderSceneSvg, SceneTooLargeError } from './confluenceWhiteboard.js';
 import { orderBoardElements, placeBoundTexts, withBoardIndexes } from './boardOrder.js';
 import type { ExcalidrawElement, ExcalidrawScene } from './confluenceWhiteboard.js';
 import { trackConnection } from './liveConnections.js';
+import { serveShownRoom } from './shownRoom.js';
 import * as cluster from './cluster/index.js';
+import { frameNestsTooDeep, nestsTooDeep, withoutDeepTypes } from './updateDepth.js';
 import { readRepoTextFile } from './cluster/lateWrite.js';
 
 interface PersistenceHooks {
@@ -1019,6 +1022,16 @@ export async function persistDoc(docName: string, ydoc: Y.Doc): Promise<boolean>
     } catch (err) {
       // eslint-disable-next-line no-console
       console.error(`[collab] failed to persist board ${docName}:`, err);
+      // The file is behind, the drawing must not be lost with the room: the next open resumes the snapshot.
+      if (superseded(docName, ydoc) || !isBoardYDocSeeded(docName)) return true;
+      try {
+        await storeSnapshot(docName, ydoc);
+      } catch (snapErr) {
+        // eslint-disable-next-line no-console
+        console.error(`[collab] ALSO failed to store the snapshot of board ${docName}:`, snapErr);
+        keepIfFinalSave(docName, ydoc);
+        return false;
+      }
     }
     return true;
   }
@@ -1331,6 +1344,20 @@ export async function loadSnapshotRow(
   return row ? { snapshot: new Uint8Array(row.snapshot), fileBodySha256: row.file_body_sha256, pendingFileSha256: row.pending_file_sha256 } : undefined;
 }
 
+/** A state stored before such updates were refused (updateDepth.ts): loaded as it is, the page might never open again. */
+function loadableState(docName: string, state: Uint8Array): Uint8Array;
+function loadableState(docName: string, state: Uint8Array | undefined): Uint8Array | undefined;
+function loadableState(docName: string, state: Uint8Array | undefined): Uint8Array | undefined {
+  if (!state || !nestsTooDeep(state)) return state;
+  // eslint-disable-next-line no-console
+  console.error(`[collab] the stored state of ${docName} nests too deep; loading it without those parts`);
+  try {
+    return withoutDeepTypes(state);
+  } catch {
+    return state; // not something to take apart; Yjs may still load it, and what waits in it is dropped
+  }
+}
+
 /**
  * Persists a doc's full Yjs state. encodeStateAsUpdate() is already a
  * compact MERGED snapshot (not an ever-growing update log), so a plain
@@ -1424,14 +1451,17 @@ const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
  * file (see its doc comment — static Y.* calls must go through the copy that
  * constructed the doc). Only instance methods read it afterwards, which are
  * safe for either copy.
+ *
+ * The shapes of a board are signed as `author`'s, whatever the client says: only then is the snapshot not its own bytes.
  */
-export function decodeClientState(kind: PageKind, base64: string): DecodedClientState {
+export function decodeClientState(kind: PageKind, base64: string, author: string): DecodedClientState {
   // Buffer.from(_, 'base64') never fails — it silently skips characters it does not
   // understand — so garbage has to be rejected up front, before it decodes to
   // "something".
   if (!base64 || !BASE64_RE.test(base64) || base64.length % 4 === 1) throw badRequest('ydocState is not valid base64');
   const snapshot = new Uint8Array(Buffer.from(base64, 'base64'));
 
+  if (nestsTooDeep(snapshot)) throw badRequest('ydocState is not a valid Yjs update');
   const ydoc = new Y.Doc();
   try {
     try {
@@ -1447,14 +1477,16 @@ export function decodeClientState(kind: PageKind, base64: string): DecodedClient
     if (kind === 'doc') return { docBody: ydoc.getText('content').toString(), snapshot };
     if (kind === 'board') {
       let scene: ExcalidrawScene;
+      let signed: Uint8Array = snapshot;
       try {
+        if (signWholeBoard(ydoc, author)) signed = yEngineFor(ydoc).encodeStateAsUpdate(ydoc);
         scene = boardSceneFromYDoc(ydoc);
       } catch {
         throw badRequest('ydocState does not hold a board');
       }
       // No elements at all (tombstones count — they are elements the room keeps): a board
       // that was created and never drawn on. The blank starter file is the right file.
-      return { boardSvg: scene.elements.length > 0 ? renderSceneSvg(scene) : undefined, snapshot };
+      return { boardSvg: scene.elements.length > 0 ? renderSceneSvg(scene) : undefined, snapshot: signed };
     }
     return { snapshot };
   } finally {
@@ -1784,6 +1816,177 @@ function cellFromY(col: TableColumn, raw: unknown): TableCellValue {
   }
   if (raw === undefined) return null;
   return raw as TableCellValue;
+}
+
+// ---------------------------------------------------------------------------
+// Malformed content
+//
+// Whoever may edit can put anything Yjs can carry into the room, and one piece the readers cannot take used to stop
+// every later save. So the room never keeps it: what a socket writes is checked at once (guardTableWrites), and a
+// stored state when it is loaded. A field goes back to what it was; what cannot be repaired is taken out.
+// ---------------------------------------------------------------------------
+
+const TABLE_REPAIR_ORIGIN = 'folio:table:repair';
+
+/** What a map held under a key before the change that is being checked. */
+type OldValue = (key: string) => unknown;
+const nothingOld: OldValue = () => undefined;
+
+/** `undefined` for what JSON cannot hold, and so neither the file nor the API. */
+function jsonFromY(value: unknown): unknown {
+  try {
+    const plain = plainOf(value);
+    return isPlainJson(plain) ? plain : undefined;
+  } catch {
+    return undefined; // Yjs types nested too deep to be read
+  }
+}
+
+/** Makes the fields of a column or a view valid. False when that is not possible. */
+function repairFields(
+  m: YMapAny,
+  schema: typeof tableColumnSchema | typeof tableViewSchema,
+  old: OldValue,
+  fallback: (key: string) => unknown,
+): boolean {
+  // Who a column or a view is never changes: under the id of another one the two would be mixed up.
+  if (typeof old('id') === 'string' && old('id') !== m.get('id')) m.set('id', old('id'));
+  const shape = schema.shape as Record<string, { safeParse: (value: unknown) => { success: boolean } }>;
+  const valid = (key: string, value: unknown) => shape[key].safeParse(value).success;
+  for (const key of Object.keys(shape)) {
+    const value = jsonFromY(m.get(key));
+    if (valid(key, value) && (value !== undefined || !m.has(key))) continue;
+    const next = [jsonFromY(old(key)), fallback(key)].find((candidate) => candidate !== undefined && valid(key, candidate));
+    if (next !== undefined) m.set(key, next);
+    else if (valid(key, undefined)) m.delete(key);
+    else return false;
+  }
+  return true;
+}
+
+function repairColumn(E: typeof Y, m: YMapAny, old: OldValue): boolean {
+  const options = m.has('options') ? jsonFromY(m.get('options')) : undefined;
+  if (m.has('options') && !(isYArray(m.get('options')) && tableColumnSchema.shape.options.safeParse(options).success)) {
+    const kept = (Array.isArray(options) ? options : []).flatMap((option) => {
+      const parsed = tableColumnSchema.shape.options.safeParse([option]);
+      return parsed.success ? parsed.data! : [];
+    });
+    applyColumnFields(E, m, { options: kept });
+  }
+  return repairFields(m, tableColumnSchema, old, (key) => (key === 'name' ? m.get('id') : key === 'type' ? 'text' : undefined));
+}
+
+const repairView = (m: YMapAny, old: OldValue): boolean =>
+  repairFields(m, tableViewSchema, old, (key) => (key === 'name' ? m.get('id') || 'view' : undefined));
+
+function isCell(value: unknown): boolean {
+  if (value === null || value === undefined || isYText(value)) return true;
+  if (Array.isArray(value)) return value.every((item) => typeof item === 'string');
+  return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
+}
+
+const isRowId = (id: unknown): id is string => typeof id === 'string' && id.trim() !== '';
+
+function repairRow(m: YMapAny, keys: Iterable<string>, old: OldValue): boolean {
+  const id = old('id');
+  if (isRowId(id) && id !== m.get('id')) m.set('id', id);
+  if (!isRowId(m.get('id'))) return false;
+  for (const key of [...keys]) {
+    if (key === 'id' || isCell(m.get(key))) continue;
+    const before = old(key);
+    // A text that was replaced is gone from the CRDT; only a plain value can be put back.
+    if (before !== undefined && !isYText(before) && isCell(before)) m.set(key, before);
+    else m.delete(key);
+  }
+  return true;
+}
+
+function repairList(list: Y.Array<YMapAny>, repair: (m: YMapAny) => boolean): void {
+  const items: unknown[] = list.toArray();
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (!isYMap(item) || !repair(item)) list.delete(i, 1);
+  }
+}
+
+/**
+ * One column per id: the file has the values of a row by column id, and those of a second column would replace the first
+ * one's when it is read. Of two, one that is not in `added` stays, else the first.
+ */
+function dropTwinColumns(columns: Y.Array<YMapAny>, added: ReadonlySet<unknown>): void {
+  const items = columns.toArray();
+  const kept = new Map<string, YMapAny>();
+  for (const m of items) {
+    const other = kept.get(idOf(m));
+    if (!other || (added.has(other) && !added.has(m))) kept.set(idOf(m), m);
+  }
+  if (kept.size === items.length) return;
+  for (let i = items.length - 1; i >= 0; i--) if (kept.get(idOf(items[i])) !== items[i]) columns.delete(i, 1);
+}
+
+/** The whole room, for a state that no socket guard has seen. */
+function repairTable(ydoc: Y.Doc): void {
+  const E = yEngineFor(ydoc);
+  const r = tableRoots(ydoc);
+  ydoc.transact(() => {
+    repairList(r.columns, (m) => repairColumn(E, m, nothingOld));
+    dropTwinColumns(r.columns, new Set());
+    repairList(r.views, (m) => repairView(m, nothingOld));
+    repairList(r.rows, (m) => repairRow(m, m.keys(), nothingOld));
+  }, TABLE_REPAIR_ORIGIN);
+}
+
+/** Repairs whatever the socket `conn` writes into an open table, right after each write. `meta` is the server's alone. */
+function guardTableWrites(ydoc: Y.Doc, conn: unknown): void {
+  const E = yEngineFor(ydoc);
+  const { meta, columns, views, rows } = tableRoots(ydoc);
+  type Event = Y.YEvent<Y.AbstractType<unknown>>;
+  const oldOf = (event: Event | undefined): OldValue => (key) => event?.changes.keys.get(key)?.oldValue;
+  const byTarget = (events: Event[]) => new Map<unknown, Event>(events.map((event) => [event.target, event]));
+
+  const onMeta = (event: Y.YMapEvent<unknown>, transaction: Y.Transaction) => {
+    if (transaction.origin !== conn) return;
+    const changed = [...event.changes.keys].filter(([key, { oldValue }]) => meta.get(key) !== oldValue || (oldValue === undefined && meta.has(key)));
+    if (changed.length === 0) return;
+    ydoc.transact(() => changed.forEach(([key, { oldValue }]) => (oldValue === undefined ? meta.delete(key) : meta.set(key, oldValue))), TABLE_REPAIR_ORIGIN);
+  };
+  const onColumns = (events: Event[], transaction: Y.Transaction) => {
+    if (transaction.origin !== conn) return;
+    const changed = byTarget(events);
+    const added = new Set((changed.get(columns)?.changes.delta ?? []).flatMap(({ insert }) => (Array.isArray(insert) ? (insert as unknown[]) : [])));
+    ydoc.transact(() => {
+      repairList(columns, (m) => repairColumn(E, m, oldOf(changed.get(m))));
+      dropTwinColumns(columns, added);
+    }, TABLE_REPAIR_ORIGIN);
+  };
+  const onViews = (events: Event[], transaction: Y.Transaction) => {
+    if (transaction.origin !== conn) return;
+    const changed = byTarget(events);
+    ydoc.transact(() => repairList(views, (m) => repairView(m, oldOf(changed.get(m)))), TABLE_REPAIR_ORIGIN);
+  };
+  // Only the rows that changed: a table may have 20,000 of them, and this runs on every keystroke.
+  const onRows = (events: Event[], transaction: Y.Transaction) => {
+    if (transaction.origin !== conn) return;
+    const written: [unknown, Iterable<string> | undefined, OldValue][] = [];
+    for (const event of events) {
+      const target: unknown = event.target;
+      if (target === rows) {
+        for (const { insert } of event.changes.delta) for (const item of Array.isArray(insert) ? insert : []) written.push([item, undefined, nothingOld]);
+      } else if (isYMap(target) && target.parent === (rows as unknown)) written.push([target, event.changes.keys.keys(), oldOf(event)]);
+    }
+    ydoc.transact(() => {
+      const junk = new Set<unknown>();
+      for (const [item, keys, old] of written) if (!isYMap(item) || !repairRow(item, keys ?? item.keys(), old)) junk.add(item);
+      if (junk.size > 0) repairList(rows, (m) => !junk.has(m));
+    }, TABLE_REPAIR_ORIGIN);
+  };
+  const deep = [[columns, onColumns], [views, onViews], [rows, onRows]] as unknown as [Y.AbstractType<unknown>, Parameters<Y.AbstractType<unknown>['observeDeep']>[0]][];
+  meta.observe(onMeta);
+  for (const [list, check] of deep) list.observeDeep(check);
+  (conn as MinimalEmitter).on('close', () => {
+    meta.unobserve(onMeta);
+    for (const [list, check] of deep) list.unobserveDeep(check);
+  });
 }
 
 /**
@@ -2402,7 +2605,8 @@ function tableWriteRefusal(docName: string, ydoc: Y.Doc, doc: TableDoc | undefin
  * silently resolve the conflict in the room's favour and drop the remote side.
  * Such a file waits for "Take the version from Git" (or a fix in git) instead.
  */
-const GIT_CONFLICT_MARKER_RE = /^(<<<<<<<|>>>>>>>) /m;
+// A line of a file, as git writes them: with the `m` flag a U+2028 in a cell would start one too.
+const GIT_CONFLICT_MARKER_RE = /(?:^|\n)(?:<<<<<<<|>>>>>>>) /;
 
 /** Table-kind branch of persistDoc: structured Y.Doc -> TableDoc -> storage.writeTableDoc. `false`: retry. */
 async function persistTableDoc(docName: string, ydoc: Y.Doc, entry: TableEntry): Promise<boolean> {
@@ -2421,11 +2625,22 @@ async function persistTableDoc(docName: string, ydoc: Y.Doc, entry: TableEntry):
   }
 
   let doc: TableDoc | undefined;
+  let serialized = '';
   let materializeError: unknown;
+  const materialize = () => {
+    const table = withSerializableProse(tableDocFromYDoc(ydoc));
+    serialized = serializeTableFile(table);
+    doc = table;
+  };
   try {
-    doc = withSerializableProse(tableDocFromYDoc(ydoc));
-  } catch (err) {
-    materializeError = err;
+    materialize();
+  } catch {
+    try {
+      repairTable(ydoc);
+      materialize();
+    } catch (err) {
+      materializeError = err;
+    }
   }
 
   const refusal = tableWriteRefusal(docName, ydoc, doc, file);
@@ -2436,9 +2651,17 @@ async function persistTableDoc(docName: string, ydoc: Y.Doc, entry: TableEntry):
         (materializeError ? ` (${String(materializeError)})` : '') +
         ' Refusing the write rather than replacing real data with a doc that cannot be trusted.',
     );
-    return true;
+    return materializeError ? storeSnapshotOnly(docName, ydoc) : true;
+  }
+  // A file that does not parse back would stop every later save, and the table would not open.
+  const pending = tableHash(serialized);
+  if (pending === undefined) {
+    // eslint-disable-next-line no-console
+    console.error(`[collab] refusing to persist table ${docName}: its file would not parse back.`);
+    return storeSnapshotOnly(docName, ydoc);
   }
 
+  const table = doc;
   if (isOverHardRowLimit(doc.rows.length)) {
     // eslint-disable-next-line no-console
     console.warn(`[collab] table ${docName} has ${doc.rows.length} rows, over the hard limit (spec §13).`);
@@ -2449,26 +2672,24 @@ async function persistTableDoc(docName: string, ydoc: Y.Doc, entry: TableEntry):
   // the auto-commit timer. The snapshot still gets stored — the CRDT moved
   // even when its serialization didn't.
   // Compared as the whole file would be written (order/icon and the page's own properties included, storage.composeTableFile).
-  const serialized = serializeTableFile(doc);
   const fresh = (await storage.getEntry(docName)) ?? entry;
   const changed = raw === undefined || storage.withTablePageFields(serialized, fresh.explicitOrder, fresh.icon, raw) !== raw;
 
   return persistInOrder(docName, ydoc, {
     label: 'table',
     space: entry.space,
-    // A table whose serialization does not parse back has no hash: null, never matched.
-    pending: tableHash(serialized) ?? null,
+    pending,
     writeFile: async () => {
       if (!changed) return false;
-      await storage.writeTableDoc(docName, doc);
+      await storage.writeTableDoc(docName, table);
       return true;
     },
-    reindex: async () => storage.indexTableDoc(await storage.requireEntry(docName), doc),
+    reindex: async () => storage.indexTableDoc(await storage.requireEntry(docName), table),
   });
 }
 
 /**
- * A table save that refuses to write its file because it does not parse still stores the room state:
+ * A table save that refuses to write its file because it does not parse, or would not, still stores the room state:
  * what was typed meanwhile would otherwise live only in memory. No pending hash: the file is not the room's, so
  * the next open lets it win by key (and backs the room text up). Only a seeded room is stored; an unseeded one
  * (opened on a file that did not parse) would replace a good snapshot with an empty one. `false`: the writer retries.
@@ -2503,8 +2724,9 @@ async function newerTableState(id: string, file: TableDoc): Promise<TableDoc | u
   if (!own) return undefined;
   const scratch = new Y.Doc();
   try {
-    yEngineFor(scratch).applyUpdate(scratch, state);
+    yEngineFor(scratch).applyUpdate(scratch, loadableState(id, state));
     if (!isTableYDocSeeded(scratch)) return undefined;
+    repairTable(scratch);
     const stored = withSerializableProse(tableDocFromYDoc(scratch));
     if (stored.meta.id !== file.meta.id) throw pageSaving();
     const hash = tableHash(serializeTableFile(stored));
@@ -2566,9 +2788,11 @@ async function bindTableState(docName: string, ydoc: Y.Doc, entry: TableEntry): 
   const { kept, fromClosed } = takeKeptState(docName, entry.space);
   // A load error fails the open, as for documents: seeding from the file would overwrite a newer stored state.
   const row = kept ? undefined : await loadSnapshotRow(docName);
-  const snapshot = kept?.state ?? row?.snapshot;
+  const snapshot = loadableState(docName, kept?.state ?? row?.snapshot);
   // yEngineFor, not the plain ESM `Y` import — see its doc comment up top.
   if (snapshot) yEngineFor(ydoc).applyUpdate(ydoc, snapshot);
+  dropPendingUpdates(ydoc);
+  repairTable(ydoc);
 
   const { doc: parsed, error } = await readTableFileState(entry);
   if (!parsed) {
@@ -3097,6 +3321,131 @@ function elementContent(el: ExcalidrawElement): Record<string, unknown> {
   return content;
 }
 
+/**
+ * `el` with the stamps of the history card (`stampAuthor` in web/src/diagrams/boardYdoc.ts) made true: whoever drew
+ * `previous` stays, the change is `author`'s. A guest has no id, so the name a guest's browser gives stays, after `guest:`.
+ */
+function signBoardElement(el: ExcalidrawElement, previous: ExcalidrawElement | undefined, author: string): ExcalidrawElement {
+  type Stamped = { customData?: Record<string, unknown> };
+  const { folioCreatedBy, folioCreatedAt, folioUpdatedBy, ...rest } = (el as Stamped).customData ?? {};
+  const isGuest = (id: unknown): id is string => typeof id === 'string' && id.startsWith('guest:');
+  const by = isGuest(author) && isGuest(folioUpdatedBy) ? folioUpdatedBy : author;
+  const made = previous ? ((previous as Stamped).customData ?? {}) : { folioCreatedBy: by, folioCreatedAt: folioCreatedAt ?? Date.now() };
+  if (folioCreatedBy === made.folioCreatedBy && folioCreatedAt === made.folioCreatedAt && folioUpdatedBy === by) return el;
+  const customData: Record<string, unknown> = { ...rest, folioUpdatedBy: by };
+  if (made.folioCreatedBy !== undefined) customData.folioCreatedBy = made.folioCreatedBy;
+  if (made.folioCreatedAt !== undefined) customData.folioCreatedAt = made.folioCreatedAt;
+  return { ...el, customData } as ExcalidrawElement;
+}
+
+/** signBoardElement for a scene that replaces `current`. A shape nobody changed keeps its stamps. */
+function signBoardScene(scene: ExcalidrawScene, current: { get(id: string): ExcalidrawElement | undefined }, author: string): ExcalidrawScene {
+  const elements = scene.elements.map((el) => {
+    const previous = current.get(el.id);
+    return previous && deepEquals(elementContent(previous), elementContent(el)) ? el : signBoardElement(el, previous, author);
+  });
+  return { ...scene, elements };
+}
+
+/** Plain JSON, not too deep: a nested Yjs type, a BigInt or bytes would make every later save of the board fail. */
+function isPlainJson(value: unknown, depth = 0): boolean {
+  if (value === null || value === undefined) return true;
+  if (typeof value !== 'object') return typeof value !== 'bigint';
+  if (depth > 100) return false;
+  if (Array.isArray(value)) return value.every((item) => isPlainJson(item, depth + 1));
+  return Object.getPrototypeOf(value) === Object.prototype && Object.values(value).every((item) => isPlainJson(item, depth + 1));
+}
+
+/** A shape under its own id. Under the key of another one it would reach the file with stamps nobody checked. */
+function isBoardShape(value: unknown, key: string): value is ExcalidrawElement {
+  return typeof value === 'object' && value !== null && (value as { id?: unknown }).id === key && isPlainJson(value);
+}
+
+/** A key can be there without a value (Yjs content of another kind): `get` alone would take it for deleted. */
+const isBoardValue = (value: unknown): boolean => value !== undefined && isPlainJson(value);
+
+/** Takes out of a stored or sent board what no board holds. True when there was something. */
+function dropBoardJunk(ydoc: Y.Doc): boolean {
+  const { elements, board, files } = boardRoots(ydoc);
+  const reactions = ydoc.getMap<unknown>('reactions');
+  const junk: [Y.Map<unknown>, string][] = [];
+  for (const key of elements.keys()) if (!isBoardShape(elements.get(key), key)) junk.push([elements as Y.Map<unknown>, key]);
+  for (const map of [board, files, reactions]) for (const key of map.keys()) if (!isBoardValue(map.get(key))) junk.push([map, key]);
+  if (junk.length > 0) ydoc.transact(() => junk.forEach(([map, key]) => map.delete(key)), BOARD_EDIT_ORIGIN);
+  return junk.length > 0;
+}
+
+/** A reaction is one key, `<element>|<emoji>|<person>` (web/src/diagrams/reactionsModel.ts). A guest has only a name, which their browser gives. */
+function isReactionOf(key: string, author: string): boolean {
+  const person = key.split('|').slice(2).join('|');
+  return person === author || (author.startsWith('guest:') && person.startsWith('guest:'));
+}
+
+/** Every shape of a new board that names an author is `author`'s, and so is every reaction. True when the board had to be changed for that. */
+function signWholeBoard(ydoc: Y.Doc, author: string): boolean {
+  let changed = dropBoardJunk(ydoc);
+  const { elements } = boardRoots(ydoc);
+  ydoc.transact(() => {
+    for (const [key, el] of [...elements.entries()]) {
+      const claims = Object.keys((el as { customData?: object }).customData ?? {});
+      const signed = claims.some((name) => name.startsWith('folio')) ? signBoardElement(el, undefined, author) : el;
+      if (signed === el) continue;
+      elements.set(key, signed);
+      changed = true;
+    }
+    const reactions = ydoc.getMap<unknown>('reactions');
+    for (const key of [...reactions.keys()]) {
+      if (isReactionOf(key, author)) continue;
+      reactions.delete(key);
+      changed = true;
+    }
+  }, BOARD_EDIT_ORIGIN);
+  return changed;
+}
+
+/** signBoardElement for whatever the socket `conn` writes into an open board. What no board holds is taken out again. */
+function signBoardWrites(ydoc: Y.Doc, conn: unknown, author: string): void {
+  const { elements, board, files } = boardRoots(ydoc);
+  const reactions = ydoc.getMap<unknown>('reactions');
+  const sign = (event: Y.YMapEvent<ExcalidrawElement>, transaction: Y.Transaction) => {
+    if (transaction.origin !== conn) return;
+    const signed: [string, ExcalidrawElement | undefined][] = [];
+    // `changes.keys`, not `keysChanged`: a write that lost against a concurrent one is not in it.
+    for (const [key, change] of event.changes.keys) {
+      const el = elements.get(key);
+      if (!elements.has(key)) continue; // deleted
+      const previous = isBoardShape(change.oldValue, key) ? change.oldValue : undefined;
+      if (!isBoardShape(el, key)) {
+        signed.push([key, previous]);
+        continue;
+      }
+      const next = signBoardElement(el, previous, author);
+      if (next !== el) signed.push([key, next]);
+    }
+    if (signed.length > 0) ydoc.transact(() => signed.forEach(([key, el]) => (el ? elements.set(key, el) : elements.delete(key))), BOARD_EDIT_ORIGIN);
+  };
+  const check = (event: Y.YMapEvent<unknown>, transaction: Y.Transaction) => {
+    if (transaction.origin !== conn) return;
+    const map = event.target;
+    const refused = [...event.changes.keys].filter(([key, { oldValue }]) => {
+      if (map === reactions && !isReactionOf(key, author)) return map.has(key) || isBoardValue(oldValue);
+      return map.has(key) && !isBoardValue(map.get(key));
+    });
+    if (refused.length === 0) return;
+    ydoc.transact(() => refused.forEach(([key, { oldValue }]) => (isBoardValue(oldValue) ? map.set(key, oldValue) : map.delete(key))), BOARD_EDIT_ORIGIN);
+  };
+  elements.observe(sign);
+  board.observe(check);
+  files.observe(check);
+  reactions.observe(check);
+  (conn as MinimalEmitter).on('close', () => {
+    elements.unobserve(sign);
+    board.unobserve(check);
+    files.unobserve(check);
+    reactions.unobserve(check);
+  });
+}
+
 /** Monotonic, in-process tombstone versionNonce — see applyAgentBoardScene. Doesn't need to be globally unique, only to differ from whatever the element already held. */
 let boardTombstoneNonce = 1;
 
@@ -3232,23 +3581,34 @@ function boardSceneFromYDoc(ydoc: Y.Doc): ExcalidrawScene {
 async function bindBoardState(docName: string, ydoc: Y.Doc, entry: BoardEntry): Promise<boolean> {
   // A state kept by a closing save that could not store it (persistDoc, page not found) is newer than the stored one.
   const { kept } = takeKeptState(docName, entry.space);
-  const snapshot = kept?.state ?? await loadSnapshot(docName).catch((err) => {
+  const row = kept ? undefined : await loadSnapshotRow(docName).catch((err) => {
     // eslint-disable-next-line no-console
     console.error(`[collab] failed to load snapshot for board ${docName}:`, err);
     return undefined;
   });
+  const snapshot = loadableState(docName, kept?.state ?? row?.snapshot);
   // yEngineFor, not the plain ESM `Y` import — see its doc comment up top.
   if (snapshot) yEngineFor(ydoc).applyUpdate(ydoc, snapshot);
+  // A snapshot carries the updates that waited in its room too (dropPendingUpdates).
+  dropPendingUpdates(ydoc);
+  dropBoardJunk(ydoc);
 
   let scene: ExcalidrawScene | undefined;
+  let fileScene: string | undefined;
   try {
     const svg = await storage.readBoardSvg(docName);
     const payload = extractScenePayload(svg);
+    fileScene = storage.boardSceneHash(payload);
     if (payload) scene = decodeScenePayload(payload);
   } catch (err) {
+    // A file too large to read opens only with the room that wrote it: by the hash of its last save, or, for a state stored
+    // without one, by what the room would write. Nobody may edit, and then replace, a drawing they do not see.
+    const own = () => [...(kept?.fileHashes ?? []), row?.fileBodySha256, storage.boardSceneHash(encodeScenePayload(boardSceneFromYDoc(ydoc)))];
+    if (err instanceof SceneTooLargeError && !own().includes(fileScene)) throw err;
     // eslint-disable-next-line no-console
     console.error(`[collab] failed to read board ${docName} for seeding:`, err);
   }
+  if (fileScene) roomFileHashes.set(ydoc, fileScene);
 
   const roots = boardRoots(ydoc);
   const blank = roots.elements.size === 0 && roots.board.size === 0 && roots.files.size === 0;
@@ -3259,7 +3619,7 @@ async function bindBoardState(docName: string, ydoc: Y.Doc, entry: BoardEntry): 
     if (!scene) return false;
     const seededScene = scene;
     ydoc.transact(() => seedBoardYDoc(roots, seededScene), BOARD_SEED_ORIGIN);
-    await storeSnapshot(docName, ydoc).catch((err) => {
+    await storeSnapshot(docName, ydoc, { marker: fileScene }).catch((err) => {
       // eslint-disable-next-line no-console
       console.error(`[collab] failed to store initial snapshot for board ${docName}:`, err);
     });
@@ -3401,7 +3761,9 @@ async function persistBoardDoc(docName: string, ydoc: Y.Doc, entry: BoardEntry):
     // file's) until somebody really edits the board. The snapshot still follows
     // the room, so a reopened room starts from the same versions.
     if (superseded(docName, ydoc)) return;
-    if (!(await storeSnapshot(docName, ydoc))) {
+    const marker = storage.boardSceneHash(extractScenePayload(onDisk));
+    roomFileHashes.set(ydoc, marker);
+    if (!(await storeSnapshot(docName, ydoc, { marker }))) {
       yieldToNewerRoom(docName, ydoc);
       return;
     }
@@ -3411,14 +3773,17 @@ async function persistBoardDoc(docName: string, ydoc: Y.Doc, entry: BoardEntry):
   if (superseded(docName, ydoc)) return;
   const svg = renderSceneSvg(scene);
   try {
-    await storage.writeRoomBoardSvg(docName, svg);
+    await storage.writeRoomBoardSvg(docName, svg, roomFileHashes.get(ydoc));
   } catch (err) {
+    if (!(err instanceof HttpError)) throw err; // not a refusal: the disk failed, and persistDoc stores the snapshot
     // eslint-disable-next-line no-console
     console.error(`[collab] board ${docName} write refused:`, err instanceof Error ? err.message : err);
     dropRefusedKeptState(docName);
     return;
   }
-  if (!(await storeSnapshot(docName, ydoc))) {
+  const marker = storage.boardSceneHash(extractScenePayload(svg));
+  roomFileHashes.set(ydoc, marker);
+  if (!(await storeSnapshot(docName, ydoc, { marker }))) {
     yieldToNewerRoom(docName, ydoc);
     return;
   }
@@ -3452,7 +3817,7 @@ export function getLiveBoardScene(id: string): ExcalidrawScene | undefined {
  * ==== The write API create_board/update_board/board_ops (MCP) and the
  * legacy PUT{svg} route call — this signature is the contract. ====
  *
- *   editBoardScene(id: string, scene: ExcalidrawScene): Promise<PageMeta>
+ *   editBoardScene(id: string, scene: ExcalidrawScene, author?: string): Promise<PageMeta>
  *
  * Live room open -> one Yjs transaction: upsert every element the new scene
  * carries, tombstone every element the room holds that the new scene no
@@ -3465,8 +3830,10 @@ export function getLiveBoardScene(id: string): ExcalidrawScene | undefined {
  * a legacy PUT) handing over a scene with zero live elements while the
  * current scene (room or file) has some is refused with the same message
  * writeBoardSvg's own guard uses — never silently wipes a board.
+ *
+ * `author`: who sends the scene, when it comes from outside. Omit it for content of the server's own (a restore).
  */
-export async function editBoardScene(id: string, scene: ExcalidrawScene): Promise<PageMeta> {
+export async function editBoardScene(id: string, scene: ExcalidrawScene, author?: string): Promise<PageMeta> {
   const ydoc = docs.get(id);
   if (ydoc) {
     const entry = await storage.getEntry(id);
@@ -3476,17 +3843,38 @@ export async function editBoardScene(id: string, scene: ExcalidrawScene): Promis
     if (!nextHasLive && boardHasLiveElements(roots)) {
       throw badRequest('empty scene over a non-empty board; reload the board');
     }
-    ydoc.transact(() => applyAgentBoardScene(roots, scene), BOARD_EDIT_ORIGIN);
+    const signed = author === undefined ? scene : signBoardScene(scene, roots.elements, author);
+    ydoc.transact(() => applyAgentBoardScene(roots, signed), BOARD_EDIT_ORIGIN);
     await flushDoc(id); // synchronous durability for the caller's response, same spirit as editDocBody/patchEntryContent
     return storage.toPageMeta(await storage.requireEntry(id));
   }
-  return writeClosedBoard(id, renderSceneSvg(scene));
+  return writeClosedBoard(id, renderSceneSvg(scene), false, author);
+}
+
+/** signBoardScene for a board file; the picture stays as it was sent. */
+function signBoardSvg(svg: string, currentSvg: string, author: string): string {
+  const sceneOf = (text: string) => {
+    const payload = extractScenePayload(text);
+    try {
+      const scene = payload && decodeScenePayload(payload);
+      return scene && Array.isArray(scene.elements) ? { payload, scene } : undefined;
+    } catch {
+      return undefined; // no room can read such a scene either, so it brings no shape
+    }
+  };
+  const next = sceneOf(svg);
+  if (!next) return svg;
+  const current = new Map(sceneOf(currentSvg)?.scene.elements.map((el) => [el.id, el]));
+  // With the marker: the payload alone may stand in the file a second time, before the place it is read from.
+  const start = '<!-- payload-start -->';
+  return svg.replace(start + next.payload, () => start + encodeScenePayload(signBoardScene(next.scene, current, author)));
 }
 
 /** A board may open while the direct SVG replacement waits in the file queue. */
-export async function writeClosedBoard(id: string, svg: string, force = false): Promise<PageMeta> {
+export async function writeClosedBoard(id: string, svg: string, force = false, author?: string): Promise<PageMeta> {
   await roomSettled(id);
-  return storage.writeBoardSvg(id, svg, force, () => {
+  const next = author === undefined ? svg : signBoardSvg(svg, await storage.readBoardSvg(id), author);
+  return storage.writeBoardSvg(id, next, force, () => {
     if (isLiveBoard(id) || closingRooms.has(id)) throw pageSaving();
   });
 }
@@ -3559,6 +3947,8 @@ async function bindStateInner(docName: string, ydoc: Y.Doc): Promise<void> {
     checkNotFenced();
     const entry = await storage.getEntry(docName);
     checkNotFenced();
+    await rememberGuest(docName);
+    checkNotFenced();
     const ytext = ydoc.getText('content');
     let snapshotAheadOfFile = false;
 
@@ -3578,13 +3968,14 @@ async function bindStateInner(docName: string, ydoc: Y.Doc): Promise<void> {
       // A load error fails the open (ensureDocSeeded drops the room): seeding from the file would overwrite a newer stored state.
       const row = kept ? undefined : await loadSnapshotRow(docName);
       checkNotFenced();
-      const snapshot = kept?.state ?? row?.snapshot;
+      const snapshot = loadableState(docName, kept?.state ?? row?.snapshot);
 
       if (snapshot) {
         // yEngineFor, not the plain ESM `Y` import directly — see its doc comment up top.
         // Applying via the WRONG copy silently corrupts the doc (length bookkeeping
         // updates, but toString() reads back empty or duplicated).
         yEngineFor(ydoc).applyUpdate(ydoc, snapshot);
+        dropPendingUpdates(ydoc);
         const hadCarriageReturns = ytext.toString().includes('\r');
         stripCarriageReturns(ytext);
         // Stored once the writer exists (below): the cleaned text goes to the snapshot and the file.
@@ -3974,7 +4365,7 @@ async function resetStoredBoardAfterReset(id: string): Promise<void> {
     try {
       yEngineFor(scratch).applyUpdate(scratch, snapshot);
       scratch.transact(() => resetBoardYDoc(boardRoots(scratch), scene), BOARD_SEED_ORIGIN);
-      await storeSnapshot(id, scratch);
+      await storeSnapshot(id, scratch, { marker: '' }); // the file it was saved to is gone, and may come back
     } finally {
       scratch.destroy();
     }
@@ -4125,6 +4516,24 @@ function backupTableBeforeConflictingMerge(id: string, base: Y.Doc, room: Y.Doc,
 
 export function isDocLive(id: string): boolean {
   return docs.has(id);
+}
+
+/** Open rooms of pages that were deleted for good. */
+const purgedRooms = new WeakSet<Y.Doc>();
+
+/**
+ * The page is deleted for good. Its open room is left alone: a client that is closed connects again by itself, and would
+ * bring its text to whatever page has the id by then.
+ */
+export function notePurged(id: string): void {
+  const room = docs.get(id);
+  if (room) purgedRooms.add(room);
+}
+
+/** Whether somebody still has the page open that was deleted for good under this id. */
+export function isPurgedRoomOpen(id: string): boolean {
+  const room = docs.get(id);
+  return !!room && purgedRooms.has(room);
 }
 
 /** The text of the open room of `id`; undefined when none is open, and while one is still loading: its text is empty until then. */
@@ -4495,6 +4904,20 @@ export async function flushDoc(id: string): Promise<void> {
   await writers.get(id)?.flush();
 }
 
+/** Saves a document or table and tells whether its file has all of `ydoc` (the open room, if any, by default). False when in doubt. */
+export async function savedToFile(id: string, ydoc: Y.Doc | undefined = docs.get(id)): Promise<boolean> {
+  try {
+    await flushDoc(id);
+    if (!ydoc) return !unstoredStates.has(id);
+    // An update that waits for another one is in no text yet, and comes in with somebody else's edit.
+    if (ydoc.store.pendingStructs || ydoc.store.pendingDs) return false;
+    const hash = isTableYDocSeeded(ydoc) ? roomTableHash(ydoc) : docHash(ydoc.getText('content').toString());
+    return hash !== undefined && hash === roomFileHashes.get(ydoc);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Slug-rename orchestration (round 22): storage.renamePageSlug does the
  * mechanical fs-rename + reindex (and captures every moved id's backlinks
@@ -4591,14 +5014,22 @@ export async function rewriteLinksAfterMove(moved: storage.SlugRenameMove[], by?
     // The source may have moved with the rename (a directory rename carries its pages along): its old folder is where its wikilinks were written against.
     const sourceWiki = wiki ? { ...wiki, sourceOldDir: wikiDirOf(wiki.oldPathOf(srcEntry.relPath)) } : undefined;
     for (const t of targets) rewritten = links.rewriteRelativeLinks(rewritten, srcEntry.dirPath, t.oldRelPath, t.newRelPath, sourceWiki);
-    if (rewritten !== currentBody) {
-      await editDocBody(sourceId, rewritten);
-      await flushDoc(sourceId);
-    }
+    if (rewritten !== currentBody) await saveRewrittenLinks(srcEntry, currentBody, rewritten);
   }
   // Index v2: the whole space's links resolved once more, now that every rewritten source is saved (each save
   // resolved only its own links; a link the rename made point elsewhere is settled here).
   if (space) await resolveSpaceLinksAfterMove(space);
+}
+
+/** Saves a page whose links follow a rename or a move, live or not. */
+async function saveRewrittenLinks(entry: storage.PageIndexEntry, from: string, to: string): Promise<void> {
+  const saved = await rewritingLinks(entry, await readRepoTextFile(entry.absPath), from, to);
+  try {
+    await editDocBody(entry.id, to);
+    await flushDoc(entry.id);
+  } finally {
+    saved();
+  }
 }
 
 /** The folders a slug rename moved: a directory page's (index.md / README.md) folder, old -> new. */
@@ -4697,10 +5128,7 @@ export async function movePage(id: string, toParentPath: string, author: GitIden
     await roomSettled(sourceId);
     const currentBody = isDocLive(sourceId) ? (getLiveText(sourceId) ?? (await storage.readFreshDocBody(sourceId))) : await storage.readFreshDocBody(sourceId);
     const rebased = links.rebaseRelativeLinks(currentBody, oldDirOfMoved.get(sourceId) ?? srcEntry.dirPath, srcEntry.dirPath, movedFiles, movedDirMap, wiki);
-    if (rebased !== currentBody) {
-      await editDocBody(sourceId, rebased);
-      await flushDoc(sourceId);
-    }
+    if (rebased !== currentBody) await saveRewrittenLinks(srcEntry, currentBody, rebased);
   }
   await resolveSpaceLinksAfterMove(meta.space);
 
@@ -4771,6 +5199,38 @@ function replyWithOwnStateVector(conn: unknown, docName: string): void {
     console.error(`[collab] resync reply failed for ${docName}:`, err);
   }
 }
+
+/**
+ * Yjs keeps an update that lacks an earlier one and applies it inside the next write that fills the gap, whoever sends
+ * that. On a board it would then be signed as that person's (signBoardWrites), and into a table it could come with a write
+ * of the server, which guardTableWrites does not check. On any page, structs that are harmless one by one could add up to
+ * what refuseDeepUpdates keeps out, or to a state that does not load. So nothing waits: it is dropped, and its
+ * sender, asked for all the server lacks, sends it again in one piece (attachToServer). True when there was one.
+ */
+function dropPendingUpdates(ydoc: Y.Doc): boolean {
+  const { store } = ydoc;
+  if (!store.pendingStructs && !store.pendingDs) return false;
+  store.pendingStructs = null;
+  store.pendingDs = null;
+  return true;
+}
+
+/**
+ * An update no honest client writes can make Yjs throw in the middle of a transaction. From then on the document tells
+ * nobody of its changes: nothing is saved or sent on while the room is open. Its content is whole, so the room is closed
+ * the ordinary way, which saves it, and the tabs open it anew. Cut off, not asked to close: a socket may not answer.
+ */
+function reopenStuckRoom(docName: string, ydoc: Y.Doc): void {
+  const { _transaction, _transactionCleanups } = ydoc as unknown as { _transaction: unknown; _transactionCleanups: unknown[] };
+  if (_transaction !== null || _transactionCleanups.length === 0) return;
+  // eslint-disable-next-line no-console
+  console.error(`[collab] Yjs gave up on an update of ${docName}; closing its room, to be opened anew`);
+  const { conns } = ydoc as unknown as { conns: Map<{ terminate: () => void }, unknown> };
+  for (const conn of [...conns.keys()]) conn.terminate();
+}
+
+/** A sender whose own state has the gap answers with it again: it is not asked again at once. Its resync tick asks later. */
+const RESEND_PAUSE_MS = 2_000;
 
 /** True when the frame is a sync step 1 — a peer announcing its state vector. */
 function isSyncStep1Frame(raw: ArrayBuffer | Uint8Array): boolean {
@@ -4844,6 +5304,33 @@ function makeReadOnly(conn: unknown, maxStep1Bytes: number): void {
   }) as MinimalEmitter['on'];
 }
 
+/** A tab whose own copy nests too deep sends it again on every connection, and y-websocket reconnects at once. */
+const REFUSED_CLOSE_DELAY_MS = 5_000;
+
+/**
+ * Keeps updates that nest too deep out of a room (updateDepth.ts). The socket that sent one is no longer heard, and closed:
+ * without it, its later changes would arrive in part, their deletes but not their inserts. Must run BEFORE
+ * setupWSConnection, like makeReadOnly.
+ */
+function refuseDeepUpdates(conn: unknown, docName: string): void {
+  const emitter = conn as MinimalEmitter & { close: (code: number) => void };
+  const originalOn = emitter.on.bind(emitter);
+  // Several listeners hear each message; it is judged once, before the first of them applies it.
+  let judged: unknown;
+  let refused = false;
+  emitter.on = ((event: string, listener: (...args: unknown[]) => void) => {
+    if (event !== 'message') return originalOn(event, listener);
+    return originalOn('message', (data: unknown, ...rest: unknown[]) => {
+      if (!refused && data !== judged) {
+        judged = data;
+        refused = frameNestsTooDeep(data as ArrayBuffer | Uint8Array, docs.get(docName));
+        if (refused) setTimeout(() => emitter.close(1008), REFUSED_CLOSE_DELAY_MS).unref();
+      }
+      if (!refused) listener(data, ...rest);
+    });
+  }) as MinimalEmitter['on'];
+}
+
 function rejectUpgrade(socket: { write: (chunk: string) => void; destroy: () => void }, status: number, statusText: string): void {
   socket.write(`HTTP/1.1 ${status} ${statusText}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
   socket.destroy();
@@ -4889,6 +5376,52 @@ function decodedRoomName(path: string): string {
     return name.includes('\0') ? '' : name;
   } catch {
     return '';
+  }
+}
+
+/** The table `id` as its page shows it, for server/shownRoom.ts. */
+function showTable(shown: Y.Doc, id: string): void {
+  const table = getLiveTable(id);
+  if (!table) return;
+  const roots = tableRoots(shown);
+  if (!isTableYDocSeeded(shown)) {
+    seedTableYDoc(shown, table); // the reconcile adds rows one by one: seconds for a large table
+    roots.meta.set(TABLE_SEEDED_KEY, true);
+    return;
+  }
+  reconcileTableYDoc(shown, table);
+  // The reconcile leaves the values of a column that is gone in the rows.
+  const keys = new Set(['id', ROW_RANK_KEY, ...table.columns.map((column) => column.id)]);
+  for (const row of roots.rows.toArray()) for (const key of [...row.keys()]) if (!keys.has(key)) row.delete(key);
+}
+
+/** The whiteboard of `room` as it is drawn: no deleted shape, no image only such a shape used, nobody's account id. */
+function showBoard(shown: Y.Doc, room: Y.Doc): void {
+  const { elements, board, files } = boardRoots(room);
+  const live = new Map<string, unknown>();
+  const used = new Map<string, unknown>();
+  for (const el of elements.values()) {
+    if (el.isDeleted) continue;
+    const customData = { ...(el as { customData?: Record<string, unknown> }).customData };
+    delete customData.folioCreatedBy;
+    delete customData.folioUpdatedBy;
+    live.set(el.id, { ...el, customData });
+    if (el.fileId && files.has(el.fileId)) used.set(el.fileId, files.get(el.fileId));
+  }
+  // `<element>|<emoji>|<account>` (web/src/diagrams/reactionsModel.ts): a number stands for the account, so the count stays.
+  const reactions = new Map<string, unknown>();
+  const counts = new Map<string, number>();
+  for (const key of [...room.getMap('reactions').keys()].sort()) {
+    const [element, emoji] = key.split('|');
+    if (!emoji || !live.has(element)) continue;
+    const at = (counts.get(`${element}|${emoji}`) ?? 0) + 1;
+    counts.set(`${element}|${emoji}`, at);
+    reactions.set(`${element}|${emoji}|${at}`, { at });
+  }
+  for (const [name, wanted] of Object.entries({ elements: live, files: used, board: new Map(boardAppStateEntries(board.toJSON())), reactions })) {
+    const map = shown.getMap<unknown>(name);
+    for (const key of [...map.keys()]) if (!wanted.has(key)) map.delete(key);
+    for (const [key, value] of wanted) if (!deepEquals(map.get(key), value)) map.set(key, value);
   }
 }
 
@@ -4962,6 +5495,17 @@ export function attachToServer(httpServer: HttpServer): void {
         gitSync.recordEditor(entry.space, guestIdentity ?? { name: user!.name, email: user!.email });
       }
 
+      // What they name opens no file of the space (guestLinks.ts).
+      const guestWriter = access.via === 'share' && session.roleAtLeast(role, 'editor') && (entry.kind === 'doc' || entry.kind === 'table');
+      let upgraded = false;
+      let room: Y.Doc | undefined;
+      const guestGone = () => {
+        guestLeaves(docName, () => savedToFile(docName, room)).catch((err: unknown) => {
+          // eslint-disable-next-line no-console
+          console.error(`[collab] could not note that the guest left ${docName}:`, err instanceof Error ? err.message : err);
+        });
+      };
+
       // Round 8 P0 fix: seed (or await another connection's already-in-flight
       // seed of) this doc BEFORE handing off to setupWSConnection — see
       // ensureDocSeeded's doc comment above for the full story. Applies
@@ -4969,6 +5513,13 @@ export function attachToServer(httpServer: HttpServer): void {
       // never actually a cookie-vs-share divergence.
       try {
         await ensureDocSeeded(docName);
+        room = docs.get(docName);
+        if (guestWriter && !socket.destroyed) {
+          socket.once('close', () => {
+            if (!upgraded) guestGone();
+          });
+          await guestArrives(docName);
+        }
       } catch (err) {
         // eslint-disable-next-line no-console
         console.error(`[collab] failed to seed doc ${docName} before accepting a connection:`, err);
@@ -4984,10 +5535,28 @@ export function attachToServer(httpServer: HttpServer): void {
         // Anonymous visitor of a public site: read-only AND silent.
         if (access.via === 'public') makeSilentViewer(conn, readerVectorLimit(docName));
         else if (role === 'viewer' || staleTableClient) makeReadOnly(conn, readerVectorLimit(docName));
+        else refuseDeepUpdates(conn, docName);
+        upgraded = true;
+        // The room of a table or a whiteboard holds what its page no longer shows: not for a visitor who only reads.
+        if (access.via !== 'session' && role === 'viewer' && (entry.kind === 'table' || entry.kind === 'board')) {
+          const room = docs.get(docName);
+          if (!room) return conn.close(1011); // setupWSConnection would open the room itself
+          serveShownRoom(conn, room, (shown) => (entry.kind === 'table' ? showTable(shown, docName) : showBoard(shown, room)));
+        }
         setupWSConnection(conn, req, { docName });
+        if (guestWriter) (conn as MinimalEmitter).on('close', guestGone);
+        if (entry.kind === 'board') signBoardWrites(docs.get(docName)!, conn, user?.id ?? `guest:${guestIdentity!.name}`);
+        if (entry.kind === 'table') guardTableWrites(docs.get(docName)!, conn);
         // After setupWSConnection, so our listener runs alongside its own.
+        let askedAt = -Infinity;
         (conn as MinimalEmitter).on('message', (...args: unknown[]) => {
           const raw = args[0] as ArrayBuffer | Uint8Array;
+          const room = docs.get(docName);
+          if (room) reopenStuckRoom(docName, room);
+          if (room && dropPendingUpdates(room) && performance.now() - askedAt > RESEND_PAUSE_MS) {
+            askedAt = performance.now();
+            replyWithOwnStateVector(conn, docName);
+          }
           if (isSyncStep1Frame(raw)) replyWithOwnStateVector(conn, docName);
         });
         trackCollabSocket({ socket: conn, credentials, entry, granted: access }, mark);

@@ -81,6 +81,12 @@ export function localOwnershipKnown(): boolean {
   return loaded && store.isDurable?.() !== false;
 }
 
+/** Like storedDirtyKeys (dirtyDocs.ts), for the pages created offline. */
+export async function storedLocalKeys(): Promise<string[] | null> {
+  const stored = await store.getAll();
+  return store.isDurable?.() === false ? null : stored.map((page) => `${page.owner ?? ''}:${page.id}`);
+}
+
 function publish(): void {
   snapshot = [...pages.values()].filter(visible).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   for (const listener of [...listeners]) listener();

@@ -42,7 +42,8 @@ import * as collab from './collab.js';
 import * as cluster from './cluster/index.js';
 import * as lateWrite from './cluster/lateWrite.js';
 import { pageSaving } from './errors.js';
-import { assertInsideOwnRepo } from './repoBoundary.js';
+import { pageRelOfSidecar } from './propsSidecar.js';
+import { assertInsideOwnRepo, readInOwnRepo } from './repoBoundary.js';
 
 const FOLIO_IDENTITY: GitIdentity = { name: 'Folio', email: 'folio@instance' };
 const QUIET_PERIOD_MS = 90_000;
@@ -248,7 +249,7 @@ export async function performSync(space: string, requestedBy?: GitIdentity): Pro
         assertLease();
         // A fetch only brings objects in: the working tree is not touched, so the rooms keep saving while it runs,
         // and what they saved meanwhile is settled and committed once more before the merge.
-        await git.fetch(dir, askpass, space);
+        await git.fetch(dir, branch, askpass, space);
         roomBases = await collab.settleRoomsForSync(space);
         // No room save writes a file of this space while the merge rewrites them: a room closing meanwhile would put its
         // pre-merge text over the merge result. A room closing then stores only its snapshot, and the merge is applied to
@@ -270,7 +271,7 @@ export async function performSync(space: string, requestedBy?: GitIdentity): Pro
             const merge = await git.mergeFetchedRemote(dir, branch, askpass, space);
             kept = await settleRestrictedCollisions(space, dir, merge.collisions);
             // What the remote brought is legitimate content: a later stale write is repaired to it, not to the old bytes.
-            if (cluster.isClusterMode()) await lateWrite.recordExternalPaths(space, (await git.filesChangedBetween(dir, base, 'HEAD', askpass, space)).filter((p) => !kept.has(p)));
+            if (cluster.isClusterMode()) await lateWrite.recordExternalPaths(space, (await git.filesChangedBetween(dir, base, 'HEAD')).filter((p) => !kept.has(p)));
             if (merge.conflict) {
               // Remember every conflicted path durably BEFORE the commit below
               // clears git's unmerged index entries: deletion and binary conflicts
@@ -414,7 +415,7 @@ async function reconcileMergedRooms(
   // Rooms that closed during the pause count too: their state is what the page reopens with.
   const live = [...new Set([...collab.liveRoomIds(), ...collab.closedDuringPause(space).keys(), ...closedRooms.keys()])];
   if (live.length === 0) return;
-  const changed = new Set(await git.filesChangedBetween(dir, preMerge, 'HEAD', askpass, space));
+  const changed = new Set(await git.filesChangedBetween(dir, preMerge, 'HEAD'));
   if (changed.size === 0) return;
   const rootPath = storageMod.getRootPath(space);
   for (const id of live) {
@@ -631,19 +632,25 @@ async function validateResolution(space: string, repoPath: string, choice: GitCo
  * (restrictions apply, no admin bypass; 404 when the caller cannot even read it, like every page route). A file
  * the index does not know (an attachment under `assets/`, most binary conflicts) follows the attachment rule of
  * /files: the route already required a space editor, and a file only restricted pages reference is hidden (404).
- * Removing such a file outright stays with a space admin, as in v0.4.9.
+ * Removing such a file outright stays with a space admin, as in v0.4.9, and so does any choice about files or folders
+ * whose name begins with a dot (`.folio/`, `.agent/`, `.gitignore`), which /files never serves. The properties file of a
+ * page follows that page.
  */
-async function assertMayResolveFile(space: string, relPath: string | null, id: string | null | undefined, user: User, viaToken: boolean, choice: GitConflictChoice): Promise<void> {
-  const entry = id ? await storageMod.getEntry(id) : undefined;
+async function assertMayResolveFile(space: string, repoPath: string, relPath: string | null, id: string | null | undefined, user: User, viaToken: boolean, choice: GitConflictChoice): Promise<void> {
+  const pageOfProps = relPath !== null && choice !== 'delete-page' ? pageRelOfSidecar(relPath) : null;
+  const entry = id ? await storageMod.getEntry(id) : pageOfProps ? await storageMod.getEntryByExactPath(space, pageOfProps) : undefined;
   if (entry) {
     const role = await effectivePageRole(user, entry);
     if (!role) throw notFound('page');
     if (!roleAtLeast(role, 'editor')) throw forbidden('requires editor+ role on this page');
     return;
   }
-  if (choice === 'delete-page') {
-    // No index row = no page-level check possible, yet the file gets removed: only a space admin may.
-    if (!(viaToken ? (await effectiveRole(user, space)) === 'admin' : await canAdministerSpace(user, space))) throw forbidden('only a space admin can delete a file that is not an indexed page');
+  const dotPath = (relPath ?? repoPath).split('/').some((part) => part.startsWith('.'));
+  if (choice === 'delete-page' || dotPath) {
+    // No index row = no page-level check possible, yet the file gets removed, or belongs to the administrators: only a space admin may.
+    if (!(viaToken ? (await effectiveRole(user, space)) === 'admin' : await canAdministerSpace(user, space))) {
+      throw forbidden(dotPath ? 'only a space admin can decide about this file' : 'only a space admin can delete a file that is not an indexed page');
+    }
     return;
   }
   // Outside the content root there is no page that could reference it; inside, the same rule as reading it.
@@ -660,7 +667,7 @@ export async function resolveConflict(space: string, repoPath: string, choice: G
   // "Delete it" goes through the ordinary page delete (trash, property sidecar, index row, links). It takes the
   // space lock itself, so it runs before the locked section below.
   if (choice === 'delete-page' && id) await storageMod.deletePage(id, user.id, (e) => requireMayDelete(user, e));
-  else await assertMayResolveFile(space, relPath, id, user, viaToken, choice);
+  else await assertMayResolveFile(space, repoPath, relPath, id, user, viaToken, choice);
   return withGitSpaceLock(space, async () => {
     await recoverRepo(space, storageMod.getRepoDir(space));
     const actor = requestedBy ?? authorFor(space);
@@ -671,7 +678,7 @@ export async function resolveConflict(space: string, repoPath: string, choice: G
     if (!rec || rec.kind === 'text') throw badRequest('no unresolved deletion or binary conflict for this path');
 
     // Access may have changed, or the file been indexed, since the check above (deletePage re-checks itself).
-    if (choice !== 'delete-page') await assertMayResolveFile(space, relPath, relPath !== null ? await storageMod.getEntryIdByExactPath(space, relPath) : null, user, viaToken, choice);
+    if (choice !== 'delete-page') await assertMayResolveFile(space, repoPath, relPath, relPath !== null ? await storageMod.getEntryIdByExactPath(space, relPath) : null, user, viaToken, choice);
     // Land pending editor writes first, so they are not written over the choice afterwards.
     await collab.flushAll();
     const abs = path.join(dir, rec.path);
@@ -769,7 +776,7 @@ async function openPageFile(pageId: string) {
   const askpass = (await hasSpaceToken(entry.space)) ? await ensureAskpassScript() : undefined;
   const carriesId = !KINDS_WITHOUT_FILE_ID.has(entry.kind);
   // The id in the file can differ from the page's (another page has it, storage.ts fileIdIsOwn): both are this page.
-  const inFile = carriesId ? fileIdOf(entry.kind, await fsp.readFile(entry.absPath, 'utf8').catch(() => '')) : undefined;
+  const inFile = carriesId ? fileIdOf(entry.kind, (await readInOwnRepo(entry.absPath).catch(() => '')).toString()) : undefined;
   const whose = (raw: string): 'page' | 'other' | 'unknown' => {
     const id = carriesId ? fileIdOf(entry.kind, raw) : undefined;
     if (id === undefined) return 'unknown';

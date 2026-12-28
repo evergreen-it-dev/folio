@@ -316,21 +316,32 @@ class Parser {
 }
 
 const parseCache = new Map<string, Expr | ExprSyntaxError>();
+/** Bounded by text, not only by entries: a parsed expression takes about 50 bytes for each character. */
+const PARSE_CACHE_CHARS = 500_000;
+let cachedChars = 0;
+
+function remember(src: string, parsed: Expr | ExprSyntaxError): void {
+  if (parseCache.size > 2000 || cachedChars + src.length > PARSE_CACHE_CHARS) {
+    parseCache.clear();
+    cachedChars = 0;
+  }
+  parseCache.set(src, parsed);
+  cachedChars += src.length;
+}
 
 /** Parses one expression (cached by text). Throws ExprSyntaxError. */
 export function parseExpr(src: string): Expr {
   const cached = parseCache.get(src);
   if (cached instanceof ExprSyntaxError) throw cached;
   if (cached) return cached;
+  // A copy: the text may be a slice of a whole file, which the cache would then keep in memory.
+  const text = `${src} `.slice(0, -1);
   try {
-    const e = new Parser(tokenize(src)).parseAll();
-    if (parseCache.size > 2000) parseCache.clear();
-    parseCache.set(src, e);
+    const e = new Parser(tokenize(text)).parseAll();
+    remember(text, e);
     return e;
   } catch (err) {
-    if (err instanceof ExprSyntaxError) {
-      parseCache.set(src, err);
-    }
+    if (err instanceof ExprSyntaxError) remember(text, err);
     throw err;
   }
 }

@@ -16,6 +16,10 @@ import type { ProviderKeyVerdict } from './common.js';
 const MAX_ERROR_DETAIL_CHARS = 300;
 const DEFAULT_CHUNK_IDLE_MS = 180_000;
 const VERIFY_TIMEOUT_MS = 20_000;
+/** A model list and the answer to a one-token test are read whole; the longest public model lists are below 1 MB. */
+const MAX_CHECK_BYTES = 8 * 1024 * 1024;
+/** What may wait for the end of its line in a stream. Tool arguments sent in one frame are the longest real lines. */
+const MAX_SSE_BUFFER_CHARS = 8 * 1024 * 1024;
 
 const HIDDEN_TAGS = [
   { open: '<think>', close: '</think>', reasoning: true },
@@ -164,7 +168,11 @@ export async function* readSsePayloads(body: ReadableStream<Uint8Array>, idleMs:
         else if (last) yield last;
         return;
       }
-      buffer += decoder.decode(chunk.value, { stream: true });
+      const text = decoder.decode(chunk.value, { stream: true });
+      buffer += text;
+      if (buffer.length > MAX_SSE_BUFFER_CHARS) throw new Error(`${name} sent a line that is too long`);
+      // Searching the whole buffer again for every chunk of one long line takes quadratic time.
+      if (!text.includes('\n')) continue;
       let newline = buffer.indexOf('\n');
       while (newline >= 0) {
         const line = buffer.slice(0, newline);
@@ -421,7 +429,7 @@ export function createOpenAiCompatChatModel(options: { baseUrl: string; apiKey: 
 export type OpenAiCheckVerdict = ProviderKeyVerdict | 'model_missing' | 'refused';
 
 /** A one-token request with the first model: proves the URL, the key and the model together. */
-export async function verifyOpenAiCompatServer(endpoint: OpenAiEndpoint & { apiKey: string; model: string }, fetchImpl: typeof fetch = createGuardedFetch(endpoint.scope)): Promise<{ verdict: OpenAiCheckVerdict; message?: string }> {
+export async function verifyOpenAiCompatServer(endpoint: OpenAiEndpoint & { apiKey: string; model: string }, fetchImpl: typeof fetch = createGuardedFetch(endpoint.scope, { maxBytes: MAX_CHECK_BYTES })): Promise<{ verdict: OpenAiCheckVerdict; message?: string }> {
   try {
     await assertAllowedEndpoint(endpoint.baseUrl, endpoint.scope);
   } catch (error) {
@@ -466,7 +474,7 @@ export async function verifyOpenAiCompatServer(endpoint: OpenAiEndpoint & { apiK
 }
 
 /** GET {baseUrl}/models: the ids the server offers, for the "load models" button. */
-export async function listOpenAiCompatModels(endpoint: OpenAiEndpoint & { apiKey: string }, fetchImpl: typeof fetch = createGuardedFetch(endpoint.scope)): Promise<string[]> {
+export async function listOpenAiCompatModels(endpoint: OpenAiEndpoint & { apiKey: string }, fetchImpl: typeof fetch = createGuardedFetch(endpoint.scope, { maxBytes: MAX_CHECK_BYTES })): Promise<string[]> {
   await assertAllowedEndpoint(endpoint.baseUrl, endpoint.scope);
   const response = await fetchImpl(`${endpoint.baseUrl.replace(/\/+$/, '')}/models`, {
     method: 'GET',

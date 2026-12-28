@@ -102,6 +102,13 @@ describe('parseGfmTable', () => {
     ]);
   });
 
+  it('does not fill up a grid far larger than its text: the table is shown as source', () => {
+    const wide = (cell: string) => `|${`${cell}|`.repeat(800)}`;
+    expect(parseGfmTable(`${wide('a')}\n${wide('-')}\n${'|a|\n'.repeat(200)}`)).toBeNull();
+    // A large table whose cells are all there still opens.
+    expect(parseGfmTable(`|a|b|\n|-|-|\n${'|1|2|\n'.repeat(30_000)}`)?.rows).toHaveLength(30_000);
+  });
+
   it('rejects text that is not a table', () => {
     expect(parseGfmTable('just a line')).toBeNull();
     expect(parseGfmTable('| a | b |\n| x | y |')).toBeNull();

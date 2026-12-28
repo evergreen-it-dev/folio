@@ -240,7 +240,7 @@ export async function decideAccessRequest(actor: User, id: string, body: DecideA
   const stale = (await store.listNotifiedRecipients(id, 'access_request')).filter((userId) => userId !== request.requester_user_id);
   dispatch.notifyRefresh(stale);
 
-  const summary = (await store.getAccessRequestSummary(id))!;
+  const summary = (await store.getAccessRequestSummary(id, actor.id))!;
   return stillRestricted ? { ...summary, stillRestricted: true } : summary;
 }
 

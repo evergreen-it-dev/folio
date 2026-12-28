@@ -13,6 +13,12 @@ export const MAX_EXPORT_PAGES = 200;
 /** ~5 MB, measured in UTF-8 BYTES of assembled markdown (not JS string length). */
 export const MAX_EXPORT_BYTES = 5 * 1024 * 1024;
 
+/**
+ * What the pictures of one PDF, print or DOCX export may add up to: bytes in DOCX, characters of the document in print
+ * (base64 adds a third). Each time a page shows a file counts, since each is a copy.
+ */
+export const MAX_EXPORT_PICTURES = 64 * 1024 * 1024;
+
 export type ExportTruncationReason = 'pages' | 'bytes' | 'rows';
 
 export interface ExportTruncation {

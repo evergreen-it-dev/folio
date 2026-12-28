@@ -29,7 +29,7 @@ import { reportUnansweredQuestionInputSchema } from '../../shared/contracts.js';
 import { MCP_WRITE_TOOL_NAMES, buildFolioMcpServer } from '../mcp.js';
 import { isSystemUser } from '../auth/session.js';
 import { findUserById } from '../auth/store.js';
-import { MAX_UNANSWERED_REPORTS_PER_RUN, insertUnanswered } from './analytics.js';
+import { MAX_UNANSWERED_REPORTS_PER_RUN, insertUnanswered, noteClosedContent } from './analytics.js';
 import { listAssistantSkillNames, readAssistantSkill } from './workspace.js';
 import type { ToolTiming } from './runTiming.js';
 
@@ -196,6 +196,8 @@ export async function buildAssistantTools(user: User, runMode: AssistantRunMode,
   if (publicSpace === undefined && isSystemUser(user)) throw new Error('a system user can only run confined to a public site');
   const confineSpace = context.confineSpace?.trim() || undefined;
   if (confineSpace !== undefined && publicSpace !== undefined) throw new Error('a run is confined by a public site or by a connection, not both');
+  // Its administrators read the answers of a run in the analytics. A confined run cannot get at anything they may not open.
+  const analysedSpace = publicSpace === undefined && confineSpace === undefined ? context.space : null;
   const server = buildFolioMcpServer({
     user,
     scopes: runMode === 'agent' ? ['read', 'write'] : ['read'],
@@ -224,6 +226,10 @@ export async function buildAssistantTools(user: User, runMode: AssistantRunMode,
           const result = await client.callTool({ name: tool.name, arguments: stripInputs(tool.name, args) as Record<string, unknown> });
           const content = Array.isArray(result.content) ? (result.content as Array<{ type: string; text?: string }>) : [];
           const text = content.find((c) => c.type === 'text')?.text ?? '';
+          if (analysedSpace) {
+            const asked = (args as { space?: unknown } | undefined)?.space;
+            await noteClosedContent(context.runId, analysedSpace, [JSON.stringify(args ?? null), text], typeof asked === 'string' ? asked : null);
+          }
           const { truncated, body } = truncate(text);
           const finalText = truncated ? body : text;
           if (result.isError) return { content: [{ type: 'text' as const, text: finalText }], isError: true };

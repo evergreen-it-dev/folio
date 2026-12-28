@@ -56,7 +56,7 @@ describe('userConfluenceCredentials.ts (round 22b, real PG)', () => {
     expect(rows[0].email).toBe('me@example.com');
     expect(rows[0].token_enc.toString('utf8')).not.toContain('atl-api-token-xyz');
 
-    const resolved = await userConfluenceCredentials.getDecryptedTokenById(user.id, created.id);
+    const resolved = await userConfluenceCredentials.getDecryptedTokenById(user.id, created.id, 'my-team.atlassian.net');
     expect(resolved).toEqual({ token: 'atl-api-token-xyz', kind: 'cloud', email: 'me@example.com' });
   });
 
@@ -72,7 +72,7 @@ describe('userConfluenceCredentials.ts (round 22b, real PG)', () => {
       email: 'ignored@example.com',
     });
     expect(created.email).toBeUndefined();
-    const resolved = await userConfluenceCredentials.getDecryptedTokenById(user.id, created.id);
+    const resolved = await userConfluenceCredentials.getDecryptedTokenById(user.id, created.id, 'wiki.stray-email-test.com');
     expect(resolved?.email).toBeUndefined();
   });
 
@@ -96,10 +96,10 @@ describe('userConfluenceCredentials.ts (round 22b, real PG)', () => {
 
     expect(await userConfluenceCredentials.deleteCredential(intruder.id, created.id)).toBe(false);
     expect(await userConfluenceCredentials.listForUser(intruder.id)).toEqual([]); // still invisible to them
-    expect(await userConfluenceCredentials.getDecryptedTokenById(intruder.id, created.id)).toBeUndefined();
+    expect(await userConfluenceCredentials.getDecryptedTokenById(intruder.id, created.id, 'wiki.intruder-test.com')).toBeUndefined();
     expect(await userConfluenceCredentials.getDecryptedTokenForHost(intruder.id, 'wiki.intruder-test.com')).toBeUndefined(); // host-scoped lookup is ALSO per-user, not global
-    expect(await userConfluenceCredentials.getDecryptedTokenById(intruder.id, randomUUID())).toBeUndefined(); // a well-formed but nonexistent id looks identical
+    expect(await userConfluenceCredentials.getDecryptedTokenById(intruder.id, randomUUID(), 'wiki.intruder-test.com')).toBeUndefined(); // a well-formed but nonexistent id looks identical
     // ...but the owner's own credential is untouched by the failed attempts.
-    expect(await userConfluenceCredentials.getDecryptedTokenById(owner.id, created.id)).toEqual({ token: 'owner-token', kind: 'pat' });
+    expect(await userConfluenceCredentials.getDecryptedTokenById(owner.id, created.id, 'wiki.intruder-test.com')).toEqual({ token: 'owner-token', kind: 'pat' });
   });
 });

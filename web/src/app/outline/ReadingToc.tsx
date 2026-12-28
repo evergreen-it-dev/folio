@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Circle, Info, Lightbulb, MessageSquareWarning, OctagonAlert, Square, type LucideIcon } from 'lucide-react';
 import { extractHeadings, outlineDepths, HEADING_ID_PREFIX } from '../../markdown/headings';
 import { extractNotes, type NoteKind } from '../../markdown/notes';
-import { extractTodos } from '../../markdown/todos';
+import { extractTodos, MAX_TODO_ROWS } from '../../markdown/todos';
 import { flashReadingNote, flashReadingTodo } from './todoFlash';
 import { PanelSection } from './PanelSection';
 import '../i18n/register';
@@ -169,7 +169,7 @@ function TocSections({ markdown, title, touch, onPick }: { markdown: string; tit
       {todos.length > 0 && (
         <PanelSection label={t('todos.label')} count={todos.length} open={todosOpen} onToggle={() => setTodosOpen((v) => !v)} toggleTitle={todosOpen ? t('todos.hide') : t('todos.show')}>
           <ul className="flex flex-col gap-2">
-            {todos.map((entry) => (
+            {todos.slice(0, MAX_TODO_ROWS).map((entry) => (
               <li key={entry.index}>
                 <button
                   type="button"

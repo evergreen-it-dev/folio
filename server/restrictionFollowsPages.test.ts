@@ -236,8 +236,10 @@ describe('an inherited restriction follows the pages, not the index row of the r
     ['MCP', (space) => mcp('editor', 'create_page', { space, parentPath: 'plans', title: 'Index', markdown: '# Index\n' })],
     ['a move and a rename', async (space) => {
       const { id } = await ok('POST', '/api/pages', 'editor', { space, parentPath: '', title: 'Other', kind: 'doc' });
-      await ok('POST', `/api/pages/${id}/move`, 'editor', { toParentPath: 'plans' });
-      return call('POST', `/api/pages/${id}/slug`, 'editor', { slug: 'index' });
+      expect((await call('POST', `/api/pages/${id}/move`, 'editor', { toParentPath: 'plans' })).statusCode).toBe(404);
+      // Somebody the restriction admits, as below.
+      await ok('POST', `/api/pages/${id}/move`, 'owner', { toParentPath: 'plans' });
+      return ok('POST', `/api/pages/${id}/slug`, 'owner', { slug: 'index' });
     }],
     ['a rename', async (space) => {
       const { id } = await ok('POST', '/api/pages', 'owner', { space, parentPath: 'plans', title: 'Gamma', kind: 'doc' });

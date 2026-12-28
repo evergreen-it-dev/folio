@@ -15,6 +15,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.doUnmock('posthog-js');
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   vi.resetModules();
 });
 
@@ -90,5 +92,42 @@ describe('with a key', () => {
     m.trackEdit('doc', 'p1', 'acme');
     expect(capture.mock.calls.filter((c) => c[0] === 'page_edit')).toHaveLength(1);
     expect(m.visitorHeaders()).toEqual({ 'x-folio-visitor': DID });
+  });
+});
+
+describe('the address of the page (the real library)', () => {
+  it('leaves without the token of a share link: page, referrer, flag request', async () => {
+    // The "Sign in" link of a shared page: /login?returnTo=/share/<token>, reached from /share/<token>.
+    const token = 'shr_4f9a1c77d2';
+    window.history.replaceState(null, '', `/login?returnTo=${encodeURIComponent(`/share/${token}`)}`);
+    vi.spyOn(document, 'referrer', 'get').mockReturnValue(`${window.location.origin}/share/${token}`);
+    const requests: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: unknown) => (requests.push(String(url)), new Response('{}'))));
+    const { default: posthog } = await vi.importActual<typeof import('posthog-js')>('posthog-js');
+    const events: unknown[] = [];
+    posthog.on('eventCaptured', (event: unknown) => void events.push(event));
+    vi.doMock('posthog-js', () => ({ default: posthog }));
+    const m = await import('./index');
+    m.initAnalytics({ key: 'phc_test', host: 'http://127.0.0.1:9' });
+    m.track('demo_login_screen_view');
+    await vi.waitFor(() => expect(events.length).toBeGreaterThan(0));
+    window.history.pushState(null, '', `/share/${token}`);
+    await vi.waitFor(() => expect(JSON.stringify(events)).toContain('/share/[token]'));
+    expect(JSON.stringify(events)).toContain('/login');
+    expect(JSON.stringify(events)).not.toContain(token);
+    // The library asks for flags once its configuration has arrived, with the first address and referrer of the visit.
+    await vi.waitFor(() => expect(requests.join()).toContain('/config'));
+    posthog.reloadFeatureFlags();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(requests.filter((url) => url.includes('/flags'))).toEqual([]);
+  });
+
+  it('is cleaned in a recording too, which has to reach before_send uncompressed', () => {
+    const options = posthogOptions({ key: 'k', host: 'https://eu.i.posthog.com' }, null);
+    expect(options.session_recording.compress_events).toBe(false);
+    const data = [{ type: 4, data: { href: 'https://h/share/TKN' } }, { type: 2, data: { attributes: { rr_src: '/art/TKN/index.html', href: '/files/eng/a.pdf?share=TKN' } } }];
+    const sent = options.before_send({ uuid: 'u', event: '$snapshot', properties: { token: 'phc_x', $snapshot_data: data }, $set_once: { $initial_pathname: '/share/TKN' }, $set: { url: '/share/TKN' } });
+    expect(JSON.stringify(sent)).not.toContain('TKN');
+    expect(sent).toMatchObject({ event: '$snapshot', properties: { token: 'phc_x', $snapshot_data: [{ data: { href: 'https://h/share/[token]' } }, {}] } });
   });
 });

@@ -57,10 +57,11 @@ afterEach(() => {
 });
 
 describe('persistYDoc guard', () => {
-  it('a closed connection never throws out of a doc update, and a fresh one stores the whole state, the failed update included', () => {
+  it('a closed connection never throws out of a doc update, and a fresh one stores the whole state, the failed update included', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const doc = new Y.Doc();
     const persistence = persistYDoc('p1', doc);
+    await persistence.whenLoaded;
     doc.getText('content').insert(0, 'before ');
     idb.instances[0].closed = true; // another tab deleted the database
 
@@ -77,11 +78,11 @@ describe('persistYDoc guard', () => {
     persistence.destroy();
   });
 
-  it('gives up local storage after MAX_REOPENS failures, still without throwing, and says so as an error', () => {
+  it('gives up local storage after MAX_REOPENS failures, still without throwing, and says so as an error', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const doc = new Y.Doc();
-    persistYDoc('p2', doc);
+    await persistYDoc('p2', doc).whenLoaded;
     for (let i = 0; i <= MAX_REOPENS + 2; i++) {
       for (const instance of idb.instances) instance.closed = true;
       expect(() => doc.getText('content').insert(0, 'x')).not.toThrow();
@@ -93,9 +94,53 @@ describe('persistYDoc guard', () => {
   it('no reopening after the session cleared its own copy', async () => {
     const doc = new Y.Doc();
     const persistence = persistYDoc('p3', doc);
+    await persistence.whenLoaded;
     await persistence.clear();
     idb.instances[0].closed = true;
     doc.getText('content').insert(0, 'x');
     expect(idb.instances).toHaveLength(1);
+  });
+});
+
+describe('the lock of an open copy', () => {
+  afterEach(() => void Reflect.deleteProperty(navigator, 'locks'));
+  const setLocks = (request: unknown) => Object.defineProperty(navigator, 'locks', { configurable: true, value: { request } });
+
+  it('is waited for: a page is not ready for edits while another tab may be deleting its copy', async () => {
+    let grant!: () => void;
+    setLocks((_name: string, _options: unknown, use: () => Promise<void>) => new Promise<void>((resolve) => (grant = () => resolve(use()))));
+    const persistence = persistYDoc('page-1', new Y.Doc());
+    let ready = false;
+    void persistence.whenLoaded.then(() => (ready = true));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(ready).toBe(false);
+    expect(idb.instances).toHaveLength(0); // the database is not even opened
+    grant();
+    await persistence.whenLoaded;
+    expect(persistence.isLoaded?.()).toBe(true);
+    persistence.destroy();
+  });
+
+  it.each(['clear', 'destroy'] as const)('is given back by %s after the session gave up on local storage', async (end) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    let holding = false;
+    setLocks(async (_name: string, _options: unknown, use: () => Promise<void>) => {
+      holding = true;
+      await use();
+      holding = false;
+    });
+    const doc = new Y.Doc();
+    const persistence = persistYDoc('page-1', doc);
+    await persistence.whenLoaded;
+    for (let i = 0; i <= MAX_REOPENS; i++) {
+      idb.instances.at(-1)!.closed = true;
+      doc.getText('content').insert(0, 'x');
+    }
+    expect(persistence.isActive?.()).toBe(false);
+    expect(holding).toBe(true);
+    await persistence[end]();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(holding).toBe(false);
   });
 });

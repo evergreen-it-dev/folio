@@ -321,6 +321,12 @@ describe('OutlinePanel — TODO section', () => {
     expect(screen.queryByTitle('TODO @bob and @ann')).toBeNull();
   });
 
+  it('draws the first 1,000 TODOs and counts them all', () => {
+    const { container } = render(<OutlinePanel markdown={'TODO call\n'.repeat(1_100)} />);
+    expect(container.querySelectorAll('button[title="TODO call"]')).toHaveLength(1_000);
+    expect(container.textContent).toContain('1100');
+  });
+
   it('renders nothing for a page without TODO lines', () => {
     render(<OutlinePanel markdown={'# Plan\n\njust text\n'} />);
     expect(screen.queryByLabelText('Hide TODOs')).toBeNull();

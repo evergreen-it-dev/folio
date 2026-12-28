@@ -31,7 +31,7 @@ export interface AssistantAskRequest {
   /** Start a fresh conversation instead of continuing the current one. */
   startNew: boolean;
   /** Set for a writing-rules check: the panel then offers "Fix with Agent" under the findings. */
-  writingRulesCheck?: { pageId: string; title: string };
+  writingRulesCheck?: { pageId: string };
 }
 
 export interface PendingAssistantAsk extends AssistantAskRequest {

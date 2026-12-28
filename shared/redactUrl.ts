@@ -4,13 +4,14 @@
  * messages) goes through these helpers. The stored value is not touched here — git uses it as is.
  */
 
-// `scheme://` + authority up to the first `/`; `[^\s/]*@` backtracks to the LAST `@` of the
-// authority, so a password with an unencoded `@` is still removed whole.
-const URL_USERINFO_RE = /\b([a-z][a-z0-9+.-]*:\/\/)([^\s/'"]*)@/gi;
+// `scheme://` + authority up to the first `/`; `[^ \t\r\n/]*@` backtracks to the LAST `@` of the
+// authority, so a password with an unencoded `@` is still removed whole. Only what git refuses in a URL ends it: a quote
+// or a no-break space is part of the password. The bound on the scheme keeps `a.a.a.` from taking quadratic time.
+const URL_USERINFO_RE = /\b([a-z][a-z0-9+.-]{0,30}:\/{2,})([^ \t\r\n/]*)@/gi;
 
 function isSecretUserinfo(scheme: string, userinfo: string): boolean {
   // `ssh://git@host/…` names the login, not a secret; anything with a password part is one.
-  if (/^https?:\/\/$/i.test(scheme)) return true;
+  if (/^https?:/i.test(scheme)) return true;
   return userinfo.includes(':');
 }
 

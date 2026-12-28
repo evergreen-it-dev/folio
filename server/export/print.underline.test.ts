@@ -10,3 +10,13 @@ describe('print: ++underline++', () => {
     expect(html).toContain('C++ ok');
   });
 });
+
+it('print: a long document is parsed in pieces, others are served in between', async () => {
+  let turns = 0;
+  const count = () => void (turns++, (next = setImmediate(count)));
+  let next = setImmediate(count);
+  const html = await markdownToHtml('# Part\n\nSome text.\n\n'.repeat(6_000));
+  clearImmediate(next);
+  expect(html.split('<h1>').length - 1).toBe(6_000);
+  expect(turns).toBeGreaterThan(5);
+});

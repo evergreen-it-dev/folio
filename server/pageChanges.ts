@@ -182,6 +182,8 @@ export async function undoPageChange(actor: User, space: string, id: string, via
   const entry = await storage.requireEntry(row.page_id);
   const role = await session.effectivePageRole(actor, entry);
   if (!session.roleAtLeast(role, 'editor')) throw forbidden('requires editor+ role on this page');
+  // A freed page id can come back in another space, and the caller was only checked for the space of this row.
+  requireSame(entry.space, row.space_slug);
 
   const current = snapshotPageChange(entry);
   const author = { name: actor.name, email: actor.email };

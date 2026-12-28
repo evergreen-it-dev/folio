@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { TableColumn, TableRow } from '../contracts.js';
+import type { TableFilterRule } from './query.js';
 import { applyFilters, applySearch, applySort } from './query.js';
 
 const cols: TableColumn[] = [
@@ -45,6 +46,21 @@ describe('query: applySort — empty values always sort last', () => {
     const rows = [row('a', { points: null }), row('b', { points: 5 }), row('c', { points: 1 })];
     const sorted = applySort(rows, cols, [{ column: 'points', dir: 'desc' }]);
     expect(sorted.map((r) => r.id)).toEqual(['b', 'c', 'a']);
+  });
+});
+
+describe('query: applySort — several keys', () => {
+  it('uses the first key of a column and compares each column once', () => {
+    let reads = 0;
+    const rows = Array.from({ length: 50 }, (_, i) => {
+      const r = row(`r${i}`, { points: i % 2, name: 'same' });
+      Object.defineProperty(r.values, 'name', { get: () => (reads++, 'same') });
+      return r;
+    });
+    const sort = [{ column: 'points', dir: 'desc' as const }, ...Array.from({ length: 1000 }, () => ({ column: 'name', dir: 'asc' as const })), { column: 'points', dir: 'asc' as const }];
+    const sorted = applySort(rows, cols, sort);
+    expect(sorted.map((r) => r.id)).toEqual([...rows.filter((_, i) => i % 2), ...rows.filter((_, i) => i % 2 === 0)].map((r) => r.id));
+    expect(reads).toBeLessThan(50 * 2 * 10);
   });
 });
 
@@ -100,6 +116,54 @@ describe('query: applyFilters', () => {
   it('a rule referencing an unknown column matches nothing rather than throwing', () => {
     const matched = applyFilters(rows, cols, { op: 'and', rules: [{ column: 'ghost', operator: 'is_empty' }] });
     expect(matched).toEqual([]);
+  });
+
+  it('a filter over the limits matches no row, one at the limits works', () => {
+    const cols: TableColumn[] = [{ id: 'name', name: 'Name', type: 'text' }];
+    const rows: TableRow[] = [{ id: 'r1', values: { name: 'Item' } }];
+    const run = (rules: Array<{ column: string; operator: 'is_not_empty' | 'is_any_of' | 'is_not'; value?: unknown }>) => applyFilters(rows, cols, { op: 'and', rules });
+    const rule = { column: 'name', operator: 'is_not_empty' } as const;
+    const values = (n: number) => Array.from({ length: n }, (_, i) => (i ? `v${i}` : 'Item'));
+    expect(run(Array(100).fill(rule))).toHaveLength(1);
+    expect(run(Array(101).fill(rule))).toHaveLength(0);
+    expect(run([{ column: 'name', operator: 'is_any_of', value: values(1000) }])).toHaveLength(1);
+    expect(run([{ column: 'name', operator: 'is_any_of', value: values(1001) }])).toHaveLength(0);
+    expect(run([{ column: 'name', operator: 'is_not', value: 'x'.repeat(100_000) }])).toHaveLength(1);
+    expect(run([{ column: 'name', operator: 'is_not', value: 'x'.repeat(100_001) }])).toHaveLength(0);
+    // A list in a list would hide its size; a date is what an unquoted one in a file becomes.
+    for (const value of [[['x']], { a: 'x' }, [{ a: 'x' }]]) expect(run([{ column: 'name', operator: 'is_not', value }])).toHaveLength(0);
+    for (const value of [new Date(0), [new Date(0)], null, [null, 1, true]]) expect(run([{ column: 'name', operator: 'is_not', value }])).toHaveLength(1);
+  });
+
+  it('reads the value of a rule once, not again for every row', () => {
+    const cols: TableColumn[] = [
+      { id: 'text', name: 'Text', type: 'text' },
+      { id: 'number', name: 'Number', type: 'number' },
+      { id: 'list', name: 'List', type: 'select', multiple: true, options: [] },
+      { id: 'date', name: 'Date', type: 'date' },
+    ];
+    const rows: TableRow[] = Array.from({ length: 50 }, (_, i) => ({ id: `r${i}`, values: { text: `b${i}`, number: i, list: ['b', 'c'], date: '2026-01-14' } }));
+    const cases: Array<[string, TableFilterRule['operator'], unknown, number]> = [
+      ['text', 'is', 'B7', 1],
+      ['text', 'contains', 'B1', 11],
+      ['text', 'starts_with', 'b2', 11],
+      ['text', 'gt', 'b8', 1],
+      ['text', 'between', ['b10', 'b19'], 10],
+      ['number', 'gte', '40', 10],
+      ['number', 'between', [null, '4'], 5],
+      ['list', 'is', ['c', 'b'], 50],
+      ['list', 'has_all', ['b', 'x'], 0],
+      ['list', 'has_any', ['b', 'x'], 50],
+      ['list', 'is_none_of', ['b'], 0],
+      ['text', 'is_any_of', ['b1', 'b2'], 2],
+      ['date', 'last_n_days', '7', 50],
+    ];
+    for (const [column, operator, value, matches] of cases) {
+      let reads = 0;
+      const rule = { column, operator, get value() { reads++; return value; } };
+      expect(applyFilters(rows, cols, { op: 'and', rules: [rule] }, { now: new Date('2026-01-15T12:00:00Z') }), `${column} ${operator}`).toHaveLength(matches);
+      expect(reads, `${column} ${operator}`).toBeLessThanOrEqual(2);
+    }
   });
 
   it('last_n_days clamps out-of-range and non-numeric values instead of throwing RangeError', () => {

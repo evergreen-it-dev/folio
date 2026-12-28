@@ -7,6 +7,7 @@
  * is the id of the last row of the previous page, which stays correct while new rows arrive.
  */
 import type { AuditLogEvent, AuditLogPage, AuditLogQuery } from '../shared/contracts.js';
+import { visiblePagesSql, type PageViewer } from './accessSql.js';
 import { query } from './db/pool.js';
 
 export const AUDIT_PAGE_DEFAULT = 50;
@@ -32,9 +33,10 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  * A target is a user / group / provider / token id (uuid), a page id or a space slug. Resolution order:
  * uuid -> user, group, auth provider, API token; then page title, then space name. A target that
  * resolves nowhere (deleted, or not an entity at all) falls back to the name the event itself recorded
- * (`groupName` for group events), else null, and the screen shows the raw id.
+ * (`groupName` for group events), else null, and the screen shows the raw id. A page is named only to a `viewer` who may
+ * open it: an instance administrator has no access to private spaces, and the log is no way around that.
  */
-export async function resolveTargetNames(rows: Array<Pick<Row, 'action' | 'target' | 'meta'>>): Promise<Map<string, string>> {
+export async function resolveTargetNames(rows: Array<Pick<Row, 'action' | 'target' | 'meta'>>, viewer?: PageViewer): Promise<Map<string, string>> {
   const targets = [...new Set(rows.map((r) => r.target).filter((t): t is string => !!t))];
   const names = new Map<string, string>();
   if (targets.length === 0) return names;
@@ -53,7 +55,10 @@ export async function resolveTargetNames(rows: Array<Pick<Row, 'action' | 'targe
   }
   const rest = targets.filter((t) => !names.has(t));
   if (rest.length > 0) {
-    const pages = await query<{ id: string; title: string }>('SELECT id, title FROM pages_index WHERE id = ANY($1::text[])', [rest]);
+    const params: unknown[] = [rest];
+    const pages = viewer
+      ? await query<{ id: string; title: string }>(`SELECT p.id, p.title FROM pages_index p WHERE p.id = ANY($1::text[]) AND ${visiblePagesSql('p', viewer, params)}`, params)
+      : [];
     for (const row of pages) names.set(row.id, row.title);
     const spaces = await query<{ slug: string; name: string }>('SELECT slug, name FROM spaces WHERE slug = ANY($1::text[])', [rest.filter((t) => !names.has(t))]);
     for (const row of spaces) names.set(row.slug, row.name);
@@ -67,8 +72,8 @@ export async function resolveTargetNames(rows: Array<Pick<Row, 'action' | 'targe
   return names;
 }
 
-async function withTargetNames(rows: Row[]): Promise<AuditLogEvent[]> {
-  const names = await resolveTargetNames(rows);
+async function withTargetNames(rows: Row[], viewer?: PageViewer): Promise<AuditLogEvent[]> {
+  const names = await resolveTargetNames(rows, viewer);
   return rows.map((row) => rowToEvent(row, row.target ? (names.get(row.target) ?? null) : null));
 }
 
@@ -123,11 +128,11 @@ async function fetchRows(filters: AuditLogQuery, cursor: string | undefined, lim
 }
 
 /** One page of the log, newest first. `nextCursor` is null on the last page. */
-export async function listAuditEvents(filters: AuditLogQuery): Promise<AuditLogPage> {
+export async function listAuditEvents(filters: AuditLogQuery, viewer?: PageViewer): Promise<AuditLogPage> {
   const limit = filters.limit ?? AUDIT_PAGE_DEFAULT;
   const rows = await fetchRows(filters, filters.cursor, limit + 1);
   const page = rows.slice(0, limit);
-  return { events: await withTargetNames(page), nextCursor: rows.length > limit ? String(page[page.length - 1].id) : null };
+  return { events: await withTargetNames(page, viewer), nextCursor: rows.length > limit ? String(page[page.length - 1].id) : null };
 }
 
 // ---------------------------------------------------------------------------
@@ -162,7 +167,7 @@ export interface AuditExportResult {
  * capped at AUDIT_EXPORT_MAX_ROWS. A UTF-8 BOM first, so Excel reads the Cyrillic names right. `result`
  * is filled in as the stream ends (for the audit entry of the export itself).
  */
-export async function* auditCsvChunks(filters: AuditLogQuery, result: AuditExportResult = { rows: 0, truncated: false }): AsyncGenerator<string> {
+export async function* auditCsvChunks(filters: AuditLogQuery, result: AuditExportResult = { rows: 0, truncated: false }, viewer?: PageViewer): AsyncGenerator<string> {
   yield `﻿${AUDIT_CSV_HEADER.join(',')}\r\n`;
   let cursor: string | undefined;
   while (result.rows < AUDIT_EXPORT_MAX_ROWS) {
@@ -170,7 +175,7 @@ export async function* auditCsvChunks(filters: AuditLogQuery, result: AuditExpor
     const rows = await fetchRows({ ...filters, cursor: undefined, limit: undefined }, cursor, batchSize);
     if (rows.length === 0) return;
     let chunk = '';
-    for (const event of await withTargetNames(rows)) chunk += auditEventCsvLine(event);
+    for (const event of await withTargetNames(rows, viewer)) chunk += auditEventCsvLine(event);
     result.rows += rows.length;
     cursor = String(rows[rows.length - 1].id);
     yield chunk;

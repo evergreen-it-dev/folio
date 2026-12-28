@@ -776,6 +776,7 @@ describe('git.listRemoteBranches / git.validateRepoUrl (round: create-space bran
         }
       })();
     });
+    process.env.FOLIO_GIT_PRIVATE_HOSTS ??= '127.0.0.1'; // git connects to loopback only for a listed host
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const addr = server.address();
     const port = typeof addr === 'object' && addr ? addr.port : 0;

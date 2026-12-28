@@ -83,6 +83,7 @@ export const REVIEW_EXEMPT_ROUTES: ReadonlyMap<string, ReviewExemptReason> = new
     'POST /api/auth/logout',
     'POST /api/users',
     'PATCH /api/users/:id',
+    'POST /api/users/:id/confirm-email',
     'PUT /api/spaces/:space/members/:identifier',
     'DELETE /api/spaces/:space/members/:identifier',
     'POST /api/me/tokens',

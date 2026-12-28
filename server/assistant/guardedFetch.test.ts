@@ -75,6 +75,43 @@ describe('createGuardedFetch', () => {
     expect(parts.join('')).toBe('data: one\n\ndata: [DONE]\n\n');
   });
 
+  it('closes the connection when the answer is larger than the limit, and passes one of exactly that size', async () => {
+    let closed: Promise<number> | undefined;
+    const pourer = http.createServer((request, response) => {
+      // Without a limit the reader gets all of it, and the test fails instead of hanging.
+      let left = 512;
+      closed = new Promise((resolve) => response.on('close', () => resolve(left)));
+      if (request.url === '/moved') response.writeHead(302, { location: '/fits' });
+      if (request.url === '/reset') response.writeHead(205);
+      if (request.url === '/fits') return void response.end(Buffer.alloc(1000));
+      const pour = (): void => {
+        while (left > 0 && !response.destroyed) if (left--, !response.write(Buffer.alloc(16 * 1024))) return;
+        response.end();
+      };
+      response.on('drain', pour);
+      pour();
+    });
+    await new Promise<void>((resolve) => pourer.listen(0, '127.0.0.1', resolve));
+    try {
+      const guarded = createGuardedFetch('instance', { resolve: toLoopback, maxBytes: 1000 });
+      const url = `http://local.example:${(pourer.address() as AddressInfo).port}`;
+      expect((await (await guarded(`${url}/fits`)).arrayBuffer()).byteLength).toBe(1000);
+      await expect((await guarded(`${url}/large`)).text()).rejects.toThrow('larger than');
+      await closed;
+      // A reader that gives up closes it as well.
+      await (await guarded(`${url}/large`)).body!.cancel();
+      await closed;
+      // An answer whose body is not passed on is not read to its end either.
+      await expect(guarded(`${url}/moved`)).rejects.toThrow(/redirect/);
+      expect(await closed).toBeGreaterThan(0);
+      expect((await guarded(`${url}/reset`)).body).toBeNull();
+      expect(await closed).toBeGreaterThan(0);
+    } finally {
+      pourer.closeAllConnections();
+      await new Promise((resolve) => pourer.close(resolve));
+    }
+  });
+
   it('does not follow redirects', async () => {
     hits.length = 0;
     const guarded = createGuardedFetch('instance', { resolve: toLoopback });

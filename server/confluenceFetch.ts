@@ -12,7 +12,7 @@
  *    downloads to a media host with a signed URL: that hop works, without the credential.
  */
 import { createGuardedFetch } from './assistant/guardedFetch.js';
-import { EndpointGuardError } from './assistant/endpointGuard.js';
+import { EndpointGuardError, isListedHost } from './assistant/endpointGuard.js';
 
 const MAX_REDIRECTS = 5;
 
@@ -24,15 +24,15 @@ export class ConfluenceAddressError extends Error {
   }
 }
 
-/** Hosts (`wiki.example.com`, or `wiki.example.com:8443` for one port) that may be on a private or loopback address. */
-function mayBePrivate(url: URL): boolean {
-  const listed = (process.env.FOLIO_CONFLUENCE_PRIVATE_HOSTS ?? '').split(',').map((h) => h.trim().toLowerCase());
-  const port = url.port || (url.protocol === 'https:' ? '443' : '80');
-  return listed.includes(url.hostname) || listed.includes(`${url.hostname}:${port}`);
-}
+/** JSON made of small values takes about twenty times its size in memory. */
+const MAX_JSON_BYTES = 8 * 1024 * 1024;
 
-const publicOnly = createGuardedFetch('user', { returnRedirects: true });
-const privateAllowed = createGuardedFetch('instance', { returnRedirects: true });
+const guardedFetches = (maxBytes?: number) => ({
+  publicOnly: createGuardedFetch('user', { returnRedirects: true, maxBytes }),
+  privateAllowed: createGuardedFetch('instance', { returnRedirects: true, maxBytes }),
+});
+const forJson = guardedFetches(MAX_JSON_BYTES);
+const forFiles = guardedFetches(); // the 64 MB of guardedFetch.ts, the largest attachment the import keeps
 
 function parseTarget(raw: string, base?: URL): URL {
   let url: URL;
@@ -56,16 +56,19 @@ export interface ConfluenceRequest {
   body?: string;
   /** `manual` hands a 3xx back to the caller instead of following it. */
   redirect?: 'follow' | 'manual';
+  /** The answer is a file, not JSON, and may be larger. */
+  file?: boolean;
 }
 
 export async function confluenceFetch(target: string, req: ConfluenceRequest): Promise<Response> {
   const signal = AbortSignal.timeout(req.timeoutMs);
+  const { publicOnly, privateAllowed } = req.file ? forFiles : forJson;
   const home = parseTarget(req.base).origin;
   let url = parseTarget(target);
   // Once a redirect left the home origin the credential stays off, also when a later hop leads back.
   let withCredential = url.origin === home;
   for (let hop = 0; ; hop++) {
-    const guarded = mayBePrivate(url) ? privateAllowed : publicOnly;
+    const guarded = isListedHost(url, process.env.FOLIO_CONFLUENCE_PRIVATE_HOSTS) ? privateAllowed : publicOnly;
     let res: Response;
     try {
       res = await guarded(url, {

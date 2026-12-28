@@ -1,5 +1,6 @@
 import { visit, SKIP } from 'unist-util-visit';
 import type { Root, Element, ElementContent } from 'hast';
+import { MAX_PADDED_CELLS, type PaddingBudget } from '@shared/tablePadding';
 import { t } from './i18n/register';
 
 /**
@@ -15,10 +16,12 @@ import { t } from './i18n/register';
  */
 export interface TableIndexCursor {
   index: number;
+  /** Shared like the index: a page in many segments must not get the empty cells of one page for each. */
+  padding: PaddingBudget;
 }
 
 export function createTableIndexCursor(): TableIndexCursor {
-  return { index: 0 };
+  return { index: 0, padding: { left: MAX_PADDED_CELLS } };
 }
 
 // hast's own Properties type has className as Array<string> | undefined —

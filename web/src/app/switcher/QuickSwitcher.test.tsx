@@ -16,6 +16,7 @@ import { QuickSwitcher } from './QuickSwitcher';
 import '../i18n/register';
 
 vi.mock('../auth/AuthProvider', () => ({
+  useAuthOptional: () => ({ user: { id: 'u1' } }),
   useAuth: () => ({ user: { id: 'u1', name: 'Test', email: 't@t.local', isAdmin: false, createdAt: '' }, memberships: {}, logout: () => {}, loggingOut: false }),
   useSpaceRole: () => 'editor' as const,
 }));

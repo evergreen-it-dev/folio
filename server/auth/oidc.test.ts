@@ -8,7 +8,8 @@
  * token response the test chose.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
 import * as fastifyCookieModule from '@fastify/cookie';
@@ -18,6 +19,7 @@ import { setUpTestSchema, deleteTestSpace } from '../db/testSchema.js';
 import { query, queryOne } from '../db/pool.js';
 import { HttpError } from '../errors.js';
 import * as storage from '../storage.js';
+import * as git from '../git.js';
 import * as groupStore from '../groups/store.js';
 import * as invites from '../invites.js';
 import { registerPublicInviteRoutes } from '../routes.js';
@@ -256,6 +258,85 @@ describe('single sign-on through OpenID Connect (mock provider, real PG)', () =>
     expect(await auditActions(p.slug)).toContain('auth.sso_login');
   });
 
+  /** Who got which role, as the access log of the space says it. */
+  async function accessLog(slug: string, userId: string) {
+    await new Promise((r) => setTimeout(r, 30)); // recordAudit is fire-and-forget
+    return (await store.listAccessLogForSpace(slug)).filter((e) => e.meta.targetUserId === userId).map((e) => [e.action, e.actorId, e.meta.role]);
+  }
+
+  it('JIT: the default spaces of a new account are in the access log of each space', async () => {
+    const p = await provider({ jitDefaultSpaces: { [space]: 'editor' } });
+    const me = await whoAmI((await signIn(p.slug, { claims: { sub: 'u-jit-log', email: 'jit.log@acme.test' } })).sessionCookie);
+    expect(await accessLog(space, me!.id)).toEqual([['access.grant', me!.id, 'editor']]);
+  });
+
+  describe('the slug of a default space', () => {
+    const member = () => store.createUser({ email: `member-${randomBytes(4).toString('hex')}@acme.test`, name: 'Uma', isAdmin: false, passwordHash: 'x' });
+    async function create(name: string, createdBy: string | null): Promise<string> {
+      const { slug } = await storage.createSpace(name, createdBy);
+      spaces.push(slug);
+      return slug;
+    }
+    async function joined(p: providers.AuthProvider): Promise<string[]> {
+      const sub = randomBytes(4).toString('hex');
+      const me = await whoAmI((await signIn(p.slug, { claims: { sub, email: `${sub}@acme.test` } })).sessionCookie);
+      return (await query<{ space_slug: string }>('SELECT space_slug FROM space_members WHERE user_id = $1', [me!.id])).map((r) => r.space_slug);
+    }
+
+    it('is not given to the space of a member after the default space is deleted for good', async () => {
+      const { admin } = await adminCookie();
+      const name = `Handbook ${randomBytes(4).toString('hex')}`;
+      const slug = await create(name, admin.id);
+      const p = await provider({ jitDefaultSpaces: { [slug]: 'editor' } });
+      expect(await joined(p)).toEqual([slug]);
+      await storage.deleteSpace(slug, admin.id);
+      await query('DELETE FROM trash_items WHERE space_slug = $1', [slug]);
+
+      const uma = await member();
+      expect(await create(name, uma.id)).toBe(`${slug}-2`);
+      expect(await create(name, null)).toBe(`${slug}-3`);
+      expect(await joined(p)).toEqual([]);
+      // Whoever administers the instance sets the list, and may put a new space in its place.
+      expect(await create(name, admin.id)).toBe(slug);
+      expect(await joined(p)).toEqual([slug]);
+    });
+
+    it('is not given to the space of a member before the default space exists, from the environment, nor while the provider is off', async () => {
+      const id = randomBytes(4).toString('hex');
+      try {
+        await providers.syncEnvProviders({ FOLIO_OIDC_EARLY_ISSUER: ISSUER, FOLIO_OIDC_EARLY_CLIENT_ID: 'folio', FOLIO_OIDC_EARLY_JIT_SPACES: `intro-${id}:viewer` });
+        await provider({ enabled: false, jitDefaultSpaces: { [`later-${id}`]: 'viewer' } });
+        const uma = await member();
+        expect(await create(`Intro ${id}`, uma.id)).toBe(`intro-${id}-2`);
+        expect(await create(`Later ${id}`, uma.id)).toBe(`later-${id}-2`);
+        expect(await create(`Other ${id}`, uma.id)).toBe(`other-${id}`);
+      } finally {
+        await query("DELETE FROM auth_providers WHERE slug = 'early'");
+      }
+    });
+
+    it('is kept from a space made from a repository too, unless an administrator makes it', async () => {
+      const { admin } = await adminCookie();
+      const id = randomBytes(4).toString('hex');
+      await provider({ jitDefaultSpaces: { [`docs-${id}`]: 'viewer' } });
+      const repo = await mkdtemp(path.join(tmpdir(), 'folio-default-slug-'));
+      try {
+        git.__allowLocalRepoPathsForTests();
+        await writeFile(path.join(repo, 'index.md'), '# Docs\n');
+        await git.initWithCommit(repo, 'init');
+        const from = async (createdBy: string) => {
+          const { slug } = await storage.createSpaceFromRepo({ name: `Docs ${id}`, repoUrl: repo, branch: 'main', rootPath: '', createdBy });
+          spaces.push(slug);
+          return slug;
+        };
+        expect(await from((await member()).id)).toBe(`docs-${id}-2`);
+        expect(await from(admin.id)).toBe(`docs-${id}`);
+      } finally {
+        await rm(repo, { recursive: true, force: true });
+      }
+    });
+  });
+
   it('group sync: the groups claim becomes Folio group memberships at every sign-in (JIT included), and overage removes nothing', async () => {
     const eng = await groupStore.createGroup({ slug: `sso-eng-${counter}`, name: `SSO Eng ${counter}`, description: '' }, (await adminCookie()).admin.id);
     const ops = await groupStore.createGroup({ slug: `sso-ops-${counter}`, name: `SSO Ops ${counter}`, description: '' }, (await adminCookie()).admin.id);
@@ -477,7 +558,7 @@ describe('single sign-on through OpenID Connect (mock provider, real PG)', () =>
 
     it('an invite pinned to the domain is accepted through the provider, not with a password', async () => {
       const { admin } = await adminCookie();
-      const invite = await invites.createInvite({ memberships: [{ space, role: 'viewer' }], isAdmin: false, expiresInDays: 7, maxUses: 1, email: 'invited@corp.test' }, admin.id, 'http://localhost');
+      const invite = await invites.createInvite({ memberships: [{ space, role: 'viewer' }], isAdmin: true, expiresInDays: 7, maxUses: 1, email: 'invited@corp.test' }, admin.id, 'http://localhost');
       const token = invite.url.split('/').pop()!;
 
       const info = await app.inject({ method: 'GET', url: `/api/invite/${token}` });
@@ -500,6 +581,9 @@ describe('single sign-on through OpenID Connect (mock provider, real PG)', () =>
       const me = await whoAmI(viaInvite.sessionCookie);
       expect(me?.email).toBe('invited@corp.test');
       expect(await store.getMembershipRole(space, me!.id)).toBe('viewer');
+      // The invite makes them an instance administrator, and both grants are recorded.
+      expect(await accessLog(space, me!.id)).toEqual([['access.self_grant', me!.id, 'viewer']]);
+      expect(await auditActions(me!.id)).toContain('user.admin_grant');
       expect(invites.invalidReason(await invites.getInviteByToken(token))).toBe('exhausted');
       expect((await store.findStoredUserByEmail('invited@corp.test'))?.passwordHash).toBeNull();
     });

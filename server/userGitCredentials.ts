@@ -122,10 +122,11 @@ export async function getDecryptedTokenForHost(userId: string, host: string): Pr
  * it: `id = $1 AND user_id = $2` in the query itself — a credential that
  * exists but belongs to someone else comes back undefined, identical to one
  * that doesn't exist at all, never a 403 that would confirm the id is real.
+ * So does one saved for another host than `repoUrl`'s: the id comes from the request, the token must stay home.
  */
-export async function getDecryptedTokenById(userId: string, id: string): Promise<{ token: string; provider: Provider } | undefined> {
+export async function getDecryptedTokenById(userId: string, id: string, repoUrl: string): Promise<{ token: string; provider: Provider } | undefined> {
   const row = await queryOne<CredRow>('SELECT * FROM git_credentials WHERE id = $1 AND user_id = $2', [id, userId]);
-  if (!row) return undefined;
+  if (!row || row.host !== hostFromRepoUrl(repoUrl)) return undefined;
   return { token: decryptSecret(row.token_enc), provider: row.provider };
 }
 

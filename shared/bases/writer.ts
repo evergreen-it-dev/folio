@@ -83,7 +83,8 @@ interface Block {
   body: string[];
 }
 
-const TOP_KEY_RE = /^(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)'|([^\s#'"\-?:][^:#]*?))\s*:(?:\s|$)/;
+/** An unquoted key runs up to the colon and is trimmed afterwards: a pattern for the blanks before the colon takes a time that grows with the square of their number. */
+const TOP_KEY_RE = /^(?:"((?:[^"\\]|\\.)*)"\s*|'((?:[^']|'')*)'\s*|([^\s#'"\-?:][^:#]*)):(?:\s|$)/;
 
 function topKeyOf(line: string): string | null {
   const m = TOP_KEY_RE.exec(line);

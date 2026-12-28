@@ -8,6 +8,7 @@
  * The skills the server ships to its own assistant (server/assistant/skills/, read_skill) keep their names: a team
  * page with the same title is left out here, so the built-in one wins.
  */
+import { seesOpenPagesOnly } from './access/roles.js';
 import { query } from './db/pool.js';
 import { searchPages } from './search.js';
 import { listAssistantSkillNames } from './assistant/workspace.js';
@@ -31,7 +32,7 @@ export interface TeamSkill {
 /** The skills this user may read, by name. */
 export async function listTeamSkills(user: User): Promise<TeamSkill[]> {
   if (user.disabled) return [];
-  const hits = await searchPages(`tag:${SKILL_TAG}`, { userId: user.id, isInstanceAdmin: user.isAdmin, limit: SKILLS_LIMIT });
+  const hits = await searchPages(`tag:${SKILL_TAG}`, { userId: user.id, isInstanceAdmin: user.isAdmin, openPagesOnly: seesOpenPagesOnly(user), limit: SKILLS_LIMIT });
   // tag:skill also finds skill/<child> tags and templates; a skill is a doc carrying exactly `skill`.
   const pages = hits.filter((h) => h.kind === 'doc' && (h.tags ?? []).includes(SKILL_TAG) && !h.path.startsWith('_templates/'));
   if (pages.length === 0) return [];

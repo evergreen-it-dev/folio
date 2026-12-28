@@ -15,8 +15,9 @@ import { assetUploads } from './uploads';
 import { liveModeFacet, pageContextFacet } from './live-preview';
 
 const CTX = { space: 'eng', pagePath: 'page.md', pageId: 'P1' };
+const SHARE_CTX = { ...CTX, shareToken: 'edit-link-token' };
 
-function mount(doc: string, live = true): { view: EditorView; done: () => void } {
+function mount(doc: string, live = true, ctx: typeof CTX & { shareToken?: string } = CTX): { view: EditorView; done: () => void } {
   const host = document.createElement('div');
   document.body.appendChild(host);
   const view = new EditorView({
@@ -26,7 +27,7 @@ function mount(doc: string, live = true): { view: EditorView; done: () => void }
       extensions: [
         markdown({ base: markdownLanguage, extensions: [FolioHighlight, FolioUnderline, FolioStatus, noSetextHeadings] }),
         liveModeFacet.of(live),
-        pageContextFacet.of(CTX),
+        pageContextFacet.of(ctx),
         markdownPasteChooser(),
         assetUploads(),
         copyMarkdown,
@@ -71,6 +72,16 @@ describe('copy / cut in Live edit', () => {
     expect(isFolioClipboardHtml(transfer.data['text/html'])).toBe(true);
     expect(view.state.doc.toString()).toBe(doc); // copy never edits
     done();
+  });
+
+  it.each(['copy', 'cut'] as const)('%s under a share link does not carry the token of the link', (type) => {
+    const { view, done } = mount('Diagram ![plan](assets/plan.png) and [report](files/report.pdf)', true, SHARE_CTX);
+    view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
+    const { transfer } = fire(view, type);
+    done();
+    expect(transfer.data['text/html']).toContain('/files/eng/assets/plan.png');
+    expect(transfer.data['text/plain']).not.toContain('edit-link-token');
+    expect(transfer.data['text/html']).not.toContain('edit-link-token');
   });
 
   it('cut removes the selected source and keeps the same clipboard', () => {

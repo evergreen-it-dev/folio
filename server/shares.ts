@@ -13,6 +13,7 @@
  */
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { ShareLinkInfo, ShareLinkMode } from '../shared/contracts.js';
+import { isAgentPath } from './agentPath.js';
 import { query, queryOne } from './db/pool.js';
 import { publicUrlOrOrigin } from './publicUrl.js';
 
@@ -87,13 +88,24 @@ export interface ResolvedShare {
   includeChildren: boolean;
 }
 
-/** Resolves a raw token to its page + mode. undefined for unknown OR revoked (same non-distinguishing treatment as an unknown session/PAT). */
+/**
+ * Resolves a raw token to its page + mode. undefined for unknown OR revoked (same non-distinguishing treatment as an unknown session/PAT).
+ * An edit link only reads while its page is in `.agent`: the page may have been moved there after the link was given away.
+ */
 export async function resolveShareToken(token: string): Promise<ResolvedShare | undefined> {
-  const row = await queryOne<{ id: string; page_id: string; mode: ShareLinkMode; include_children: boolean }>(
-    'SELECT id, page_id, mode, include_children FROM share_links WHERE token = $1 AND revoked_at IS NULL',
+  const row = await queryOne<{ id: string; page_id: string; mode: ShareLinkMode; include_children: boolean; path: string | null }>(
+    `SELECT s.id, s.page_id, s.mode, s.include_children, p.path
+       FROM share_links s LEFT JOIN pages_index p ON p.id = s.page_id
+      WHERE s.token = $1 AND s.revoked_at IS NULL`,
     [token],
   );
-  return row ? { id: row.id, pageId: row.page_id, mode: row.mode, includeChildren: row.include_children } : undefined;
+  return row ? { id: row.id, pageId: row.page_id, mode: row.path !== null && isAgentPath(row.path) ? 'view' : row.mode, includeChildren: row.include_children } : undefined;
+}
+
+/** The same for the id of a link, which is no secret and opens nothing by itself. */
+export async function resolveShareId(id: string): Promise<ResolvedShare | undefined> {
+  const row = await queryOne<{ token: string }>('SELECT token FROM share_links WHERE id = $1', [id]);
+  return row && resolveShareToken(row.token);
 }
 
 export interface ShareForRevoke {

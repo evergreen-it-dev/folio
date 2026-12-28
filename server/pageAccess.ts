@@ -11,13 +11,15 @@ import { closedPagesSql, groupInSpaceSql, notClosedSql, restrictedPlacesSql } fr
 import * as groupStore from './groups/store.js';
 import { recordAudit } from './audit.js';
 import { badRequest, conflict } from './errors.js';
+import * as git from './git.js';
 import * as storage from './storage.js';
 import { AGENT_FOLDER, isAgentPath } from './agentPath.js';
 
 /** The page role on top of `spaceRole` (access/roles.ts resolvePageRole over the page's restriction chain: its own rule and its restricted ancestors'). */
 export async function effectivePageRole(user: User, entry: PageIndexEntry, spaceRole: SpaceRole | undefined): Promise<SpaceRole | undefined> {
   if (!spaceRole || user.disabled) return undefined;
-  return roles.resolvePageRole(user.id, spaceRole, await roles.loadPageRoleSources(user.id, entry.id));
+  const userId = roles.restrictionUserId(user);
+  return roles.resolvePageRole(userId, spaceRole, await roles.loadPageRoleSources(userId, entry.id));
 }
 
 /**
@@ -51,6 +53,12 @@ export async function closedPageIds(userId: string, space: string, minRole?: 'ed
 export async function restrictionsAbove(space: string, relPath: string): Promise<string[]> {
   const rows = await query<{ page_id: string }>(`SELECT r.page_id FROM (${restrictedPlacesSql()}) r WHERE r.space_slug = $1 AND starts_with($2, r.prefix)`, [space, relPath]);
   return rows.map((row) => row.page_id);
+}
+
+/** What the restrictions above the folder `dir` leave an editor of the space there: the role on any page put into it. */
+export async function roleInFolder(userId: string, space: string, dir: string): Promise<SpaceRole | undefined> {
+  const above = await Promise.all((await restrictionsAbove(space, `${dir}/new.md`)).map((id) => roles.loadUnindexedRuleSources(userId, id, space)));
+  return roles.resolvePageRole(userId, 'editor', { restrictions: above.flatMap((sources) => sources.restrictions) });
 }
 
 /**
@@ -254,6 +262,7 @@ export async function getInfo(user: User, entry: PageIndexEntry, effectiveRole: 
 export async function setAccess(actor: User, entry: PageIndexEntry, visibility: 'space' | 'restricted', grants: PageAccessGrant[]): Promise<void> {
   await writeAccess(actor, entry, visibility, grants);
   if (visibility !== 'restricted') return;
+  await git.squashNextPush(storage.getRepoDir(entry.space));
   // What only restricted pages show becomes theirs now (fileAdoption.ts), and owners are noted as restricted.
   await adoptAfterChange(entry.space, { restricted: entry.id });
   await markRestrictedOwners(entry.space);

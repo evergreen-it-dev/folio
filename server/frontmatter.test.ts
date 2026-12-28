@@ -137,6 +137,16 @@ describe('mergeFrontmatter', () => {
     expect(mergeFrontmatter(raw, { id: 'ID' }, '---\ntitle: Fix: login\n---\n# Edited\n')).toBe('---\ntitle: Fix: login\n---\n# Edited\n');
   });
 
+  it('finds keys with blanks in them, before the colon or in a long run', () => {
+    const raw = '---\nmy key : 1\nicon \t: old\n-dash key: 2\n---\n# Body\n';
+    expect(mergeFrontmatter(raw, { icon: 'new' }, '# Body\n')).toBe('---\nmy key : 1\nicon: new\n-dash key: 2\n---\n# Body\n');
+    for (const line of [`a${' '.repeat(40_000)}b: 1`, `a${' \t'.repeat(20_000)}b: 1: 2`]) {
+      const start = performance.now();
+      expect(mergeFrontmatter(`---\n${line}\n---\n# Body\n`, {}, '# New\n')).toBe(`---\n${line}\n---\n# New\n`);
+      expect(performance.now() - start, 'ms').toBeLessThan(250);
+    }
+  });
+
   it("an unparseable block made only of Folio's keys is Folio's own and is rewritten", () => {
     const raw = '---\nid: A\nicon: : x\n---\n# Body\n';
     expect(mergeFrontmatter(raw, { id: 'A' }, '# Body\n')).toBe('---\nid: A\n---\n# Body\n');

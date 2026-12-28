@@ -39,13 +39,13 @@ function skippedRanges(tree: Tree, from: number, to: number): Span[] {
   return spans;
 }
 
-/** A TODO inside a bare URL or e-mail address written in the text (the `URL` node only covers `<...>` and links' destinations). */
-function insideBareAddress(text: string, offset: number): boolean {
+/** The word around a TODO: a bare URL or e-mail address written in the text (the `URL` node only covers `<...>` and links' destinations), or not. */
+function wordAround(text: string, offset: number): { to: number; address: boolean } {
   let start = offset;
   while (start > 0 && !/\s/.test(text[start - 1])) start -= 1;
   let end = offset + TODO_LENGTH;
   while (end < text.length && !/\s/.test(text[end])) end += 1;
-  return isBareAddressText(text.slice(start, end));
+  return { to: end, address: isBareAddressText(text.slice(start, end)) };
 }
 
 /** Every TODO in the scanned ranges outside code, strikethrough and bare URLs. Line by line, so a range boundary can't split one. */
@@ -54,17 +54,22 @@ export function computeTodoRanges({ doc, tree, ranges }: TodoScan): Span[] {
   const seen = new Set<number>();
 
   for (const range of ranges) {
-    const skip = skippedRanges(tree, range.from, range.to);
-    const first = doc.lineAt(range.from).number;
-    const last = doc.lineAt(range.to).number;
-    for (let n = first; n <= last; n++) {
+    const first = doc.lineAt(range.from);
+    const last = doc.lineAt(range.to);
+    const skip = skippedRanges(tree, first.from, last.to);
+    let next = 0; // both lists are in document order
+    for (let n = first.number; n <= last.number; n++) {
       const line = doc.line(n);
+      // One word may hold very many TODOs: it is looked at once.
+      let word = { to: 0, address: false };
       for (const offset of findTodoOffsets(line.text)) {
         const from = line.from + offset;
         const to = from + TODO_LENGTH;
         if (seen.has(from)) continue;
-        if (skip.some((span) => span.from < to && span.to > from)) continue;
-        if (insideBareAddress(line.text, offset)) continue;
+        while (next < skip.length && skip[next].to <= from) next += 1;
+        if (next < skip.length && skip[next].from < to) continue;
+        if (offset >= word.to) word = wordAround(line.text, offset);
+        if (word.address) continue;
         seen.add(from);
         found.push({ from, to });
       }

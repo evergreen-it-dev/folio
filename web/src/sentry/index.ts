@@ -15,7 +15,7 @@
  * links and tokens ride in them), e-mail or name. The exact rules: shared/sentryScrub.ts.
  */
 import type { SentryWebConfig } from '@shared/contracts';
-import { scrubBreadcrumb, scrubEvent, scrubUrl } from '@shared/sentryScrub';
+import { scrubBreadcrumb, scrubEvent, scrubTransport, scrubUrl } from '@shared/sentryScrub';
 
 type SentryReact = typeof import('@sentry/react');
 
@@ -58,6 +58,8 @@ export function replayOptions() {
     // No request or response bodies or headers, whichever URL: nothing is allow-listed.
     networkDetailAllowUrls: [] as string[],
     networkCaptureBodies: false,
+    // scrubTransport cannot read a compressed recording, and no hook of the SDK sees the addresses in one.
+    useCompression: false,
   };
 }
 
@@ -108,6 +110,7 @@ export function initSentry(config: SentryWebConfig | undefined): void {
     .then((mod) => {
       mod.init({
         ...sentryBrowserOptions(config),
+        transport: (options) => scrubTransport(mod.makeFetchTransport(options)),
         // No release-health sessions (one extra request per page load); errors, a trace sample, the trail of
         // requests, navigation and clicks, and (when switched on) the masked replay.
         integrations: (defaults) => [

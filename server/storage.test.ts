@@ -20,6 +20,9 @@ describe('extractH1', () => {
 
   it('strips ATX closing hashes', () => {
     expect(extractH1('# Hello #\n')).toBe('Hello');
+    expect(extractH1('#  A # B \t## \t\r\n')).toBe('A # B');
+    expect(extractH1('# ##')).toBe('#');
+    expect(extractH1('#   \n# \u00a0\n# After')).toBe('After');
   });
 
   it('ignores a "#" line inside a fenced code block', () => {

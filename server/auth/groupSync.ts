@@ -12,9 +12,11 @@
  * Rules (owner decisions):
  *  - Off unless the provider's `groupSync.enabled`. The claim is
  *    `claimMapping.groups`; the caller extracts it, this module reads the value.
- *  - Which Folio group an IdP value means: mode 'name' — the group whose slug
- *    or name equals the value (case-insensitive), or the one this provider kind
- *    created for it earlier (`groups.external_id`); mode 'mapping' — only the
+ *  - Which Folio group an IdP value means: mode 'name' — the one this provider
+ *    kind created for it earlier (`groups.external_id`), else the group whose
+ *    name, or slug if it was made by hand, equals the value (case-insensitive).
+ *    Never by a slug made from the value: different values give the same slug.
+ *    Mode 'mapping' — only the
  *    explicit table IdP value -> Folio group slug. `allow` (prefix list or
  *    /regex/) drops unrelated IdP groups first. `createMissing` creates a group
  *    (source = the provider kind, external_id = the IdP value) when none matches.
@@ -32,6 +34,7 @@
  *  - Audit: `group.create`, `group.member_add` / `group.member_remove` with
  *    meta {source: 'idp', provider}, one `auth.group_sync` summary per sign-in.
  */
+import { randomBytes } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { withTransaction } from '../db/pool.js';
 import { recordAudit } from '../audit.js';
@@ -63,6 +66,7 @@ export interface GroupSyncResult {
 }
 
 const MAX_VALUES = 500;
+const MAX_NAME = 120;
 
 const empty = (status: GroupSyncResult['status'], reason?: GroupSyncSkipReason): GroupSyncResult => ({
   status,
@@ -93,29 +97,41 @@ interface Planned {
   archived: boolean;
 }
 
+/** Equal for texts that differ in case only. Lower case alone also folds letters such as the Kelvin sign into ASCII ones. */
+const caseKey = (text: string): string => `${text.toLowerCase()}\0${text.toUpperCase()}`;
+
 /** Looks an IdP value up among the loaded groups: by what this kind created for it, then slug, then name. */
 function findByValue(groups: GroupRow[], kind: string, value: string): GroupRow | undefined {
-  const lower = value.toLowerCase();
+  const wanted = caseKey(value);
+  // Only a slug somebody chose is a name. The others were made from a value, and so was a name that was cut (through Buffer, as
+  // the database stores half an emoji).
+  const cutName = (g: GroupRow) => g.external_id !== null && g.external_id.length > MAX_NAME && Buffer.from(g.external_id.slice(0, MAX_NAME)).toString() === g.name;
   return (
     groups.find((g) => g.source === kind && g.external_id === value) ??
-    groups.find((g) => g.slug === slugifyGroupValue(value) || g.slug === lower) ??
-    groups.find((g) => g.name.toLowerCase() === lower)
+    groups.find((g) => g.source === 'local' && caseKey(g.slug) === wanted) ??
+    groups.find((g) => caseKey(g.name) === wanted && !cutName(g))
   );
 }
 
-async function createGroupRow(client: PoolClient, input: { slug: string; name: string; kind: string; externalId: string }): Promise<{ row: GroupRow; inserted: boolean }> {
+/** `mapped`: the table names the slug, so only the group that has it is the right one, whatever was made for this value before. Otherwise the slug may be another group's, and the new one gets its own. */
+async function createGroupRow(
+  client: PoolClient,
+  input: { slug: string; name: string; kind: string; externalId: string | null; mapped: boolean },
+): Promise<{ row: GroupRow; inserted: boolean }> {
   const inserted = await client.query<GroupRow>(
     `INSERT INTO groups (slug, name, source, external_id) VALUES ($1, $2, $3, $4)
      ON CONFLICT DO NOTHING RETURNING id, slug, name, source, external_id, archived_at`,
-    [input.slug, input.name.slice(0, 120), input.kind, input.externalId],
+    [input.slug, input.name.slice(0, MAX_NAME), input.kind, input.externalId],
   );
   if (inserted.rows[0]) return { row: inserted.rows[0], inserted: true };
-  // A concurrent sign-in created it first.
+  // A concurrent sign-in created it first, or another group has the slug or the value.
   const found = await client.query<GroupRow>(
-    `SELECT id, slug, name, source, external_id, archived_at FROM groups WHERE slug = $1 OR (source = $2 AND external_id = $3) LIMIT 1`,
-    [input.slug, input.kind, input.externalId],
+    `SELECT id, slug, name, source, external_id, archived_at FROM groups WHERE CASE WHEN $4 THEN slug = $1 ELSE source = $2 AND external_id = $3 END`,
+    [input.slug, input.kind, input.externalId, input.mapped],
   );
-  return { row: found.rows[0]!, inserted: false };
+  if (found.rows[0]) return { row: found.rows[0], inserted: false };
+  if (input.mapped) return createGroupRow(client, { ...input, externalId: null });
+  return createGroupRow(client, { ...input, slug: `${input.slug.slice(0, 54)}-${randomBytes(4).toString('hex')}` });
 }
 
 /**
@@ -161,7 +177,7 @@ export async function syncIdpGroups(
     await withTransaction(async (client) => {
       const loaded = await client.query<GroupRow>('SELECT id, slug, name, source, external_id, archived_at FROM groups');
       const groups = loaded.rows;
-      const mapping = new Map(Object.entries(config.mapping).map(([idp, slug]) => [idp.toLowerCase(), slug]));
+      const mapping = new Map(Object.entries(config.mapping).map(([idp, slug]) => [caseKey(idp), slug]));
 
       for (const value of values) {
         if (!allowed(value)) {
@@ -171,7 +187,7 @@ export async function syncIdpGroups(
         let row: GroupRow | undefined;
         let slugToCreate: string;
         if (config.mode === 'mapping') {
-          const target = mapping.get(value.toLowerCase());
+          const target = mapping.get(caseKey(value));
           if (!target) {
             result.unmatched++;
             continue;
@@ -183,7 +199,7 @@ export async function syncIdpGroups(
           slugToCreate = slugifyGroupValue(value);
         }
         if (!row && config.createMissing) {
-          const created = await createGroupRow(client, { slug: slugToCreate, name: config.mode === 'mapping' ? slugToCreate : value, kind: providerKind, externalId: value });
+          const created = await createGroupRow(client, { slug: slugToCreate, name: config.mode === 'mapping' ? slugToCreate : value, kind: providerKind, externalId: value, mapped: config.mode === 'mapping' });
           row = created.row;
           if (!groups.some((g) => g.id === row!.id)) groups.push(row);
           if (created.inserted) {

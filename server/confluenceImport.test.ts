@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
@@ -42,6 +42,7 @@ import {
   stripConfluenceCruft,
   type PageConversionContext,
   type PathAssignable,
+  startPageConverter,
 } from './confluenceImport.js';
 
 // The mock servers below listen on loopback, which the importer refuses unless the operator lists the host.
@@ -819,6 +820,15 @@ describe('confluenceImport.ts pure pieces (round 12, no network)', () => {
   });
 
   describe('assignPaths (tree -> folders, translit reuse)', () => {
+    it('numbers many pages of one title without counting from the start for each', () => {
+      const ids = Array.from({ length: 10_000 }, (_, i) => `k${i}`);
+      const pages = new Map([{ id: 'root', title: 'Root', children: ids }, ...ids.map((id) => ({ id, title: 'Same', children: [] as string[] }))].map((p) => [p.id, p]));
+      const start = performance.now();
+      const rel = assignPaths('root', pages, '');
+      expect(performance.now() - start).toBeLessThan(3_000);
+      expect([rel.get('k0'), rel.get('k1'), rel.get('k9999')]).toEqual(['same.md', 'same-2.md', 'same-10000.md']);
+    });
+
     it('a child titled "Index" does not get the file of its parent', () => {
       const pages = new Map([
         ['root', { id: 'root', title: 'Root', children: ['a'] }],
@@ -941,6 +951,36 @@ async function writeIndexedPage(slug: string, relPath: string, title: string): P
   await fs.writeFile(abs, `---\nid: ${ulid()}\n---\n# ${title}\n`, 'utf8');
   await storage.scanSpace(slug);
 }
+
+describe('startPageConverter', () => {
+  const links = { base: 'https://wiki.example.com/wiki', maxChars: 1_000_000, relPaths: new Map([['1', 'a.md']]), priorPaths: new Map<string, string>(), attachments: new Map() };
+
+  it('gives up on a page that takes too long, and ends the worker', async () => {
+    const converter = startPageConverter(links, 6_000);
+    // Control: an ordinary page is converted within the limit.
+    expect(await converter.convert({ id: '1', exportHtml: '<p>text</p>', storageXml: '' })).toBe('text');
+    await expect(converter.convert({ id: '1', exportHtml: '<p'.repeat(1_000_000), storageXml: '' })).rejects.toThrow('too long to convert');
+    await converter[Symbol.asyncDispose]();
+  }, 30_000);
+
+  it('a worker that fails fails the page, not the process', async () => {
+    await using converter = startPageConverter(links, 20_000);
+    const broken = { id: '1', exportHtml: null as unknown as string, storageXml: '' };
+    await expect(converter.convert(broken)).rejects.toThrow(/null/);
+    // The worker is gone: the next page fails with the same reason, at once.
+    await expect(converter.convert(broken)).rejects.toThrow(/null/);
+  }, 30_000);
+
+  it('a page whose Markdown is too long does not leave the worker', async () => {
+    await using converter = startPageConverter({ ...links, maxChars: 100_000 }, 20_000);
+    await expect(converter.convert({ id: '1', exportHtml: '<blockquote>x'.repeat(300), storageXml: '' })).rejects.toThrow('Page 1 of this Confluence tree is too large to import');
+  }, 30_000);
+
+  it('a page that takes too much memory ends the worker, not the process', async () => {
+    await using converter = startPageConverter(links, 40_000);
+    await expect(converter.convert({ id: '1', exportHtml: '<i></i>'.repeat(600_000), storageXml: '' })).rejects.toThrow(/memory/);
+  }, 50_000);
+});
 
 describe('confluenceImport.ts: targetSpace bug fix (real PG + a real local mock server, no real Confluence)', () => {
   let teardownSchema: () => Promise<void>;
@@ -1069,6 +1109,74 @@ describe('confluenceImport.ts: targetSpace bug fix (real PG + a real local mock 
       await deleteTestSpace(slug);
     }
   }, 15_000);
+
+  it('refuses a second import of the same person until the first has finished', async () => {
+    const user = await authStore.createUser({ email: 'twice@confimport-test.local', name: 'Owner', passwordHash: 'x', isAdmin: false });
+    const { base, server } = await startMockConfluence('45', 'Twice', '<p>Twice.</p>');
+    const { slug } = await resolveOrCreateTargetSpace(`Twice Import ${Date.now()}`, user.id);
+    const start = () =>
+      startImportJob({ pageUrl: `${base}/wiki/spaces/ENG/pages/45/Twice`, auth: { kind: 'pat', token: 'mock-token' }, targetPath: '', includeChildren: false, targetSpace: slug }, user.id, { name: user.name, email: user.email });
+    try {
+      for (let round = 0; round < 2; round += 1) {
+        const job = start();
+        expect(start).toThrow(expect.objectContaining({ status: 409 }));
+        await pollUntil(() => getJob(job.id)?.status === 'done', 20_000);
+      }
+    } finally {
+      server.close();
+      await deleteTestSpace(slug);
+    }
+  }, 45_000);
+
+  // `passes`: the hour is over once the server got this request. `silent`: 1.5 s are left and the server never answers it.
+  it.each([
+    ['before the text of a page', { passes: '/child/page' }, {}],
+    ['before a download', { passes: '/child/attachment' }, { '/download/': 0 }],
+    ['while a page is asked for again after an error', { passes: '/content/44?', fails: true }, { '/content/44?': 1 }],
+    ['while a download fails', { passes: '/download/', fails: true }, { '/download/': 1 }],
+    ['while the server does not answer for a page', { silent: '/content/44?' }, { '/content/44?': 1 }],
+    ['while the server does not answer for a download', { silent: '/download/' }, { '/download/': 1 }],
+  ] as Array<[string, { passes?: string; silent?: string; fails?: boolean }, Record<string, number>]>)('stops asking a remote server after an hour, %s', async (name, { passes, silent, fails }, expected) => {
+    const user = await authStore.createUser({ email: `slow-${name.replaceAll(' ', '-')}@confimport-test.local`, name: 'Owner', passwordHash: 'x', isAdmin: false });
+    const { base, server } = await startMockConfluence('44', 'Slow Page', '<p>Slow.</p>');
+    const { slug } = await resolveOrCreateTargetSpace(`Slow Import ${Date.now()}`, user.id);
+    const HOUR = 60 * 60_000;
+    const realNow = Date.now;
+    let late = 0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + late);
+    const asked: string[] = [];
+    try {
+      const answer = server.listeners('request')[0] as http.RequestListener;
+      server.removeAllListeners('request');
+      server.on('request', (req, res) => {
+        const url = req.url ?? '';
+        asked.push(url);
+        if (passes && url.includes(passes)) late = HOUR;
+        // The request before the silent one leaves 1.5 s.
+        if (silent && url.includes(silent === '/download/' ? '/child/attachment' : '/child/page')) late = HOUR - 1_500;
+        if (silent && url.includes(silent)) return;
+        if (fails && url.includes(passes!)) return void res.writeHead(500).end();
+        if (url.includes('/child/attachment')) return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ results: [{ title: 'a.bin', _links: { download: '/download/a.bin' } }] }));
+        if (url.includes('/download/')) return void res.end('x');
+        answer(req, res);
+      });
+      const started = realNow();
+      const job = startImportJob(
+        { pageUrl: `${base}/wiki/spaces/ENG/pages/44/Slow`, auth: { kind: 'pat', token: 'mock-token' }, targetPath: '', includeChildren: true, targetSpace: slug },
+        user.id,
+        { name: user.name, email: user.email },
+      );
+      await vi.waitFor(() => expect(['done', 'error']).toContain(getJob(job.id)!.status), { timeout: 35_000, interval: 50 }); // pollUntil reads the mocked clock
+      expect(getJob(job.id)).toMatchObject({ status: 'error', error: expect.stringContaining('takes too long') });
+      expect(realNow() - started).toBeLessThan(silent ? 6_000 : 1_400); // no wait of 30 s for an answer, none of 1.5 s before another attempt
+      for (const [part, count] of Object.entries(expected)) expect(asked.filter((url) => url.includes(part)), part).toHaveLength(count);
+    } finally {
+      clock.mockRestore();
+      server.closeAllConnections();
+      server.close();
+      await deleteTestSpace(slug);
+    }
+  }, 45_000);
 
   it('HAPPY PATH end-to-end against a real local mock Confluence server: new space created, page imported, content correct, job reaches done', async () => {
     const user = await authStore.createUser({ email: 'happy-path@confimport-test.local', name: 'Owner', passwordHash: 'x', isAdmin: false });
@@ -1225,22 +1333,28 @@ describe('confluenceImport.ts: targetSpace bug fix (real PG + a real local mock 
       const intruder = await authStore.createUser({ email: 'resolve-auth-intruder@confimport-test.local', name: 'Intruder', passwordHash: 'x', isAdmin: false });
       const cred = await userConfluenceCredentials.saveCredential(owner.id, 'wiki.resolve-auth-test.com', 'pat', 'owner-only-token');
 
+      const pageUrl = 'https://wiki.resolve-auth-test.com/wiki/pages/1';
       await expect(
-        resolveImportAuth(intruder.id, { credentialId: cred.id }),
+        resolveImportAuth(intruder.id, { pageUrl, credentialId: cred.id }),
       ).rejects.toMatchObject({ status: 404 });
 
       await expect(
-        resolveImportAuth(intruder.id, { credentialId: randomUUID() }),
+        resolveImportAuth(intruder.id, { pageUrl, credentialId: randomUUID() }),
       ).rejects.toMatchObject({ status: 404 });
 
       // ...but the owner's own credentialId still resolves fine.
-      const auth = await resolveImportAuth(owner.id, { credentialId: cred.id });
+      const auth = await resolveImportAuth(owner.id, { pageUrl, credentialId: cred.id });
       expect(auth).toEqual({ kind: 'pat', token: 'owner-only-token' });
+
+      // ...and only for the host it was saved for: the import would send it to whatever host the address names.
+      for (const other of ['https://wiki.attacker.example/wiki/pages/1', 'https://wiki.resolve-auth-test.com@wiki.attacker.example/wiki/pages/1', 'https://wiki.resolve-auth-test.com:8443/wiki/pages/1']) {
+        await expect(resolveImportAuth(owner.id, { pageUrl: other, credentialId: cred.id }), other).rejects.toMatchObject({ status: 404 });
+      }
     });
 
     it('rejects a call with neither credentialId nor auth (defensive -- the route\'s own confluenceImportBodySchema already enforces this before a real request gets here)', async () => {
       const user = await authStore.createUser({ email: 'resolve-auth-neither@confimport-test.local', name: 'Neither', passwordHash: 'x', isAdmin: false });
-      await expect(resolveImportAuth(user.id, {})).rejects.toMatchObject({ status: 400 });
+      await expect(resolveImportAuth(user.id, { pageUrl: 'https://wiki.example.com/wiki/pages/1' })).rejects.toMatchObject({ status: 400 });
     });
 
     it('a "pat" credentialId resolves to a Bearer auth object, and a full import run actually sends the DECRYPTED token as the Authorization header', async () => {
@@ -1252,7 +1366,7 @@ describe('confluenceImport.ts: targetSpace bug fix (real PG + a real local mock 
         const cred = await userConfluenceCredentials.saveCredential(user.id, host, 'pat', 'saved-pat-token');
 
         const pageUrl = `${base}/wiki/spaces/ENG/pages/50/Hello`;
-        const auth = await resolveImportAuth(user.id, { credentialId: cred.id });
+        const auth = await resolveImportAuth(user.id, { pageUrl, credentialId: cred.id });
         expect(auth).toEqual({ kind: 'pat', token: 'saved-pat-token' });
 
         const resolved = await resolveOrCreateTargetSpace(`Via Credential ${Date.now()}`, user.id);
@@ -1281,7 +1395,7 @@ describe('confluenceImport.ts: targetSpace bug fix (real PG + a real local mock 
         const cred = await userConfluenceCredentials.saveCredential(user.id, host, 'cloud', 'atl-token', { email: 'me@example.com' });
 
         const pageUrl = `${base}/wiki/spaces/ENG/pages/51/Hello`;
-        const auth = await resolveImportAuth(user.id, { credentialId: cred.id });
+        const auth = await resolveImportAuth(user.id, { pageUrl, credentialId: cred.id });
         expect(auth).toEqual({ kind: 'basic', token: 'atl-token', email: 'me@example.com' }); // 'cloud' (stored) <-> 'basic' (wire) -- see confluenceImport.ts's own comment on this mapping
 
         const resolved = await resolveOrCreateTargetSpace(`Via Cloud Credential ${Date.now()}`, user.id);
@@ -1313,7 +1427,7 @@ describe('confluenceImport.ts: targetSpace bug fix (real PG + a real local mock 
 
         // First run: raw token + save=true -- nothing saved for this host yet.
         expect(await userConfluenceCredentials.getDecryptedTokenForHost(user.id, host)).toBeUndefined();
-        const firstAuth = await resolveImportAuth(user.id, { auth: { kind: 'pat', token: 'first-run-token' } });
+        const firstAuth = await resolveImportAuth(user.id, { pageUrl, auth: { kind: 'pat', token: 'first-run-token' } });
         expect(firstAuth).toEqual({ kind: 'pat', token: 'first-run-token' }); // the import itself still uses the raw auth as given, save is a side effect
         const toSave = credentialToSave(pageUrl, firstAuth);
         await userConfluenceCredentials.saveCredential(user.id, toSave.host, toSave.kind, toSave.token, { email: toSave.email });
@@ -1334,7 +1448,7 @@ describe('confluenceImport.ts: targetSpace bug fix (real PG + a real local mock 
         // "Repeat import": credentialId ONLY, no raw token anywhere in this call -- must resolve to the SAME saved token.
         const list = await userConfluenceCredentials.listForUser(user.id);
         const credentialId = list.find((c) => c.host === host)!.id;
-        const secondAuth = await resolveImportAuth(user.id, { credentialId });
+        const secondAuth = await resolveImportAuth(user.id, { pageUrl, credentialId });
         expect(secondAuth).toEqual({ kind: 'pat', token: 'first-run-token' });
 
         const resolved2 = await resolveOrCreateTargetSpace(`Save Then Reuse 2 ${Date.now()}`, user.id);

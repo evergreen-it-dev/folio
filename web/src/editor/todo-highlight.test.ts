@@ -21,4 +21,12 @@ describe('computeTodoRanges', () => {
     const source = ['TODOS todo', '`TODO`', '```', 'TODO', '```', '~~TODO x~~', 'https://a.b/TODO', '<https://a.b/TODO>'].join('\n');
     expect(marked(source)).toEqual([]);
   });
+
+  it('leaves code alone behind the end of the scanned range', () => {
+    const source = '`TODO` TODO `TODO`';
+    const doc = Text.of([source]);
+    for (const [from, to] of [[0, 4], [8, 9], [14, 18]]) {
+      expect(computeTodoRanges({ doc, tree: md.parse(source), ranges: [{ from, to }] })).toEqual([{ from: 7, to: 11 }]);
+    }
+  });
 });

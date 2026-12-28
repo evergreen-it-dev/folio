@@ -9,9 +9,10 @@
  * (image AND extracted scene text, empty scene doesn't crash) and data
  * tables (several column types, empty table doesn't crash).
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { TableDoc } from '../../shared/contracts.js';
 import { encodeScenePayload } from '../confluenceWhiteboard.js';
+import { getPool } from '../db/pool.js';
 import { setUpTestSchema, deleteTestSpace, allowDelete } from '../db/testSchema.js';
 import * as authStore from '../auth/store.js';
 import * as storage from '../storage.js';
@@ -179,11 +180,9 @@ describe('R23 export — markdown assembly (real PG + real files)', () => {
       await storage.deletePage(linker.id, null, allowDelete);
     });
 
-    it('descends PAST storage.getSubtree\'s own depth cap by re-rooting the same function', async () => {
-      // getSubtree stops at SUBTREE_MAX_DEPTH (5) because that is all the
-      // ::pagetree directive ever needs. An export needs the whole subtree, and
-      // the spec forbids a second traversal algorithm — so collect.ts re-roots
-      // getSubtree at the cap. This fixture is one level deeper than the cap.
+    it('descends PAST the depth cap of the ::pagetree directive, reading the index once', async () => {
+      // SUBTREE_MAX_DEPTH (5) is all the ::pagetree directive ever needs. An
+      // export needs the whole subtree. This fixture is one level deeper.
       const deepRoot = await makeDoc(space, '', `Deep Root ${Date.now()}`, '# L0\n\nlevel 0\n');
       let parentPath = deepRoot.relPath.replace(/\.md$/, '');
       const levels = storage.SUBTREE_MAX_DEPTH + 1;
@@ -192,7 +191,14 @@ describe('R23 export — markdown assembly (real PG + real files)', () => {
         parentPath = `${parentPath}/${page.relPath.split('/').pop()!.replace(/\.md$/, '')}`;
       }
 
+      const leaf = await makeDoc(space, '', `Leaf ${Date.now()}`, '# Leaf\n');
+      const queries = vi.spyOn(getPool(), 'query');
+      await collectSubtree(leaf);
+      const once = queries.mock.calls.length;
+      queries.mockClear();
       const collected = await collectSubtree(deepRoot);
+      expect(queries.mock.calls.length).toBe(once);
+      queries.mockRestore();
       expect(collected.pages.map((p) => p.depth)).toEqual([0, 1, 2, 3, 4, 5, 6]);
       expect(collected.pages.at(-1)!.entry.title).toBe(`L${levels}`);
 
@@ -200,8 +206,22 @@ describe('R23 export — markdown assembly (real PG + real files)', () => {
       expect(out.markdown).toContain(`level ${levels}`);
       expect(out.markdown).toContain(`###### L${levels}`); // demotion clamps at H6
 
+      await storage.deletePage(leaf.id, null, allowDelete);
       await deletePageTree(deepRoot);
     });
+
+    it('numbers many equal headings in linear time, and never gives an anchor twice', async () => {
+      const page = await makeDoc(space, '', `Same ${Date.now()}`, '# a-2\n\n# a\n\n# a\n\n# a\n\n# a-1\n');
+      const out = await assembleMarkdown(singlePage(page), { baseUrl: BASE });
+      expect([...out.markdown.matchAll(/<a id="([^"]+)">/g)].map((m) => m[1])).toEqual(['a-1', 'a-3', 'a-1-1']);
+
+      await storage.writeDocBody(page.id, '# a\n'.repeat(20_000));
+      const start = performance.now();
+      const many = await assembleMarkdown(singlePage(await entryFor(page.id)), { baseUrl: BASE });
+      expect(performance.now() - start).toBeLessThan(3_000);
+      expect(many.markdown).toContain('<a id="a-19999"></a>');
+      await storage.deletePage(page.id, null, allowDelete);
+    }, 60_000);
 
     it('heading anchors are deduplicated across the WHOLE assembled document', async () => {
       const dupRoot = await makeDoc(space, '', `Dup ${Date.now()}`, '# Overview\n\nroot\n');

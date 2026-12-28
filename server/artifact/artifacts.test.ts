@@ -190,6 +190,18 @@ describe('zip import safety', () => {
     expect(await code(unpackZip(await zipOf(files)))).toBe('tooManyFiles');
   });
 
+  it('refuses more than 10,000 entries before it reads them, skipped ones included', async () => {
+    const zip = new JSZip().file('index.html', '<p>x</p>');
+    for (let i = 0; i < 10_000; i++) zip.file(`.git/${i}`, '');
+    await expect(unpackZip(await zip.generateAsync({ type: 'nodebuffer' }))).rejects.toMatchObject({ code: 'tooManyFiles' });
+  });
+
+  it('refuses a file that does not match its checksum', async () => {
+    const bytes = await new JSZip().file('index.html', '<p>first</p>').generateAsync({ type: 'nodebuffer' });
+    bytes.write('other', bytes.indexOf('first'));
+    await expect(unpackZip(bytes)).rejects.toMatchObject({ code: 'badZip', message: expect.stringContaining('CRC32') });
+  });
+
   it('drops __MACOSX and dot files', async () => {
     const files = await unpackZip(await zipOf({ 'index.html': 'x', '__MACOSX/._index.html': 'junk', '.DS_Store': 'junk' }));
     expect([...files.keys()]).toEqual(['index.html']);

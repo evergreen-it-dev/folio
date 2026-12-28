@@ -1,11 +1,12 @@
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
-import remarkGfm from 'remark-gfm';
+import remarkGfm from '@shared/remarkGfm';
 import { remarkUnderline } from '@shared/underline';
 import { phrasingToPlainText } from '@shared/inlineText';
 import { findTodoOffsets, isBareAddressText } from '@shared/todo';
 import type { Heading, Paragraph, PhrasingContent, Root, RootContent, TableCell } from 'mdast';
 import { stripFrontmatter } from './frontmatter';
+import { orElse } from './orElse';
 import { findMentionTokens } from './mentions';
 
 export interface TodoEntry {
@@ -24,9 +25,21 @@ type Node = Root | RootContent | PhrasingContent;
 
 const CONTAINERS = new Set(['paragraph', 'heading', 'tableCell']);
 
+/** Every TODO of a table row lists the people of the whole row: without a limit, a long row makes rows times people entries. */
+const MAX_ROW_ASSIGNEES = 20;
+
+/** Rows a panel draws at once, each a button with an icon; its header still counts every TODO. */
+export const MAX_TODO_ROWS = 1000;
+
 /** Tag-less text of a raw HTML block, so its words count in the numbering the way the rendered page shows them. */
 function htmlText(value: string): string {
-  return value.replace(/<!--[\s\S]*?-->/g, '').replace(/<[^>]*>/g, '');
+  return stripUpToLast(stripUpToLast(value, /<!--[\s\S]*?-->/g, '-->'), /<[^>]*>/g, '>');
+}
+
+/** Behind the last `end` nothing can match, but the pattern would read all of it again for each opening. */
+function stripUpToLast(value: string, pattern: RegExp, end: string): string {
+  const cut = value.lastIndexOf(end) + end.length;
+  return cut < end.length ? value : value.slice(0, cut).replace(pattern, '') + value.slice(cut);
 }
 
 /**
@@ -46,9 +59,14 @@ function htmlText(value: string): string {
  * not skip them.
  */
 export function extractTodos(markdown: string): TodoEntry[] {
+  return orElse(() => readTodos(markdown), []);
+}
+
+function readTodos(markdown: string): TodoEntry[] {
   const body = stripFrontmatter(markdown);
   const shift = markdown.length - body.length;
   const tree = unified().use(remarkParse).use(remarkGfm).use(remarkUnderline).parse(body) as Root;
+  const bodyLines = body.split('\n');
   const out: TodoEntry[] = [];
   let counter = 0;
 
@@ -85,17 +103,22 @@ export function extractTodos(markdown: string): TodoEntry[] {
       const exact = inSource.length === offsets.length;
       const startLine = (node.position?.start.line ?? 1) - (container.position?.start.line ?? 1);
 
+      let lineIndex = startLine;
+      let read = 0;
       offsets.forEach((_offset, k) => {
         const inNode = exact ? inSource[k] : 0;
-        const lineIndex = startLine + (source.slice(0, inNode).match(/\n/g)?.length ?? 0);
+        for (; read < inNode; read += 1) if (source[read] === '\n') lineIndex += 1;
         found.push({ lineIndex, pos: start + inNode, index: counter });
         counter += 1;
       });
 
       let lineAt = startLine;
       for (const segment of node.value.split('\n')) {
-        const tokens = findMentionTokens(segment).map((token) => token.handle);
-        if (tokens.length > 0) handles.set(lineAt, [...(handles.get(lineAt) ?? []), ...tokens]);
+        for (const { handle } of findMentionTokens(segment)) {
+          const known = handles.get(lineAt);
+          if (known) known.push(handle);
+          else handles.set(lineAt, [handle]);
+        }
         lineAt += 1;
       }
     };
@@ -108,7 +131,7 @@ export function extractTodos(markdown: string): TodoEntry[] {
     for (const match of found) {
       if (seen.has(match.lineIndex)) continue;
       seen.add(match.lineIndex);
-      const rawLine = body.split('\n')[(container.position?.start.line ?? 1) - 1 + match.lineIndex] ?? '';
+      const rawLine = bodyLines[(container.position?.start.line ?? 1) - 1 + match.lineIndex] ?? '';
       const text = (lines[match.lineIndex] ?? rawLine).trim();
       out.push({
         text,
@@ -125,7 +148,8 @@ export function extractTodos(markdown: string): TodoEntry[] {
       const rowHandles = node.children.flatMap((cell) =>
         findMentionTokens(phrasingToPlainText(cell.children, { breakText: ' ', collapse: false })).map((token) => token.handle),
       );
-      node.children.forEach((cell) => readContainer(cell, done, rowHandles));
+      const listed = [...new Set(rowHandles)].slice(0, MAX_ROW_ASSIGNEES);
+      node.children.forEach((cell) => readContainer(cell, done, listed));
       return;
     }
     if (CONTAINERS.has(node.type)) {

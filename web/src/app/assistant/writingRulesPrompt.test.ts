@@ -5,7 +5,7 @@ describe('writing rules response language', () => {
   it('keeps instructions in English while asking for Korean feedback', () => {
     const language = writingRulesLanguageName('ko-KR');
     expect(language).toBe('Korean');
-    const target = { pageId: 'example-page', title: 'Example page', uiLanguage: language };
+    const target = { pageId: 'example-page', uiLanguage: language };
     expect(writingRulesCheckMessage(target)).toContain('in Korean, whatever language these instructions are in');
     expect(writingRulesFixMessage(target)).toContain('in Korean');
   });
@@ -13,7 +13,7 @@ describe('writing rules response language', () => {
   it('asks for Japanese feedback for Japanese interface tags', () => {
     expect(writingRulesLanguageName('ja')).toBe('Japanese');
     expect(writingRulesLanguageName('ja-JP')).toBe('Japanese');
-    const target = { pageId: 'example-page', title: 'Example page', uiLanguage: 'Japanese' as const };
+    const target = { pageId: 'example-page', uiLanguage: 'Japanese' as const };
     expect(writingRulesCheckMessage(target)).toContain('in Japanese, whatever language these instructions are in');
   });
 
@@ -22,7 +22,7 @@ describe('writing rules response language', () => {
     expect(writingRulesLanguageName('es-MX')).toBe('Spanish');
     expect(writingRulesLanguageName('pt')).toBe('Portuguese');
     expect(writingRulesLanguageName('pt-BR')).toBe('Portuguese');
-    const target = { pageId: 'example-page', title: 'Example page', uiLanguage: 'Spanish' as const };
+    const target = { pageId: 'example-page', uiLanguage: 'Spanish' as const };
     expect(writingRulesCheckMessage(target)).toContain('in Spanish, whatever language these instructions are in');
   });
 

@@ -4,7 +4,7 @@ import { setUpTestSchema, deleteTestSpace } from './db/testSchema.js';
 import * as storage from './storage.js';
 import * as authStore from './auth/store.js';
 import * as shares from './shares.js';
-import { renderShareIndexHtml } from './shareMeta.js';
+import { excerptFromMarkdown, renderShareIndexHtml } from './shareMeta.js';
 import { registerLinkPreviewImageRoute } from './linkPreviewImage.js';
 
 /**
@@ -41,6 +41,20 @@ describe('shareMeta.ts — per-share-link Open Graph injection (real PG)', () =>
   });
   afterAll(async () => {
     await teardownSchema();
+  });
+
+  it('dollar signs in a title or an address are written as they are, not read as a replacement pattern', async () => {
+    const user = await authStore.createUser({ email: 'meta-dollar@share-test.local', name: 'Meta', passwordHash: 'x', isAdmin: false });
+    const space = await storage.createSpace(`Share Meta Dollar ${Date.now()}`, user.id);
+    const title = '$`'.repeat(40);
+    const board = await storage.createPage({ space: space.slug, parentPath: '', title, kind: 'board' });
+    const token = (await shares.createShareLink(board.id, user.id, 'view', 'http://fallback.test')).url.split('/share/')[1];
+    const stub = STUB_INDEX_HTML.replace('</head>', () => '<meta property="og:url" content="" />\n</head>');
+    const html = await renderShareIndexHtml(stub, `/share/${token}`, `http://fallback.test/share/${token}?$\``);
+    expect(html).toContain(`<title>${title} · Folio</title>`);
+    expect(html).toContain(`<meta property="og:url" content="http://fallback.test/share/${token}?$\`" />`);
+    expect(html.length).toBeLessThan(5_000);
+    await deleteTestSpace(space.slug);
   });
 
   it('a valid share token yields the page\'s title/description in the injected meta', async () => {
@@ -125,5 +139,17 @@ describe('shareMeta.ts — per-share-link Open Graph injection (real PG)', () =>
   it('an unknown token serves the unmodified index.html', async () => {
     const html = await renderShareIndexHtml(STUB_INDEX_HTML, '/share/not-a-real-token', 'http://fallback.test/share/not-a-real-token');
     expect(html).toBe(STUB_INDEX_HTML);
+  });
+});
+
+describe('excerptFromMarkdown', () => {
+  it.each(['[', '![', '\n', '\n '])('takes linear time on a cell or description that repeats %j', (unit) => {
+    const start = performance.now();
+    excerptFromMarkdown(unit.repeat(Math.ceil(90_000 / unit.length)));
+    expect(performance.now() - start).toBeLessThan(1_000);
+  }, 120_000);
+
+  it('front matter longer than what is read of the text stays out', () => {
+    expect(excerptFromMarkdown(`---\nnote: ${'x'.repeat(10_000)}\n---\nHello **there**.`)).toBe('Hello there.');
   });
 });

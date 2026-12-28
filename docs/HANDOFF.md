@@ -83,8 +83,8 @@ extension differs, the last part of the path change.
   extracted text, so there is nothing to reindex; search stays by title.
 - `GET /api/pages/:id/history/:sha/file` serves the bytes at a commit (viewer
   role; `?download=1` for a download). It follows renames, so an older
-  revision is found under the name it had then. The response is immutable and
-  cached. `GET /api/pages/:id/history/:sha` for a file page returns only the
+  revision is found under the name it had then. The browser must not store
+  the answer (`no-store`), because the reader can change. `GET /api/pages/:id/history/:sha` for a file page returns only the
   path, extension and size at that revision, never the bytes. MCP has no way to
   read the bytes either.
 - Restore of a file page goes through the same replace path (message
@@ -111,9 +111,9 @@ Claude artifact, a Cursor canvas, any self-contained HTML. Code: `server/artifac
 - **The frame is the security boundary.** The page is an iframe with `sandbox`
   and without `allow-same-origin`, so its origin is opaque: no cookies, no Folio
   API. `GET /art/<token>/<path>` is registered outside the session scope; the
-  HMAC token (page, reader, 12 hours) is the whole credential and is minted into
-  the page payload only for people who may read the page (session, share link,
-  public site). Every response carries a `sandbox` Content-Security-Policy and
+  HMAC token (page, reader or share link, 12 hours) is the whole credential and is
+  minted into the page payload only for people who may read the page (session, share
+  link, public site). Whether they still may is asked again at every request. Every response carries a `sandbox` Content-Security-Policy and
   the CDN allowlist; `connect-src` is `'self'` plus those CDNs, so an artifact
   cannot call other hosts. `ARTIFACTS_ORIGIN` (optional, not wired into the
   Compose files) moves the frames to a separate origin. Never add
@@ -549,10 +549,20 @@ from the file. A token that cannot be used (no `FOLIO_SECRET`, another one)
 reaches git as `FOLIO_ASKPASS_ERROR`; askpass prints it when the remote asks for
 credentials, so it ends up in the space's `last_error`.
 
+Git reaches a remote only with an environment from `server/git.ts`
+`remoteAuthEnv`. Every other call runs with `GIT_NO_LAZY_FETCH=1` (`spawnGit`),
+so a local command fails on a blob a partial clone left out instead of fetching
+it; git older than 2.45 may not know that variable. The reads behind page
+history (`readClone`) are then repeated with the remote. `remoteAuthEnv` refuses
+a remote on a private address unless the operator listed the host in
+`FOLIO_GIT_PRIVATE_HOSTS`, keeps git on the checked addresses
+(`http.curloptResolve`, `server/gitRemoteAddress.ts`) and sets
+`http.followRedirects=false`.
+
 Git credentials (`server/git.ts` `remoteAuthEnv`, `server/gitCredentials.ts`):
 authenticated operations (clone, fetch, push, the push-token check, probes with
-a token) run with `credential.helper` reset and `http.followRedirects=false`,
-both set through `GIT_CONFIG_COUNT/KEY_n/VALUE_n` entries appended after any the
+a token) run with `credential.helper` reset; like the settings above it is set
+through `GIT_CONFIG_COUNT/KEY_n/VALUE_n` entries appended after any the
 environment already has. The askpass helper (`server/askpass.mjs`, a file of the
 image, mode 755) answers only for the host
 of the repository: `FOLIO_ASKPASS_HOST` when the URL is known up front (clone,
@@ -567,7 +577,10 @@ strips the userinfo of http(s) URLs from `SpaceInfo.git.repoUrl` and from
 username or password is refused with 400 in create-from-repo, `connect-git`
 and the branch/tree probes (the token goes in the token field). A stored
 `repo_url` that already has userinfo is left as it is and keeps syncing, since
-git reads the URL from the stored value and the clone's `origin`.
+git reads the URL from the stored value and the clone's `origin`. A person's
+saved git token (`server/userGitCredentials.ts`) goes only to the host it was
+saved for and only for their own session: a request with an API token never uses
+it.
 
 ### Spaces inside a product repository
 
@@ -750,6 +763,28 @@ responses still go to the server. Explicitly saved Markdown snapshots live in
 a separate, account-scoped IndexedDB store. Logging out or switching accounts
 clears saved copies without touching Yjs edits waiting to sync.
 
+When the account a document was loaded for is no longer signed in, the document
+is loaded again (`useOfflineReaderSession`), which empties every cache in
+memory. A document learns of it when it reads the session: at a sign-out, a
+refused request or a reconnect. The lists of recent pages and of pages to compare
+have one key for each account (`folio:recents:<account>`,
+`folio:compare:<account>`), and reading the session deletes those of all others.
+
+A tab that is closed with a page open leaves the Yjs copy of the page behind.
+The copies of other accounts are deleted when the session is read, but only if
+they are known to be on the server: `folio:clean:<owner>:<page>` in localStorage
+is set, no `folio:dirty-tabs:<owner>:<page>:<tab>:<edit>` exists, and the page is
+neither queued nor created offline. An edit removes the first key and adds one of
+the second kind; the confirmation of the server undoes that for its tab only. A
+key of an edit is never written twice, so removing one that was read before a
+wait cannot hit a later edit. In doubt, a copy stays.
+
+An open page holds the shared Web Lock `folio-y-open:<owner>:<page>`, which the
+browser gives back when a tab dies, and opens its copy only once it has the lock.
+A copy is deleted only under the exclusive lock, so never while a tab has its page
+open. Browsers offer locks only over https and on localhost. Elsewhere the copies
+of closed tabs are kept, as in browsers that cannot list databases.
+
 ### Access
 
 Roles per space (admin, editor, viewer) given to a person or to a **group**;
@@ -764,6 +799,20 @@ that account; signing out is a separate secondary action.
 Every path that returns content filters by these rules: the tree, search,
 quick switcher, subtree, backlinks, collaboration, MCP, export. The public
 site applies its own, narrower policy (see below).
+
+The page index resolves links for the whole space, so its targets are not for
+every reader. An answer that carries link targets asks `server/closedLinks.ts`
+first, and an export passes its `reader`: a link to a closed page or file then
+looks like a link to nothing. What a guest of an edit link or an answer to a
+public form links to in a page opens no file (`server/guestLinks.ts`, table
+`page_guest_links`): links that are new while a guest may be writing are noted
+under the lock of the file, before it is written, exactly as they are written.
+Never compare them by the name of the file. The next edit of a member can also
+make a link of what a guest left, by taking a fence away or typing a missing
+quote: so every place where the address of a link begins is noted, and on a page
+a guest ever wrote in only the links of the parser count, not the patterns that
+`referencedFiles` looks for in the raw text. A save fails when the notes cannot
+be stored, never because the text cannot be parsed.
 
 **No role -> 404, role too low -> 403.** A caller who cannot read a space or a
 page (no space role, a page restriction they do not pass, `.agent/**` below
@@ -921,6 +970,8 @@ added to this list and to `docs/INSTALL.md`.
   `source` (`local`, `oidc`, `saml`, `scim`) and, for a provider, the provider
   it came from; a sync only ever removes memberships of its own source and
   provider. A space must keep an administrator, counting admins through groups.
+  A slug made from a provider's group name does not identify the group: other
+  names give the same one. Match by `external_id` or by the whole name.
 - **Sign-in** (`server/auth/`): email first (`POST /api/auth/sso/discover`
   routes an address by domain), then password, OpenID Connect (`oidc.ts`,
   `openid-client`) or SAML 2.0 (`saml.ts`, `@node-saml/node-saml`). Both protocol
@@ -1393,12 +1444,19 @@ PostgreSQL, not in Git.
 - Ask Folio AI on a public site stays Ask only, confined to one space and its
   public pages, and its conversation is reachable only with the guest token
   that created it. The token is stored as a hash and never logged.
-- The host of `PUBLIC_URL` is never served as a public site.
+- The host of `PUBLIC_URL` is never served as a public site. While it is empty or
+  `localhost`, no space can take a new subdomain or custom domain.
 - MCP-only tools (`search`/`fetch`) are not offered to the in-app assistant;
   the assistant tool set must not contain URL/path/command-looking tools. The
   external `/mcp` endpoint keeps all 45. The skip list is
   `MCP_ONLY_TOOL_NAMES` in `server/assistant/tools.ts`, pinned in
   `toolAccess.test.ts`.
+- What a reader sees must not make their browser call an address that somebody
+  else built from it. The replies of both assistants draw only images stored in
+  Folio (`markdown/replyImages.ts`), those of a public site are rendered with
+  `reply` (no diagram, base or embedded note), and a card cover is never a URL made by a formula. The
+  title of a page is an editor's text: it does not go into the prompts Folio
+  writes for the reader, nor into the label stored as the reader's message.
 - `_templates/` never leaks: not into the page tree, graph, tags, bases, public
   sites, and not into the public page set. A new place that lists pages has to
   skip it, and the sidebar "Templates" section stays the one exception.
@@ -1406,16 +1464,38 @@ PostgreSQL, not in Git.
   `roleSql.ts`), never from a query or a check written next to it. Do not add a
   third place that decides "may this person open this page". A restricted
   ancestor can only narrow what a child allows, never widen it.
+- Whatever puts a page into a folder asks `session.requireAgentWriteAllowed`
+  first, also for a folder it derives itself. It covers `.agent` and folders
+  below a restricted page. A page that brings child pages along never takes a
+  folder that a restricted page of the same name closes (`folderTaken` in
+  `storage.ts`).
+- The role on a form says nothing about its table. Which columns a form fills is
+  up to who may edit the table (`forms/service.ts`, `editablePairedTable`).
+  Which table it is, the `tableId` in the form file says. Never take it from a
+  request. Path and place are a guess, because an editor of an open page moves
+  the closed pages below it: they never lead to a table that is closed apart
+  from the form (`resolvePairedTableEntry` in `storage.ts`).
 - A single sign-on assertion is accepted only when it is signed, answers the
   sign-in this browser started (state, nonce, `InResponseTo`), is within its
   validity and has not been seen before. SAML XML with a `DOCTYPE` is refused.
   Never log a token, an assertion or a client secret, and never return a secret
   from an endpoint.
-- An existing account is linked to a provider only when the provider vouches for
-  the email and the domain is allowed. A SCIM placeholder is matched only within
+- An existing account is linked to a provider only when the provider vouches
+  for the email and the domain is allowed, and never while
+  `users.email_unconfirmed` is set (migration 089: nobody confirmed the address
+  of that account). A new way to link or adopt an account by email must check
+  it. An identity signs in only through its own provider, or an OpenID Connect
+  one configured with the same issuer. A SCIM placeholder is matched only within
   its own provider and only while it has not signed in.
 - Group sync removes only what it added (same source, same provider), never
   hand-made memberships and never the last administrator of a space.
+- A role in a space is given through `changeMembership` (`server/auth/store.ts`),
+  which writes the access log. `setMembership` alone is for the creator of a new
+  space. Two places write `space_members` themselves: `selfGrantPageAccess`,
+  which adds its own record, and a restore from the trash, which puts back the
+  members the space had. So does the one-time import of the old JSON files.
+- A slug listed as a default space of a sign-in provider goes only to a space an
+  instance administrator creates (`uniqueSpaceSlug`).
 - Deactivating a person revokes sessions, tokens, OAuth grants and sockets
   together; a new way to disable an account must call the same function.
 - Provider settings and SCIM tokens are changed by an instance administrator's
@@ -1432,9 +1512,17 @@ PostgreSQL, not in Git.
   A change that lets it read a cookie, call `/api/…` or load an arbitrary host
   breaks the model.
 
+- The room of a data table or a whiteboard must never be sent to a reader without an
+  account who only reads (public site, view link): it keeps the values of deleted
+  columns, deleted shapes and images, and account ids. They get a document built from
+  what the page shows (`server/shownRoom.ts`), and a board's SVG without its scene
+  (`boardPicture`). A new exit for either needs the same.
+
 - An artifact's source origin and original URL (`payload.source`, set in
   `server/artifact/service.ts`) must never reach an anonymous reader: share-link
-  and public-site guests get none, only a signed-in reader does. On a share link
+  and public-site guests get none, only a signed-in reader does. The same goes for
+  the manifest file itself and for the properties of a page in the answers of the
+  public assistant. On a share link
   the artifact's toolbar is portalled into the page header (`toolbarHost`); in
   fullscreen it must fall back inside the view, because the header is outside the
   fullscreen element and the exit button would be unreachable, and switching

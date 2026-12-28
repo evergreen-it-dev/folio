@@ -116,6 +116,16 @@ describe('spaStaticOptions mounted on @fastify/static', () => {
     }
   });
 
+  // The browser keeps such an address, the client knows no route for it and offers the way into the signed-in app.
+  it('sends the framing policy with every spelling of index.html, and with nothing else', async () => {
+    for (const url of ['/%69ndex.html', '/index%2Ehtml', '/index.htm%6C', '/%69ndex.html?x=1']) {
+      const res = await raw(url);
+      expect(res.body, url).toContain('<title>spa</title>');
+      expect(res.headers['content-security-policy'], url).toMatch(/^frame-ancestors 'self' /);
+    }
+    expect((await raw(`/assets/${HASHED}`)).headers['content-security-policy']).toBeUndefined();
+  });
+
   it('serves a content-hashed chunk with the immutable year-long cache, and the unhashed manifest with no-cache', async () => {
     const chunk = await raw(`/assets/${HASHED}`);
     expect(chunk.status).toBe(200);

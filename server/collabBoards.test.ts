@@ -459,6 +459,151 @@ describe('board bindState / persistDoc / editBoardScene (real PG + real files)',
   // OVER its label ("Web shop" box with no text) in the SVG of the file.
   // -------------------------------------------------------------------------
 
+  /** A hand drawing with more points than the server reads: valid, some 9 MB. */
+  const hugeDrawing = (period = 997): ExcalidrawElement =>
+    makeElement('drawing', { type: 'freedraw', points: Array.from({ length: 700_000 }, (_, i) => [i % period, i % 991] as [number, number]) });
+
+  it('TOO LARGE: a drawing the server cannot read is not opened as an empty board, nor replaced by one', async () => {
+    const { space, id, absPath } = await makeBoardPage('Board Too Large');
+    try {
+      const file = renderSceneSvg(makeScene([hugeDrawing()]));
+      await fs.writeFile(absPath, file);
+      const ydoc = new Y.Doc();
+      await expect(collab.bindState(id, ydoc)).rejects.toThrow('too large');
+      collab.boardRoots(ydoc).elements.set('el-new', makeElement('el-new'));
+      await collab.persistDoc(id, ydoc);
+      await expect(collab.editBoardScene(id, makeScene([]))).rejects.toThrow('empty scene over a non-empty board');
+      expect((await fs.readFile(absPath, 'utf8')) === file).toBe(true);
+    } finally {
+      await deleteTestSpace(space);
+    }
+  }, 30_000);
+
+  it('TOO LARGE: an older room does not replace a drawing that arrived in the file, open or opened again', async () => {
+    const { space, id, ydoc, absPath } = await makeLiveBoard('Board Too Large Later', fixtureScene());
+    try {
+      const file = renderSceneSvg(makeScene([hugeDrawing()]));
+      await fs.writeFile(absPath, file);
+      collab.boardRoots(ydoc).elements.set('el-new', makeElement('el-new'));
+      await collab.persistDoc(id, ydoc);
+      expect((await fs.readFile(absPath, 'utf8')) === file).toBe(true);
+      liveDocs.delete(id);
+      await expect(collab.bindState(id, new Y.Doc())).rejects.toThrow('too large');
+    } finally {
+      liveDocs.delete(id);
+      await deleteTestSpace(space);
+    }
+  }, 30_000);
+
+  it('TOO LARGE: a room that grew past the limit is still saved, opened again and edited; nobody else brings such a scene', async () => {
+    const { space, id, ydoc, absPath } = await makeLiveBoard('Board Grown', fixtureScene());
+    try {
+      collab.boardRoots(ydoc).elements.set('drawing', hugeDrawing());
+      await collab.flushDoc(id); // by the room's own writer, so that no later save of this room is pending
+      const grown = await fs.readFile(absPath, 'utf8');
+      expect(grown.length).toBeGreaterThan(1_000_000);
+      liveDocs.delete(id);
+
+      const again = new Y.Doc();
+      await collab.bindState(id, again);
+      expect(collab.boardRoots(again).elements.size).toBe(4);
+      collab.boardRoots(again).elements.set('el-new', makeElement('el-new', { backgroundColor: '#123456' }));
+      await collab.persistDoc(id, again);
+      const edited = await fs.readFile(absPath, 'utf8');
+      expect(edited).toContain('#123456');
+
+      const other = await makeBoardPage('Board Other');
+      for (const force of [false, true]) await expect(storage.writeBoardSvg(other.id, grown, force)).rejects.toThrow('the scene is too large');
+      await deleteTestSpace(other.space);
+    } finally {
+      liveDocs.delete(id);
+      await deleteTestSpace(space);
+    }
+  }, 30_000);
+
+  it('TOO LARGE: a board that grew past the limit and is made small again is saved, with what is drawn after that', async () => {
+    const { space, id, ydoc, absPath } = await makeLiveBoard('Board Shrunk', fixtureScene());
+    try {
+      const { elements } = collab.boardRoots(ydoc);
+      elements.set('drawing', hugeDrawing());
+      await collab.flushDoc(id);
+      expect((await fs.readFile(absPath, 'utf8')).length).toBeGreaterThan(1_000_000);
+
+      elements.set('drawing', makeElement('drawing', { version: 2 }));
+      elements.set('el-new', makeElement('el-new', { version: 2 }));
+      await collab.flushDoc(id);
+      expect(liveIds(await readFileScene(absPath))).toEqual(expect.arrayContaining(['drawing', 'el-new']));
+      liveDocs.delete(id);
+      const again = new Y.Doc();
+      await collab.bindState(id, again);
+      expect(collab.boardRoots(again).elements.has('el-new')).toBe(true);
+    } finally {
+      liveDocs.delete(id);
+      await deleteTestSpace(space);
+    }
+  }, 30_000);
+
+  it('TOO LARGE: a board that grew past the limit does not replace another large drawing that came from Git', async () => {
+    const { space, id, ydoc, absPath } = await makeLiveBoard('Board Two Large', fixtureScene());
+    try {
+      collab.boardRoots(ydoc).elements.set('drawing', hugeDrawing());
+      await collab.flushDoc(id);
+      const own = await fs.readFile(absPath, 'utf8');
+      const other = renderSceneSvg(makeScene([hugeDrawing(887)]));
+
+      await fs.writeFile(absPath, other);
+      collab.boardRoots(ydoc).elements.set('el-new', makeElement('el-new'));
+      await collab.flushDoc(id);
+      expect((await fs.readFile(absPath, 'utf8')) === other).toBe(true);
+      liveDocs.delete(id);
+      await expect(collab.bindState(id, new Y.Doc())).rejects.toThrow('too large');
+
+      // Its own file opens again, also after a change of the page's title or icon, which are in the header of the file.
+      await fs.writeFile(absPath, `<!-- a header -->\n${own}`);
+      await collab.bindState(id, new Y.Doc());
+      // So it does when the stored state is newer than the file, as after a close during a sync.
+      const newer = new Y.Doc();
+      Y.applyUpdate(newer, (await collab.loadSnapshot(id))!);
+      const without = Y.encodeStateAsUpdate(newer);
+      collab.boardRoots(newer).elements.set('el-late', makeElement('el-late'));
+      await collab.storeSnapshot(id, newer);
+      const resumed = new Y.Doc();
+      await collab.bindState(id, resumed);
+      expect(collab.boardRoots(resumed).elements.has('el-late')).toBe(true);
+      const back = new Y.Doc();
+      Y.applyUpdate(back, without);
+      await collab.storeSnapshot(id, back);
+      // A state stored by an earlier version has no hash: the room is compared with the file.
+      await query('UPDATE ydoc_state SET file_body_sha256 = NULL WHERE page_id = $1', [id]);
+      await collab.bindState(id, new Y.Doc());
+      await fs.writeFile(absPath, other);
+      await expect(collab.bindState(id, new Y.Doc())).rejects.toThrow('too large');
+    } finally {
+      liveDocs.delete(id);
+      await deleteTestSpace(space);
+    }
+  }, 30_000);
+
+  it.each(['open', 'closed'])('TOO LARGE: after "take the version from Git" on an %s board, the large drawing it was before is not its own any more', async (state) => {
+    const { space, id, ydoc, absPath } = await makeLiveBoard('Board Large Reset', fixtureScene());
+    try {
+      collab.boardRoots(ydoc).elements.set('drawing', hugeDrawing());
+      await collab.flushDoc(id);
+      const large = await fs.readFile(absPath, 'utf8');
+      if (state === 'closed') liveDocs.delete(id);
+
+      await fs.writeFile(absPath, renderSceneSvg(layeredScene()));
+      await collab.reconcileLiveRoomsAfterReset([id]);
+      if (state === 'open') await collab.persistDoc(id, ydoc);
+      liveDocs.delete(id);
+      await fs.writeFile(absPath, large);
+      await expect(collab.bindState(id, new Y.Doc())).rejects.toThrow('too large');
+    } finally {
+      liveDocs.delete(id);
+      await deleteTestSpace(space);
+    }
+  }, 30_000);
+
   it('Z-ORDER: an index-less scene written into a live room is saved in the order of the scene, with every label drawn above its box', async () => {
     const { space, id, ydoc, absPath } = await makeLiveBoard('Board ZOrder Edit', fixtureScene());
     try {

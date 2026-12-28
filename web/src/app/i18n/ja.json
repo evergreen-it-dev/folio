@@ -253,6 +253,7 @@
     "pageSlugTaken": "このフォルダーには同じアドレスのページが既にあります。",
     "pageExistsAtDestination": "移動先のフォルダーに同じ名前のページが既にあります。",
     "emailTaken": "このメールアドレスのユーザーは既に存在します。",
+    "accountEmailChanged": "このアカウントのアドレスが変更されました。新しいアドレスを確認してください。",
     "usernameTaken": "このユーザー名は既に使用されています。",
     "spaceSlugTaken": "このアドレスのスペースは既に存在します。",
     "groupSlugTaken": "このアドレスのグループは既に存在します。",
@@ -1360,6 +1361,14 @@
       "deactivate": "無効化",
       "deactivateTitle": "{{name}}を無効化しますか？",
       "deactivateBody": "サインアウトされ、再び有効化されるまでサインインできなくなります。",
+      "filterUnconfirmed": "未確認のアドレス",
+      "emailUnconfirmed": "アドレスが未確認のため、シングルサインオンはこのアカウントに紐付けられません。",
+      "confirmEmail": "アドレスを確認済みにする",
+      "confirmEmailNamed": "{{email}} を確認済みにする",
+      "confirmEmailTitle": "{{email}} を確認済みにしますか？",
+      "confirmEmailBody": "このアドレスが、このアカウントの利用者（{{name}}）のものであることを確認します。以後、IDプロバイダーでこのアドレスを使ってサインインした人は、このアカウントを開きます。",
+      "confirmEmailWarning": "先に本人に確認してください。別の人が作成したアカウントの場合は、確認済みにしないでください。作成者のパスワード、セッション、APIトークンがアドレスの持ち主と並んで有効なままになります。",
+      "confirmEmailFailed": "アドレスを確認済みにできませんでした",
       "groups": "グループ"
     },
     "groups": {
@@ -1560,7 +1569,6 @@
       "busy": "アシスタントは別のリクエストを処理中です。",
       "fix": "Agentで修正",
       "fixHint": "これらの指摘をページを編集するAgentモードに渡します",
-      "checkDisplay": "執筆ルールに照らして確認：{{title}}",
       "fixDisplay": "Agentで修正：提案された書き換えを適用"
     },
     "settings": {
@@ -2985,6 +2993,7 @@
       "user_admin_grant": "インスタンス管理者権限を付与",
       "user_admin_revoke": "インスタンス管理者権限を削除",
       "user_password_set": "パスワードを設定",
+      "user_email_confirmed": "管理者がアドレスを確認",
       "user_cursor_connected": "Cursorを接続",
       "user_cursor_disconnected": "Cursorを切断",
       "user_assistant_provider_connected": "アシスタントのプロバイダーを接続",

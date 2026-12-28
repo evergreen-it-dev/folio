@@ -11,6 +11,7 @@
 import * as yamlNS from 'js-yaml';
 import type { BaseConfig, BaseFilter, BaseGroupBy, BaseSort, BaseView } from './types.js';
 import { BASE_MAX_BYTES } from './types.js';
+import { loadYaml } from '../yamlLimits.js';
 
 // js-yaml is CommonJS; under the bundler and under tsx its namespace may arrive as `default`.
 const yaml = ((yamlNS as unknown as { default?: typeof yamlNS }).default ?? yamlNS) as typeof yamlNS;
@@ -29,7 +30,7 @@ export function emptyBaseConfig(): BaseConfig {
 export function loadBaseYaml(text: string): { data: unknown } | { error: { message: string; line?: number } } {
   if (text.length > BASE_MAX_BYTES) return { error: { message: `The base file is too large (over ${BASE_MAX_BYTES / 1024} KB).` } };
   try {
-    return { data: yaml.load(text, { schema: yaml.CORE_SCHEMA, json: true }) ?? {} };
+    return { data: loadYaml(yaml.load, text, { schema: yaml.CORE_SCHEMA, json: true }) ?? {} };
   } catch (err) {
     const e = err as { reason?: string; message?: string; mark?: { line?: number } };
     const line = typeof e.mark?.line === 'number' ? e.mark.line + 1 : undefined;
@@ -138,6 +139,8 @@ function readView(raw: unknown, i: number, warnings: string[]): BaseView | null 
   return view;
 }
 
+const MAX_WARNINGS = 100;
+
 export function parseBaseConfig(text: string): BaseParseResult {
   const warnings: string[] = [];
   const loaded = loadBaseYaml(text);
@@ -164,5 +167,6 @@ export function parseBaseConfig(text: string): BaseParseResult {
       });
     } else warnings.push('views: not a list — ignored.');
   }
-  return { config, warnings };
+  // Each names the place it is about, so that very many of them are much longer than the file.
+  return { config, warnings: warnings.slice(0, MAX_WARNINGS) };
 }

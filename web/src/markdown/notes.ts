@@ -1,11 +1,12 @@
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
-import remarkGfm from 'remark-gfm';
+import remarkGfm from '@shared/remarkGfm';
 import { remarkUnderline } from '@shared/underline';
 import { phrasingToPlainText } from '@shared/inlineText';
 import { visit } from 'unist-util-visit';
 import type { Root, Blockquote, ListItem, Paragraph, PhrasingContent, Text } from 'mdast';
 import { stripFrontmatter } from './frontmatter';
+import { orElse } from './orElse';
 import { matchCalloutMarker } from '@shared/ofm/callout';
 import { calloutDisplayName, calloutKind, type CalloutKind } from './alerts';
 
@@ -99,6 +100,10 @@ function calloutPreview(node: Blockquote): { type: string; kind: CalloutKind; te
  * (and rehypeAssignNoteIds's own pre-order walk) puts them in.
  */
 export function extractNotes(markdown: string): NoteEntry[] {
+  return orElse(() => readNotes(markdown), []);
+}
+
+function readNotes(markdown: string): NoteEntry[] {
   const body = stripFrontmatter(markdown);
   const shift = markdown.length - body.length;
   const tree = unified().use(remarkParse).use(remarkGfm).use(remarkUnderline).parse(body) as Root;

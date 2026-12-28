@@ -60,7 +60,11 @@ what is not there.
 1. **File names are Latin only**: the slug is `^[a-z0-9][a-z0-9-]*$`. A page
    title in any script is fine; the file cannot be renamed that way.
 2. **A reader sees a whiteboard as a static picture** — the Excalidraw editor
-   is not enabled for them.
+   is not enabled for them. That picture shows the first 100,000 lines of text
+   of a board, and 32 MiB of repeated copies of its pictures. A board file with
+   more than 100,000 elements or about 600,000 points of freehand drawing cannot
+   be opened, unless it grew that large in Folio. A copy of such a board, or one
+   that was in the trash, cannot be opened either; the file is kept as it is.
 3. **PDF and Office files are not editable and not searchable by content** —
    by title only. **Obsidian canvases (`.canvas`) are view only**: no card can
    be added, moved or edited in Folio, and a share link or a public site shows
@@ -74,8 +78,10 @@ what is not there.
    notes do; only the changed path strings are rewritten. A card whose file was
    moved outside Folio is not found — paths in a canvas are matched exactly,
    never by name. "Convert to Folio board" loses what a
-   whiteboard cannot carry: Markdown formatting (plain text), text longer than
-   its card (cut with "…"), the content of note cards (a title and a link stay),
+   whiteboard cannot carry: Markdown formatting (plain text; a card of more than
+   4,000 characters keeps its Markdown signs, and so do the cards that come after
+   100,000 characters of shorter ones), text longer than its card (cut with "…"),
+   the content of note cards (a title and a link stay),
    images over 1.5 MB (4 MB in all) and audio/video (linked cards), web page
    previews, group background images, nested groups (each becomes its own
    frame) and the curve of connections (right-angled arrows).
@@ -88,7 +94,23 @@ what is not there.
    An image or attachment stored in the repository is protected through the
    pages that link to it: it is hidden from a member only while every page
    linking to it is closed to them, and a file no page links to is open to
-   every member of the space.
+   every member of the space. A link written by somebody without an account
+   (the guest of an edit link, an answer to a public form) does not count:
+   it opens the file to nobody. Folio cannot tell who typed what in a page
+   that several people edit at once, so a link a member adds while a guest
+   has the page open does not count either, nor does one that was in code or in
+   a comment when a guest wrote and that a member makes a link later. To show
+   such a file to guests, upload it to the page, or take the link out and put it
+   back once the guest has left. Links guests wrote before this rule existed
+   still count, and so do those in a copy of the page or in an older version of
+   it that a member restores. A member who changes the address inside a link of a guest
+   makes the link their own. On a page a guest ever wrote in, only links and the
+   cover count: an address in code, in plain text or in the HTML tags
+   `<video>`, `<audio>`, `<source>` and `<object>` shows nothing to guests, nor
+   does a path that goes into a folder and out again (`a/../b.png`) or has more
+   than 512 characters. While the text of such a page cannot be parsed (a quote
+   thousands of levels deep), none of its links counts, and those it had by then
+   only count again once a member takes them out and puts them back.
 5. **Only `[text](path)` links and images and Obsidian wikilinks (`[[…]]`) are
    rewritten** when a page is moved or renamed; HTML tags (`<img>`, `<a>`) and
    reference-style links (`[x]: path`) are left as they are. The page index
@@ -186,6 +208,15 @@ what is not there.
     unclosed component stay plain paragraph text, and lower-case HTML is Markdown's
     own. Search and backlinks see imports and tags as ordinary page text. `.markdown`
     files are still skipped (the scan logs how many).
+10. **Exports have limits on length, empty cells and pictures.** A print, PDF or
+    DOCX version is made with half the memory of the server, 1 GB at most, and in
+    two minutes, a text under 50,000 characters in 30 seconds. A text that needs more is refused with `413`. When the rows of the
+    tables in a document are together more than 20,000 cells short, the tables
+    past that number are not filled up in Reading, print, PDF and DOCX, and Live
+    shows such a table as its source. The pictures of one print, PDF or DOCX
+    version may add up to 64 MiB, and each time a picture is shown counts. In
+    print and PDF they count as text, a third larger. One that no longer fits
+    leaves its alternative text there, and a line with its name in DOCX.
 
 ## Git
 
@@ -317,8 +348,9 @@ Link previews in Slack and Microsoft Teams ([setup](CHAT-PREVIEWS.md)).
     every open), no 3D, and no graph on public sites or share links. The local
     graph is only in the side panel of a document; tables, boards and forms
     have no such panel, so open their neighbourhood from the space's graph. A
-    link to a page you cannot open is left out entirely, so a graph can look
-    sparser to you than to an administrator. Through MCP, `get_graph` returns
+    link to a page or file you cannot open is drawn like a link to nothing (only
+    with "Unresolved links" on), so a graph can look sparser to you than to an
+    administrator. Through MCP, `get_graph` returns
     300 pages by default and at most 2,000. Folder colours are assigned by how
     often a folder occurs in the current view, so the same folder can have a
     different colour in the global and in a local graph. A Folio page URL counts
@@ -344,10 +376,11 @@ Link previews in Slack and Microsoft Teams ([setup](CHAT-PREVIEWS.md)).
     pages are rows), `![[x.base]]` embeds, and a base across several spaces.
     Dates are computed in UTC, so a relative date such as `today()` follows UTC,
     not the viewer's time zone. A regular expression with nested quantifiers or
-    back-references is refused, and a very expensive formula is stopped by a
-    per-query budget. A query looks at 5,000 candidate pages at most (the first
+    back-references is refused, and a very expensive base is stopped by a
+    per-query budget and a time limit of one second. A query looks at 5,000 candidate pages at most (the first
     ones by path, with a warning once past that), shows 200 rows at a time ("Show
-    more"), and a `.base` file over 256 KB is refused. Rows are the pages you can
+    more"), and a `.base` file over 256 KB, or one that YAML aliases make larger
+    than 10,000 characters plus three times its own length, is refused. Rows are the pages you can
     open, so the same base can show fewer rows to you than to an administrator.
 27. **Editing cells has limits.** You can change a cell only on a page you can
     edit, and only a note property: never a `file.*` or a `formula.*` column, and
@@ -391,7 +424,8 @@ An artifact is an interactive page made by an agent
     properties are the only part edited in place. Search finds an artifact by its
     title, properties and the visible text of its entry page (the first 100 KB),
     not by what a script draws later. A bundle is limited to 500 files and 50 MB,
-    a download from a link to 20 MB, and an MCP request to 25 MB.
+    a download from a link to 20 MB, an MCP request to 25 MB, and a ZIP to 10,000
+    entries, the skipped ones included.
 
 ## Side-by-side comparison
 
@@ -426,14 +460,19 @@ Side by side view of pages and versions ([how it works](FEATURES.md)).
     - Creating a space, or importing a Confluence space as a new one, adds `-2`
       to the slug when it is taken, even by a space the caller cannot see. The
       collision is visible to that person and recorded in the audit log.
+    - Adding a page to a folder answers `404` to an editor when a restricted
+      page they cannot open closes that folder, and a name that a hidden page has
+      gives the new page the next free one (`-2`) or `409`. Both tell that there is
+      a page of that name. Which names are taken below a restricted page is not told.
     - Creating a journal day tells an editor of that space whether the day is
       hidden by page access or in the trash (the page exists, at that path).
     - The limit on access requests (10 per user in 15 minutes) is counted per
       server process, so with several replicas the real limit is higher.
     - `POST /api/pages` with a client-chosen `id` (offline creation, the Teams
       composer) still tells a taken id from a free one: `409` for an id that
-      belongs to a page of another space or kind, or to a restricted page on the
-      scan-ignore list, `201` for a free one. This is true for ANY well-formed
+      belongs to a page of another space or kind, to a restricted page on the
+      scan-ignore list, or to a deleted page that is in the trash or left
+      comments, proposals or files behind, `201` for a free one. This is true for ANY well-formed
       client ULID inside the accepted time window (minted after 2026-09-01, at most a week ahead of the server's clock),
       including an id someone knows from an old link. Knowing an id grants no
       read access, and a random ULID cannot be guessed. What changed: an id that
@@ -448,5 +487,9 @@ Side by side view of pages and versions ([how it works](FEATURES.md)).
       `board-<hash>` id when it is taken (`adoptAcrossSpaces` in `storage.ts`),
       which tells the pusher whether the id exists, for any kind of id. Closing
       it needs ids derived with a per-space salt, a separate change.
+    - Moving a page to a folder whose name differs only in letter case from an
+      existing one, or restoring one there from the trash, answers `409` when
+      both have a file at the same place below, also when the person cannot read
+      the other file. The way out is to rename one of the two folders first.
     - A Confluence import request without `targetSpaceMode` (deprecated) can
       create `<name>-2` when the target space is invisible to the caller.

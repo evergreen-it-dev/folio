@@ -268,7 +268,7 @@ describe('PUT /api/spaces/:space/git/token (real PG + real git over http with au
       expect((await execFileAsync('git', ['-C', dir, 'status', '--porcelain'])).stdout).toBe('');
       expect(await syncStatus(healthy)).toBe('clean');
       // Reading needs no token there, and the unusable one does not get in the way.
-      await expect(git.fetch(storage.getRepoDir(open), await ensureAskpassScript(), open)).resolves.toBeUndefined();
+      await expect(git.fetch(storage.getRepoDir(open), 'main', await ensureAskpassScript(), open)).resolves.toBeUndefined();
     } finally {
       vi.unstubAllEnvs();
     }

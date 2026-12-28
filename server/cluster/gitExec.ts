@@ -83,7 +83,9 @@ export function spawnGit(options: SpawnGitOptions & { encoding?: 'utf8' | 'buffe
         maxBuffer: options.maxBuffer ?? GIT_MAX_BUFFER,
         signal: options.signal,
         encoding: options.encoding ?? 'utf8',
-        env: gitEnv(options.env),
+        // A partial clone fetches a missing blob in the middle of a local command, from an address nobody checked. Only a call
+        // whose environment comes with a checked remote (server/git.ts, remoteAuthEnv) turns that on.
+        env: gitEnv({ GIT_NO_LAZY_FETCH: '1', ...options.env }),
       } as { encoding: 'buffer' },
       (err, stdout, rawStderr) => {
         const stderr = withoutCredentials(String(rawStderr), token);

@@ -109,6 +109,7 @@ describe('stripStatusDirectives', () => {
   it('turns every tag into its text, for search and snippets', () => {
     expect(stripStatusDirectives('Level :status[Must have]{color=red} and :status[ok]')).toBe('Level Must have and ok');
     expect(stripStatusDirectives(':status[a \\[b\\]]{color=blue}')).toBe('a [b]');
+    expect(stripStatusDirectives(':status[a :status[b\n:status[c] :status[d]{ :status[e]{color=red}')).toBe(':status[a :status[b\nc d{ e');
   });
 
   it('leaves text without tags exactly as it was', () => {

@@ -247,7 +247,7 @@ describe('restricted pages stay on the Folio server (GHSA-f4q8 B)', () => {
     const s = await connectedSpace('RL remote edit');
     const page = await newPage(s.slug, 'Edited', '# Edited\n\nORIGINAL-OPEN-TEXT\n');
     expect((await gitSync.performSync(s.slug)).status).toBe('clean');
-    await git.fetch(s.other);
+    await git.fetch(s.other, 'main');
     await run('git', ['merge', '-q', 'origin/main'], { cwd: s.other });
 
     await restrict(page.id);

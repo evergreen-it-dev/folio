@@ -22,7 +22,7 @@ import * as shares from '../shares.js';
 import * as gitSync from '../gitSync.js';
 import * as proposals from '../proposals.js';
 import { parseBody } from '../validate.js';
-import { FormValidationError, resolvePairedTableId, submitForm } from './service.js';
+import { editablePairedTable, FormValidationError, resolvePairedTableId, submitForm } from './service.js';
 import { checkAnonymousSubmitRateLimit } from './rateLimit.js';
 
 /** "Create a form" on an existing table page (spec: fields derived from its columns). Editor+ — this writes a new file next to the table. */
@@ -32,6 +32,7 @@ export function registerFormRoutes(app: FastifyInstance): void {
     const entry = await session.requirePageRole(request, id, 'editor');
     session.requireWriteScope(request);
     if (entry.kind !== 'table') throw badRequest('page is not a data table');
+    await session.requireAgentWriteAllowed(request.authUser!, entry.space, storage.childFolderOf(entry));
     gitSync.recordEditor(entry.space, { name: request.authUser!.name, email: request.authUser!.email });
     const meta = await storage.createFormFromTable(id);
     gitSync.noteActivity(entry.space);
@@ -56,8 +57,9 @@ export function registerFormRoutes(app: FastifyInstance): void {
     if (entry.kind !== 'form') throw badRequest('page is not a form');
     const form = await storage.readFreshFormDoc(id);
     // Healing writes the file: a token (read scope, or write in a review space, where GET passes the guard) never heals.
-    const tableId = await resolvePairedTableId(entry, form.table, { heal: request.tokenScopes === undefined });
-    return { id: tableId };
+    const editable = await editablePairedTable(entry, request.authUser!);
+    if (editable && request.tokenScopes === undefined) await resolvePairedTableId(entry, form.table, { tableId: form.tableId, heal: true }).catch(() => {});
+    return { id: editable ?? (await resolvePairedTableId(entry, form.table, { tableId: form.tableId })) };
   });
 }
 
@@ -120,7 +122,10 @@ export function registerPublicFormRoutes(app: FastifyInstance): void {
     }
 
     try {
-      const result = await submitForm(entry, submitterLabel, body.values, { anonymous: !asMember });
+      const result = await submitForm(entry, submitterLabel, body.values, {
+        anonymous: !asMember,
+        administrator: asMember && authed !== null && (await session.canAdministerSpace(authed, entry.space)),
+      });
       gitSync.recordEditor(
         entry.space,
         asMember && authed ? { name: authed.name, email: authed.email } : { name: `Guest via share ${guestShareId!.slice(0, 8)}`, email: 'guest@folio.local' },

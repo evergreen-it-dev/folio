@@ -112,6 +112,13 @@ describe('renameTagInFrontmatter (pure)', () => {
     expect(renameTagInFrontmatter(raw, 'work', 'projects')).toBe(doc('tags:\n  - projects/Beta   # why\n  - "other"   # untouched\n  - "#projects"\nowner: Ada'));
   });
 
+  it('splits a comment off a line with a long run of blanks at once', () => {
+    const blanks = ' '.repeat(60_000);
+    const start = performance.now();
+    expect(renameTagInFrontmatter(doc(`tags:\n  - work${blanks}# why\n  - a${blanks}b #c`), 'work', 'x')).toBe(doc(`tags:\n  - x${blanks}# why\n  - a${blanks}b #c`));
+    expect(performance.now() - start, 'ms').toBeLessThan(250);
+  });
+
   it('renames in a comma / space separated string', () => {
     expect(renameTagInFrontmatter(doc('tags: work, personal'), 'work', 'x')).toBe(doc('tags: x, personal'));
     expect(renameTagInFrontmatter(doc('tags: "work personal"'), 'work', 'x')).toBe(doc('tags: "x personal"'));

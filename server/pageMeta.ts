@@ -78,7 +78,7 @@ export function applyPageMeta(html: string, meta: PageMeta, absoluteUrl: string)
   if (headClose === -1) return html;
   let head = html.slice(0, headClose);
   for (const re of OWNED_TAGS) head = head.replace(re, '');
-  head = head.replace(/<title>[^<]*<\/title>/, `<title>${escapeHtmlAttr(meta.title)}</title>`);
+  head = head.replace(/<title>[^<]*<\/title>/, () => `<title>${escapeHtmlAttr(meta.title)}</title>`);
 
   const t = escapeHtmlAttr(meta.title);
   const d = escapeHtmlAttr(meta.description);

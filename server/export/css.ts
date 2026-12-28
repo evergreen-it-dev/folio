@@ -39,14 +39,16 @@
  * alone would do; both together mean a regex miss is not a breach.
  */
 import { PDF_CHROME_MAX_BYTES, SITE_ASSETS_MAX_TOTAL_BYTES } from '../../shared/contracts.js';
+import { stripPaired } from '../inlineStrip.js';
+import { replaceCssUrls } from '../../shared/siteCss.js';
 import { inlineAssetImages, inlineAssetUrlsInCss, readPdfChromeSource } from '../spaceAppearance.js';
 
 /** 256 KB. A print stylesheet an order of magnitude bigger than this is not a stylesheet. */
 export const MAX_EXPORT_CSS_BYTES = 256 * 1024;
 
-const IMPORT_RE = /@import\b[^;{]*(;|(?=\{))/gi;
-const COMMENT_RE = /\/\*[\s\S]*?\*\//g;
-const URL_RE = /url\(\s*(['"]?)([^'")]*)\1\s*\)/gi;
+// `|$`: one that is not closed ends the search, instead of starting it again at the next one.
+const IMPORT_RE = /@import\b[^;{]*(;|(?=\{)|$)/gi;
+const COMMENT_RE = /\/\*[\s\S]*?(\*\/|$)/g;
 
 /** True for a `url()` target that could reach off-box: any scheme except `data:`, or protocol-relative. */
 function isExternalUrlTarget(raw: string): boolean {
@@ -76,7 +78,7 @@ export function sanitizeExportCss(raw: string): SanitizedCss {
     css = lastBrace === -1 ? '' : cut.slice(0, lastBrace + 1);
   }
 
-  css = css.replace(COMMENT_RE, ' ');
+  css = css.replace(COMMENT_RE, (whole, end: string) => (end ? ' ' : whole));
 
   let imports = 0;
   css = css.replace(IMPORT_RE, () => {
@@ -85,8 +87,8 @@ export function sanitizeExportCss(raw: string): SanitizedCss {
   });
 
   let externalUrls = 0;
-  css = css.replace(URL_RE, (whole, _q: string, target: string) => {
-    if (!isExternalUrlTarget(target)) return whole;
+  css = replaceCssUrls(css, (target) => {
+    if (!isExternalUrlTarget(target)) return undefined;
     externalUrls++;
     return 'none';
   });
@@ -123,9 +125,8 @@ export const MAX_HEADER_FOOTER_STORED_BYTES = 1024 * 1024;
  * that fetch or execute, no inline event handlers, no non-`data:` `src`.
  */
 export function sanitizeHeaderFooterHtml(raw: string, maxBytes: number = MAX_HEADER_FOOTER_STORED_BYTES): string {
-  return raw
-    .replace(/<\s*(script|iframe|object|embed|link|meta|base)\b[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
-    .replace(/<\s*(script|iframe|object|embed|link|meta|base)\b[^>]*>/gi, '')
+  return stripPaired(raw, 'script|iframe|object|embed|link|meta|base')
+    .replace(/<\s*(script|iframe|object|embed|link|meta|base)\b[^>]*(?:>|$)/gi, '')
     .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
     .replace(/\s(src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi, (whole, attr: string, dq?: string, sq?: string, bare?: string) => {
       const value = (dq ?? sq ?? bare ?? '').trim();
@@ -150,8 +151,8 @@ export function renderHeaderFooterTemplate(template: string, ctx: HeaderFooterCo
   return sanitizeHeaderFooterHtml(template, maxBytes)
     .replace(/\{\{\s*page\s*\}\}/g, '<span class="pageNumber"></span>')
     .replace(/\{\{\s*pages\s*\}\}/g, '<span class="totalPages"></span>')
-    .replace(/\{\{\s*title\s*\}\}/g, escapeHtml(ctx.title))
-    .replace(/\{\{\s*space\s*\}\}/g, escapeHtml(ctx.space))
+    .replace(/\{\{\s*title\s*\}\}/g, () => escapeHtml(ctx.title))
+    .replace(/\{\{\s*space\s*\}\}/g, () => escapeHtml(ctx.space))
     .replace(/\{\{\s*date\s*\}\}/g, escapeHtml(ctx.date));
 }
 

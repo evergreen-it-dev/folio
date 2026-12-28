@@ -51,6 +51,12 @@ describe('CSV (RFC 4180)', () => {
     expect(csv).toContain('plain,also');
   });
 
+  it.each([['csv', ','], ['tsv', '\t']] as const)('%s: a cell or column name that a spreadsheet would run as a formula is text, a number stays a number', (format, delimiter) => {
+    const typed: TableColumn[] = [{ id: 'a', name: '=1+1', type: 'text' }, { id: 'n', name: 'N', type: 'number' }];
+    const lines = serializeExport(format, { doc, columns: typed, rows: rows({ a: '=SUM(A1)', n: -5 }) }).split('\r\n');
+    expect(lines.slice(0, 2)).toEqual([`'=1+1${delimiter}N`, `'=SUM(A1)${delimiter}-5`]);
+  });
+
   it('uses CRLF line endings', () => {
     const csv = toDelimited({ doc, columns, rows: rows({ a: '1', b: '2' }) }, ',');
     expect(csv.endsWith('\r\n')).toBe(true);

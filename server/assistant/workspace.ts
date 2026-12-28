@@ -14,7 +14,7 @@ import path from 'node:path';
 import type { AssistantRunMode } from '../../shared/contracts.js';
 import type { User } from '../../shared/contracts.js';
 import { SERVER_PORT } from '../../shared/contracts.js';
-import { REPOS_DIR, requireEntry, toPageMeta, resolve } from '../storage.js';
+import { REPOS_DIR, requireEntry, toPageMeta, resolve, type PageIndexEntry } from '../storage.js';
 import { effectivePageRole, roleAtLeast } from '../auth/session.js';
 import { publicUrlOrOrigin } from '../publicUrl.js';
 import { buildAgentContext } from './agentContext.js';
@@ -174,6 +174,29 @@ function workspaceMarkdown(context: AssistantWorkspaceContext): string {
   ].join('\n');
 }
 
+/**
+ * The page the prompt names as open, if the person may read it. `/s/:space/p/:id` sends pageId; the space home
+ * (`/s/:space`) and folder listings (`/s/:space/d/<dir>`) send none, yet the user IS looking at a page there (the root
+ * index.md / the folder's index): resolved server-side so the agent always knows where it is.
+ */
+export async function openPageOf(context: Pick<AssistantWorkspaceContext, 'user' | 'currentPath' | 'space' | 'pageId' | 'publicSpace'>): Promise<PageIndexEntry | undefined> {
+  try {
+    let pageId = context.pageId;
+    if (!pageId && context.space) {
+      const folderMatch = context.currentPath ? /^\/s\/[^/]+\/d\/(.+)$/.exec(context.currentPath) : null;
+      const dir = folderMatch ? decodeURIComponent(folderMatch[1]).replace(/\/+$/, '') : '';
+      const isSpaceRoute = !!context.currentPath && /^\/s\/[^/]+\/?$/.test(context.currentPath);
+      if (isSpaceRoute || folderMatch) pageId = (await resolve(context.space, dir)).id;
+    }
+    if (!pageId) return undefined;
+    const entry = await requireEntry(pageId);
+    // A public run's page was authorized against the public set already; the system user's effectivePageRole agrees (public pages only).
+    return roleAtLeast(await effectivePageRole(context.user, entry), 'viewer') && (!context.publicSpace || entry.space === context.publicSpace) ? entry : undefined;
+  } catch {
+    return undefined; // not found or not available: the prompt then names no page
+  }
+}
+
 async function runtimeContextMarkdown(context: AssistantWorkspaceContext): Promise<string> {
   const lines = [
     '# Current context of the conversation',
@@ -188,46 +211,21 @@ async function runtimeContextMarkdown(context: AssistantWorkspaceContext): Promi
       : []),
   ];
 
-  // Which page is open? `/s/:space/p/:id` sends pageId; the space home
-  // (`/s/:space`) and folder listings (`/s/:space/d/<dir>`) send none, yet the
-  // user IS looking at a page there (the root index.md / the folder's index) —
-  // resolve it server-side so the agent always knows where it is.
-  let pageId = context.pageId;
-  if (!pageId && context.space) {
-    try {
-      const folderMatch = context.currentPath ? /^\/s\/[^/]+\/d\/(.+)$/.exec(context.currentPath) : null;
-      const dir = folderMatch ? decodeURIComponent(folderMatch[1]).replace(/\/+$/, '') : '';
-      const isSpaceRoute = !!context.currentPath && /^\/s\/[^/]+\/?$/.test(context.currentPath);
-      if (isSpaceRoute || folderMatch) pageId = (await resolve(context.space, dir)).id;
-    } catch {
-      // no resolvable page for this route — the block below is simply omitted
-    }
-  }
-
-  if (pageId) {
-    try {
-      const entry = await requireEntry(pageId);
-      const role = await effectivePageRole(context.user, entry);
-      // A public run's page was authorized against the public set already; the system user's effectivePageRole agrees (public pages only).
-      if (roleAtLeast(role, 'viewer') && (!context.publicSpace || entry.space === context.publicSpace)) {
-        const meta = toPageMeta(entry);
-        // Where a NEW child page of the current page would go: the directory
-        // an index page owns, or the "<stem>/" claimed dir next to a leaf file.
-        const parentPath = entry.isIndex
-          ? entry.relPath.replace(/\/?index\.mdx?$/i, '').replace(/\/?README\.mdx?$/i, '')
-          : entry.relPath.replace(/\.(table\.md|excalidraw\.svg|mdx?)$/i, '');
-        lines.push(
-          '- The page that is open now (WORK WITHIN IT unless the user said otherwise):',
-          `  - id: \`${meta.id}\` — pass exactly this id to read_page / edit_page / update_page`,
-          `  - title: ${meta.title}`,
-          `  - path: \`${meta.path}\``,
-          `  - kind: \`${meta.kind}\``,
-          `  - parentPath for new child pages: \`${parentPath}\``,
-        );
-      }
-    } catch {
-      // the page was not found or is not available — just leave the block out
-    }
+  const entry = await openPageOf(context);
+  if (entry) {
+    const meta = toPageMeta(entry);
+    // Where a NEW child page of the current page would go: the directory
+    // an index page owns, or the "<stem>/" claimed dir next to a leaf file.
+    const parentPath = entry.isIndex
+      ? entry.relPath.replace(/\/?index\.mdx?$/i, '').replace(/\/?README\.mdx?$/i, '')
+      : entry.relPath.replace(/\.(table\.md|excalidraw\.svg|mdx?)$/i, '');
+    lines.push(
+      '- The page that is open now (WORK WITHIN IT unless the user said otherwise):',
+      `  - id: \`${meta.id}\` — pass exactly this id to read_page / edit_page / update_page`,
+      `  - path: \`${meta.path}\``,
+      `  - kind: \`${meta.kind}\``,
+      `  - parentPath for new child pages: \`${parentPath}\``,
+    );
   }
 
   lines.push('', 'These values are navigation context only. Get live facts through the tools.', '');

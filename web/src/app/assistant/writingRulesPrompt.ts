@@ -7,7 +7,9 @@
  * are English because they are instructions to the model; the language of the answer follows `uiLanguage`
  * (everything the model says about the page: rule names, explanations, the closing sentence) while rewrites stay in
  * the language of the page. The chat does not show these prompts: the panel shows a short label instead
- * (`displayMessage`, i18n `assistant.writingRules.checkDisplay` / `fixDisplay`).
+ * (`displayMessage`, i18n `assistant.writingRules.action` / `fixDisplay`).
+ *
+ * Neither the prompts nor the labels name the page by its title: they are the reader's turn, the title is an editor's text.
  */
 
 /** The interface language ('en', 'uk-UA', ...) as the name the prompt uses; English for anything without a bundle of its own. */
@@ -23,14 +25,13 @@ export function writingRulesLanguageName(language: string | undefined): 'Ukraini
 
 export interface WritingRulesCheckTarget {
   pageId: string;
-  title: string;
   /** Interface language name for the answer, e.g. 'Ukrainian' / 'English'. */
   uiLanguage: string;
 }
 
-export function writingRulesCheckMessage({ pageId, title, uiLanguage }: WritingRulesCheckTarget): string {
+export function writingRulesCheckMessage({ pageId, uiLanguage }: WritingRulesCheckTarget): string {
   return [
-    `Check the page "${title}" (id ${pageId}) against the writing rules of this space. This is read-only: change nothing.`,
+    `Check the page with id ${pageId} against the writing rules of this space. This is read-only: change nothing.`,
     `Call check_page_writing_rules with page "${pageId}", then compare the page text with every rule.`,
     'Report real violations only, the most important first, at most 15. Use exactly this format for each finding:',
     '',
@@ -43,9 +44,9 @@ export function writingRulesCheckMessage({ pageId, title, uiLanguage }: WritingR
   ].join('\n');
 }
 
-export function writingRulesFixMessage({ pageId, title, uiLanguage }: Pick<WritingRulesCheckTarget, 'pageId' | 'title'> & Partial<Pick<WritingRulesCheckTarget, 'uiLanguage'>>): string {
+export function writingRulesFixMessage({ pageId, uiLanguage }: Pick<WritingRulesCheckTarget, 'pageId'> & Partial<Pick<WritingRulesCheckTarget, 'uiLanguage'>>): string {
   return [
-    `Apply the suggested rewrites from your findings above to the page "${title}" (id ${pageId}).`,
+    `Apply the suggested rewrites from your findings above to the page with id ${pageId}.`,
     'Read the page first, replace only the quoted fragments (skip a fragment that no longer appears), and leave everything else exactly as it is.',
     `Then read the page again and tell me in a few lines what you changed${uiLanguage ? `, in ${uiLanguage}` : ''}.`,
   ].join('\n');

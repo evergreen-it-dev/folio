@@ -45,7 +45,7 @@ import {
 } from '../../publicSites.js';
 import { publicUrlOrOrigin } from '../../publicUrl.js';
 import { replaceWikilinks, type WikilinkToken } from '../../../shared/ofm/scan.js';
-import { excerptFromMarkdown } from '../../shareMeta.js';
+import { EXCERPT_SOURCE_LIMIT, excerptFromMarkdown } from '../../shareMeta.js';
 import * as storage from '../../storage.js';
 import type { PageIndexEntry } from '../../storage.js';
 
@@ -205,7 +205,7 @@ function excerptWikilink(token: WikilinkToken, inner: string): string {
 
 /** Plain text for a preview: no front matter, no headings (the card shows the title and lists headings), no markup. */
 export function plainExcerpt(body: string, title: string, maxLen = EXCERPT_MAX_CHARS): string {
-  let text = (body || '').replace(/^---[\s\S]*?\n---\s*\n/, '');
+  let text = (body || '').replace(/^---[\s\S]*?\n---\s*\n/, '').slice(0, EXCERPT_SOURCE_LIMIT);
   // The page's own H1 is its title, and the card lists the headings: neither belongs in the text.
   text = text.replace(/^\s*#\s+(.+)\n/, (line, h1: string) => (h1.trim() === title.trim() ? '' : line));
   text = text
@@ -215,7 +215,7 @@ export function plainExcerpt(body: string, title: string, maxLen = EXCERPT_MAX_C
   text = replaceWikilinks(text, excerptWikilink); // embeds go, a link keeps its alias or its target
   text = text
     .replace(/\$\$[\s\S]*?\$\$/g, ' ') // display math
-    .replace(/^\s*\|?\s*:?-{3,}.*$/gm, ' ') // table separator rows
+    .replace(/^[ \t]*\|?[ \t]*:?-{3,}.*$/gm, ' ') // table separator rows
     .replace(/\|/g, ' ')
     .replace(/\^[A-Za-z0-9-]+\s*$/gm, ''); // block ids
   return excerptFromMarkdown(text, maxLen);
@@ -284,11 +284,13 @@ function ancestorDirs(entry: Pick<PageIndexEntry, 'dirPath' | 'isIndex'>): strin
 /**
  * Breadcrumb levels between the space and the page: each folder's index page title when `canRead`
  * says the viewer may see it and it is open to the whole space; "…" otherwise (a folder without an
- * index page shows its own name — it is visible in the tree to every reader of the space).
+ * index page shows its own name — it is visible in the tree to every reader of the space). A
+ * restriction closes the folder of its page, however that page is stored, and every folder below.
  */
 async function parentTitles(entry: PageIndexEntry, canRead: (parent: PageIndexEntry) => Promise<boolean>): Promise<string[]> {
   const dirs = ancestorDirs(entry);
   if (dirs.length === 0) return [];
+  const closed = await query<{ prefix: string | null }>(`SELECT prefix FROM (${restrictionChainSql('$1')}) c`, [entry.id]);
   const candidates = dirs.flatMap((d) => [`${d}/index.md`, `${d}/README.md`]);
   const rows = await query<{ id: string; path: string }>(
     'SELECT id, path FROM pages_index WHERE space_slug = $1 AND is_index AND path = ANY($2)',
@@ -297,13 +299,17 @@ async function parentTitles(entry: PageIndexEntry, canRead: (parent: PageIndexEn
   const byPath = new Map(rows.map((r) => [r.path, r.id]));
   const out: string[] = [];
   for (const dir of dirs) {
+    if (isAgentPath(dir) || closed.some(({ prefix }) => prefix && `${dir}/`.startsWith(prefix))) {
+      out.push('…');
+      continue;
+    }
     const id = byPath.get(`${dir}/index.md`) ?? byPath.get(`${dir}/README.md`);
     if (!id) {
       out.push(dir.split('/').pop()!);
       continue;
     }
     const parent = await storage.getEntry(id);
-    out.push(parent && (await canRead(parent)) && !(await isRestricted(parent)) ? parent.title : '…');
+    out.push(parent && (await canRead(parent)) ? parent.title : '…');
   }
   return out;
 }

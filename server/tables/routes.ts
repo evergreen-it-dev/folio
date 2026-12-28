@@ -23,7 +23,7 @@
  */
 import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
-import { rowMoveTargetSchema, tableColumnSchema, tableViewLayoutSchema, tableViewSchema, tableFilterRuleSchema, type TableCellValue } from '../../shared/contracts.js';
+import { rowMoveTargetSchema, TABLE_FILTER_TOO_LARGE, TABLE_SORT_MAX, tableColumnSchema, tableFilterFits, tableViewLayoutSchema, tableViewSchema, tableFilterRuleSchema, type TableCellValue } from '../../shared/contracts.js';
 import * as gitSync from '../gitSync.js';
 import * as session from '../auth/session.js';
 import * as service from './service.js';
@@ -56,7 +56,9 @@ export const updateColumnBodySchema = tableColumnSchema.omit({ id: true }).parti
 // then fails to satisfy service.addView's `NewViewInput` (columns/sort/etc. are
 // non-optional there, matching TableView). Omitting `.partial()` keeps the schema's
 // inferred type honest: these fields are never actually undefined once parsed.
-export const newViewBodySchema = tableViewSchema.omit({ id: true }).extend({ name: z.string().min(1), id: tableViewSchema.shape.id.optional() });
+const rowFilterSchema = tableViewSchema.shape.filter.refine(tableFilterFits, TABLE_FILTER_TOO_LARGE);
+const rowSortSchema = tableViewSchema.shape.sort.refine((sort) => sort.length <= TABLE_SORT_MAX, `at most ${TABLE_SORT_MAX} sort keys`);
+export const newViewBodySchema = tableViewSchema.omit({ id: true }).extend({ name: z.string().min(1), id: tableViewSchema.shape.id.optional(), filter: rowFilterSchema, sort: rowSortSchema });
 
 /**
  * DELIBERATELY NOT `tableViewSchema.omit({id:true}).partial()` (the naive
@@ -86,8 +88,8 @@ export const updateViewBodySchema = z.object({
   name: z.string().min(1).optional(),
   icon: z.string().optional(),
   columns: z.object({ hidden: z.array(z.string()), order: z.array(z.string()), width: z.record(z.string(), z.number()) }).optional(),
-  sort: z.array(z.object({ column: z.string(), dir: z.enum(['asc', 'desc']) })).optional(),
-  filter: z.object({ op: z.enum(['and', 'or']), rules: z.array(tableFilterRuleSchema) }).optional(),
+  sort: z.array(z.object({ column: z.string(), dir: z.enum(['asc', 'desc']) })).max(TABLE_SORT_MAX).optional(),
+  filter: z.object({ op: z.enum(['and', 'or']), rules: z.array(tableFilterRuleSchema) }).refine(tableFilterFits, TABLE_FILTER_TOO_LARGE).optional(),
   frozen: z.number().int().min(0).max(4).optional(),
   rowHeight: z.enum(['short', 'medium', 'tall']).optional(),
   layout: tableViewLayoutSchema.optional(),
@@ -106,9 +108,6 @@ const inferBodySchema = z.object({
   format: z.enum(['csv', 'tsv']).default('csv'),
   hasHeader: z.boolean().default(true),
 });
-
-const rowFilterSchema = tableViewSchema.shape.filter;
-const rowSortSchema = tableViewSchema.shape.sort;
 
 function parseJsonQueryParam<T>(raw: string, schema: { safeParse: (v: unknown) => { success: boolean; data?: T; error?: unknown } }, label: string): T | undefined {
   if (!raw) return undefined;

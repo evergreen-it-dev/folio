@@ -88,7 +88,11 @@ describe('symlinks in a space repository', () => {
 
   it('still writes through a link that stays inside the repository', async () => {
     const page = await storage.createPage({ space: slug, parentPath: 'alias', title: 'Inside', kind: 'doc' });
-    expect(await fs.readdir(repo(slug, 'real'))).toContain(path.basename(page.path));
+    const name = path.basename(page.path);
+    expect(await fs.readdir(repo(slug, 'real'))).toContain(name);
+    // Rights belong to a path: the page is read where it is, not through the link.
+    expect(await lateWrite.readRepoTextFile(repo(slug, 'real', name))).toContain('Inside');
+    await expect(lateWrite.readRepoTextFile(repo(slug, 'alias', name))).rejects.toMatchObject({ status: 400 });
   });
 
   it('refuses a content root that is a link to another space', async () => {
@@ -104,6 +108,7 @@ describe('symlinks in a space repository', () => {
     const space = (await storage.createSpaceFromRepo({ name: `Later ${run}`, repoUrl, branch: 'main', rootPath: 'docs', createdBy: null })).slug;
     slugs.push(space);
     expect(JSON.stringify(await storage.getTree(space))).toContain('Start');
+    expect(await lateWrite.readRepoTextFile(repo(space, 'docs', 'start.md'))).toContain('# Start');
     await fs.unlink(repo(space, 'docs'));
     await fs.symlink(path.join('..', neighbour), repo(space, 'docs'));
     await expect(storage.scanSpace(space)).rejects.toMatchObject(OUT);

@@ -101,6 +101,13 @@ describe('index v2 parser', () => {
     expect(parsePageMeta(body).links.map((l) => l.linkPath)).toEqual(['old.md', 'old']);
   });
 
+  it('the text of an HTML link ends at its closing tag, or at the next link', () => {
+    const text = (html: string) => parsePageMeta(`<div>\n${html}\n</div>\n`).links.map((l) => [l.linkPath, l.displayText]);
+    expect(text('<a href="a.md">One <b>bold</b>  word</A> <a name="x"> <A title="1<2" href=b.md>2 < 3</a>')).toEqual([['a.md', 'One bold word'], ['b.md', '2 < 3']]);
+    expect(text('<a href="a.md">One <a href="b.md">two</a> three')).toEqual([['a.md', 'One'], ['b.md', 'two']]);
+    expect(text('<a href="a.md">never closed')).toEqual([['a.md', null]]);
+  });
+
   it('does not index tags or links inside a %%comment%% (hidden in the reading view), but does outside one', () => {
     const body = 'Seen #keep [[Seen]] [s](seen.md) %% hidden #gone [[Unseen]] [u](unseen.md) ![[hidden.png]] %% more #after\n\n%%\nblock #blockgone [[BlockUnseen]]\n%%\n\n`%% in code #incode %%` #codetag\n';
     const meta = parsePageMeta(body);

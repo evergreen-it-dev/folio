@@ -22,12 +22,13 @@
  * ./boardYdoc stays trivially testable and BoardCanvas.tsx only has to reach
  * into exactly the pieces it needs.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useReducer, useRef, useState } from 'react';
 import { WebsocketProvider } from 'y-websocket';
 import * as Y from 'yjs';
 import { useAuthOptional } from '../app/auth/AuthProvider';
 import { attachOfflineSession } from '../app/collabOffline';
 import { resolveAuthedIdentity, useOptionalSessionUser } from '../app/collabIdentity';
+import { onReconnect } from '../app/onReconnect';
 
 /** How often a client re-announces its state vector, repairing any dropped frame. */
 export const RESYNC_INTERVAL_MS = 10_000;
@@ -135,6 +136,8 @@ export function useBoardCollabSession(
    * lazily and never rebuilds the session; without it such edits are not listed.
    */
   space?: string,
+  /** This tab of a share link makes no changes, so there are none to lose when its session starts afresh after a reconnect. Read then, like `space`. */
+  readOnly = false,
 ): BoardCollabSession | null {
   const [session, setSession] = useState<BoardCollabSession | null>(null);
   // useAuthOptional() reads null on a public /share/* route — <AuthProvider>
@@ -147,10 +150,13 @@ export function useBoardCollabSession(
   // theirs — see server/collab.ts's attachToServer, which already resolves
   // the session cookie the same way regardless of any ?share= token).
   const authUser = useAuthOptional()?.user ?? useOptionalSessionUser();
+  const [visit, startAfresh] = useReducer((n: number) => n + 1, 0);
   const spaceRef = useRef(space);
+  const readOnlyRef = useRef(readOnly);
   useEffect(() => {
     spaceRef.current = space;
-  }, [space]);
+    readOnlyRef.current = readOnly;
+  }, [space, readOnly]);
 
   useEffect(() => {
     if (!pageId) {
@@ -179,6 +185,7 @@ export function useBoardCollabSession(
     });
     const user = authUser ? resolveAuthedIdentity(authUser, PALETTE) : anonUser();
     provider.awareness.setLocalStateField('user', user);
+    if (shared) onReconnect(provider, () => readOnlyRef.current && startAfresh());
 
     const offline = shared ? null : attachOfflineSession({ pageId, kind: 'board', doc, provider, getSpace: () => spaceRef.current , owner: authUser?.id });
     let cancelled = false;
@@ -219,7 +226,7 @@ export function useBoardCollabSession(
     // both "still loading" and "confirmed anonymous" — both correctly fall
     // to anonUser() above, so neither transition needs its own case here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pageId, collabUrl, params?.share, authUser?.id]);
+  }, [pageId, collabUrl, params?.share, authUser?.id, visit]);
 
   return session;
 }

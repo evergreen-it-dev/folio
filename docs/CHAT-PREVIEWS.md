@@ -39,6 +39,8 @@ leaves out what the channel may not be meant to see:
   columns, and the note "Restricted page".
 - The breadcrumb never names a parent page the sharer cannot read, or a
   restricted one: that level shows as `…`.
+- A cover from the space's repository is drawn only if the whole space may see the
+  file. Otherwise the card has the drawing of the page.
 - Page text goes out as plain text: markup, mentions and links inside a page are
   never interpreted by the chat app.
 

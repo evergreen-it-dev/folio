@@ -25,9 +25,18 @@ const ALLOWLIST: Array<{ file: string; why: string; only?: RegExp }> = [
   { file: 'assistant/workspace.ts', why: 'assistant workspace outside data/repos' },
   { file: 'auth/importJson.ts', why: 'one-shot JSON import file in data/, never a space repository' },
   { file: 'fileTestKit.ts', why: 'shared set-up of the file access tests, never imported by the server' },
+  { file: 'serverProcessKit.ts', why: 'starts a server for the cost tests in a copy of the checkout, never imported by the server' },
+  { file: 'closedPageTestKit.ts', why: 'shared set-up of the closed-page tests, never imported by the server', only: /fs\.writeFile\(abs, content\)/ },
+  { file: 'readerTestKit.ts', why: 'shared set-up of the tests with several readers, never imported by the server' },
+  { file: 'publicReaderTestKit.ts', why: 'shared set-up of the tests on readers without an account, never imported by the server' },
   { file: 'confluenceImportTestKit.ts', why: 'shared set-up of the import tests, never imported by the server', only: /fs\.rm\(kit\.outside/ },
+  { file: 'roleTestKit.ts', why: 'shared set-up of role tests, never imported by the server', only: /fs\.rm\(trashRoot/ },
+  { file: 'routeTestKit.ts', why: 'shared set-up of route tests, never imported by the server', only: /fs\.writeFile\(abs, content\)|fs\.rm\(trashRoot/ },
   { file: 'gitTree.ts', why: 'shallow clones under os.tmpdir() for GET /api/git/tree' },
+  { file: 'serverStallKit.ts', why: 'test helper: a copy of the app in a temp dir' },
+  { file: 'testServerProcess.ts', why: 'test helper: a copy of the app in a temp dir' },
   { file: 'testGitHttp.ts', why: 'test helper' },
+  { file: 'testGitSpace.ts', why: 'test helper' },
   { file: 'db/testSchema.ts', why: 'test helper' },
 ];
 

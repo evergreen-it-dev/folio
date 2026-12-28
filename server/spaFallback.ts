@@ -7,7 +7,9 @@
  * unconditionally at module load, which is exactly right for an entrypoint
  * and exactly wrong for `import`ing it from a test).
  */
+import * as path from 'node:path';
 import type { FastifyStaticOptions } from '@fastify/static';
+import { TEAMS_FRAME_ANCESTORS } from './integrations/chat/teams.js';
 
 // Prefixes that must NEVER fall back to index.html even though nothing above
 // claimed the route. `/api|/files|/a|/collab` are existing server routes —
@@ -80,6 +82,8 @@ export function spaStaticOptions(root: string): FastifyStaticOptions {
     cacheControl: false,
     setHeaders: (reply, filePath) => {
       reply.header('Cache-Control', spaCacheControl(filePath));
+      // Only an encoded spelling (`/%69ndex.html`) gets here: index.ts answers the plain ones, with their own policy.
+      if (path.basename(filePath) === 'index.html') reply.header('Content-Security-Policy', TEAMS_FRAME_ANCESTORS);
     },
   };
 }

@@ -31,6 +31,9 @@ export function occurrences(text: string, needle: string, { max, overlapping = f
 /** Longer pages get no near miss: folding takes about 50 ms per million characters. */
 const FOLDED_TEXT_MAX = 2_000_000;
 
+/** Putting a run of combining marks in canonical order takes the square of its length. Unicode's stream-safe text has at most 30. */
+const LONG_MARK_RUN = /\p{M}{31}/u;
+
 const FOLDED = new Map<string, string>([
   ...Array.from('‘’‚‛′‹›', (c) => [c, "'"] as const),
   ...Array.from('“”„‟″«»', (c) => [c, '"'] as const),
@@ -68,11 +71,12 @@ async function folded(text: string, tick: () => Promise<void>): Promise<{ text: 
 
 /**
  * The one place in `text` that differs from `needle` only in blanks, blank lines, the kind of quotes and dashes, or in
- * how characters are composed (NFC, NFD); undefined when there is none, or more than one.
+ * how characters are composed (NFC, NFD); undefined when there is none, or more than one, or a text is not worth folding.
  */
 export async function nearMiss(text: string, needle: string, tick: () => Promise<void>): Promise<{ start: number; end: number } | undefined> {
+  if (text.length > FOLDED_TEXT_MAX || LONG_MARK_RUN.test(needle) || LONG_MARK_RUN.test(text)) return undefined;
   const wanted = (await folded(needle.trim(), tick)).text;
-  if (wanted === '' || text.length > FOLDED_TEXT_MAX) return undefined;
+  if (wanted === '') return undefined;
   const page = await folded(text, tick);
   const found = occurrences(page.text, wanted, { max: 2, overlapping: true });
   if (found.length !== 1) return undefined;

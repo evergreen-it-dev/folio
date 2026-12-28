@@ -12,6 +12,7 @@ import {
   type AssistantSurveyDue,
   type AssistantUnansweredReason,
 } from '../../shared/contracts.js';
+import { notClosedSql } from '../access/roleSql.js';
 import { query, queryOne, withTransaction } from '../db/pool.js';
 
 /** The assistant message `messageId` if it exists, is an assistant message and belongs to a conversation of `userId`. */
@@ -100,6 +101,52 @@ export async function computeSurveyDue(conversationId: string): Promise<Assistan
   if (!row || !row.last_id) return null;
   return Number(row.since_survey) >= ASSISTANT_SURVEY_EVERY ? { afterMessageId: row.last_id } : null;
 }
+
+/**
+ * SQL: run `r` held something from outside its space or from a restricted page, so an administrator of its space may not
+ * read what the model wrote. Kept in the run's `timing` record.
+ */
+export const heldClosedContentSql = (r: string): string => `COALESCE(${r}.timing ? 'closedContent', false)`;
+
+/** SQL: a space (row `s`) that not everybody signed in may read. */
+const PRIVATE_SPACE = "s.visibility = 'private'";
+
+/**
+ * Called with what a tool of the run was given and returned (as JSON), before the model gets it: marks the run when that
+ * names a page of another private space or a restricted page (tool answers carry the ids of their pages), or was asked
+ * about another private space (`askedSpace`).
+ */
+export async function noteClosedContent(runId: string, space: string, seen: string[], askedSpace: string | null = null): Promise<void> {
+  const ids = new Set<string>();
+  for (const json of seen) {
+    try {
+      JSON.parse(json, (_key, value: unknown) => {
+        if (typeof value === 'string' && value.length <= 200) ids.add(value);
+        return value;
+      });
+    } catch {
+      // A plain message, which names no page beyond the arguments.
+    }
+  }
+  if (ids.size === 0) return;
+  await query(
+    `UPDATE ai_runs r SET timing = COALESCE(r.timing, '{}'::jsonb) || '{"closedContent": true}'::jsonb
+      WHERE r.id = $1::uuid AND NOT ${heldClosedContentSql('r')}
+        AND (EXISTS (SELECT 1 FROM pages_index p JOIN spaces s ON s.slug = p.space_slug
+                      WHERE p.id = ANY($3::text[]) AND ((p.space_slug <> $2 AND ${PRIVATE_SPACE}) OR NOT ${notClosedSql('p.id')}))
+             OR EXISTS (SELECT 1 FROM spaces s WHERE s.slug = $4 AND s.slug <> $2 AND ${PRIVATE_SPACE}))`,
+    [runId, space, [...ids], askedSpace],
+  );
+}
+
+/**
+ * SQL: an earlier turn of conversation `$n` was marked, or was not run in `space` nor in a space open to everybody: the
+ * new run is given that history.
+ */
+export const historyHeldClosedContentSql = (conversation: string, space: string): string =>
+  `EXISTS (SELECT 1 FROM ai_runs e WHERE e.conversation_id = ${conversation}
+             AND (${heldClosedContentSql('e')}
+                  OR (e.space IS DISTINCT FROM ${space} AND NOT EXISTS (SELECT 1 FROM spaces s WHERE s.slug = e.space AND NOT ${PRIVATE_SPACE}))))`;
 
 export const MAX_UNANSWERED_REPORTS_PER_RUN = 3;
 
