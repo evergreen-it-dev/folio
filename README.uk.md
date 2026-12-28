@@ -138,6 +138,8 @@ MCP-сервер. Вона стає спільним «другим мозком
 те, чого навчаються агенти, потрапляє на ті самі сторінки.
 
 [![evergreen-it-dev/folio MCP server](https://glama.ai/mcp/servers/evergreen-it-dev/folio/badges/score.svg)](https://glama.ai/mcp/servers/evergreen-it-dev/folio)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-evergreen-it-dev-folio-10654578/badge.svg)](https://www.tensorblock.co/mcp/servers/github-evergreen-it-dev-folio-10654578)
+
 
 **MCP-сервер.** 59 інструментів на `/mcp`: пошук і перегляд просторів, читання,
 запис і переміщення сторінок, форми, таблиці даних, дошки, бази Obsidian,

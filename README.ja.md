@@ -64,6 +64,8 @@ docker compose up -d
 FolioはチームのためのLLM Wikiです。エージェントがMarkdownページのWikiを保守するというパターンを、共有され、Gitに置かれ、アクセス権・履歴・MCPサーバーを備えた形で実現します。人が書いたものとエージェントが学んだものが同じページに集まり、チーム共有のセカンドブレインになります。詳しくは[人とAIエージェント](https://foliowiki.online/people-and-ai-agents/)をご覧ください。
 
 [![evergreen-it-dev/folio MCP server](https://glama.ai/mcp/servers/evergreen-it-dev/folio/badges/score.svg)](https://glama.ai/mcp/servers/evergreen-it-dev/folio)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-evergreen-it-dev-folio-10654578/badge.svg)](https://www.tensorblock.co/mcp/servers/github-evergreen-it-dev-folio-10654578)
+
 
 **MCPサーバー。** `/mcp` で59のツールを提供します。スペースの一覧と検索、ページの読み取り・書き込み・移動、フォームの作成、データテーブルの照会と更新、ホワイトボードやObsidianのベースの作成と編集、インタラクティブなアーティファクトの公開、履歴やコメントの読み書き、リンクグラフの取得などが可能です。接続には個人アクセストークンを使うか、ベンダーのクラウドで動くクライアント(claude.ai、Claude Desktop、ChatGPT)ではOAuth 2.1を使います。ChatGPTのディープリサーチ用に `search` と `fetch` も用意しています。
 

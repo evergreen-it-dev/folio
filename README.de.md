@@ -149,6 +149,8 @@ gemeinsamen zweiten Gehirn des Teams: Was Menschen schreiben und was Agenten
 lernen, landet auf denselben Seiten.
 
 [![evergreen-it-dev/folio MCP server](https://glama.ai/mcp/servers/evergreen-it-dev/folio/badges/score.svg)](https://glama.ai/mcp/servers/evergreen-it-dev/folio)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-evergreen-it-dev-folio-10654578/badge.svg)](https://www.tensorblock.co/mcp/servers/github-evergreen-it-dev-folio-10654578)
+
 
 **MCP-Server.** 59 Tools unter `/mcp`: Bereiche auflisten und durchsuchen,
 Seiten lesen, schreiben und verschieben, Formulare, Datentabellen, Whiteboards,
