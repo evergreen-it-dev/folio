@@ -14,6 +14,7 @@ import { SERVER_PORT } from '../shared/contracts.js';
 import { loadEnv } from './env.js';
 import { HttpError, httpErrorReply } from './errors.js';
 import * as storage from './storage.js';
+import { abortPausedSpaceWaits } from './spaceWrites.js';
 import { clearSpaceAppearanceCache } from './spaceAppearance.js';
 import * as collab from './collab.js';
 import { instanceNewPageMode } from './newPageMode.js';
@@ -529,6 +530,7 @@ async function fenceLocal(): Promise<void> {
   stopReviewReminders();
   collab.stopBackupPruning();
   collab.fenceAllRooms();
+  abortPausedSpaceWaits();
   notificationSocket.closeAll(true);
   assistantRuns.fenceAllRuns();
   shutdownCodexLogins();
@@ -569,6 +571,7 @@ async function mainCluster(): Promise<void> {
     drain: (ctx) => cluster.withLeaseGeneration(cluster.getHeldLease()?.generation, () => drainForHandover(ctx)),
     fenceLocal,
     afterRelease: () => {
+      abortPausedSpaceWaits();
       storage.clearSpaceCaches();
       clearSpaceAppearanceCache();
       invalidatePublicSiteCache();

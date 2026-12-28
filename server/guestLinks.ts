@@ -233,6 +233,7 @@ const rewritten = new Map<string, ReadonlySet<string>>();
 export async function noteGuestLinks(page: NotedPage, before: string, after: string, body?: string): Promise<() => Promise<void>> {
   const known = await linksOf(page.id);
   if (known.size === 0) return async () => {};
+  bumpGuestActivity(page.id);
   // The links of a text the parser failed on are not known, so none of them is a member's.
   const had = known.has(UNREAD) ? undefined : await linksOfFile(page, before);
   const read = await linksIn(page, after, body);
@@ -266,6 +267,7 @@ export async function noteGuestLinks(page: NotedPage, before: string, after: str
 export async function rewritingLinks(page: NotedPage, saved: string, from: string, to: string): Promise<() => void> {
   const known = await linksOf(page.id);
   if (known.size === 0) return () => {};
+  bumpGuestActivity(page.id);
   const inFile = (known.has(UNREAD) ? undefined : await linksOfFile(page, saved)) ?? new Set<string>();
   // Place by place, seen or hidden: what can be seen is not the same before and after when a rewrite breaks a link or mends one.
   const [old, now] = [beginsIn(from), beginsIn(to)];
@@ -309,9 +311,22 @@ export async function countedLinks(page: NotedPage, text: string, links: Readonl
 const flagged = new Set<string>();
 export const mayHaveGuest = (pageId: string): boolean => flagged.has(pageId);
 
+/** Monotonic per-page counter bumped on any guest arrival, departure, or observed guest-link mark. */
+const guestTouchGen = new Map<string, number>();
+let nextGuestTouchGen = 0;
+function bumpGuestActivity(pageId: string): void {
+  guestTouchGen.set(pageId, ++nextGuestTouchGen);
+}
+export function guestActivityGen(pageId: string): number {
+  return guestTouchGen.get(pageId) ?? 0;
+}
+
 /** Asked when a room opens: a process that was killed may have left the mark, and text of the guest in the snapshot. */
 export async function rememberGuest(pageId: string): Promise<void> {
-  if ((await linksOf(pageId)).has(WRITING)) flagged.add(pageId);
+  if ((await linksOf(pageId)).has(WRITING)) {
+    flagged.add(pageId);
+    bumpGuestActivity(pageId);
+  }
 }
 
 /** How many guests may be writing in a page of this process. */
@@ -329,6 +344,7 @@ function inTurn(step: () => Promise<unknown>): Promise<unknown> {
 export async function guestArrives(pageId: string): Promise<void> {
   writing.set(pageId, (writing.get(pageId) ?? 0) + 1);
   flagged.add(pageId);
+  bumpGuestActivity(pageId);
   await inTurn(() => addLinks(pageId, [WRITING, TOUCHED]));
 }
 
@@ -337,10 +353,12 @@ export async function guestLeaves(pageId: string, saved: () => Promise<boolean>)
   const left = (writing.get(pageId) ?? 1) - 1;
   if (left > 0) writing.set(pageId, left);
   else writing.delete(pageId);
+  bumpGuestActivity(pageId);
   if (!(await saved())) return;
   await inTurn(async () => {
     if (writing.has(pageId)) return;
     await query('DELETE FROM page_guest_links WHERE page_id = $1 AND link = $2', [pageId, WRITING]);
     if (!writing.has(pageId)) flagged.delete(pageId);
+    bumpGuestActivity(pageId);
   });
 }

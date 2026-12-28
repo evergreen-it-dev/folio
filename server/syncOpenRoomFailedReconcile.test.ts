@@ -11,6 +11,7 @@ import * as Y from 'yjs';
 import { setUpTestSchema, deleteTestSpace } from './db/testSchema.js';
 import * as db from './db/pool.js';
 import * as storage from './storage.js';
+import { DEFAULT_PAUSE_WAIT_MS, __setPauseWaitMsForTests } from './spaceWrites.js';
 import * as collab from './collab.js';
 import * as gitSync from './gitSync.js';
 import * as git from './git.js';
@@ -29,10 +30,12 @@ const realQuery = db.query;
 let teardownSchema: () => Promise<void>;
 let space: string;
 beforeAll(async () => {
+  __setPauseWaitMsForTests(0);
   teardownSchema = await setUpTestSchema();
   space = (await storage.createSpace(`Persist Order ${Date.now()}`, null)).slug;
 });
 afterAll(async () => {
+  __setPauseWaitMsForTests(DEFAULT_PAUSE_WAIT_MS);
   await deleteTestSpace(space);
   await teardownSchema();
 });

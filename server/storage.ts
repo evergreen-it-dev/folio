@@ -37,7 +37,7 @@ import { childPrefixOf } from './access/pageTree.js';
 import { restrictionChain } from './access/roles.js';
 import { childPrefixSql, closedPagesSql, restrictedPlacesSql, restrictionChainSql } from './access/roleSql.js';
 import { visiblePagesSql, type PageViewer } from './accessSql.js';
-import { withSpaceWrite } from './spaceWrites.js';
+import { isSpacePaused, waitForWritableSpace, withSpaceWrite } from './spaceWrites.js';
 import { isAtomicTempName, removeOrphanTempFile, writeFileAtomic, writeFileAtomicExclusive } from './atomicWrite.js';
 import * as lateWrite from './cluster/lateWrite.js';
 import { adoptAfterChange, noteOpenPagesGone } from './fileAdoption.js';
@@ -4518,12 +4518,15 @@ export function resolveIconCoverOverride(override: string | null | undefined, cu
   return override ?? undefined; // null -> undefined (clear); string -> itself (set)
 }
 
-// Direct API edits join the space pause after acquiring the file lock.
-// Room write-back has its own drain and may be finishing a close during a pause.
+// Wait for any space pause BEFORE taking the per-page file lock so a waiting
+// direct write never blocks an admitted writer or room flush needed by the drain,
+// and re-read the index entry inside the lock so merged metadata and paths win.
 async function withDirectPageWrite<T>(id: string, fn: (entry: PageIndexEntry) => Promise<T>): Promise<T> {
+  const initial = await requireEntry(id);
+  if (isSpacePaused(initial.space)) await waitForWritableSpace(initial.space);
   return withDocFileLock(id, async () => {
     const entry = await requireEntry(id);
-    return withSpaceWrite(entry.space, () => fn(entry));
+    return withSpaceWrite(entry.space, () => fn(entry), { waitMs: 0 });
   });
 }
 
@@ -4791,6 +4794,7 @@ export class FileWrittenError extends Error {
 // A queued PUT must take both the body and all omitted fields from the current file/index.
 export async function setDocMetadata(entry: PageIndexEntry, patch: { order?: number; icon?: string | null; cover?: string | null }): Promise<void> {
   requireStorableValue([patch.icon, patch.cover]);
+  if (isSpacePaused(entry.space)) await waitForWritableSpace(entry.space);
   await withDocFileLock(entry.id, () => withSpaceWrite(entry.space, async () => {
     const fresh = await requireEntry(entry.id);
     if (fresh.space !== entry.space || fresh.kind !== 'doc') throw notFound('page');
@@ -4804,7 +4808,7 @@ export async function setDocMetadata(entry: PageIndexEntry, patch: { order?: num
     await persistDocFrontmatter(fresh.absPath, { id: docFileId(fresh.space, fresh.id), order, status: fresh.explicitStatus, icon, cover }, body, { raw });
     await query('UPDATE pages_index SET sort_order = COALESCE($2, sort_order), icon = $3, cover = $4 WHERE id = $1',
       [entry.id, patch.order ?? null, icon ?? null, cover ?? null]);
-  }));
+  }, { waitMs: 0 }));
 }
 
 /** Low-level write with an explicit body. Direct API edits use setDocMetadata to preserve the file under lock. */

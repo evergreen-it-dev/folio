@@ -2,6 +2,12 @@
 
 Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- **Space writes wait briefly before returning `503` while a Git merge or reset pauses the space.** `withSpaceWrite`, `withSpaceLock` (outside the per-space mutex) and direct page/metadata writes (outside the per-page file lock, re-reading the index entry after the pause) wait up to 3 seconds (or an explicit `waitMs` on `withSpaceLock`) for the pause to end instead of failing immediately with `page_saving`; writes already queued on a per-page lock or space mutex when a pause starts still return `503` immediately so locks are never held across a merge, and a lost cluster lease still fails at once, including mid-wait. Link rewrites after a rename or move wait before reading and check `baseRevision`, so edits merged during the pause are preserved.
+
 ## [0.4.19] - 2026-12-28
 
 Migrations 089 and 090 run on start.

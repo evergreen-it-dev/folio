@@ -900,7 +900,25 @@ without their access rules.
   out `waitMs` and fails with `503`. It always takes an in-process FIFO mutex
   per space (`server/spaceLock.ts`), then the Redis lock when Redis is ready,
   within the same `waitMs` budget; a wait timeout or a Redis error answers
-  `503` and never runs the change unlocked. `withGitSpaceLock` keeps its own
+  `503` and never runs the change unlocked. While a Git merge or reset pauses
+  a space (`server/spaceWrites.ts`), `withSpaceWrite`, `withSpaceLock` (before
+  taking the local mutex, honoring an explicit `waitMs` or defaulting to 3 s),
+  `withDirectPageWrite` and `setDocMetadata` (before taking `withDocFileLock`,
+  re-reading the index entry inside the lock afterwards) wait up to
+  `DEFAULT_PAUSE_WAIT_MS` (3 s) for the pause to end before throwing `503`
+  `page_saving`; writes already queued on `withDocFileLock` or the space mutex
+  when a pause starts still fail immediately with `503` rather than holding the
+  lock across the merge, nested work of an admitted write never waits, and a
+  cluster fence or lease release wakes all paused waiters immediately
+  (`abortPausedSpaceWaits`). Link rewrites after a rename or move
+  (`rewriteDocLinks`) wait before reading and pass `baseRevision` on the first
+  two attempts, then fall back to an atomic `changeDocBody` transform so
+  neither a merge nor continuous live typing is lost or fails the rewrite with
+  `409` on normal pages. On a page with guest link notes or a guest present,
+  the fallback never rewrites text that changed since `rewritingLinks` ran: it
+  retries, and after five conflicting attempts fails with `409` rather than
+  rewriting un-tracked text.
+  `withGitSpaceLock` keeps its own
   queue, so a merge can drain a writer that holds the mutex.
 - Backfill: a `<stamp>/<space>` directory that any row covers is skipped
   whole; a leaf file next to a directory of its stem is one item; a directory

@@ -7,7 +7,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import Redis from 'ioredis';
-import { requireWritableSpace, withSpaceWrite } from '../spaceWrites.js';
+import { getPauseWaitMs, isSpacePaused, requireWritableSpace, waitForWritableSpace, withSpaceWrite } from '../spaceWrites.js';
 import { pageSaving } from '../errors.js';
 import { withLocalSpaceMutex } from '../spaceLock.js';
 import { loadEnv } from '../env.js';
@@ -107,20 +107,23 @@ export function onSpaceLocked(hook: (space: string) => Promise<void>): void {
   beforeSpaceWork = hook;
 }
 
-// Check again after each wait: a merge can pause the space meanwhile. The local
-// wait counts against waitMs, so Redis only gets what is left of it.
+// Wait for any space pause BEFORE taking the local mutex (never while holding it,
+// so a queued caller never delays a merge drain). Both the pause wait and the
+// local mutex wait count against waitMs, so Redis only gets what is left of it.
 export async function withSpaceLock<T>(space: string, fn: () => Promise<T>, options: SpaceLockOptions = {}): Promise<T> {
-  requireWritableSpace(space);
   const waitMs = options.waitMs ?? 5_000;
   const deadline = Date.now() + waitMs;
+  const pauseWait = options.waitMs ?? Math.min(waitMs, getPauseWaitMs());
+  if (isSpacePaused(space)) await waitForWritableSpace(space, pauseWait);
+  else requireWritableSpace(space);
   return withLocalSpaceMutex(space, async () => {
     requireWritableSpace(space);
     const work = async (): Promise<T> => {
       await beforeSpaceWork?.(space);
       return fn();
     };
-    return advisoryLock(space, () => withSpaceWrite(space, work), { ...options, waitMs: Math.max(0, deadline - Date.now()) });
-  }, waitMs);
+    return advisoryLock(space, () => withSpaceWrite(space, work, { waitMs: 0 }), { ...options, waitMs: Math.max(0, deadline - Date.now()) });
+  }, Math.max(0, deadline - Date.now()));
 }
 
 // Keep Git operations serialized in this process even when Redis is offline.

@@ -83,7 +83,7 @@ describe('withSpaceLock without Redis', () => {
       await merge.wait;
       return 'merged';
     });
-    await expect(withSpaceLock('merge', async () => {})).rejects.toMatchObject({ status: 503 });
+    await expect(withSpaceLock('merge', async () => {}, { waitMs: 20 })).rejects.toMatchObject({ status: 503 });
     holder.open();
     await held;
     await expect(waiting).rejects.toMatchObject({ status: 503 });
@@ -91,6 +91,28 @@ describe('withSpaceLock without Redis', () => {
     merge.open();
     await expect(merging).resolves.toBe('merged');
     await expect(withSpaceLock('merge', async () => 'after')).resolves.toBe('after');
+  });
+
+  it('lets newly arriving callers wait outside the mutex and succeed once a short merge pause finishes', async () => {
+    const events: string[] = [];
+    const merge = gate();
+    const merging = withSpaceSavesPaused('merge-wait', async () => {
+      events.push('merge-start');
+      await merge.wait;
+      events.push('merge-end');
+      return 'merged';
+    });
+    await sleep(10);
+    const newcomer = withSpaceLock('merge-wait', async () => {
+      events.push('newcomer');
+      return 'newcomer-ok';
+    }, { waitMs: 500 });
+    await sleep(30);
+    expect(events).toEqual(['merge-start']);
+    merge.open();
+    await expect(merging).resolves.toBe('merged');
+    await expect(newcomer).resolves.toBe('newcomer-ok');
+    expect(events).toEqual(['merge-start', 'merge-end', 'newcomer']);
   });
 });
 
