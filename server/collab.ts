@@ -571,7 +571,8 @@ function superseded(docName: string, ydoc: Y.Doc): boolean {
 }
 
 /** A board save that refuses to write will refuse again: a kept state is not retried for ever (the refusal is logged above). */
-function dropRefusedKeptState(docName: string): void {
+function dropRefusedKeptState(docName: string, ydoc: Y.Doc): void {
+  if (superseded(docName, ydoc)) return;
   if (!unstoredStates.delete(docName)) return;
   // eslint-disable-next-line no-console
   console.error(`[collab] board ${docName}: the kept room state is dropped, its save is refused`);
@@ -766,7 +767,7 @@ function keepIfFinalSave(docName: string, ydoc: Y.Doc): void {
   keepState(docName, ydoc);
 }
 
-/** A room state kept in memory because a closing save could not store it. */
+/** A room state kept in memory because a closing save could not store it, or still owes its index update (`indexBehind`). */
 interface KeptState {
   state: Uint8Array;
   /**
@@ -781,13 +782,15 @@ interface KeptState {
 
 /**
  * Room state a closing save could not store (its snapshot step failed, or the
- * page could not even be looked up), by page: the next open resumes it, so the
+ * page could not even be looked up), or whose index update is still owed
+ * (`indexBehind`), by page: the next open resumes it, so the
  * last typing is not lost and a client reconnecting with that history does not
  * merge a second copy of the text; retryKeptStates saves it when the database
- * is back. In memory only: lost on a restart, when the file then wins on open.
- * Never dropped silently: it leaves only once a snapshot was stored, the page
- * is gone, or an outside edit of the file won over it (the text then goes to
- * the backup).
+ * is back. In memory only: lost on a restart or a cluster fence, when the file
+ * then wins on open. Never dropped silently: it leaves only once a snapshot was
+ * stored (an index update still owed then passes to the open room, whose close
+ * keeps the state again), the page is gone, or an outside edit of the file won
+ * over it (the text then goes to the backup).
  */
 const unstoredStates = new Map<string, KeptState>();
 
@@ -3718,10 +3721,8 @@ function boardSceneHasFileContent(scene: ExcalidrawScene, svg: string): boolean 
 }
 
 /**
- * Board-kind branch of persistDoc: collect the scene from the room (including
- * tombstones, in z-order: boardOrder.ts) -> renderSceneSvg -> storage.writeBoardSvg
- * (its blank-overwrite guard stays fully active — never `force`) ->
- * storeSnapshot -> gitSync.noteActivity.
+ * Board-kind branch of persistDoc: persists the room's scene (including tombstones,
+ * in z-order: boardOrder.ts) with the blank-overwrite guard active (never `force`).
  *
  * Round-8 seatbelt, board-shaped: exactly the doc branch's OWN rule (refuse
  * only when the write would SHRINK on-disk content AND this process never
@@ -3733,8 +3734,8 @@ function boardSceneHasFileContent(scene: ExcalidrawScene, svg: string): boolean 
  * the exact signature of the cold-doc race (an edit landing before bindState
  * could restore the real content).
  *
- * `entryHint` (see persistDoc): a file there that is another page's now is an error and not a refusal, so the caller
- * keeps the room state.
+ * `entryHint` (see persistDoc): a file there that is another page's now, or has conflict markers, is an error and not a
+ * refusal, so the caller keeps the room state.
  */
 async function persistBoardDoc(docName: string, ydoc: Y.Doc, entry: BoardEntry, entryHint?: storage.PageIndexEntry): Promise<void> {
   if (superseded(docName, ydoc)) return;
@@ -3763,6 +3764,7 @@ async function persistBoardDoc(docName: string, ydoc: Y.Doc, entry: BoardEntry, 
     return;
   }
   const onDisk = await storage.readBoardSvg(docName, entryHint).catch(() => '');
+  if (superseded(docName, ydoc)) return;
   const scene = boardSceneFromYDoc(ydoc);
   const newLiveCount = scene.elements.filter((e) => !e.isDeleted).length;
   if (!isBoardYDocSeeded(docName)) {
@@ -3775,14 +3777,15 @@ async function persistBoardDoc(docName: string, ydoc: Y.Doc, entry: BoardEntry, 
           'persisted state. This is the exact signature of the cold-doc race (an edit landing before bindState could ' +
           'restore the real content) — refusing the write to avoid clobbering real data.',
       );
-      dropRefusedKeptState(docName);
+      dropRefusedKeptState(docName, ydoc);
       return;
     }
   }
   if (GIT_CONFLICT_MARKER_RE.test(onDisk)) {
     // eslint-disable-next-line no-console
     console.error(`[collab] refusing to persist board ${docName}: its file has unresolved git conflict markers.`);
-    dropRefusedKeptState(docName);
+    if (entryHint) throw new Error(`board ${docName} has unresolved git conflict markers`);
+    dropRefusedKeptState(docName, ydoc);
     return;
   }
   if (boardSceneHasFileContent(scene, onDisk)) {
@@ -3821,11 +3824,11 @@ async function persistBoardDoc(docName: string, ydoc: Y.Doc, entry: BoardEntry, 
       fileWritten();
       indexBehind.add(ydoc);
     }
-    // Not a refusal: the disk or the database failed, or the remembered path is another page's. persistDoc stores the snapshot.
-    if (!(err instanceof HttpError) || (entryHint && err.status === 409)) throw err;
+    // Not a refusal: the disk or the database failed, a transient 5xx (e.g. 503 pageSaving), or the remembered path is another page's. persistDoc stores the snapshot.
+    if (!(err instanceof HttpError) || err.status >= 500 || (entryHint && err.status === 409)) throw err;
     // eslint-disable-next-line no-console
     console.error(`[collab] board ${docName} write refused:`, err instanceof Error ? err.message : err);
-    dropRefusedKeptState(docName);
+    dropRefusedKeptState(docName, ydoc);
     return;
   }
   fileWritten();
@@ -4072,7 +4075,7 @@ async function bindStateInner(docName: string, ydoc: Y.Doc): Promise<void> {
               console.warn(`[collab] ${docName}: stored room state is newer than its file; keeping it and rewriting the file`);
               snapshotAheadOfFile = true;
             } else if (indexBehind.has(ydoc)) {
-              // The writer's save redoes the index update that is owed, and only then does the kept state leave memory.
+              // The writer's save redoes the index update that is owed.
               snapshotAheadOfFile = true;
             }
           } else {

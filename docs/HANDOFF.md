@@ -327,16 +327,17 @@ it are dropped until it reloads.
   states once (10 s). A room's last save (document, table or board) writes its
   file from the entry cached at open (`roomEntries`) when the page lookup fails;
   order and icon of a table, and the order of a board, then come from the file.
-  Only with `FOLIO_CLUSTER_MODE=off`: in `hot-standby` a guarded write needs
-  PostgreSQL (`page_inflight_writes`), so the file waits and the state stays in
-  memory. The file also waits for the database when a guest may be writing in the
-  document or table (`mayHaveGuest`), and for a table or board whose id is in
-  the index only (its file cannot prove whose it is).
+  In `hot-standby` a guarded write still needs PostgreSQL (`page_inflight_writes`),
+  so while the database stays down the last save is not written and its state is
+  kept only until the pod fences itself (`TTL - margin`, 8.5 s by default), when
+  it is dropped. The file also waits for the database when a guest may be writing
+  in the document or table (`mayHaveGuest`), and for a table or board whose id is
+  in the index only (its file cannot prove whose it is).
   A kept state whose file was written without its index update carries
   `indexBehind`, and the room that resumes it redoes the update. An update that
-  fails again stays owed: the state is kept, and for a document or a table the
-  pending hash stays in the row, which outlives a restart. Boards obey the pause
-  like pages. The pool
+  fails again stays owed: the open room retries it, and its close keeps the
+  state again; for a document or a table the pending hash also stays in the row,
+  which outlives a restart. Boards obey the pause like pages. The pool
   has a statement timeout (60 s, `DB_STATEMENT_TIMEOUT_MS`, 0 turns it off); the
   migration runner lifts it for its own connection, and deleting a space raises
   it for its one cascading statement. Taking the version from Git
@@ -376,7 +377,9 @@ it are dropped until it reloads.
   on a yjs upgrade. A sync commits local edits before it fetches, so a failed
   fetch leaves them in the history. A room's last save by the entry remembered
   from its last successful save verifies the file's id first (front matter, or the
-  `folio-id` comment of a board).
+  `folio-id` comment of a board): tables and boards whose id is in the index only
+  are refused, while documents without an id in their file (light-footprint spaces
+  or index-only ids) are written unchecked.
   An open room a sync merge could not be applied to (a failing `git show`) is held
   back (`markRoomUnmerged`): its text goes to `page_text_backups`, its saves
   store the snapshot only, never the file or the marker, until the merge is

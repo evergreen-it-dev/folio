@@ -16,7 +16,7 @@ import * as git from './git.js';
 import * as tables from './tables/service.js';
 import * as proposals from './proposals.js';
 import { guestArrives } from './guestLinks.js';
-import { httpErrorReply } from './errors.js';
+import { HttpError, httpErrorReply } from './errors.js';
 import { decodeScenePayload, extractScenePayload, renderSceneSvg, type ExcalidrawElement, type ExcalidrawScene } from './confluenceWhiteboard.js';
 import { isTableParseError, parseTableFile, serializeTableFile } from '../shared/tables/index.js';
 import type { TableColumn, TableDoc } from '../shared/contracts.js';
@@ -707,17 +707,89 @@ describe('persist order, the owner review', () => {
       }
     });
 
-    it.each(both)('$kind: a file with git conflict markers is not overwritten', async ({ kind, create, edit }) => {
+    it.each(both)('$kind: a file with git conflict markers is not overwritten, and the edit survives repair before retry', async ({ kind, create, edit, inRoom, after }) => {
       const id = await create(`Outage Conflict ${kind}`);
       const abs = await absOf(id);
+      const own = await fileText(abs);
       const room = await liveRoom(id);
-      const conflicted = (await fileText(abs)).trimEnd() + '\n<<<<<<< HEAD\none\n=======\ntwo\n>>>>>>> theirs\n';
+      const conflicted = own.trimEnd() + '\n<<<<<<< HEAD\none\n=======\ntwo\n>>>>>>> theirs\n';
       edit(room);
       await fs.writeFile(abs, conflicted, 'utf8');
       cutDatabase(/./, { from: true });
       await closeRoom(id);
-      restoreDatabase();
       expect(await fileText(abs)).toBe(conflicted);
+      restoreDatabase();
+      await fs.writeFile(abs, own, 'utf8');
+      expect(inRoom(await liveRoom(id))).toEqual(after);
+      await closeRoom(id);
+    });
+
+    it('a remembered-path write rethrows 404 when the database answers that the page was deleted', async () => {
+      const write = {
+        table: (id: string, hint: storage.PageIndexEntry) => storage.writeTableDoc(id, tableFixture(id), hint),
+        board: async (id: string, hint: storage.PageIndexEntry) => storage.writeRoomBoardSvg(id, own.board, undefined, hint),
+      };
+      const own = { table: '', board: '' };
+      for (const kind of ['table', 'board'] as const) {
+        const entry = await storage.requireEntry(await kinds[kind].create(`Deleted Hint ${kind}`));
+        own[kind] = await fileText(entry.absPath);
+        await storage.deletePage(entry.id, null, allowDelete);
+        await fs.writeFile(entry.absPath, own[kind], 'utf8');
+        await expect(write[kind](entry.id, entry)).rejects.toMatchObject({ status: 404 });
+      }
+    });
+
+    it('a transient 503 during a board save keeps the room state instead of dropping it as a refusal', async () => {
+      const { create, edit, inRoom, after } = kinds.board;
+      const id = await create('Board Transient 503');
+      const room = await liveRoom(id);
+      edit(room);
+      const err = new HttpError(503, 'transient');
+      const spy = vi.spyOn(storage, 'writeRoomBoardSvg').mockRejectedValueOnce(err);
+      await closeRoom(id);
+      spy.mockRestore();
+      expect(inRoom(await liveRoom(id))).toEqual(after);
+      await closeRoom(id);
+    });
+
+    it('a superseded board room whose readBoardSvg wakes up late does not drop a newer room kept state via the seatbelt', async () => {
+      const { create, edit, inRoom, after } = kinds.board;
+      const id = await create('Superseded Board Seatbelt');
+      const r1 = await liveRoom(id);
+      // Shrink r1 so it trips the seatbelt once unseeded.
+      r1.transact(() => collab.boardRoots(r1).elements.delete('a'));
+      let releaseRead!: () => void;
+      const readGate = new Promise<void>((resolve) => {
+        releaseRead = resolve;
+      });
+      const realRead = storage.readBoardSvg;
+      let hung = false;
+      const readSpy = vi.spyOn(storage, 'readBoardSvg').mockImplementation(async (...args) => {
+        if (!hung) {
+          hung = true;
+          const svg = await realRead(...args);
+          await readGate;
+          return svg;
+        }
+        return realRead(...args);
+      });
+      const closing = closeRoom(id);
+      await vi.waitFor(() => expect(hung).toBe(true));
+      const opening = liveRoom(id);
+      await vi.advanceTimersByTimeAsync(1_100);
+      const r2 = await opening;
+      edit(r2);
+      await withFileStepFailing(id, async () => {
+        cutDatabase(/./, { from: true });
+        await closeRoom(id);
+      });
+      // r2 closed and cleared seededDocs while keeping its state; r1 now wakes up.
+      releaseRead();
+      await closing;
+      readSpy.mockRestore();
+      restoreDatabase();
+      expect(inRoom(await liveRoom(id))).toEqual(after);
+      await closeRoom(id);
     });
 
     it('a table a guest may be writing in waits for the database: a link nobody noted as theirs does not reach the file', async () => {

@@ -4996,7 +4996,12 @@ export async function writeDocBodyIfChanged(
 
 /** requireEntry; `entryHint` (the last save of a closing room) stands in when the database cannot answer. */
 async function requireEntryOr(id: string, entryHint?: PageIndexEntry): Promise<PageIndexEntry> {
-  return entryHint ? requireEntry(id).catch(() => entryHint) : requireEntry(id);
+  return entryHint
+    ? requireEntry(id).catch((err) => {
+        if (err instanceof HttpError) throw err;
+        return entryHint;
+      })
+    : requireEntry(id);
 }
 
 /** Folio's front matter keys of a page, as its row has them. */
