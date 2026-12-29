@@ -30,7 +30,7 @@ const PLUGINS: Record<string, (app: FastifyInstance) => PromiseLike<unknown>> = 
 };
 /** These return the instance, so a route could be chained to them. */
 const CHAINABLE = ['register', 'addHook', 'decorateRequest', 'setErrorHandler', 'setNotFoundHandler'];
-const HARMLESS = ['close', 'listen', 'log', 'server'];
+const HARMLESS = ['close', 'listen', 'log'];
 
 /** What index.ts mounts on its Fastify instance, in order, and every use of the instance that is not understood. */
 function readMounts(index: ts.SourceFile) {
@@ -78,6 +78,23 @@ function readMounts(index: ts.SourceFile) {
     if (ts.isPropertyAccessExpression(parent)) {
       const member = parent.name.text;
       if (HARMLESS.includes(member)) return;
+      if (member === 'server') {
+        const use = parent.parent;
+        if (ts.isPropertyAccessExpression(use) && use.expression === parent && ts.isCallExpression(use.parent) && use.parent.expression === use) {
+          if (use.name.text === 'address') return;
+          if (use.name.text === 'on' && use.parent.arguments[0] && ts.isStringLiteralLike(use.parent.arguments[0]) && use.parent.arguments[0].text === 'upgrade') return;
+        }
+        if (
+          ts.isCallExpression(use) &&
+          use.arguments[0] === parent &&
+          ts.isPropertyAccessExpression(use.expression) &&
+          use.expression.name.text === 'attachToServer' &&
+          namespaces.has(use.expression.expression.getText())
+        ) {
+          return;
+        }
+        return refuse(use);
+      }
       const call = parent.parent;
       const result = ts.isAwaitExpression(call.parent) ? call.parent.parent : call.parent;
       if (!CHAINABLE.includes(member) || !ts.isCallExpression(call) || call.expression !== parent || !ts.isExpressionStatement(result)) return refuse(call);
@@ -184,6 +201,16 @@ describe('ROUTE_METADATA', () => {
 
   it('understands every use server/index.ts makes of its Fastify instance', () => {
     expect(refused).toEqual([]);
+  });
+
+  it('refuses unknown app.server uses such as a direct WebSocketServer mount', () => {
+    const sample = ts.createSourceFile(
+      'index.ts',
+      "new WebSocketServer({ server: app.server, path: '/new' }); app.server.on('request', () => {});",
+      ts.ScriptTarget.Latest,
+      true,
+    );
+    expect(readMounts(sample).refused).toHaveLength(2);
   });
 });
 
