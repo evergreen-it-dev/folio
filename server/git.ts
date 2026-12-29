@@ -744,6 +744,43 @@ export async function fetch(dir: string, branch: string, askpassScript?: string,
   await execGit(dir, ['fetch', '--no-tags', 'origin', branchRefspec(branch)], await remoteAuthEnv(askpassScript, spaceSlug, undefined, await originUrl(dir)));
 }
 
+/** Blobs asked for at once: what a cut connection loses. */
+const BLOB_BATCH = 500;
+
+/**
+ * Brings in the file contents the coming merge will check out. Clones are partial (`--filter=blob:none`), so the merge
+ * would download them itself, with the saves of the space paused, and lose them all at its timeout: a space thousands of
+ * files behind never caught up. Every batch stays in the clone. False when `budgetMs` ran out first: the next sync goes
+ * on from there. A failed download is left to the merge, which reports it.
+ */
+export async function fetchMergeBlobs(dir: string, branch: string, askpassScript?: string, spaceSlug?: string, budgetMs = 45_000): Promise<boolean> {
+  const started = performance.now();
+  const remote = `refs/remotes/origin/${branch}`;
+  try {
+    const base = (await execGit(dir, ['merge-base', 'HEAD', remote])).stdout.trim();
+    const changed = (await execGit(dir, ['diff-tree', '-r', '--raw', '--no-renames', '--no-abbrev', '--diff-filter=AMT', base, remote])).stdout;
+    const oids = new Set<string>();
+    for (const line of changed.split('\n')) {
+      const [, mode, , oid] = line.split(' ');
+      if (oid && mode !== '160000') oids.add(oid); // a submodule's commit is not in this repository
+    }
+    if (oids.size === 0) return true;
+    const { stdout } = await spawnGit({ cwd: dir, args: ['cat-file', '--batch-check'], input: `${[...oids].join('\n')}\n` });
+    const missing = stdout.split('\n').flatMap((line) => (line.endsWith(' missing') ? [line.slice(0, line.indexOf(' '))] : []));
+    if (missing.length === 0) return true;
+    const env = await remoteAuthEnv(askpassScript, spaceSlug, undefined, await originUrl(dir));
+    // The command git itself runs for the missing objects of a partial clone.
+    const args = ['-c', 'fetch.negotiationAlgorithm=noop', '-c', 'maintenance.auto=false', 'fetch', 'origin', '--no-tags', '--no-write-fetch-head', '--recurse-submodules=no', '--filter=blob:none', '--stdin'];
+    for (let i = 0; i < missing.length; i += BLOB_BATCH) {
+      if (performance.now() - started >= budgetMs) return false;
+      await spawnGit({ cwd: dir, args, env, input: `${missing.slice(i, i + BLOB_BATCH).join('\n')}\n` });
+    }
+  } catch (err) {
+    console.warn(`[git] could not fetch the files of the coming merge ahead of it: ${gitErrorOf(['fetch'], err).message}`);
+  }
+  return true;
+}
+
 export async function push(dir: string, branch: string, askpassScript?: string, spaceSlug?: string, oneoffToken?: string): Promise<void> {
   // Every push of a space repository goes through here: nothing a restricted page holds leaves the server (ensureNothingRestrictedLeaves).
   await ensureNothingRestrictedLeaves(dir, branch);
@@ -788,6 +825,9 @@ export async function mergeFetchedRemote(
   }
 }
 
+/** Tens of thousands of files take a slow disk longer than GIT_TIMEOUT_MS to write; a merge cut off starts from nothing. */
+const MERGE_TIMEOUT_MS = 300_000;
+
 async function mergeOnce(dir: string, branch: string, env: NodeJS.ProcessEnv, restricted: RestrictedSet | null): Promise<{ conflict: boolean }> {
   try {
     // `git merge` is already "merge, never rebase" — --no-rebase is a `git pull` disambiguator
@@ -813,6 +853,7 @@ async function mergeOnce(dir: string, branch: string, env: NodeJS.ProcessEnv, re
         `refs/remotes/origin/${branch}`,
       ],
       env,
+      MERGE_TIMEOUT_MS,
     );
     return { conflict: false };
   } catch (err) {

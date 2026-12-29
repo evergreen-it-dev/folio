@@ -348,7 +348,10 @@ it are dropped until it reloads.
   how files changed directly in `data/repos` get into the index at once; a
   background sync reads them within half an hour. The scan is skipped, never
   run without the pause: a full scan ends by deleting the rows of files it did
-  not see, a page created meanwhile included. During the pause a live room's
+  not see, a page created meanwhile included. Before a merge,
+  `git.fetchMergeBlobs` downloads the files it will check out, in batches and for
+  up to 45 s; when that is not enough the sync ends as `behind` and the next one
+  goes on. During the pause a live room's
   save is refused and retried after; a
   room that closes during the pause stores only its snapshot (no pending hash,
   no file), so its next open finds the reset or merged file matching none of its

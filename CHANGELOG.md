@@ -12,6 +12,10 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 - The install templates for CapRover, CasaOS, Dokploy and Umbrel install 0.4.20.
 
+### Fixed
+
+- **A space that is thousands of files behind its repository catches up.** The merge downloaded the changed files itself, with saving paused, was stopped after a minute and started over at every sync. The files are now downloaded before the merge, in parts that are kept, while people go on editing pages.
+
 ## [0.4.20] - 2026-12-29
 
 It fixes two security problems reported privately by [@babs](https://github.com/babs), who also sent a fix and tests for each, and saving no longer fails while a space syncs with Git. There are no new migrations.

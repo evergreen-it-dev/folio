@@ -250,6 +250,11 @@ export async function performSync(space: string, requestedBy?: GitIdentity): Pro
         // A fetch only brings objects in: the working tree is not touched, so the rooms keep saving while it runs,
         // and what they saved meanwhile is settled and committed once more before the merge.
         await git.fetch(dir, branch, askpass, space);
+        if (!(await git.fetchMergeBlobs(dir, branch, askpass, space))) {
+          const ab = await git.aheadBehind(dir, branch);
+          await setSpaceStatus(space, { status: 'behind', lastSyncAt: true, lastError: null }, actor);
+          return { status: 'behind', ahead: ab.ahead, behind: ab.behind, lastError: null };
+        }
         // "Sync now" always takes the full path: it is how somebody asks Folio to read files changed on the disk.
         if (!requestedBy && storageMod.isSpaceFullyScanned(space) && (await git.remoteIsMerged(dir, branch))) {
           // Remote brought nothing new and this process has lately completed a full, clean scan
