@@ -324,8 +324,19 @@ it are dropped until it reloads.
   resumes it, a direct edit answers 503 `page_saving` with `Retry-After` (the
   web client does not retry it), and `settleRoomsForSync` fails the sync (status
   error, retried later). Shutdown waits for closing rooms and retries kept
-  states once (10 s). A room's last save writes its file from the entry cached
-  at open when the page lookup fails. Boards obey the pause like pages. The pool
+  states once (10 s). A room's last save (document, table or board) writes its
+  file from the entry cached at open (`roomEntries`) when the page lookup fails;
+  order and icon of a table, and the order of a board, then come from the file.
+  Only with `FOLIO_CLUSTER_MODE=off`: in `hot-standby` a guarded write needs
+  PostgreSQL (`page_inflight_writes`), so the file waits and the state stays in
+  memory. The file also waits for the database when a guest may be writing in the
+  document or table (`mayHaveGuest`), and for a board whose id is in the index
+  only (its file cannot prove whose it is).
+  A kept state whose file was written without its index update carries
+  `indexBehind`, and the room that resumes it redoes the update. An update that
+  fails again stays owed: the state is kept, and for a document or a table the
+  pending hash stays in the row, which outlives a restart. Boards obey the pause
+  like pages. The pool
   has a statement timeout (60 s, `DB_STATEMENT_TIMEOUT_MS`, 0 turns it off); the
   migration runner lifts it for its own connection, and deleting a space raises
   it for its one cascading statement. Taking the version from Git
@@ -364,7 +375,8 @@ it are dropped until it reloads.
   yjs 13.6.x, pinned by a sentinel test in `persistOrderReview.test.ts`; check it
   on a yjs upgrade. A sync commits local edits before it fetches, so a failed
   fetch leaves them in the history. A room's last save by the entry remembered
-  from its last successful save verifies the file's front matter id first.
+  from its last successful save verifies the file's id first (front matter, or the
+  `folio-id` comment of a board).
   An open room a sync merge could not be applied to (a failing `git show`) is held
   back (`markRoomUnmerged`): its text goes to `page_text_backups`, its saves
   store the snapshot only, never the file or the marker, until the merge is

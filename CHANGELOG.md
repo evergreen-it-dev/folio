@@ -16,6 +16,8 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 - **A space that is thousands of files behind its repository catches up.** The merge downloaded the changed files itself, with saving paused, was stopped after a minute and started over at every sync. The files are now downloaded before the merge, in parts that are kept, while people go on editing pages.
 - **A merge that was cut off is not pushed as if somebody had made its changes.** The files it had already written stayed in the clone, and the next sync committed them. Such a space now stops syncing and says so; "Take the version from Git" in the space menu repairs it and keeps a backup branch.
+- **The last edits of a table or a whiteboard reach its file when the database is down.** When the last person left, or the server shut down, while PostgreSQL did not answer, only documents were written to their file. The last edits of a table or a whiteboard stayed in memory, and a restart lost them. They are now written too, and the next commit includes them. This holds for a single instance (`FOLIO_CLUSTER_MODE=off`): in `hot-standby` every write of a page file needs the database, so such edits still wait for it in memory. So does a document or a table in which a guest may be writing.
+- Search finds the text of such a last save, tables and documents alike, once the database is back. Before, a page written during the outage kept its old index entry until the next edit.
 
 ## [0.4.20] - 2026-12-29
 

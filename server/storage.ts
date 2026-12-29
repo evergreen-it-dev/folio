@@ -617,6 +617,12 @@ export function withTablePageFields(raw: string, order: number | undefined, icon
   return carryFrontmatterKeys(out, carryFrom, (key) => !reserved.has(key));
 }
 
+/** The `order` and `icon` a table file holds itself. */
+export function tablePageFieldsOf(raw: string): Pick<PageIndexEntry, 'explicitOrder' | 'icon'> {
+  const { order, icon } = matter(raw, {}).data;
+  return { explicitOrder: numericOrder(order), icon: validStringField(icon) };
+}
+
 const FOLIO_ID_RE = /^<!--\s*folio-id:\s*([A-Za-z0-9-]+)\s*-->\s*$/;
 const FOLIO_ORDER_RE = /^<!--\s*folio-order:\s*(-?\d+)\s*-->\s*$/;
 // title/icon values ride base64-encoded (see encode/decodeBoardHeaderValue below), so the
@@ -4983,9 +4989,14 @@ export async function writeDocBodyIfChanged(
 ): Promise<{ meta: PageMeta; written: boolean }> {
   // The entry is read INSIDE the lock: Folio's keys merged below are the row as the last writer of this file left it.
   return withDocFileLock(id, async () => {
-    const entry = entryHint ? await requireEntry(id).catch(() => entryHint) : await requireEntry(id);
+    const entry = await requireEntryOr(id, entryHint);
     return writeLockedDocBody(entry, markdown, overrideIcon, overrideCover, entryHint);
   });
+}
+
+/** requireEntry; `entryHint` (the last save of a closing room) stands in when the database cannot answer. */
+async function requireEntryOr(id: string, entryHint?: PageIndexEntry): Promise<PageIndexEntry> {
+  return entryHint ? requireEntry(id).catch(() => entryHint) : requireEntry(id);
 }
 
 /** Folio's front matter keys of a page, as its row has them. */
@@ -5269,8 +5280,8 @@ export async function writeBoardSvg(id: string, svg: string, force = false, befo
 }
 
 /** Room saves are drained separately by collab, including a final save already in flight. */
-export async function writeRoomBoardSvg(id: string, svg: string, ownScene?: string): Promise<PageMeta> {
-  return withDocFileLock(id, async () => writeLockedBoardSvg(await requireEntry(id), svg, false, { ownScene }));
+export async function writeRoomBoardSvg(id: string, svg: string, ownScene?: string, entryHint?: PageIndexEntry): Promise<PageMeta> {
+  return withDocFileLock(id, async () => writeLockedBoardSvg(await requireEntryOr(id, entryHint), svg, false, { ownScene, entryHint }));
 }
 
 /** Tells the scenes of board files apart without reading them. Not the whole file: a rename or a new icon changes its header. */
@@ -5278,11 +5289,11 @@ export function boardSceneHash(payload: string | null): string {
   return createHash('sha256').update(payload ?? '').digest('hex');
 }
 
-async function writeLockedBoardSvg(entry: PageIndexEntry, svg: string, force: boolean, room?: { ownScene?: string }): Promise<PageMeta> {
-  const { id } = entry;
+async function writeLockedBoardSvg(entry: PageIndexEntry, svg: string, force: boolean, room?: { ownScene?: string; entryHint?: PageIndexEntry }): Promise<PageMeta> {
   if (entry.kind !== 'board') throw badRequest('page is not a board');
 
-  const current = await lateWrite.readRepoTextFile(entry.absPath);
+  const remembered = entry === room?.entryHint;
+  const current = await readBoardFile(entry, remembered);
   const currentElements = excalidrawLiveElementCount(current);
   const nextElements = excalidrawLiveElementCount(svg);
   if (
@@ -5303,11 +5314,21 @@ async function writeLockedBoardSvg(entry: PageIndexEntry, svg: string, force: bo
   // — and re-stamp the explicit order/title/icon, none of which excalidraw's
   // own export ever carries: without this, every ordinary board save would
   // silently drop the page's position in the tree and wipe its title/icon.
-  const { id: carried, title, icon } = splitBoardHeader(current);
-  await writeFileAtomic(entry.absPath, withBoardHeader(svg, boardFileId(entry.id, carried), entry.explicitOrder, title, icon));
+  const { id: carried, order, title, icon } = splitBoardHeader(current);
+  // A remembered entry may be older than the last reordering of the page; the file is not.
+  await writeFileAtomic(entry.absPath, withBoardHeader(svg, boardFileId(entry.id, carried), remembered ? order : entry.explicitOrder, title, icon));
+  try {
+    return await indexBoardWrite(entry);
+  } catch (err) {
+    throw new FileWrittenError(err);
+  }
+}
+
+/** writeBoardSvg's index half: a board's row holds nothing of its scene, only the date of its last write. */
+export async function indexBoardWrite(entry: PageIndexEntry): Promise<PageMeta> {
   const updatedAt = new Date().toISOString();
   try {
-    await query('UPDATE pages_index SET updated_at = $2 WHERE id = $1', [id, updatedAt]);
+    await query('UPDATE pages_index SET updated_at = $2 WHERE id = $1', [entry.id, updatedAt]);
   } catch (err) {
     markSpaceNeedsScan(entry.space);
     throw err;
@@ -5338,10 +5359,22 @@ export async function readFreshDocBody(id: string): Promise<string> {
   return matter(raw).content;
 }
 
-export async function readBoardSvg(id: string): Promise<string> {
-  const entry = await requireEntry(id);
+export async function readBoardSvg(id: string, entryHint?: PageIndexEntry): Promise<string> {
+  const entry = await requireEntryOr(id, entryHint);
   if (entry.kind !== 'board') throw badRequest('page is not a board');
-  return lateWrite.readRepoTextFile(entry.absPath);
+  return readBoardFile(entry, entry === entryHint);
+}
+
+/**
+ * `remembered`: the path is from when the room was opened, and the file there may be another page's by now. A board with
+ * its id in the index only (INDEX_ONLY_ID_RE) cannot be told from another one by its file, so it is refused as well.
+ */
+async function readBoardFile(entry: PageIndexEntry, remembered: boolean): Promise<string> {
+  const raw = await lateWrite.readRepoTextFile(entry.absPath);
+  if (remembered && extractBoardId(raw) !== entry.id) {
+    throw conflict('the file at the remembered path is not this board any more; not overwriting it');
+  }
+  return raw;
 }
 
 /**
@@ -5383,12 +5416,16 @@ function parseStoredTable(raw: string): TableDoc {
  * without this step every ordinary table edit would silently drop the page's
  * position in the sidebar or its icon.
  */
-export async function writeTableDoc(id: string, doc: TableDoc): Promise<PageMeta> {
+export async function writeTableDoc(id: string, doc: TableDoc, entryHint?: PageIndexEntry): Promise<PageMeta> {
   return withDocFileLock(id, async () => {
-    const entry = await requireEntry(id);
+    const entry = await requireEntryOr(id, entryHint);
     if (entry.kind !== 'table') throw badRequest('page is not a data table');
     const prev = await lateWrite.readRepoTextFile(entry.absPath);
-    return writeLockedTable(entry, doc, prev);
+    if (entry !== entryHint) return writeLockedTable(entry, doc, prev);
+    // Same check as writeLockedDocBody: the remembered path may be another table's by now.
+    if (parseStoredTable(prev).meta.id !== doc.meta.id) throw conflict('the file at the remembered path is not this table any more; not overwriting it');
+    // The remembered entry may be older than the last change of the page's order or icon; the file is not.
+    return writeLockedTable({ ...entry, ...tablePageFieldsOf(prev) }, doc, prev, true);
   });
 }
 
@@ -5404,9 +5441,13 @@ export async function modifyClosedTable(id: string, change: (current: TableDoc) 
   });
 }
 
-async function writeLockedTable(entry: PageIndexEntry, doc: TableDoc, raw: string): Promise<PageMeta> {
+async function writeLockedTable(entry: PageIndexEntry, doc: TableDoc, raw: string, remembered = false): Promise<PageMeta> {
   const next = composeTableFile(doc, entry, raw);
-  const noted = await noteGuestLinks(entry, raw, next);
+  const noted = await noteGuestLinks(entry, raw, next).catch((err) => {
+    // The same rule as in writeLockedDocBody: links of a guest that nobody noted do not go to the file.
+    if (!remembered || mayHaveGuest(entry.id)) throw err;
+    return async () => {};
+  });
   await writeFileAtomic(entry.absPath, next);
   try {
     await noted();
