@@ -13,7 +13,6 @@
  * The locks of a merge that Folio's marker shows to be interrupted go at once (recoverInterruptedMerge).
  * Anything left alone is logged.
  */
-import type { Doc as YDoc } from 'yjs';
 import { execFile } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
@@ -293,34 +292,24 @@ export async function recoverInterruptedMerge(space: string, dir: string): Promi
     throw new Error('a merge was interrupted and a git process may still be working in this repository; it is settled once that has ended');
   }
   const collab = await import('./collab.js');
-  const closed = new Map<string, YDoc>();
-  try {
-    return await collab.withSpaceSavesPaused(
-      space,
-      async () => {
-        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-        for (const lock of await lockFilesUnder(gitDir, OTHER_LOCKS)) {
-          check();
-          if (!(await quarantineLock(gitDir, lock, stamp))) continue;
-          // eslint-disable-next-line no-console
-          console.warn(`[git-locks] ${space}: removed ${path.relative(gitDir, lock)}, left by an interrupted merge (kept in folio-stale-locks)`);
-        }
-        const merge = await git.settleInterruptedMerge(dir, check);
-        if (merge === 'left') return merge;
-        check();
-        await gitRestricted.settleLeftovers(space, dir);
-        check();
-        await git.clearMergeMarker(dir);
-        return merge;
-      },
-      { resumeClosed: closed },
-    );
-  } finally {
-    if (closed.size > 0) {
-      if (mayWrite()) await collab.saveClosedRooms(closed);
-      else collab.releaseClosedRooms(closed);
+  // Without resumeClosed: a room that closes during recovery stores only its snapshot (like resetSpaceToRemote),
+  // so it cannot write unfinished merge text back over a rolled-back file; on reopen bindState takes the recovered file.
+  return collab.withSpaceSavesPaused(space, async () => {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    for (const lock of await lockFilesUnder(gitDir, OTHER_LOCKS)) {
+      check();
+      if (!(await quarantineLock(gitDir, lock, stamp))) continue;
+      // eslint-disable-next-line no-console
+      console.warn(`[git-locks] ${space}: removed ${path.relative(gitDir, lock)}, left by an interrupted merge (kept in folio-stale-locks)`);
     }
-  }
+    const merge = await git.settleInterruptedMerge(dir, check);
+    if (merge === 'left') return merge;
+    check();
+    await gitRestricted.settleLeftovers(space, dir);
+    check();
+    await git.clearMergeMarker(dir);
+    return merge;
+  });
 }
 
 /** Start-up pass over every space, before this process runs git in any of them. Hot standby does this at acquisition (cluster/recovery.ts). */

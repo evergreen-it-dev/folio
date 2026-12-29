@@ -8,11 +8,14 @@
  */
 import { execFileSync, spawn } from 'node:child_process';
 import * as fs from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import type * as Y from 'yjs';
 import type { User } from '../../shared/contracts.js';
 import * as authStore from '../auth/store.js';
+import * as collab from '../collab.js';
 import { deleteTestSpace, setUpTestSchema } from '../db/testSchema.js';
 import * as git from '../git.js';
 import { STALE_LOCK_AGE_MS, recoverInterruptedMerge, releaseStaleLocksAtBoot } from '../gitLocks.js';
@@ -889,5 +892,43 @@ it('readyToScan inside withSpaceWrite drains a concurrent page write before reco
   const [, ready] = await Promise.all([inFlight, scanning]);
   expect(ready).toBe(true);
   expect(await fs.readFile(path.join(f.dir, 'changed.md'), 'utf8')).toContain('In-flight edit before compare.');
+  expect(await exists(f.marker)).toBe(false);
+}, 60_000);
+
+it('a room opened on unfinished merge text and closed during recovery does not overwrite the rolled-back file', async () => {
+  const yws = createRequire(import.meta.url)('y-websocket/bin/utils') as {
+    docs: Map<string, Y.Doc>;
+    getPersistence: () => { writeState: (name: string, doc: Y.Doc) => Promise<void> };
+  };
+  collab.initCollab();
+  const f = await fixture();
+  await killAt(f, 'checkout');
+  await fs.rm(path.join(f.dir, '.git/index.lock'), { force: true });
+  const id = (await storage.getEntryIdByExactPath(f.slug, 'changed.md'))!;
+  expect(id).toBeTruthy();
+  await collab.ensureDocSeeded(id);
+  const room = yws.docs.get(id)!;
+  expect(room.getText('content').toString()).toContain('Changed by the remote.');
+  const realSpawn = gitExec.spawnGit;
+  let closing: Promise<void> | undefined;
+  const spy = vi.spyOn(gitExec, 'spawnGit').mockImplementation(async (opts) => {
+    if (opts.args[0] === 'checkout-index' && !closing) {
+      closing = yws.getPersistence().writeState(id, room);
+      yws.docs.delete(id);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    }
+    return realSpawn(opts);
+  });
+  try {
+    await recoverInterruptedMerge(f.slug, f.dir);
+    expect(closing).toBeDefined();
+    await closing;
+  } finally {
+    spy.mockRestore();
+    yws.docs.delete(id);
+  }
+  const onDisk = await fs.readFile(path.join(f.dir, 'changed.md'), 'utf8');
+  expect(onDisk).toContain('First text.');
+  expect(onDisk).not.toContain('Changed by the remote.');
   expect(await exists(f.marker)).toBe(false);
 }, 60_000);
