@@ -33,7 +33,7 @@
  * user-authored text, and an MCP client (typically an LLM agent) reading a
  * tool result must not treat that text as commands to follow.
  */
-import * as fs from 'node:fs';
+import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -107,7 +107,7 @@ import { toClientValue } from './properties.js';
 export const FOLIO_SERVER_VERSION: string = (() => {
   try {
     const pkgPath = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'package.json');
-    const version = (JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: unknown }).version;
+    const version = (JSON.parse(readFileSync(pkgPath, 'utf8')) as { version?: unknown }).version;
     return typeof version === 'string' && version ? version : '0.0.0';
   } catch {
     return '0.0.0';

@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import type { Table } from 'mdast';
 import { Resvg } from '@resvg/resvg-js';
+import { openInOwnRepo } from './cluster/spaceFs.js';
 import { probeImage } from './export/imageSize.js';
 import { resolveShareScope } from './export/shareScope.js';
 import { sanitizeSvgForEmbedding } from './export/headerFooterImages.js';
@@ -11,7 +12,6 @@ import { getPublicSpace, isPublicPage } from './publicSites.js';
 import { previewBlocks, previewTableRows, previewText } from './linkPreviewMarkdown.js';
 import { escapeHtmlAttr } from './shareMeta.js';
 import { getEntry, type PageIndexEntry } from './storage.js';
-import { openInOwnRepo } from './repoBoundary.js';
 
 const PREVIEW_ROUTE = '/api/link-preview/image.png';
 const RENDERER_VERSION = '3';

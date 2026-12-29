@@ -8,6 +8,11 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 - The install templates for CapRover, CasaOS, Dokploy and Umbrel install 0.4.21.
 
+### Fixed
+
+- **A git that is stopped takes its helpers with it.** A sync that ran out of time or a server that shut down stopped only `git` itself: a connection or a hook it had started could go on and hold locks of the repository. In hot standby, a server that lost its lease left a running `git` going until its timeout.
+- **A page id that two spaces claim at once goes to one of them.** When the file that held an id was gone and two other spaces had a file with that id, scans running at the same moment could take the page from the space that had just got it. The second space is now refused.
+
 ## [0.4.21] - 2026-12-30
 
 It fixes two problems with restricted pages that we found ourselves, so please update. Search finds Thai words, an interrupted Git merge recovers by itself, and edits made while the database is down are kept.

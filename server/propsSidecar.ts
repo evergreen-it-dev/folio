@@ -22,12 +22,12 @@
  * directories. Sidecars are never pages and never files of the files index
  * (the scan skips dot folders).
  */
-import fs from 'node:fs/promises';
 import path from 'node:path';
+import { SpaceOwnershipLostError } from './cluster/spaceContext.js';
+import * as spaceFs from './cluster/spaceFs.js';
+import { readRepoTextFile, removeRepoPath, repairIfStaleLateWrite, writeFileAtomic } from './cluster/spaceFs.js';
 import type { PageKind } from '../shared/contracts.js';
 import { readFrontmatterBlock, writeFrontmatterKeys, type FrontmatterKeyEdit } from './frontmatter.js';
-import { writeFileAtomic } from './atomicWrite.js';
-import { readRepoTextFile, removeRepoPath, repairIfStaleLateWrite } from './cluster/lateWrite.js';
 import { assertInsideOwnRepo } from './repoBoundary.js';
 import { HttpError } from './errors.js';
 
@@ -82,10 +82,11 @@ async function dirsAreSafe(contentRoot: string, relDir: string, onReadError?: ()
   for (const part of relDir.split('/')) {
     abs = path.join(abs, part);
     try {
-      const st = await fs.lstat(abs);
+      const st = await spaceFs.lstat(abs);
       if (st.isSymbolicLink() || !st.isDirectory()) return false;
     } catch (err) {
       if (isMissingFsErr(err)) return true;
+      if (err instanceof SpaceOwnershipLostError) throw err; // the client asks again; "no properties" would be a wrong answer
       onReadError?.();
       return false;
     }
@@ -96,7 +97,7 @@ async function dirsAreSafe(contentRoot: string, relDir: string, onReadError?: ()
 /** mkdir -p of `relDir` under the content root, refusing a symlink or a file on the way. */
 export async function ensureSidecarDirs(contentRoot: string, relDir: string): Promise<void> {
   if (!(await dirsAreSafe(contentRoot, relDir))) throw new Error(`${relDir} is not a directory in the repository`);
-  await fs.mkdir(absOf(contentRoot, relDir), { recursive: true });
+  await spaceFs.mkdir(absOf(contentRoot, relDir), { recursive: true });
 }
 
 /** The sidecar's text, or null (none, too big, a symlink, under a symlinked folder). */
@@ -109,7 +110,7 @@ export async function readSidecarText(contentRoot: string, pageRelPath: string, 
   await repairIfStaleLateWrite(abs);
   let st;
   try {
-    st = await fs.lstat(abs);
+    st = await spaceFs.lstat(abs);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException | null)?.code;
     if (code === 'ENOENT' || code === 'ENOTDIR') return null;
@@ -177,7 +178,7 @@ async function pruneEmptyDirs(contentRoot: string, relDir: string): Promise<void
   let dir = relDir;
   while (dir.startsWith(`${SIDECAR_DIR}/`)) {
     try {
-      await fs.rmdir(absOf(contentRoot, dir));
+      await spaceFs.rmdir(absOf(contentRoot, dir));
     } catch {
       return; // not empty (or gone): stop
     }
@@ -191,13 +192,13 @@ export async function putSidecarText(contentRoot: string, pageRelPath: string, t
   const rel = sidecarRelPath(pageRelPath);
   const abs = absOf(contentRoot, rel);
   if (text === null || text === '') {
-    const st = await fs.lstat(abs).catch(() => null);
+    const st = await spaceFs.lstat(abs).catch(() => null);
     if (st && (st.isFile() || st.isSymbolicLink())) await removeRepoPath(abs);
     await pruneEmptyDirs(contentRoot, path.posix.dirname(rel));
     return rel;
   }
   await ensureSidecarDirs(contentRoot, path.posix.dirname(rel));
-  const st = await fs.lstat(abs).catch(() => null);
+  const st = await spaceFs.lstat(abs).catch(() => null);
   if (st?.isSymbolicLink()) await removeRepoPath(abs);
   await writeFileAtomic(abs, text);
   return rel;
@@ -211,7 +212,7 @@ export async function listSidecars(contentRoot: string, onReadError?: () => void
   async function walk(absDir: string, relDir: string): Promise<void> {
     let dirents;
     try {
-      dirents = await fs.readdir(absDir, { withFileTypes: true });
+      dirents = await spaceFs.readdir(absDir, { withFileTypes: true });
     } catch (err) {
       if (!isMissingFsErr(err)) onReadError?.();
       return;
@@ -230,7 +231,7 @@ export async function listSidecars(contentRoot: string, onReadError?: () => void
       await repairIfStaleLateWrite(abs);
       let st;
       try {
-        st = await fs.lstat(abs);
+        st = await spaceFs.lstat(abs);
       } catch (err) {
         if (!isMissingFsErr(err)) onReadError?.();
         continue;

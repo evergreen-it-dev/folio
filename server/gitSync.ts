@@ -18,9 +18,10 @@
  * documented simplification, not silently dropped.
  */
 import path from 'node:path';
+import * as spaceFs from './cluster/spaceFs.js';
+import { readInOwnRepo } from './cluster/spaceFs.js';
 import { matter } from '../shared/frontMatter.js';
 import type { Doc as YDoc } from 'yjs';
-import * as fsp from 'node:fs/promises';
 import { query } from './db/pool.js';
 import { withGitSpaceLock } from './db/redis.js';
 import * as storageMod from './storage.js';
@@ -43,7 +44,7 @@ import * as cluster from './cluster/index.js';
 import * as lateWrite from './cluster/lateWrite.js';
 import { pageSaving } from './errors.js';
 import { pageRelOfSidecar } from './propsSidecar.js';
-import { assertInsideOwnRepo, readInOwnRepo } from './repoBoundary.js';
+import { assertInsideOwnRepo } from './repoBoundary.js';
 
 const FOLIO_IDENTITY: GitIdentity = { name: 'Folio', email: 'folio@instance' };
 const QUIET_PERIOD_MS = 90_000;
@@ -184,7 +185,7 @@ async function setSpaceStatus(
 const UNRESOLVED_MESSAGE = 'unresolved conflicts remain';
 
 async function fileExists(abs: string): Promise<boolean> {
-  return fsp.access(abs).then(
+  return spaceFs.access(abs).then(
     () => true,
     () => false,
   );
@@ -412,7 +413,7 @@ async function applyMergeFromDisk(entry: storageMod.PageIndexEntry, id: string, 
   let raw: string;
   try {
     await assertInsideOwnRepo(entry.absPath);
-    raw = await fsp.readFile(entry.absPath, 'utf8');
+    raw = await spaceFs.readFile(entry.absPath, 'utf8');
   } catch {
     return false;
   }
@@ -728,7 +729,7 @@ export async function resolveConflict(space: string, repoPath: string, choice: G
     if (choice === 'delete-page') {
       // An indexed page was already moved to the trash by deletePage above: removing the path again could delete a
       // file recreated since, with no trash copy. Only a file the index never knew still needs removing.
-      if (!id) await lateWrite.removeRepoPath(abs);
+      if (!id) await spaceFs.removeRepoPath(abs);
     } else if (choice === 'take-git') {
       if (!rec.theirsSha) throw badRequest('the remote version of this file is not recorded');
       const askpass = (await hasSpaceToken(space)) ? await ensureAskpassScript() : undefined;

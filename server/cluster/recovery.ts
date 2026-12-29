@@ -3,8 +3,8 @@
  * take over spaces a previous leader may have left mid-operation (killed mid-merge, locks held, restricted pages
  * parked under .git/folio-held, writes stalled on the volume).
  */
-import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import * as spaceFs from './spaceFs.js';
 import { getPool } from '../db/pool.js';
 import { REPOS_DIR } from '../reposDir.js';
 import * as git from '../git.js';
@@ -49,7 +49,7 @@ export async function recoverSpaceGit(slug: string, ctx?: AcquireContext, limit?
   const dir = path.join(REPOS_DIR, slug);
   // A transient volume error is not an invitation to initialize a new repository.
   // An unfinished `.git` counts as none: git would skip it and work on an enclosing repository.
-  const hasRepo = await fs.stat(path.join(dir, '.git')).then(async () => !(await git.isUnfinishedRepository(dir)), (err) => {
+  const hasRepo = await spaceFs.stat(path.join(dir, '.git')).then(async () => !(await git.isUnfinishedRepository(dir)), (err) => {
     if (err.code === 'ENOENT') return false;
     throw err;
   });
@@ -124,11 +124,11 @@ export async function recoverSpaceGit(slug: string, ctx?: AcquireContext, limit?
 }
 
 async function removeEmptyDirs(dir: string, check: () => void): Promise<void> {
-  const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => null);
+  const entries = await spaceFs.readdir(dir, { withFileTypes: true }).catch(() => null);
   if (!entries) return;
   for (const e of entries) if (e.isDirectory()) await removeEmptyDirs(path.join(dir, e.name), check);
   check();
-  await fs.rmdir(dir).catch(() => undefined); // fails while not empty: exactly what we want
+  await spaceFs.rmdir(dir).catch(() => undefined); // fails while not empty: exactly what we want
 }
 
 export interface AcquireOptions {

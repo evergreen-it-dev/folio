@@ -14,6 +14,18 @@ export class HttpError extends Error {
   }
 }
 
+/**
+ * The file reached disk, but a database update after it in the same storage
+ * call failed. A live room treats it as a written file whose marker is not
+ * stored yet (collab.ts persistDoc); any other caller sees an ordinary error.
+ */
+export class FileWrittenError extends Error {
+  constructor(cause: unknown) {
+    super(`file written, but the index update after it failed: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    this.name = 'FileWrittenError';
+  }
+}
+
 /** What the error handler sends for an HttpError: the JSON body and any headers (Retry-After). */
 export function httpErrorReply(err: HttpError): { headers: Record<string, string>; body: { error: string; code?: string } } {
   return {

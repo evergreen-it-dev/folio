@@ -31,8 +31,8 @@
  * file helper (space lock, atomic write, ONE commit
  * `settings: update .folio/properties.json`).
  */
-import fs from 'node:fs/promises';
 import path from 'node:path';
+import * as spaceFs from './cluster/spaceFs.js';
 import { propertyTypeSchema, type PropertyType, type SpacePropertyTypesResponse } from '../shared/contracts.js';
 import { sqlParam, visiblePagesSql, type PageViewer } from './accessSql.js';
 import { query } from './db/pool.js';
@@ -81,12 +81,12 @@ async function readObsidianTypes(space: string): Promise<string | null> {
   const root = storage.getSpaceDir(space);
   try {
     await assertInsideOwnRepo(path.join(root, '.obsidian'));
-    const dir = await fs.lstat(path.join(root, '.obsidian'));
+    const dir = await spaceFs.lstat(path.join(root, '.obsidian'));
     if (!dir.isDirectory() || dir.isSymbolicLink()) return null;
     const abs = path.join(root, OBSIDIAN_TYPES_FILE);
-    const st = await fs.lstat(abs);
+    const st = await spaceFs.lstat(abs);
     if (!st.isFile() || st.size > TYPES_FILE_MAX_BYTES) return null;
-    return await fs.readFile(abs, 'utf8');
+    return await spaceFs.readFile(abs, 'utf8');
   } catch {
     return null;
   }

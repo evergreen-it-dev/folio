@@ -29,7 +29,8 @@
  * caller may read (accessSql.ts visiblePagesSql, `_templates/` excluded like
  * every other index read).
  */
-import fs from 'node:fs/promises';
+import * as spaceFs from './cluster/spaceFs.js';
+import { spaceQuery } from './cluster/spaceTx.js';
 import type { SpaceFileInfo, SpaceFilesResponse } from '../shared/contracts.js';
 import { sqlParam, visiblePagesSql, type PageViewer } from './accessSql.js';
 import * as session from './auth/session.js';
@@ -77,7 +78,8 @@ export function isUnlistedFilePath(relPath: string): boolean {
 async function upsertRows(space: string, rows: ScannedFile[]): Promise<void> {
   for (let i = 0; i < rows.length; i += WRITE_CHUNK) {
     const chunk = rows.slice(i, i + WRITE_CHUNK);
-    await query(
+    await spaceQuery(
+      space,
       `INSERT INTO space_files (space_slug, path, size, mtime)
        SELECT $1, * FROM unnest($2::text[], $3::bigint[], $4::timestamptz[])
        ON CONFLICT (space_slug, path) DO UPDATE SET size = EXCLUDED.size, mtime = EXCLUDED.mtime, sha256 = NULL`,
@@ -113,7 +115,7 @@ export async function syncScannedFiles(space: string, files: readonly ScannedFil
   const removed = existing.map((r) => r.path).filter((p) => !seen.has(p));
   if (write.length > 0) await upsertRows(space, write);
   for (let i = 0; i < removed.length; i += WRITE_CHUNK) {
-    await query('DELETE FROM space_files WHERE space_slug = $1 AND path = ANY($2::text[])', [space, removed.slice(i, i + WRITE_CHUNK)]);
+    await spaceQuery(space, 'DELETE FROM space_files WHERE space_slug = $1 AND path = ANY($2::text[])', [space, removed.slice(i, i + WRITE_CHUNK)]);
   }
   return { added, removed, changed, total: seen.size };
 }
@@ -150,7 +152,7 @@ export async function addScannedFiles(space: string, files: readonly ScannedFile
 export async function recordFile(space: string, relPath: string, abs: string): Promise<boolean> {
   try {
     if (!storable(relPath) || isUnlistedFilePath(relPath)) return true;
-    const st = await fs.lstat(abs);
+    const st = await spaceFs.lstat(abs);
     if (!st.isFile()) return true;
     await upsertRows(space, [{ path: relPath, size: st.size, mtime: st.mtime }]);
     await pageIndex.resolveLinks(space, { changedPaths: [relPath] });

@@ -8,7 +8,6 @@
  */
 import { randomUUID } from 'node:crypto';
 import type { Stats } from 'node:fs';
-import { appendFile, lstat, mkdir, open, readdir, readlink, rename, rmdir, stat, readFile, unlink, writeFile, rm } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import path from 'node:path';
 
@@ -21,10 +20,12 @@ export const ATOMIC_TEMP_PATHSPEC = ':(exclude,glob)**/.*.tmp';
 // After `add -A` everything else is staged, so "anything to commit" is asked
 // with --untracked-files=no: an excluded temp file alone must not start a
 // commit with nothing in it.
+import { appendFile, assertPathAllowed, lstat, mkdir, open, readFile, readdir, readlink, rename, rm, rmdir, stat, unlink, writeFile } from './cluster/spaceFs.js';
 import type { PageHistoryEntry } from '../shared/contracts.js';
 import { hasUrlUserinfo, redactUrlUserinfo } from '../shared/redactUrl.js';
 import { GIT_MAX_BUFFER_BYTES, GIT_TIMEOUT_MS, runGitBytes, spawnGit, type GitExecFailure } from './cluster/gitExec.js';
 import * as cluster from './cluster/index.js';
+import { SpaceOwnershipLostError } from './cluster/spaceContext.js';
 import { badRequest } from './errors.js';
 import { ensureAskpassScript, spaceTokenEnv } from './gitCredentials.js';
 import { checkGitRemote } from './gitRemoteAddress.js';
@@ -52,8 +53,9 @@ export class GitError extends Error {
   }
 }
 
-/** A failed `spawnGit` as the GitError the callers know: git's own words, or why it was stopped. */
+/** A failed `spawnGit` as the GitError the callers know: git's own words, or why it was stopped. The refusal of a space is thrown as it is. */
 export function gitErrorOf(args: string[], err: unknown): GitError {
+  if (err instanceof SpaceOwnershipLostError) throw err;
   const e = err as GitExecFailure;
   return new GitError(args, e.stderr?.trim() ? e.stderr : e.message);
 }
@@ -492,6 +494,7 @@ export async function clone(
 ): Promise<void> {
   assertRemoteAllowed(repoUrl);
   const env = await remoteAuthEnv(askpassScript, spaceSlug, undefined, repoUrl);
+  assertPathAllowed(destDir); // git runs outside it: spawnGit sees no space
   const args = ['clone', '--progress', '--filter=blob:none', '--branch', branch, '--single-branch', repoUrl, destDir];
   try {
     await spawnGit({
@@ -548,9 +551,9 @@ export async function cloneEmptyAndBootstrap(
 ): Promise<void> {
   assertRemoteAllowed(repoUrl);
   const env = await remoteAuthEnv(askpassScript, spaceSlug, undefined, repoUrl);
+  assertPathAllowed(destDir);
   await execGit('.', ['clone', repoUrl, destDir], env);
   await execGit(destDir, ['checkout', '-b', branch]);
-  const { writeFile } = await import('node:fs/promises');
   await writeFile(path.join(destDir, 'README.md'), readmeContent, 'utf8');
   await commitAll(destDir, 'init: bootstrap content repo', FOLIO_COMMITTER);
   await execGit(destDir, ['push', '-u', 'origin', branch], env);
@@ -1928,7 +1931,6 @@ export async function resetToRemote(
  * caller that actually needs to be right about the shared-repo case.
  */
 export async function hasConflictMarkers(dir: string, rootRelPath: string): Promise<boolean> {
-  const { readdir, readFile } = await import('node:fs/promises');
   const path = await import('node:path');
   const root = path.join(dir, rootRelPath || '');
 
@@ -2118,13 +2120,11 @@ async function writeExcludeBlock(dir: string, set: RestrictedSet | null, signal?
     next = `${without}${without && !without.endsWith('\n') ? '\n' : ''}${EXCLUDE_BEGIN}\n${lines.join('\n')}\n${EXCLUDE_END}\n`;
   }
   if (next === current) return;
-  const { mkdir } = await import('node:fs/promises');
   signal?.throwIfAborted();
   await mkdir(path.dirname(file), { recursive: true });
   const tmp = `${file}.${randomUUID()}.tmp`;
   signal?.throwIfAborted();
   await writeFile(tmp, next, { signal });
-  const { rename } = await import('node:fs/promises');
   signal?.throwIfAborted();
   await rename(tmp, file);
 }
@@ -2355,7 +2355,6 @@ function foldersOf(p: string): string[] {
  */
 async function holdRestricted(dir: string, set: RestrictedSet | null, incoming: readonly string[]): Promise<string[]> {
   if (!set || isEmptySet(set) || incoming.length === 0) return [];
-  const { mkdir, rename } = await import('node:fs/promises');
   const heldRoot = await heldRootOf(dir);
   const names = new Set(incoming.map((p) => p.toLowerCase()));
   const folders = new Set([...names].flatMap(foldersOf));
@@ -2417,7 +2416,6 @@ export async function pushedAt(dir: string, repoRel: string): Promise<{ incoming
  */
 export async function restoreHeld(dir: string, held: readonly string[], check?: () => void): Promise<string[]> {
   if (held.length === 0) return [];
-  const { mkdir, rename, rm } = await import('node:fs/promises');
   const heldRoot = await heldRootOf(dir);
   const tracked = await trackedOf(dir, held);
   const collisions: string[] = [];
@@ -2509,7 +2507,6 @@ async function gitHasBytes(dir: string, repoRel: string): Promise<boolean> {
 
 /** Every file under `.git/folio-held`, by its repository path. */
 export async function listHeld(dir: string): Promise<string[]> {
-  const { readdir } = await import('node:fs/promises');
   const heldRoot = await heldRootOf(dir);
   const held: string[] = [];
   const walk = async (abs: string, rel: string): Promise<void> => {

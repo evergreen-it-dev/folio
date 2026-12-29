@@ -126,6 +126,6 @@ export function registerArtifactRoutes(app: FastifyInstance): void {
     // State is not content: a read-only token may not write it either.
     session.requireWriteScope(request);
     const body = parseBody(artifactStatePutSchema, request.body);
-    return writeArtifactState(id, request.authUser!.id, body);
+    return writeArtifactState(entry.space, id, request.authUser!.id, body);
   });
 }

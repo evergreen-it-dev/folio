@@ -15,8 +15,9 @@
  *  - the attachments referenced ONLY by restricted pages (an attachment an open page also shows stays in git).
  * A space with no rule costs one indexed query.
  */
-import fs from 'node:fs/promises';
 import path from 'node:path';
+import * as spaceFs from './cluster/spaceFs.js';
+import { renameRepoPath } from './cluster/spaceFs.js';
 import { query } from './db/pool.js';
 import { childPrefixSql, closedPagesSql, rulePrefixSql } from './access/roleSql.js';
 import { SIDECAR_DIR, sidecarRelPath } from './propsSidecar.js';
@@ -29,7 +30,6 @@ import { trashedRefs } from './trash/closedFiles.js';
 import * as storage from './storage.js';
 import * as git from './git.js';
 import { isRestrictedPath, type RestrictedSet } from './git.js';
-import { renameRepoPath } from './cluster/lateWrite.js';
 
 type Kind = Parameters<typeof filesOfHiddenPagesOnly>[1][number]['kind'];
 
@@ -122,7 +122,7 @@ export async function restrictedSetForDir(dir: string): Promise<RestrictedSet | 
 // ---------------------------------------------------------------------------
 
 async function exists(abs: string): Promise<boolean> {
-  return fs.lstat(abs).then(
+  return spaceFs.lstat(abs).then(
     () => true,
     () => false,
   );
@@ -164,7 +164,7 @@ export async function settleCollisions(space: string, dir: string, heldRoot: str
           continue;
         }
         await git.keepUnknownFile(dir, repoRel);
-        await fs.mkdir(path.dirname(path.join(dir, repoRel)), { recursive: true });
+        await spaceFs.mkdir(path.dirname(path.join(dir, repoRel)), { recursive: true });
         await renameRepoPath(heldFile, path.join(dir, repoRel));
         kept.add(repoRel);
         recordAudit(null, 'git.restricted_kept', space, { path: repoRel, ...pushed });

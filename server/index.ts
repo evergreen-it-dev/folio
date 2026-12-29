@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import * as fastifyCookieModule from '@fastify/cookie';
 import { SERVER_PORT } from '../shared/contracts.js';
 import { loadEnv } from './env.js';
-import { HttpError, httpErrorReply } from './errors.js';
+import { sendError } from './errorHandler.js';
 import * as storage from './storage.js';
 import { abortPausedSpaceWaits } from './spaceWrites.js';
 import { clearSpaceAppearanceCache } from './spaceAppearance.js';
@@ -88,7 +88,7 @@ import { stopReviewReminders } from './verification.js';
 import { invalidatePublicSiteCache } from './publicSites.js';
 import * as gitSync from './gitSync.js';
 import { releaseStaleLocksAtBoot } from './gitLocks.js';
-import { finishRunningGit } from './git.js';
+import { finishRunningGit, stopRunningGit } from './cluster/gitExec.js';
 
 loadEnv();
 
@@ -116,30 +116,7 @@ parseMcpJwtConfig();
 const app = Fastify({ logger: { level: 'info', serializers: requestLogSerializers }, trustProxy });
 app.decorateRequest('authUser', null);
 
-app.setErrorHandler((err, request, reply) => {
-  if (err instanceof HttpError) {
-    const { headers, body } = httpErrorReply(err);
-    reply.headers(headers).status(err.status).send(body);
-    return;
-  }
-  const message = err instanceof Error ? err.message : 'invalid request';
-  // fastify's own body/schema validation errors carry a `validation` array.
-  if ((err as { validation?: unknown }).validation) {
-    reply.status(400).send({ error: message });
-    return;
-  }
-  // Fastify's own built-in errors (malformed JSON body, unsupported media type,
-  // payload too large, etc. — e.g. FST_ERR_CTP_INVALID_JSON_BODY) already carry
-  // the right client-error status on `statusCode`; respect it instead of
-  // reporting every non-HttpError as a misleading 500.
-  const fastifyStatus = (err as { statusCode?: number }).statusCode;
-  if (fastifyStatus && fastifyStatus >= 400 && fastifyStatus < 500) {
-    reply.status(fastifyStatus).send({ error: message });
-    return;
-  }
-  request.log.error(err);
-  reply.status(500).send({ error: 'internal server error' });
-});
+app.setErrorHandler(sendError);
 
 let spaFallbackRoot: string | null = null;
 
@@ -531,6 +508,7 @@ async function fenceLocal(): Promise<void> {
   gitSync.cancelAllQuietTimers();
   stopReviewReminders();
   collab.stopBackupPruning();
+  stopRunningGit();
   collab.fenceAllRooms();
   abortPausedSpaceWaits();
   notificationSocket.closeAll(true);

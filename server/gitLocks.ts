@@ -15,9 +15,9 @@
  */
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
+import * as spaceFs from './cluster/spaceFs.js';
 import * as cluster from './cluster/index.js';
 import { runGit } from './cluster/gitExec.js';
 import { isRedisReady, withGitSpaceLock } from './db/redis.js';
@@ -33,7 +33,7 @@ const execFileAsync = promisify(execFile);
 export async function lockFilesUnder(gitDir: string, skip: readonly string[]): Promise<string[]> {
   const out: string[] = [];
   const walk = async (abs: string, depth: number): Promise<void> => {
-    const entries = await fs.readdir(abs, { withFileTypes: true }).catch((err) => {
+    const entries = await spaceFs.readdir(abs, { withFileTypes: true }).catch((err) => {
       if (err.code === 'ENOENT') return [];
       throw err;
     });
@@ -54,9 +54,9 @@ export async function lockFilesUnder(gitDir: string, skip: readonly string[]): P
 /** Moved aside, not deleted: whoever turns out to own it (a remote kernel on a shared volume) loses nothing. False: already gone. */
 export async function quarantineLock(gitDir: string, lock: string, stamp: string): Promise<boolean> {
   const quarantine = path.join(gitDir, 'folio-stale-locks');
-  await fs.mkdir(quarantine, { recursive: true });
+  await spaceFs.mkdir(quarantine, { recursive: true });
   const flat = path.relative(gitDir, lock).split(path.sep).join('__');
-  return fs.rename(lock, path.join(quarantine, `${flat}.${stamp}`)).then(
+  return spaceFs.rename(lock, path.join(quarantine, `${flat}.${stamp}`)).then(
     () => true,
     (err) => {
       if (err.code === 'ENOENT') return false;
@@ -72,12 +72,12 @@ interface GitDirs {
   shared: string | null;
 }
 
-const real = (p: string): Promise<string> => fs.realpath(p).catch(() => path.resolve(p));
+const real = (p: string): Promise<string> => spaceFs.realpath(p).catch(() => path.resolve(p));
 
 /** Null: no repository here, or a `.git` that cannot be shown to belong to this folder. */
 async function gitDirsOf(space: string, dir: string): Promise<GitDirs | null> {
   const dotGit = path.join(dir, '.git');
-  const st = await fs.lstat(dotGit).catch((err) => {
+  const st = await spaceFs.lstat(dotGit).catch((err) => {
     if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return null;
     throw err;
   });
@@ -89,10 +89,10 @@ async function gitDirsOf(space: string, dir: string): Promise<GitDirs | null> {
     return null;
   };
   if (!st.isFile()) return leftAlone('.git is a link');
-  const target = /^gitdir: (.+)$/m.exec(await fs.readFile(dotGit, 'utf8'))?.[1]?.trim();
+  const target = /^gitdir: (.+)$/m.exec(await spaceFs.readFile(dotGit, 'utf8'))?.[1]?.trim();
   if (!target) return leftAlone('.git is not a gitdir pointer');
   const own = path.resolve(dir, target);
-  const read = (name: string) => fs.readFile(path.join(own, name), 'utf8').then((s) => s.trim(), () => null);
+  const read = (name: string) => spaceFs.readFile(path.join(own, name), 'utf8').then((s) => s.trim(), () => null);
   const commondir = await read('commondir');
   if (commondir !== null) {
     // A linked worktree: `gitdir` inside points back at the `.git` file that may use it.
@@ -161,17 +161,17 @@ async function gitProcessIn(dirs: readonly string[], ignore: (argv: readonly str
   let unknown = false;
   try {
     if (process.platform === 'linux') {
-      for (const pid of await fs.readdir('/proc')) {
+      for (const pid of await spaceFs.readdir('/proc')) {
         if (!/^\d+$/.test(pid)) continue;
-        const comm = await fs.readFile(`/proc/${pid}/comm`, 'utf8').catch(() => '');
+        const comm = await spaceFs.readFile(`/proc/${pid}/comm`, 'utf8').catch(() => '');
         if (!isGitCommand(comm)) continue;
         try {
-          const command = (await fs.readFile(`/proc/${pid}/cmdline`, 'utf8')).split('\0');
+          const command = (await spaceFs.readFile(`/proc/${pid}/cmdline`, 'utf8')).split('\0');
           if (ignore(command)) continue;
-          const cwd = await fs.readlink(`/proc/${pid}/cwd`);
+          const cwd = await spaceFs.readlink(`/proc/${pid}/cwd`);
           if (inside(cwd)) return 'running';
           const argv = command.slice(1);
-          const env = (await fs.readFile(`/proc/${pid}/environ`, 'utf8')).split('\0').filter((v) => GIT_PATH_ENV.test(v));
+          const env = (await spaceFs.readFile(`/proc/${pid}/environ`, 'utf8')).split('\0').filter((v) => GIT_PATH_ENV.test(v));
           if (await pointsInside(cwd, [...argv, ...env])) return 'running';
         } catch (err) {
           // ENOENT, ESRCH: exited meanwhile (or a zombie).
@@ -205,11 +205,11 @@ async function gitProcessIn(dirs: readonly string[], ignore: (argv: readonly str
 /** "Now" by the clock that stamped the lock files. */
 async function volumeNow(gitDir: string): Promise<number> {
   const probe = path.join(gitDir, `folio-clock.${process.pid}.${randomUUID().slice(0, 8)}`);
-  await fs.writeFile(probe, '.');
+  await spaceFs.writeFile(probe, '.');
   try {
-    return (await fs.stat(probe)).mtimeMs;
+    return (await spaceFs.stat(probe)).mtimeMs;
   } finally {
-    await fs.rm(probe, { force: true });
+    await spaceFs.rm(probe, { force: true });
   }
 }
 
@@ -218,7 +218,7 @@ const ageText = (ms: number): string => {
   return s < 120 ? `${s}s` : s < 7200 ? `${Math.round(s / 60)}m` : `${Math.round(s / 3600)}h`;
 };
 
-const present = (p: string): Promise<boolean> => fs.lstat(p).then(() => true, () => false);
+const present = (p: string): Promise<boolean> => spaceFs.lstat(p).then(() => true, () => false);
 
 /** Not searched for locks; `worktrees` and `modules` hold those of other work trees. */
 const OTHER_LOCKS = ['objects', 'folio-stale-locks', 'folio-held', 'folio-quarantine', 'worktrees', 'modules', 'lfs'];
@@ -247,7 +247,7 @@ export async function releaseStaleLocks(space: string, dir: string = path.join(R
     const now = await volumeNow(gitDir);
     const old: { lock: string; rel: string; age: number; mtime: number }[] = [];
     for (const lock of locks) {
-      const st = await fs.lstat(lock).catch(() => null);
+      const st = await spaceFs.lstat(lock).catch(() => null);
       if (!st) continue;
       const rel = path.relative(gitDir, lock);
       const age = now - st.mtimeMs;
@@ -269,7 +269,7 @@ export async function releaseStaleLocks(space: string, dir: string = path.join(R
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     for (const { lock, rel, age, mtime } of old) {
       // Re-read: another git may have replaced it since.
-      if (!mayWrite() || (await fs.lstat(lock).then((s) => s.mtimeMs, () => null)) !== mtime) continue;
+      if (!mayWrite() || (await spaceFs.lstat(lock).then((s) => s.mtimeMs, () => null)) !== mtime) continue;
       if (!(await quarantineLock(gitDir, lock, stamp))) continue;
       moved.push(rel);
       warn(`removed abandoned lock ${rel}, ${ageText(age)} old (kept in folio-stale-locks)`);
@@ -288,7 +288,7 @@ export async function runningGitLock(dir: string): Promise<string | undefined> {
   const lock = path.join(gitDir, 'index.lock');
   let mtimeMs: number;
   try {
-    ({ mtimeMs } = await fs.lstat(lock));
+    ({ mtimeMs } = await spaceFs.lstat(lock));
   } catch (err) {
     return ['ENOENT', 'ENOTDIR'].includes((err as NodeJS.ErrnoException).code ?? '') ? undefined : lock;
   }

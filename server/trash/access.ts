@@ -23,6 +23,7 @@
  */
 import type { User } from '../../shared/contracts.js';
 import { query, type Query } from '../db/pool.js';
+import { spaceQuery } from '../cluster/spaceTx.js';
 import * as roles from '../access/roles.js';
 import * as collab from '../collab.js';
 import * as pageAccess from '../pageAccess.js';
@@ -254,5 +255,5 @@ async function dropLeftovers(row: TrashRow, run: Query): Promise<void> {
   gone.forEach(collab.notePurged);
   await run('DELETE FROM comment_threads WHERE page_id = ANY($1::text[])', [gone]);
   await run('DELETE FROM page_proposals WHERE page_id = ANY($1::text[]) OR result_page_id = ANY($1::text[])', [gone]);
-  await run('DELETE FROM artifact_state WHERE page_id = ANY($1::text[])', [gone]);
+  await spaceQuery(row.space_slug, 'DELETE FROM artifact_state WHERE page_id = ANY($1::text[])', [gone]);
 }

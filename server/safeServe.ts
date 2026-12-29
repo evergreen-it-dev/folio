@@ -34,7 +34,8 @@
  * This module is pure (no I/O besides the optional file-head helper) so both
  * the `/a/...` asset route and the repository `/files/...` handler can call it.
  */
-import * as fs from 'node:fs/promises';
+import type { FileHandle } from 'node:fs/promises';
+import * as spaceFs from './cluster/spaceFs.js';
 
 /** Opening an SVG directly: no script, no network, opaque origin. Images in `<img>` are unaffected. */
 export const SANDBOX_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox";
@@ -238,9 +239,9 @@ export function serveHeaders(filename: string, data: Buffer, truncated = false):
  * file still went out as text/html).
  */
 export async function serveHeadersForPath(absPath: string, filename: string): Promise<Record<string, string> | null> {
-  let handle: fs.FileHandle;
+  let handle: FileHandle;
   try {
-    handle = await fs.open(absPath, 'r');
+    handle = await spaceFs.open(absPath, 'r');
   } catch {
     return null;
   }

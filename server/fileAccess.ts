@@ -59,10 +59,11 @@
  * SVG is unaffected (a CSP on the image resource does not apply to the page
  * that embeds it).
  */
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import * as fastifyStaticModule from '@fastify/static';
+import * as spaceFs from './cluster/spaceFs.js';
+import { openInOwnRepo, readRepoTextFile, readRepoTextFileOptional } from './cluster/spaceFs.js';
 import type { LinkSyntax, User } from '../shared/contracts.js';
 import * as session from './auth/session.js';
 import * as roles from './access/roles.js';
@@ -81,7 +82,6 @@ import * as pageAccess from './pageAccess.js';
 import { getPublicSpace, publicReadablePageIds } from './publicSites.js';
 import { serveHeadersForPath } from './safeServe.js';
 import * as storage from './storage.js';
-import { readRepoTextFile, readRepoTextFileOptional } from './cluster/lateWrite.js';
 import { parsePageMetaAsync } from './indexV2/parse.js';
 import { classifyLinkTarget, type PageLookup } from './indexV2/resolve.js';
 import { loadLinkTargets } from './indexV2/store.js';
@@ -89,7 +89,7 @@ import type { PageIndexEntry } from './storage.js';
 import { queryString } from './validate.js';
 import { setSentryUser } from './sentry.js';
 import { CANVAS_MAX_BYTES, parseJsonCanvas } from '../shared/canvas/index.js';
-import { assertInsideOwnRepo, openInOwnRepo } from './repoBoundary.js';
+import { assertInsideOwnRepo } from './repoBoundary.js';
 import { filesClosedByTrash, trashedNaming } from './trash/closedFiles.js';
 
 const fastifyStatic = fastifyStaticModule.default;
@@ -299,7 +299,7 @@ export async function pageReferences(page: PageSource, targets: LinkTargets, uni
     return new Set([...byPath, ...(all ? await filesNamed(counted.filter((link) => link.kind !== 'address'), page.relPath, targets) : [])]);
   };
   let refs = new Set<string>();
-  const stat = await fs.stat(page.absPath).catch((err: NodeJS.ErrnoException) => {
+  const stat = await spaceFs.stat(page.absPath).catch((err: NodeJS.ErrnoException) => {
     if (err.code === 'ENOENT' || err.code === 'ENOTDIR' || err.code === 'ELOOP') return null;
     throw err;
   });
@@ -564,7 +564,7 @@ export async function unindexedRestrictedIds(space: string, relPath: string): Pr
 async function frontmatterId(space: string, relPath: string): Promise<string | undefined> {
   if (!/\.mdx?$/i.test(relPath)) return undefined;
   const abs = path.join(storage.getSpaceDir(space), relPath);
-  const stat = await fs.stat(abs).catch(() => null);
+  const stat = await spaceFs.stat(abs).catch(() => null);
   if (!stat?.isFile() || stat.size > 4 * 1024 * 1024) return undefined;
   try {
     const id: unknown = matter(await readRepoTextFile(abs), {}).data.id;
@@ -661,9 +661,9 @@ export async function filesOfHiddenPagesOnly(space: string, hidden: ReadonlyArra
 async function isPlainFileInside(root: string, relPath: string): Promise<boolean> {
   try {
     await assertInsideOwnRepo(root); // realpath below would follow a content root that became a link
-    const [realRoot, realFile] = await Promise.all([fs.realpath(root), fs.realpath(path.join(root, relPath))]);
+    const [realRoot, realFile] = await Promise.all([spaceFs.realpath(root), spaceFs.realpath(path.join(root, relPath))]);
     if (realFile !== path.join(realRoot, relPath)) return false;
-    return (await fs.stat(realFile)).isFile();
+    return (await spaceFs.stat(realFile)).isFile();
   } catch {
     return false;
   }
@@ -792,7 +792,7 @@ export async function registerFileRoutes(app: FastifyInstance): Promise<void> {
       // Who may read a file changes without the file changing: no cache may answer for this route on its own.
       pendingFileHeaders.set(request, { ...headers, 'cache-control': 'private, no-cache' });
       // Without a session a whiteboard is a picture. `authUser` is set above for a session only.
-      if (!request.authUser && /\.excalidraw\.svg$/i.test(relPath)) return reply.send(boardPicture(await fs.readFile(path.join(root, relPath), 'utf8')));
+      if (!request.authUser && /\.excalidraw\.svg$/i.test(relPath)) return reply.send(boardPicture(await spaceFs.readFile(path.join(root, relPath), 'utf8')));
       return reply.sendFile(relPath, root);
     },
   );

@@ -73,12 +73,13 @@
  * `page.properties` with the changed keys.
  */
 import { createHash } from 'node:crypto';
+import * as spaceFs from './cluster/spaceFs.js';
+import { readRepoTextFile } from './cluster/spaceFs.js';
+import { spaceQuery } from './cluster/spaceTx.js';
 import { VERIFICATION_KEYS } from '../shared/verification.js';
-import fs from 'node:fs/promises';
 import type { PageKind, PagePropertiesResponse, PropertyType, UpdatePagePropertiesBody, User } from '../shared/contracts.js';
 import { recordAudit } from './audit.js';
-import { query, queryOne } from './db/pool.js';
-import { readRepoTextFile } from './cluster/lateWrite.js';
+import { queryOne } from './db/pool.js';
 import { badRequest, HttpError } from './errors.js';
 import {
   folioCouldHaveWritten,
@@ -610,7 +611,7 @@ async function updateSidecarProperties(entry: PageIndexEntry, body: UpdatePagePr
   });
   if (written) {
     try {
-      await query('UPDATE pages_index SET updated_at = $2 WHERE id = $1', [entry.id, new Date().toISOString()]);
+      await spaceQuery(entry.space, 'UPDATE pages_index SET updated_at = $2 WHERE id = $1', [entry.id, new Date().toISOString()]);
       if (!(await storage.reindexSidecarProperties(entry, data))) {
         storage.markPageMetaStale(entry.space, entry.id);
       }
@@ -659,7 +660,7 @@ async function stampOf(entry: PageIndexEntry): Promise<PageStamp | null> {
   if (!row) return null;
   let mtime: Date | null = null;
   if (propertiesStoreOf(entry.kind) === 'frontmatter' || propertiesStoreOf(entry.kind) === 'embedded') {
-    mtime = await fs.stat(entry.absPath).then((st) => st.mtime, () => null);
+    mtime = await spaceFs.stat(entry.absPath).then((st) => st.mtime, () => null);
   }
   return { updatedAt: new Date(row.updated_at).toISOString(), mtime };
 }
@@ -670,8 +671,8 @@ async function stampOf(entry: PageIndexEntry): Promise<PageStamp | null> {
  */
 async function restoreStamp(entry: PageIndexEntry, stamp: PageStamp): Promise<void> {
   try {
-    await query('UPDATE pages_index SET updated_at = $2 WHERE id = $1', [entry.id, stamp.updatedAt]);
-    if (stamp.mtime) await fs.utimes(entry.absPath, stamp.mtime, stamp.mtime);
+    await spaceQuery(entry.space, 'UPDATE pages_index SET updated_at = $2 WHERE id = $1', [entry.id, stamp.updatedAt]);
+    if (stamp.mtime) await spaceFs.utimes(entry.absPath, stamp.mtime, stamp.mtime);
   } catch (err) {
     // eslint-disable-next-line no-console
     console.error(`[properties] could not restore updated_at of ${entry.id}:`, err);

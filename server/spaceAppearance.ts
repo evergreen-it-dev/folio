@@ -27,8 +27,9 @@
  * to publish /etc/passwd as a site stylesheet).
  */
 import { createHash } from 'node:crypto';
-import fs from 'node:fs/promises';
 import path from 'node:path';
+import * as spaceFs from './cluster/spaceFs.js';
+import { readRepoBytes, readRepoTextFile, removeRepoPath } from './cluster/spaceFs.js';
 import {
   APPEARANCE_DIR,
   PDF_CHROME_MAX_BYTES,
@@ -55,7 +56,6 @@ import type { GitIdentity } from './git.js';
 import * as gitSync from './gitSync.js';
 import { classifyForServing, contentDisposition, SANDBOX_CSP } from './safeServe.js';
 import * as storage from './storage.js';
-import { readRepoBytes, readRepoTextFile, removeRepoPath } from './cluster/lateWrite.js';
 import { assertInsideOwnRepo, isInsideOwnRepo } from './repoBoundary.js';
 
 export const APPEARANCE_FILES: readonly AppearanceFile[] = ['site.json', 'site.css', 'export.css', 'pdf-header.html', 'pdf-footer.html'];
@@ -97,7 +97,7 @@ type Kind = 'file' | 'dir';
 async function plainStat(abs: string, kind: Kind): Promise<import('node:fs').Stats | null> {
   try {
     await assertInsideOwnRepo(abs);
-    const st = await fs.lstat(abs);
+    const st = await spaceFs.lstat(abs);
     if (st.isSymbolicLink()) return null;
     if (kind === 'file' ? !st.isFile() : !st.isDirectory()) return null;
     return st;
@@ -110,7 +110,7 @@ async function plainStat(abs: string, kind: Kind): Promise<import('node:fs').Sta
 async function dirIsSafe(abs: string): Promise<boolean> {
   if (!(await isInsideOwnRepo(abs))) return false;
   try {
-    const st = await fs.lstat(abs);
+    const st = await spaceFs.lstat(abs);
     return st.isDirectory() && !st.isSymbolicLink();
   } catch {
     return true; // missing: nothing to read, and mkdir creates a real one
@@ -119,7 +119,7 @@ async function dirIsSafe(abs: string): Promise<boolean> {
 
 async function ensureRealDir(abs: string): Promise<void> {
   if (!(await dirIsSafe(abs))) throw conflict(`${path.basename(abs)} is not a directory in the repository`);
-  await fs.mkdir(abs, { recursive: true });
+  await spaceFs.mkdir(abs, { recursive: true });
 }
 
 interface CachedText {
@@ -178,7 +178,7 @@ function assetVersion(st: { size: number; mtimeMs: number }): string {
 async function listAssetEntries(space: string): Promise<AssetEntry[]> {
   const dir = assetsDirAbs(space);
   if (!(await dirIsSafe(appearanceDir(space))) || !(await plainStat(dir, 'dir'))) return [];
-  const names = await fs.readdir(dir).catch(() => [] as string[]);
+  const names = await spaceFs.readdir(dir).catch(() => [] as string[]);
   const out: AssetEntry[] = [];
   for (const name of names.sort()) {
     if (!isValidAssetName(name)) continue;
@@ -607,7 +607,7 @@ interface AssetPool {
 async function loadAssetPool(space: string): Promise<AssetPool> {
   const pool: AssetPool = { byName: new Map(), bySha: new Map(), nextImage: new Map() };
   for (const entry of await listAssetEntries(space)) {
-    const bytes = await fs.readFile(path.join(assetsDirAbs(space), entry.name)).catch(() => null);
+    const bytes = await spaceFs.readFile(path.join(assetsDirAbs(space), entry.name)).catch(() => null);
     pool.byName.set(entry.name, bytes);
     if (bytes) pool.bySha.set(sha1(bytes), entry.name);
   }
@@ -704,7 +704,7 @@ async function applyPlan(space: string, plan: Plan, extraAbs: Map<string, string
       if (await plainStat(abs, 'file')) await removeRepoPath(abs);
     } else {
       // Never write through a symlink planted at the file's own path.
-      const st = await fs.lstat(abs).catch(() => null);
+      const st = await spaceFs.lstat(abs).catch(() => null);
       if (st?.isSymbolicLink()) await removeRepoPath(abs);
       await storage.writeFileAtomic(abs, value);
     }
@@ -927,7 +927,7 @@ async function pruneEmptyFolioDirs(space: string, relDir: string): Promise<void>
   let dir = relDir;
   while (dir.startsWith(`${APPEARANCE_DIR}/`)) {
     try {
-      await fs.rmdir(path.join(storage.getSpaceDir(space), ...dir.split('/')));
+      await spaceFs.rmdir(path.join(storage.getSpaceDir(space), ...dir.split('/')));
     } catch {
       return;
     }

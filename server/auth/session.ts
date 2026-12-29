@@ -6,9 +6,9 @@
  * Express + MySQL. Every role/store lookup is now a real query, so this
  * module's role-resolution helpers are async where round 2's were sync.
  */
-import { realpath } from 'node:fs/promises';
 import * as path from 'node:path';
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import { realpath } from '../cluster/spaceFs.js';
 import type { ApiTokenScope, SpaceRole, User } from '../../shared/contracts.js';
 import * as store from './store.js';
 import * as storage from '../storage.js';

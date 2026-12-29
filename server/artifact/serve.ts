@@ -13,11 +13,11 @@
  * state in front for a signed-in reader, so the polyfill is full before the
  * page's own scripts run. `/art/<token>/__folio/bridge.js` serves the same code.
  */
-import { createReadStream, readFileSync } from 'node:fs';
-import fs from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { FastifyInstance, FastifyReply } from 'fastify';
+import * as spaceFs from '../cluster/spaceFs.js';
 import { ARTIFACT_CDN_ALLOWLIST } from '../../shared/contracts.js';
 import * as session from '../auth/session.js';
 import { findUserById } from '../auth/store.js';
@@ -188,12 +188,12 @@ export function registerArtifactServeRoutes(app: FastifyInstance): void {
     const info = await readBundleInfo(entry.absPath);
     reply.headers(ARTIFACT_HEADERS).type(artifactContentType(rel));
     if (info.manifest.type !== 'embed' && rel === info.manifest.entry) {
-      const html = await fs.readFile(abs, 'utf8');
+      const html = await spaceFs.readFile(abs, 'utf8');
       // The inlined bridge carries the reader's state: the entry is never cached or shared.
       return reply.header('cache-control', 'private, no-store').send(injectBridge(html, await bridgeWithState(entry.id, claims.userId)));
     }
-    const st = await fs.stat(abs);
+    const st = await spaceFs.stat(abs);
     reply.header('content-length', String(st.size));
-    return reply.send(createReadStream(abs));
+    return reply.send(spaceFs.createReadStream(abs));
   });
 }

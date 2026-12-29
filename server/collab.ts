@@ -26,6 +26,8 @@ import * as WS from 'ws';
 import * as decoding from 'lib0/decoding';
 import * as encoding from 'lib0/encoding';
 import * as syncProtocol from 'y-protocols/sync';
+import { readRepoTextFile } from './cluster/spaceFs.js';
+import { spaceQuery } from './cluster/spaceTx.js';
 import * as storage from './storage.js';
 import * as session from './auth/session.js';
 import * as gitSync from './gitSync.js';
@@ -70,7 +72,7 @@ import { trackConnection } from './liveConnections.js';
 import { serveShownRoom } from './shownRoom.js';
 import * as cluster from './cluster/index.js';
 import { frameNestsTooDeep, nestsTooDeep, withoutDeepTypes } from './updateDepth.js';
-import { isTransientDbError, readRepoTextFile } from './cluster/lateWrite.js';
+import { isTransientDbError } from './cluster/lateWrite.js';
 import { dropSpool, isSpooled, readSpool, spooledPages, spoolSettled, writeSpool } from './roomSpool.js';
 
 interface PersistenceHooks {
@@ -455,6 +457,11 @@ export function endHoldWindow(space: string): void {
 /** The space of each open room (set by holdRoomBack), so a sync ends the hold window of its own space only. */
 const roomSpaces = new WeakMap<Y.Doc, string>();
 
+/** The space to name when something is written for the page. Asked of the index for a doc that is no room; '' once the page is gone. */
+async function spaceOfPage(pageId: string, ydoc?: Y.Doc): Promise<string> {
+  return (ydoc && roomSpaces.get(ydoc)) ?? (await storage.getEntry(pageId))?.space ?? '';
+}
+
 export function isRoomHeldBack(docName: string): boolean {
   return unmergedRooms.has(docName);
 }
@@ -472,7 +479,7 @@ export async function backupHeldRoom(docName: string): Promise<void> {
   const text = isTableYDocSeeded(room) ? serializeTableFile(withSerializableProse(tableDocFromYDoc(room))) : room.getText('content').toString();
   // eslint-disable-next-line no-console
   console.error(`[collab] the merge could not be applied to the open page ${docName}; its file is held back until it is, and its text is in the backup`);
-  await backupRoomText(docName, 'git merge could not be applied to the open page', text);
+  await backupRoomText(docName, 'git merge could not be applied to the open page', text, room);
 }
 
 /**
@@ -481,7 +488,7 @@ export async function backupHeldRoom(docName: string): Promise<void> {
  */
 async function replaceRoomWithFile(entry: storage.PageIndexEntry, raw: string, ydoc: Y.Doc): Promise<boolean> {
   const text = isTableYDocSeeded(ydoc) ? serializeTableFile(withSerializableProse(tableDocFromYDoc(ydoc))) : ydoc.getText('content').toString();
-  await backupRoomText(entry.id, 'file changed outside while a git merge was held back', text);
+  await backupRoomText(entry.id, 'file changed outside while a git merge was held back', text, ydoc);
   if (isTableEntry(entry)) {
     const parsed = parseTableFile(raw);
     if (isTableParseError(parsed)) return false;
@@ -669,7 +676,7 @@ export async function discardClosedRooms(rooms: Map<string, Y.Doc>): Promise<voi
       const text = isTableYDocSeeded(room) ? serializeTableFile(withSerializableProse(tableDocFromYDoc(room))) : room.getText('content').toString();
       // eslint-disable-next-line no-console
       console.warn(`[collab] the merge could not be applied to page ${id}, closed during it; its text goes to the backup and the merged file stands`);
-      await backupRoomText(id, 'closed during a git merge that could not be applied to it', text);
+      await backupRoomText(id, 'closed during a git merge that could not be applied to it', text, room);
     } catch (err) {
       // eslint-disable-next-line no-console
       console.error(`[collab] could not back up the text of ${id}, closed during a merge:`, err);
@@ -1089,7 +1096,7 @@ async function backupGoneKeptState(docName: string, room?: Y.Doc): Promise<void>
   }
   // eslint-disable-next-line no-console
   console.warn(`[collab] page ${docName} is gone; the text its failed last save kept (${text.length} characters) goes to the backup`);
-  await backupRoomText(docName, 'page deleted while its last save was kept in memory', text);
+  await backupRoomText(docName, 'page deleted while its last save was kept in memory', text, room);
 }
 
 /** The final save and removal of a room opened only for retryKeptStates, like y-websocket's closeConn. A room somebody joined meanwhile stays. */
@@ -1134,7 +1141,10 @@ export async function persistDoc(docName: string, ydoc: Y.Doc): Promise<boolean>
   try {
     current = await storage.getEntry(docName);
     // What a last save falls back on: the page as the index knows it now (a title edit renames the file).
-    if (current) roomEntries.set(ydoc, current);
+    if (current) {
+      roomEntries.set(ydoc, current);
+      roomSpaces.set(ydoc, current.space);
+    }
   } catch (err) {
     if (superseded(docName, ydoc)) return true;
     const opened = roomEntries.get(ydoc);
@@ -1393,7 +1403,7 @@ async function persistInOrder(docName: string, ydoc: Y.Doc, steps: PersistSteps)
       else indexBehind.delete(ydoc);
     }
   }
-  if (pending !== null) markErr ??= await markFileWritten(docName, pending, roomEpochs.get(ydoc) ?? Number.MAX_SAFE_INTEGER).then(() => undefined, (err: unknown) => err);
+  if (pending !== null) markErr ??= await markFileWritten(steps.space, docName, pending, roomEpochs.get(ydoc) ?? Number.MAX_SAFE_INTEGER).then(() => undefined, (err: unknown) => err);
   if (superseded(docName, ydoc)) return true;
   if (markErr) {
     // The file holds `pending` but the marker does not: the next snapshot step promotes it.
@@ -1490,9 +1500,10 @@ const closingDocs = new WeakSet<Y.Doc>();
 let shuttingDown = false;
 
 /** The marker step: the file now holds `pending`, unless a later snapshot step already replaced it. */
-async function markFileWritten(pageId: string, pending: string, epoch: number): Promise<void> {
+async function markFileWritten(space: string, pageId: string, pending: string, epoch: number): Promise<void> {
   // Only the room that owns the row (or an older one's row, which it has taken over) promotes the hash.
-  await query(
+  await spaceQuery(
+    space,
     'UPDATE ydoc_state SET file_body_sha256 = pending_file_sha256, pending_file_sha256 = NULL WHERE page_id = $1 AND pending_file_sha256 = $2 AND room_epoch <= $3',
     [pageId, pending, epoch],
   );
@@ -1523,11 +1534,13 @@ const BACKUP_RETENTION = '30 days';
  * caller's own operation goes on as it did before backups existed. Empty text
  * is not kept (nothing to lose).
  */
-export async function backupRoomText(pageId: string, reason: string, body: string): Promise<void> {
+export async function backupRoomText(pageId: string, reason: string, body: string, room?: Y.Doc): Promise<void> {
   if (!body.trim()) return;
   try {
-    await query('INSERT INTO page_text_backups (page_id, reason, body) VALUES ($1, $2, $3)', [pageId, reason, body]);
-    await query(
+    const space = await spaceOfPage(pageId, room);
+    await spaceQuery(space, 'INSERT INTO page_text_backups (page_id, reason, body) VALUES ($1, $2, $3)', [pageId, reason, body]);
+    await spaceQuery(
+      space,
       `DELETE FROM page_text_backups
         WHERE page_id = $1
           AND (created_at < now() - $2::interval
@@ -1588,7 +1601,7 @@ export async function storeSnapshot(pageId: string, ydoc: Y.Doc, hashes?: Snapsh
   const encoded = changes.now;
   // A doc that is no room (a scratch doc of a reset, a test) writes as the newest.
   const epoch = roomEpochs.get(ydoc) ?? (await nextRoomEpoch());
-  const applied = await upsertSnapshotRow(pageId, state, hashes, epoch);
+  const applied = await upsertSnapshotRow(await spaceOfPage(pageId, ydoc), pageId, state, hashes, epoch);
   if (applied) changes.stored = Math.max(changes.stored, encoded);
   return applied;
 }
@@ -1618,11 +1631,12 @@ export interface SnapshotHashes {
 }
 
 /** The one upsert every snapshot write goes through — storeSnapshot (a live room's own state) and storeClientSnapshot (a client's, below). */
-async function upsertSnapshotRow(pageId: string, snapshot: Uint8Array, hashes: SnapshotHashes = {}, epoch: number): Promise<boolean> {
+async function upsertSnapshotRow(space: string, pageId: string, snapshot: Uint8Array, hashes: SnapshotHashes = {}, epoch: number): Promise<boolean> {
   // A fenced pod (or a room of an earlier lease generation) never writes ydoc_state.
   if (cluster.isClusterMode() && !cluster.getHeldLease()) throw pageSaving();
   // `false`: a newer room owns the row and the write was not applied (the WHERE of the update).
-  const rows = await query(
+  const rows = await spaceQuery(
+    space,
     `INSERT INTO ydoc_state (page_id, snapshot, updated_at, file_body_sha256, pending_file_sha256, room_epoch) VALUES ($1, $2, now(), $3, $5, $7)
      ON CONFLICT (page_id) DO UPDATE SET snapshot = EXCLUDED.snapshot, updated_at = now(), room_epoch = EXCLUDED.room_epoch,
        file_body_sha256 = CASE WHEN $4 THEN EXCLUDED.file_body_sha256 ELSE ydoc_state.file_body_sha256 END,
@@ -1728,9 +1742,9 @@ export function decodeClientState(kind: PageKind, base64: string, author: string
  * merge as a second copy (the doubling) — a rare, recoverable degradation, and
  * strictly better than failing a create the file already satisfied.
  */
-export async function storeClientSnapshot(pageId: string, snapshot: Uint8Array, docBody?: string): Promise<void> {
+export async function storeClientSnapshot(space: string, pageId: string, snapshot: Uint8Array, docBody?: string): Promise<void> {
   // createPage writes a blank docBody as the starter file instead: no marker, the first open adopts the starter.
-  await upsertSnapshotRow(pageId, snapshot, docBody?.trim() ? { marker: docHash(docBody), pending: null } : undefined, await nextRoomEpoch());
+  await upsertSnapshotRow(space, pageId, snapshot, docBody?.trim() ? { marker: docHash(docBody), pending: null } : undefined, await nextRoomEpoch());
 }
 
 // ===========================================================================
@@ -3099,7 +3113,7 @@ async function promoteOpenedPending(docName: string, ydoc: Y.Doc, fileHash: stri
       return;
     }
   }
-  await markFileWritten(docName, fileHash, roomEpochs.get(ydoc) ?? Number.MAX_SAFE_INTEGER).catch((err) => {
+  await spaceOfPage(docName, ydoc).then((space) => markFileWritten(space, docName, fileHash, roomEpochs.get(ydoc) ?? Number.MAX_SAFE_INTEGER)).catch((err) => {
     // eslint-disable-next-line no-console
     console.error(`[collab] failed to promote the pending file hash of ${docName} on open:`, err);
     unmarkedWrites.set(ydoc, fileHash);
@@ -4213,6 +4227,7 @@ async function bindStateInner(docName: string, ydoc: Y.Doc): Promise<void> {
     checkNotFenced();
     const entry = await storage.getEntry(docName);
     checkNotFenced();
+    if (entry) roomSpaces.set(ydoc, entry.space);
     await rememberGuest(docName);
     checkNotFenced();
     if (entry) {
@@ -4300,7 +4315,7 @@ async function bindStateInner(docName: string, ydoc: Y.Doc): Promise<void> {
             }
           } else {
             if (fileMoved) {
-              await backupRoomText(docName, 'file changed while the room was closed', ytext.toString());
+              await backupRoomText(docName, 'file changed while the room was closed', ytext.toString(), ydoc);
               checkNotFenced();
               // The file changed while the server was down (external edit, git pull/merge
               // applied straight to disk while nothing was live to see it as a Yjs update).
@@ -4612,7 +4627,7 @@ export async function reconcileLiveRoomsAfterReset(pageIds: readonly string[]): 
             ytext.delete(0, ytext.length);
             ytext.insert(0, body);
           });
-          await backupRoomText(id, 'reset to the version from Git', before);
+          await backupRoomText(id, 'reset to the version from Git', before, ydoc);
         }
       }
     } catch (err) {
@@ -4791,7 +4806,7 @@ function backupTableBeforeConflictingMerge(id: string, base: Y.Doc, room: Y.Doc,
     if (!isTableYDocSeeded(room)) return;
     const roomDoc = withSerializableProse(tableDocFromYDoc(room));
     if (!tableCellConflict(withSerializableProse(tableDocFromYDoc(base)), roomDoc, merged)) return;
-    void backupRoomText(id, 'table cell changed here and by a git merge', serializeTableFile(roomDoc));
+    void backupRoomText(id, 'table cell changed here and by a git merge', serializeTableFile(roomDoc), room);
   } catch (err) {
     // eslint-disable-next-line no-console
     console.error(`[collab] could not check table ${id} for a conflicting merge:`, err);
@@ -4981,7 +4996,7 @@ export async function applyMarkdownUpdate(id: string, body: string | BodyTransfo
         else setYText(ytext, after);
       });
     }
-    if (changed) await backupRoomText(id, 'body replaced through the API', before);
+    if (changed) await backupRoomText(id, 'body replaced through the API', before, doc);
     if (entry && (changed || typeof body === 'string')) await storage.patchEntryContent(entry, after);
     return { before, after };
   };

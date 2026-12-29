@@ -26,12 +26,13 @@
  */
 import { randomUUID } from 'node:crypto';
 import type { Stats } from 'node:fs';
-import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import * as spaceFs from '../cluster/spaceFs.js';
+import { mkdirInRepo } from '../cluster/spaceFs.js';
+import { spaceTx } from '../cluster/spaceTx.js';
 import type { PageKind, TrashItemInfo, TrashKind, TrashListResponse, TrashRestoreResponse, User } from '../../shared/contracts.js';
 import { officeFormat } from '../../shared/contracts.js';
 import * as storage from '../storage.js';
-import { mkdirInRepo } from '../repoBoundary.js';
 import { parseNewPageMode } from '../../shared/newPageMode.js';
 import type { RestoredAccess, TrashPagePayload, TrashSpaceSnapshot } from '../storage.js';
 import * as store from '../auth/store.js';
@@ -40,7 +41,7 @@ import * as git from '../git.js';
 import * as gitSync from '../gitSync.js';
 import * as collab from '../collab.js';
 import { decodeScenePayload, extractScenePayload } from '../confluenceWhiteboard.js';
-import { query, queryOn, queryOne, withTransaction } from '../db/pool.js';
+import { query, queryOn, queryOne } from '../db/pool.js';
 import type { PoolClient } from 'pg';
 import { withSpaceLock } from '../db/redis.js';
 import { removeSpaceToken } from '../gitCredentials.js';
@@ -86,7 +87,7 @@ interface TrashRowJoined extends TrashRow {
 
 async function pathExists(p: string): Promise<boolean> {
   try {
-    await fs.access(p);
+    await spaceFs.access(p);
     return true;
   } catch {
     return false;
@@ -181,7 +182,7 @@ function ownedTrashPaths(row: Pick<TrashRow, 'trash_path' | 'kind' | 'orig_path'
 /** lstat that answers null only for a confirmed absence (ENOENT); any other error (EACCES, EIO) is rethrown. */
 async function lstatOrNull(p: string): Promise<Stats | null> {
   try {
-    return await fs.lstat(p);
+    return await spaceFs.lstat(p);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw err;
@@ -199,8 +200,8 @@ async function presentTrashPaths(owned: { main: string; sibling?: string }): Pro
 async function removeTrashFiles(row: TrashRow): Promise<void> {
   const owned = ownedTrashPaths(row);
   const { main, sibling } = await presentTrashPaths(owned);
-  if (sibling) await fs.rm(sibling, { recursive: true, force: true });
-  if (main) await fs.rm(main, { recursive: true, force: true });
+  if (sibling) await spaceFs.rm(sibling, { recursive: true, force: true });
+  if (main) await spaceFs.rm(main, { recursive: true, force: true });
   await cleanupEmptyTrashDirs(path.dirname(owned.main));
 }
 
@@ -211,8 +212,8 @@ function rereadRow(id: string): Promise<TrashRow | undefined> {
 
 /** The last step of a purge: the row goes, and with it, in one transaction, what is kept under the ids it holds. `sealFiles`: purgeFiles did not run. Returns the rows deleted. */
 async function deletePurgedRow(row: TrashRow, sealFiles = false): Promise<number> {
-  return withTransaction(async (client) => {
-    if (sealFiles) await sealFilesOfItem(row.id, queryOn(client));
+  return spaceTx(row.space_slug, async (client) => {
+    if (sealFiles) await sealFilesOfItem(row.space_slug, row.id);
     const deleted = (await client.query('DELETE FROM trash_items WHERE id = $1', [row.id])).rowCount ?? 0;
     if (deleted) {
       if (row.restoring) await restoring.dropInsertedRules(row.restoring, queryOn(client));
@@ -576,8 +577,8 @@ async function movePageItem(actor: User, row: TrashRow, space: string): Promise<
       : {}),
   };
   // The rules exist before the files do: no scan, commit or crash finds the content without them.
-  await withTransaction(async (client) => {
-    await sealTaken(space, row.id, queryOn(client));
+  await spaceTx(space, async (client) => {
+    await sealTaken(space, row.id);
     await insertMarkerRules(client, space, marker);
     await saveMarker(queryOn(client), row.id, marker);
   });
@@ -588,19 +589,19 @@ async function movePageItem(actor: User, row: TrashRow, space: string): Promise<
       console.error(`[trash] could not undo the restore of ${row.trash_path}, keeping its marker:`, err);
     });
   try {
-    await renameWithRecords(srcAbs, destAbs, fs.rename);
+    await renameWithRecords(srcAbs, destAbs, spaceFs.rename);
   } catch (err) {
     await undo();
     throw err;
   }
   if (srcChildDirAbs) {
     try {
-      await renameWithRecords(srcChildDirAbs, destChildDirAbsFor(destAbs, destRel), fs.rename);
+      await renameWithRecords(srcChildDirAbs, destChildDirAbsFor(destAbs, destRel), spaceFs.rename);
     } catch (err) {
       // Two renames are not atomic — put the file back in trash before
       // rethrowing so a partial restore never lands on disk (same
       // rollback shape as deletePage/movePage/renamePageSlug).
-      await renameWithRecords(destAbs, srcAbs, fs.rename);
+      await renameWithRecords(destAbs, srcAbs, spaceFs.rename);
       await undo();
       throw err;
     }
@@ -688,7 +689,7 @@ function humanizeSlug(slug: string): string {
 async function readFolioName(repoDirAbs: string, slug: string, rootPath: string, lightFootprint = false): Promise<string | undefined> {
   try {
     const file = await storage.resolveFolioMetaPath(repoDirAbs, slug, rootPath, lightFootprint);
-    const parsed = JSON.parse(await fs.readFile(file, 'utf8')) as { name?: unknown };
+    const parsed = JSON.parse(await spaceFs.readFile(file, 'utf8')) as { name?: unknown };
     return typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim() : undefined;
   } catch {
     return undefined;
@@ -784,13 +785,13 @@ async function restoreSpaceItem(actor: User, staleRow: TrashRow): Promise<TrashR
     let renamed = false;
     if ((await storage.spaceExists(slug)) || (await pathExists(restoreTargetFor(slug)))) {
       renamed = true;
-      await fs.mkdir(storage.REPOS_DIR, { recursive: true });
+      await spaceFs.mkdir(storage.REPOS_DIR, { recursive: true });
       for (let n = 1; ; n++) {
         slug = n === 1 ? `${origSlug}-restored` : `${origSlug}-restored-${n}`;
         if (await storage.isSpaceSlugTaken(slug)) continue;
         try {
           // Reserved like a creation reserves its slug (non-recursive mkdir): a check then a rename would let a creation take the same directory in between and later remove it with the restored content.
-          await fs.mkdir(path.join(storage.REPOS_DIR, slug));
+          await spaceFs.mkdir(path.join(storage.REPOS_DIR, slug));
           break;
         } catch (err) {
           if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
@@ -803,14 +804,14 @@ async function restoreSpaceItem(actor: User, staleRow: TrashRow): Promise<TrashR
     /** Gives the reservation back when nothing was moved in: rmdir only, so it can never remove content. */
     const releaseReservation = async () => {
       for (let dir = restoreTargetAbs; dir === repoDirAbs || dir.startsWith(repoDirAbs + path.sep); dir = path.dirname(dir)) {
-        await fs.rmdir(dir).catch(() => {});
+        await spaceFs.rmdir(dir).catch(() => {});
       }
     };
 
     const restore = async () => {
       // The reserved -restored slug was nobody's: a token under it is an orphan the restored space (which has its repoUrl) would inherit. Fail closed. origSlug's token is the space's own.
       if (renamed) await removeSpaceToken(slug);
-      await fs.mkdir(path.dirname(restoreTargetAbs), { recursive: true });
+      await spaceFs.mkdir(path.dirname(restoreTargetAbs), { recursive: true });
       const lightFootprint = snapshot?.lightFootprint === true;
       const marker: RestoringMarker = {
         version: 1,
@@ -827,11 +828,11 @@ async function restoreSpaceItem(actor: User, staleRow: TrashRow): Promise<TrashR
       };
       await saveMarker(query, item.id, marker);
       marked = true;
-      await fs.rename(srcAbs, restoreTargetAbs);
+      await spaceFs.rename(srcAbs, restoreTargetAbs);
       const scanIgnore = Array.isArray(snapshot?.scanIgnore) ? snapshot!.scanIgnore.filter((e): e is string => typeof e === 'string') : [];
       const name = snapshot?.name ?? (await readFolioName(repoDirAbs, origSlug, rootPath, lightFootprint)) ?? humanizeSlug(origSlug);
       // One transaction: a committed spaces row always has its page rules.
-      await withTransaction(async (client) => {
+      await spaceTx(slug, async (client) => {
         const run = queryOn(client);
         await client.query(
           `INSERT INTO spaces (slug, name, repo_url, branch, root_path, status, visibility, asset_mode, scan_ignore, light_footprint, agent_write_mode, new_page_mode)
@@ -861,7 +862,7 @@ async function restoreSpaceItem(actor: User, staleRow: TrashRow): Promise<TrashR
           );
         }
         // The members and the visibility are back, so the rules can be checked against them; the paths are relative to the content root and do not change.
-        await restoreFileRecords(slug, snapshot?.files, run);
+        await restoreFileRecords(slug, snapshot?.files);
         // The pages deleted from this space before it was deleted itself are this space's, whatever it is called now:
         // under the old name their rules would close nothing here, or close files of a new space that took it.
         if (slug !== origSlug) {

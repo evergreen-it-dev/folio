@@ -8,12 +8,12 @@
  */
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { readRepoTextFile } from './cluster/spaceFs.js';
 import { recordAudit } from './audit.js';
 import * as session from './auth/session.js';
 import { queryOne } from './db/pool.js';
 import { badRequest, forbidden, notFound } from './errors.js';
 import * as collab from './collab.js';
-import { readRepoTextFile } from './cluster/lateWrite.js';
 import { referencedFiles, requireSessionFileAccess, sourceReferences } from './fileAccess.js';
 import { releaseAdopted } from './fileAdoption.js';
 import * as fileOwners from './fileOwners.js';

@@ -1,6 +1,7 @@
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import JSZip from 'jszip';
+import * as spaceFs from '../cluster/spaceFs.js';
+import { readRepoBytes } from '../cluster/spaceFs.js';
 import * as collab from '../collab.js';
 import type { User } from '../../shared/contracts.js';
 import { filesLeftBehind, unindexedRestrictedIds, requireUnindexedFileAccess } from '../fileAccess.js';
@@ -8,7 +9,6 @@ import { HttpError } from '../errors.js';
 import * as pageAccess from '../pageAccess.js';
 import { SIDECAR_DIR, sidecarRelPath } from '../propsSidecar.js';
 import * as storage from '../storage.js';
-import { readRepoBytes } from '../cluster/lateWrite.js';
 import { assertInsideOwnRepo } from '../repoBoundary.js';
 
 export interface SpaceZip {
@@ -62,13 +62,13 @@ export async function buildSpaceZip(space: string, viewer: User): Promise<SpaceZ
   const zip = new JSZip();
 
   async function addDirectory(absDir: string, relDir: string): Promise<void> {
-    const names = (await fs.readdir(absDir)).sort((a, b) => a.localeCompare(b));
+    const names = (await spaceFs.readdir(absDir)).sort((a, b) => a.localeCompare(b));
     for (const name of names) {
       if (name === '.git') continue;
       const abs = path.join(absDir, name);
       const rel = relDir ? `${relDir}/${name}` : name;
       if (left.has(rel)) continue;
-      const stat = await fs.lstat(abs);
+      const stat = await spaceFs.lstat(abs);
       if (stat.isSymbolicLink()) continue;
       if (stat.isDirectory()) await addDirectory(abs, rel);
       else if (stat.isFile()) {

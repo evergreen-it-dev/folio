@@ -20,10 +20,10 @@
  * `description`, `image` / `cover`, `unlisted`. Never throws: any failure
  * leaves the caller with the plain shell.
  */
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import * as yamlModule from 'js-yaml';
-import { readRepoTextFile } from './cluster/lateWrite.js';
+import * as spaceFs from './cluster/spaceFs.js';
+import { readRepoTextFile } from './cluster/spaceFs.js';
 import { PUBLIC_SITE_PATH_PREFIX } from '../shared/contracts.js';
 import { loadYaml } from '../shared/yamlLimits.js';
 import type { PublicPageSeo, PublicSiteMeta } from './pageMeta.js';
@@ -96,7 +96,7 @@ export function seoFieldsFromMarkdown(raw: string): PageSeoFields {
 export async function pageSeoFields(entry: Pick<PageIndexEntry, 'absPath' | 'kind'>): Promise<PageSeoFields> {
   if (entry.kind !== 'doc') return { unlisted: false };
   try {
-    const st = await fs.lstat(entry.absPath);
+    const st = await spaceFs.lstat(entry.absPath);
     if (!st.isFile()) return { unlisted: false };
     const hit = fmCache.get(entry.absPath);
     if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.value;

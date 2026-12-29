@@ -24,11 +24,10 @@
  * collab.ts). SERVER-TABLES (this file) owns the canonical declaration;
  * collab.ts's copy is expected to be kept in sync with it by hand.
  */
+import { readRepoTextFileOptional } from '../cluster/spaceFs.js';
 import { withSpaceWrite } from '../spaceWrites.js';
-import fs from 'node:fs/promises';
 import { badRequest, notFound, pageSaving } from '../errors.js';
 import * as storage from '../storage.js';
-import { readRepoTextFileOptional } from '../cluster/lateWrite.js';
 import * as collab from '../collab.js';
 import { translitSlug } from '../translit.js';
 import {

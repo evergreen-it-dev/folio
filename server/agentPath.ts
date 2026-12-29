@@ -14,8 +14,8 @@
  * is just a dotfile some other feature already skips, not this folder.
  */
 
-import { realpath } from 'node:fs/promises';
 import * as path from 'node:path';
+import { realpath } from './cluster/spaceFs.js';
 import { AGENT_FOLDER } from '../shared/contracts.js';
 
 export { AGENT_FOLDER };

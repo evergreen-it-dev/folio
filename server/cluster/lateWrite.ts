@@ -12,7 +12,8 @@
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { getPool, query, queryOne, withTransaction } from '../db/pool.js';
+// On the pool, never on a caller's transaction: what is recorded about a write is committed before the file changes.
+import { getPool, poolQuery as query, poolQueryOne as queryOne, withTransaction } from '../db/pool.js';
 import { assertInsideOwnRepo, isInsideOwnRepo, isOwnPath, openInOwnRepo, readInOwnRepo } from '../repoBoundary.js';
 import { REPOS_DIR } from '../reposDir.js';
 import { isAtomicTempName, notifyRepoPathMutation, rawWriteFileAtomic, registerRepoWriteHook, type RepoWriteHook } from '../atomicWrite.js';
