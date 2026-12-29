@@ -72,7 +72,11 @@ export interface TrashRow {
   children_count: number;
   /** kind='space': the full snapshot; any other kind: the page access rules the item carries (see ./access.ts); null when it carries none. */
   payload: (TrashPagePayload & Partial<TrashSpaceSnapshot>) | null;
-  /** A restore in progress (./restoring.ts). */
+  /**
+   * A restore in progress (./restoring.ts). A purge leaves the item alone while any of its content is in the trash or at
+   * its destination, when it is a space whose restore already registered it again, and when the marker or the disk
+   * cannot be read (restoreBlocksPurge).
+   */
   restoring?: RestoringMarker | null;
 }
 
@@ -210,7 +214,10 @@ async function deletePurgedRow(row: TrashRow, sealFiles = false): Promise<number
   return withTransaction(async (client) => {
     if (sealFiles) await sealFilesOfItem(row.id, queryOn(client));
     const deleted = (await client.query('DELETE FROM trash_items WHERE id = $1', [row.id])).rowCount ?? 0;
-    if (deleted) await dropRulesOfPurgedItem(row, queryOn(client));
+    if (deleted) {
+      if (row.restoring) await restoring.dropInsertedRules(row.restoring, queryOn(client));
+      await dropRulesOfPurgedItem(row, queryOn(client));
+    }
     return deleted;
   });
 }
@@ -234,7 +241,7 @@ async function purgeDeletedSpaceLeftovers(spaceRow: TrashRow): Promise<number> {
   ]);
   let removed = 0;
   for (const row of leftovers) {
-    if (await restoreHasArrived(row)) continue;
+    if (await restoring.restoreBlocksPurge(row)) continue;
     try {
       await removeTrashFiles(row);
     } catch (err) {
@@ -261,7 +268,7 @@ async function purgeRows(rows: TrashRow[], label: string): Promise<number> {
     removed += await withSpaceLock(stale.space_slug, async () => {
       const row = await rereadRow(stale.id);
       if (!row) return 0;
-      if (await restoreHasArrived(row)) return 0;
+      if (await restoring.restoreBlocksPurge(row)) return 0;
       try {
         await removeTrashFiles(row);
       } catch (err) {
@@ -276,12 +283,6 @@ async function purgeRows(rows: TrashRow[], label: string): Promise<number> {
     });
   }
   return removed;
-}
-
-/** An unfinished restore whose content is at its destination: the item's files, rules and row must all stay. */
-async function restoreHasArrived(row: TrashRow): Promise<boolean> {
-  if (!row.restoring) return false;
-  return (await restoring.stateOf({ ...row, restoring: row.restoring })) === 'arrived';
 }
 
 // ---------------------------------------------------------------------------
@@ -979,7 +980,7 @@ export async function purgeTrashItem(actor: User, id: string, viaToken: boolean)
   await withSpaceLock(visible.space_slug, async () => {
     const row = await rereadRow(visible.id);
     if (!row) throw notFound('trash item');
-    if (await restoreHasArrived(row)) throw conflict('a restore of this item is not finished: restore it first');
+    if (await restoring.restoreBlocksPurge(row)) throw conflict('a restore of this item is not finished: restore it first');
     await removeTrashFiles(row);
     await forgetPurgedSpaceToken(row);
     await purgeFiles(row);

@@ -915,8 +915,15 @@ without their access rules.
   `emptyTrash`, the retention purge) removes every path the row owns
   (`ownedTrashPaths`: the main path and a leaf page's same-named children
   directory, the directory first), then deletes the row; a failed removal is
-  logged and the row stays. The self-heal in `requireTrashContent` drops a row
-  only when every owned path is confirmed gone (`ENOENT`).
+  logged and the row stays. A purge leaves an item with an unfinished restore
+  (`trash_items.restoring`) alone while its main file or its children directory
+  is still in the trash or at the destination, when it is a space whose restore
+  already registered it again, and when the marker or the disk cannot be read
+  (`restoreBlocksPurge`).
+  Only an item confirmed gone from all of these places is purged, with the
+  access rules its restore had inserted for pages that are not indexed. The
+  self-heal in `requireTrashContent` drops a row only when every owned path is
+  confirmed gone (`ENOENT`).
 - Locks: a restore or a purge takes `withSpaceLock` on the row's space once
   and re-reads the row under it; `emptyTrash` and the retention purge lock row
   by row, so a long purge never outlives the lock's 10 s TTL.
