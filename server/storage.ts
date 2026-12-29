@@ -5422,8 +5422,9 @@ export async function writeTableDoc(id: string, doc: TableDoc, entryHint?: PageI
     if (entry.kind !== 'table') throw badRequest('page is not a data table');
     const prev = await lateWrite.readRepoTextFile(entry.absPath);
     if (entry !== entryHint) return writeLockedTable(entry, doc, prev);
-    // Same check as writeLockedDocBody: the remembered path may be another table's by now.
-    if (parseStoredTable(prev).meta.id !== doc.meta.id) throw conflict('the file at the remembered path is not this table any more; not overwriting it');
+    // Same check as readBoardFile: the remembered path may be another table's by now, and a table whose id is in the
+    // index only (INDEX_ONLY_ID_RE) cannot be told from another one by its file, so it is refused as well.
+    if (parseStoredTable(prev).meta.id !== entry.id) throw conflict('the file at the remembered path is not this table any more; not overwriting it');
     // The remembered entry may be older than the last change of the page's order or icon; the file is not.
     return writeLockedTable({ ...entry, ...tablePageFieldsOf(prev) }, doc, prev, true);
   });

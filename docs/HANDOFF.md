@@ -330,8 +330,8 @@ it are dropped until it reloads.
   Only with `FOLIO_CLUSTER_MODE=off`: in `hot-standby` a guarded write needs
   PostgreSQL (`page_inflight_writes`), so the file waits and the state stays in
   memory. The file also waits for the database when a guest may be writing in the
-  document or table (`mayHaveGuest`), and for a board whose id is in the index
-  only (its file cannot prove whose it is).
+  document or table (`mayHaveGuest`), and for a table or board whose id is in
+  the index only (its file cannot prove whose it is).
   A kept state whose file was written without its index update carries
   `indexBehind`, and the room that resumes it redoes the update. An update that
   fails again stays owed: the state is kept, and for a document or a table the

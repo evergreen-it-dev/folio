@@ -772,6 +772,43 @@ describe('persist order, the owner review', () => {
       expect(kinds.board.inFile(await fileText(absPath))).toEqual(['a', 'b']);
     });
 
+    /** A copy of a table's file, as git may bring it: the id inside is another page's, so this page has its id in the index only. */
+    async function copiedTable(name: string): Promise<{ copy: storage.PageIndexEntry; source: storage.PageIndexEntry }> {
+      const source = await storage.requireEntry(await kinds.table.create(`Source of ${name}`));
+      const file = `${name}.table.md`;
+      await fs.copyFile(source.absPath, path.join(path.dirname(source.absPath), file));
+      await storage.scanSpace(space);
+      const id = (await storage.getEntryIdByExactPath(space, file))!;
+      expect(id).toMatch(/^table-[0-9a-f]{24}$/);
+      return { copy: await storage.requireEntry(id), source };
+    }
+
+    it('a table with its id in the index only does not overwrite the original moved into its path', async () => {
+      const { copy, source } = await copiedTable('outage-reused-table');
+      const room = await liveRoom(copy.id);
+      await storage.deletePage(copy.id, null, allowDelete);
+      await fs.rename(source.absPath, copy.absPath);
+      await storage.scanSpace(space);
+      const original = await fileText(copy.absPath);
+      kinds.table.edit(room);
+      cutDatabase(/./, { from: true });
+      await closeRoom(copy.id);
+      expect(await fileText(copy.absPath)).toBe(original);
+      restoreDatabase();
+    });
+
+    it('a table with its id in the index only waits for the database, then its edit is saved', async () => {
+      const { copy } = await copiedTable('outage-copied-table');
+      const before = await fileText(copy.absPath);
+      kinds.table.edit(await liveRoom(copy.id));
+      cutDatabase(/./, { from: true });
+      await closeRoom(copy.id);
+      expect(await fileText(copy.absPath)).toBe(before);
+      restoreDatabase();
+      await collab.retryKeptStates();
+      expect(kinds.table.inFile(await fileText(copy.absPath))).toEqual(['typed in the outage', 'va']);
+    });
+
     it.each([documents, ...both])('$kind: opening the page again redoes its index, with no edit and before any retry', async ({ kind, create, edit }) => {
       const id = await create(`Outage Reopen ${kind}`);
       const room = await liveRoom(id);
