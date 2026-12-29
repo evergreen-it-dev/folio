@@ -1338,7 +1338,6 @@ export function registerRoutes(app: FastifyInstance): void {
         // icon/cover/order-only update (round 5 picker; round 22 tree "Up/Down"):
         // body untouched, immediate persist — neither icon/cover nor order is part of
         // the Yjs body, so none of this would otherwise ever flow through write-back.
-        collab.requireSpaceNotPaused(entry.space);
         await storage.setDocMetadata(entry, body);
         gitSync.noteActivity(entry.space);
         return storage.toPageMeta(await storage.requireEntry(id));

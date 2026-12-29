@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import { isInsideOwnRepo } from '../repoBoundary.js';
 import { query, queryOne, withTransaction } from '../db/pool.js';
 import * as propsSidecar from '../propsSidecar.js';
+import { notifyRepoPathMutation } from '../atomicWrite.js';
 import { renameWithRecords } from '../fileLifecycle.js';
 import { REPOS_DIR } from '../reposDir.js';
 import type { PageAccessRule } from '../storage.js';
@@ -147,8 +148,14 @@ async function takeBack(row: RestoringRow): Promise<SettleOutcome> {
   const main = trashPathAbs(row.trash_path);
   if (await exists(main)) return 'conflict';
   try {
+    const repoItem = reposPath(row.restoring.item);
     await fs.mkdir(path.dirname(main), { recursive: true });
-    await renameWithRecords(reposPath(row.restoring.item), main, fs.rename);
+    notifyRepoPathMutation(repoItem);
+    try {
+      await renameWithRecords(repoItem, main, fs.rename);
+    } finally {
+      notifyRepoPathMutation(repoItem);
+    }
   } catch (err) {
     // eslint-disable-next-line no-console
     console.error(`[trash] could not move ${row.restoring.item} back to the trash:`, err);
@@ -171,8 +178,14 @@ async function settleLocked(row: RestoringRow): Promise<SettleOutcome> {
     }
     if (state === 'arrived') {
       const back = trashPathAbs(row.trash_path);
+      const repoItem = reposPath(marker.item);
       await fs.mkdir(path.dirname(back), { recursive: true });
-      await fs.rename(reposPath(marker.item), back);
+      notifyRepoPathMutation(repoItem);
+      try {
+        await fs.rename(repoItem, back);
+      } finally {
+        notifyRepoPathMutation(repoItem);
+      }
     }
     await releaseReservation(marker);
     await forget(row);
@@ -191,7 +204,12 @@ async function settleLocked(row: RestoringRow): Promise<SettleOutcome> {
       // Never overwrite, never through a link out of the space: the item goes back to the trash as a whole, to be restored under a free name.
       if ((await exists(to)) || !(await isInsideOwnRepo(to))) return takeBack(row);
       await fs.mkdir(path.dirname(to), { recursive: true });
-      await renameWithRecords(from, to, fs.rename);
+      notifyRepoPathMutation(to);
+      try {
+        await renameWithRecords(from, to, fs.rename);
+      } finally {
+        notifyRepoPathMutation(to);
+      }
     }
   }
   await writeSidecars(marker);

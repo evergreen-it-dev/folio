@@ -573,7 +573,16 @@ async function updateEmbeddedProperties(entry: PageIndexEntry, body: UpdatePageP
       throw err;
     }
   });
-  if (written) await pageIndex.reindexSavedPage({ id: current.id, space: current.space, relPath: current.relPath }, '', own);
+  if (written) {
+    try {
+      if (!(await pageIndex.reindexSavedPage({ id: current.id, space: current.space, relPath: current.relPath }, '', own))) {
+        storage.markPageMetaStale(current.space, current.id);
+      }
+    } catch (err) {
+      storage.markSpaceNeedsScan(current.space);
+      throw err;
+    }
+  }
   return { response: await readPageProperties(current, roleCanEdit), written, keys: written ? keys : [] };
 }
 
@@ -600,8 +609,15 @@ async function updateSidecarProperties(entry: PageIndexEntry, body: UpdatePagePr
     return next;
   });
   if (written) {
-    await query('UPDATE pages_index SET updated_at = $2 WHERE id = $1', [entry.id, new Date().toISOString()]);
-    await storage.reindexSidecarProperties(entry, data);
+    try {
+      await query('UPDATE pages_index SET updated_at = $2 WHERE id = $1', [entry.id, new Date().toISOString()]);
+      if (!(await storage.reindexSidecarProperties(entry, data))) {
+        storage.markPageMetaStale(entry.space, entry.id);
+      }
+    } catch (err) {
+      storage.markSpaceNeedsScan(entry.space);
+      throw err;
+    }
   }
   return { response: await readPageProperties(entry, roleCanEdit), written, keys: written ? keys : [] };
 }

@@ -298,6 +298,53 @@ describe('nothing below a restricted page is open between index writes', { timeo
     expect(await leaks(other)).toEqual([]);
   });
 
+  it('files of a copy that is frozen while it still holds its lock are indexed closed by another pod', async () => {
+    const space = await makeSpace();
+    await subtree(space);
+    const other = await makeSpace();
+    // What the frozen pod left: rules and files, nothing indexed, its lock held on a connection that stays open.
+    const token = `frozen${count}`;
+    const files = ['vault.md', 'vault/inner.md', 'vault/inner/deep.md'];
+    for (const [n, rel] of files.entries()) {
+      await query(`INSERT INTO page_access (page_id, owner_id, space_slug, last_path) VALUES ($1, $2, $3, $4)`, [`copying-${token}-${n}`, owner.id, other, rel]);
+      const to = path.join(storage.getSpaceDir(other), rel);
+      await fs.mkdir(path.dirname(to), { recursive: true });
+      await fs.copyFile(path.join(storage.getSpaceDir(space), rel), to);
+    }
+    const release = await storage.lockCopy(token);
+    try {
+      const seen = watch(other);
+      await storage.scanSpaceForBoot(other);
+      expect([...seen]).toEqual([]);
+      await expectClosed(other, 3);
+      // Only the owner of the lock, or its end, retires the temporary rules.
+      expect(await holdsIn(other)).toEqual([...files].sort());
+    } finally {
+      await release();
+    }
+    await storage.scanSpace(other);
+    expect(await holdsIn(other)).toEqual([]);
+    await expectClosed(other, 3);
+  });
+
+  it('a full scan while a copy has its files on disk shows none of them, and the copy completes', async () => {
+    const space = await makeSpace();
+    const { root } = await subtree(space);
+    const other = await makeSpace();
+    const real = lateWrite.copyRepoPath;
+    let during: string[] | undefined;
+    vi.spyOn(lateWrite, 'copyRepoPath').mockImplementation(async (from, to, opts) => {
+      await real(from, to, opts);
+      await storage.scanSpace(other);
+      during = await leaks(other);
+    });
+    const copy = await storage.copyPage(root.id, other, '', undefined, true, await scopeFor(root.id));
+    expect(during).toEqual([]);
+    expect(await holdsIn(other)).toEqual([]);
+    await expectClosed(other, 3);
+    expect((await storage.requireEntry(copy.id)).relPath).toBe('vault.md');
+  });
+
   /** A page that never indexes, with a child that arrives on disk; returns the child's path. */
   async function brokenWithNewChild(space: string) {
     const broken = await doc(space, '', 'Broken');

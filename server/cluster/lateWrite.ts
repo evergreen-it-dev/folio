@@ -15,7 +15,7 @@ import * as path from 'node:path';
 import { getPool, query, queryOne, withTransaction } from '../db/pool.js';
 import { assertInsideOwnRepo, isInsideOwnRepo, isOwnPath, openInOwnRepo, readInOwnRepo } from '../repoBoundary.js';
 import { REPOS_DIR } from '../reposDir.js';
-import { isAtomicTempName, rawWriteFileAtomic, registerRepoWriteHook, type RepoWriteHook } from '../atomicWrite.js';
+import { isAtomicTempName, notifyRepoPathMutation, rawWriteFileAtomic, registerRepoWriteHook, type RepoWriteHook } from '../atomicWrite.js';
 import { badRequest, pageSaving } from '../errors.js';
 import * as cluster from './index.js';
 import type { HeldLease } from './index.js';
@@ -447,40 +447,45 @@ async function listLeafFiles(abs: string): Promise<string[]> {
 /** Deletes a file or directory under data/repos (force; recursive for a directory). Records tombstones in cluster mode. */
 export async function removeRepoPath(abs: string): Promise<void> {
   await assertInsideOwnRepo(path.dirname(abs)); // a link itself is removed, never followed; its parents must not lead out
-  if (!cluster.isClusterMode() || !isUnderOrEqualRepoRoot(abs)) {
-    await fs.rm(abs, { recursive: true, force: true });
-    return;
-  }
-  const leaves = (await listLeafFiles(abs)).map((a) => ({ abs: a, loc: resolveRepoRelPath(a) })).filter((l): l is { abs: string; loc: RepoLoc } => l.loc !== null);
-  await withLateWritePathLock(
-    leaves.map((l) => l.loc),
-    async () => {
-      const lease = requireLease();
-      // Under the lock: repair & baseline any pre-cluster file before deleting, and skip a leaf deleted meanwhile.
-      const present: typeof leaves = [];
-      for (const l of leaves) {
-        if ((await fs.lstat(l.abs).catch(() => null))?.isFile()) {
-          const disk = await repairAndBaseline(l.loc, l.abs, lease);
-          if (disk !== null) present.push(l);
+  notifyRepoPathMutation(abs);
+  try {
+    if (!cluster.isClusterMode() || !isUnderOrEqualRepoRoot(abs)) {
+      await fs.rm(abs, { recursive: true, force: true });
+      return;
+    }
+    const leaves = (await listLeafFiles(abs)).map((a) => ({ abs: a, loc: resolveRepoRelPath(a) })).filter((l): l is { abs: string; loc: RepoLoc } => l.loc !== null);
+    await withLateWritePathLock(
+      leaves.map((l) => l.loc),
+      async () => {
+        const lease = requireLease();
+        // Under the lock: repair & baseline any pre-cluster file before deleting, and skip a leaf deleted meanwhile.
+        const present: typeof leaves = [];
+        for (const l of leaves) {
+          if ((await fs.lstat(l.abs).catch(() => null))?.isFile()) {
+            const disk = await repairAndBaseline(l.loc, l.abs, lease);
+            if (disk !== null) present.push(l);
+          }
         }
-      }
-      const ids = await insertInflight(present.map((l) => ({ ...l.loc, op: 'unlink' as const, sha: '' })), lease);
-      if (!ids) lost('lease lost before repo file delete');
-      const idList = [...ids.values()];
-      try {
-        await fs.rm(abs, { recursive: true, force: true });
-      } catch (err) {
-        await deleteInflightIfLive(idList, lease).catch(() => undefined);
-        throw err;
-      }
-      await commitOrQueue(
-        present.map((l) => ({ ...l.loc, sha: '', content: null, tombstone: true, inflightId: ids.get(`${l.loc.spaceSlug}\0${l.loc.relPath}\0unlink`) ?? null })),
-        idList,
-        lease,
-        'lease lost during repo file delete',
-      );
-    },
-  );
+        const ids = await insertInflight(present.map((l) => ({ ...l.loc, op: 'unlink' as const, sha: '' })), lease);
+        if (!ids) lost('lease lost before repo file delete');
+        const idList = [...ids.values()];
+        try {
+          await fs.rm(abs, { recursive: true, force: true });
+        } catch (err) {
+          await deleteInflightIfLive(idList, lease).catch(() => undefined);
+          throw err;
+        }
+        await commitOrQueue(
+          present.map((l) => ({ ...l.loc, sha: '', content: null, tombstone: true, inflightId: ids.get(`${l.loc.spaceSlug}\0${l.loc.relPath}\0unlink`) ?? null })),
+          idList,
+          lease,
+          'lease lost during repo file delete',
+        );
+      },
+    );
+  } finally {
+    notifyRepoPathMutation(abs);
+  }
 }
 
 /**
@@ -491,55 +496,62 @@ export async function renameRepoPath(fromAbs: string, toAbs: string): Promise<vo
   // Folio's own copies of restricted files, set aside in `.git/folio-held` during a merge, come back from there.
   if (!/\/\.git\/folio-held(\/|$)/.test(path.dirname(fromAbs).split(path.sep).join('/'))) await assertInsideOwnRepo(path.dirname(fromAbs));
   await assertInsideOwnRepo(path.dirname(toAbs));
-  const fromTracked = isUnderOrEqualRepoRoot(fromAbs);
-  const toTracked = isUnderOrEqualRepoRoot(toAbs);
-  if (!cluster.isClusterMode() || (!fromTracked && !toTracked)) {
-    await fs.rename(fromAbs, toAbs);
-    return;
-  }
-  const leaves = await listLeafFiles(fromAbs);
-  const moves = leaves.map((src) => {
-    const dest = path.join(toAbs, path.relative(fromAbs, src));
-    return { src, dest, from: fromTracked ? resolveRepoRelPath(src) : null, to: toTracked ? resolveRepoRelPath(dest) : null };
-  });
-  const locs = moves.flatMap((m) => [m.from, m.to].filter((l): l is RepoLoc => l !== null));
-  await withLateWritePathLock(locs, async () => {
-    const lease = requireLease();
-    // Repair and baseline tracked sources (and any pre-existing tracked destination) BEFORE moving them.
-    const liveMoves: typeof moves = [];
-    const bytesOf = new Map<string, Buffer>();
-    for (const m of moves) {
-      const bytes = m.from ? await repairAndBaseline(m.from, m.src, lease) : await readIfExists(m.src);
-      if (bytes === null) continue; // phantom stale file removed by repairInner
-      if (m.to) await repairAndBaseline(m.to, m.dest, lease);
-      liveMoves.push(m);
-      if (m.to) bytesOf.set(m.src, bytes);
-    }
-    const rows: InflightInput[] = [];
-    for (const m of liveMoves) {
-      if (m.from) rows.push({ ...m.from, op: 'rename_from', sha: '' });
-      if (m.to) rows.push({ ...m.to, source: m.from ?? undefined, op: 'write', sha: sha256Hex(bytesOf.get(m.src)!) });
-    }
-    const ids = await insertInflight(rows, lease);
-    if (!ids) lost('lease lost before repo rename');
-    const idList = [...ids.values()];
-    try {
+  notifyRepoPathMutation(fromAbs);
+  notifyRepoPathMutation(toAbs);
+  try {
+    const fromTracked = isUnderOrEqualRepoRoot(fromAbs);
+    const toTracked = isUnderOrEqualRepoRoot(toAbs);
+    if (!cluster.isClusterMode() || (!fromTracked && !toTracked)) {
       await fs.rename(fromAbs, toAbs);
-    } catch (err) {
-      await deleteInflightIfLive(idList, lease).catch(() => undefined);
-      throw err;
+      return;
     }
-    const gens = new Map<string, GenerationInput>();
-    for (const m of liveMoves) {
-      if (m.from) gens.set(keyOf(m.from), { ...m.from, sha: '', content: null, tombstone: true, inflightId: ids.get(`${keyOf(m.from)}\0rename_from`) ?? null });
-    }
-    for (const m of liveMoves) {
-      if (!m.to) continue;
-      const bytes = bytesOf.get(m.src)!;
-      gens.set(keyOf(m.to), { ...m.to, sha: sha256Hex(bytes), content: bytes.byteLength <= MAX_LOSSLESS_GENERATION_BYTES ? bytes : null, tombstone: false, inflightId: ids.get(`${keyOf(m.to)}\0write`) ?? null });
-    }
-    await commitOrQueue([...gens.values()], idList, lease, 'lease lost during repo rename');
-  });
+    const leaves = await listLeafFiles(fromAbs);
+    const moves = leaves.map((src) => {
+      const dest = path.join(toAbs, path.relative(fromAbs, src));
+      return { src, dest, from: fromTracked ? resolveRepoRelPath(src) : null, to: toTracked ? resolveRepoRelPath(dest) : null };
+    });
+    const locs = moves.flatMap((m) => [m.from, m.to].filter((l): l is RepoLoc => l !== null));
+    await withLateWritePathLock(locs, async () => {
+      const lease = requireLease();
+      // Repair and baseline tracked sources (and any pre-existing tracked destination) BEFORE moving them.
+      const liveMoves: typeof moves = [];
+      const bytesOf = new Map<string, Buffer>();
+      for (const m of moves) {
+        const bytes = m.from ? await repairAndBaseline(m.from, m.src, lease) : await readIfExists(m.src);
+        if (bytes === null) continue; // phantom stale file removed by repairInner
+        if (m.to) await repairAndBaseline(m.to, m.dest, lease);
+        liveMoves.push(m);
+        if (m.to) bytesOf.set(m.src, bytes);
+      }
+      const rows: InflightInput[] = [];
+      for (const m of liveMoves) {
+        if (m.from) rows.push({ ...m.from, op: 'rename_from', sha: '' });
+        if (m.to) rows.push({ ...m.to, source: m.from ?? undefined, op: 'write', sha: sha256Hex(bytesOf.get(m.src)!) });
+      }
+      const ids = await insertInflight(rows, lease);
+      if (!ids) lost('lease lost before repo rename');
+      const idList = [...ids.values()];
+      try {
+        await fs.rename(fromAbs, toAbs);
+      } catch (err) {
+        await deleteInflightIfLive(idList, lease).catch(() => undefined);
+        throw err;
+      }
+      const gens = new Map<string, GenerationInput>();
+      for (const m of liveMoves) {
+        if (m.from) gens.set(keyOf(m.from), { ...m.from, sha: '', content: null, tombstone: true, inflightId: ids.get(`${keyOf(m.from)}\0rename_from`) ?? null });
+      }
+      for (const m of liveMoves) {
+        if (!m.to) continue;
+        const bytes = bytesOf.get(m.src)!;
+        gens.set(keyOf(m.to), { ...m.to, sha: sha256Hex(bytes), content: bytes.byteLength <= MAX_LOSSLESS_GENERATION_BYTES ? bytes : null, tombstone: false, inflightId: ids.get(`${keyOf(m.to)}\0write`) ?? null });
+      }
+      await commitOrQueue([...gens.values()], idList, lease, 'lease lost during repo rename');
+    });
+  } finally {
+    notifyRepoPathMutation(fromAbs);
+    notifyRepoPathMutation(toAbs);
+  }
 }
 
 type CopyFilter = (src: string, dest: string) => boolean | Promise<boolean>;
@@ -592,20 +604,25 @@ export async function copyRepoPath(fromAbs: string, toAbs: string, opts: { filte
 export async function replaceRepoDir(stagingAbs: string, targetAbs: string, oldAbs: string): Promise<void> {
   await assertInsideOwnRepo(path.dirname(targetAbs));
   const swap = async () => {
-    let hadOld = false;
+    notifyRepoPathMutation(targetAbs);
     try {
-      await fs.rename(targetAbs, oldAbs);
-      hadOld = true;
-    } catch (err) {
-      if (!isEnoent(err)) throw err;
+      let hadOld = false;
+      try {
+        await fs.rename(targetAbs, oldAbs);
+        hadOld = true;
+      } catch (err) {
+        if (!isEnoent(err)) throw err;
+      }
+      try {
+        await fs.rename(stagingAbs, targetAbs);
+      } catch (err) {
+        if (hadOld) await fs.rename(oldAbs, targetAbs).catch(() => {});
+        throw err;
+      }
+      if (hadOld) await fs.rm(oldAbs, { recursive: true, force: true }).catch(() => {});
+    } finally {
+      notifyRepoPathMutation(targetAbs);
     }
-    try {
-      await fs.rename(stagingAbs, targetAbs);
-    } catch (err) {
-      if (hadOld) await fs.rename(oldAbs, targetAbs).catch(() => {});
-      throw err;
-    }
-    if (hadOld) await fs.rm(oldAbs, { recursive: true, force: true }).catch(() => {});
   };
   if (!cluster.isClusterMode() || !isUnderOrEqualRepoRoot(targetAbs)) {
     await swap();

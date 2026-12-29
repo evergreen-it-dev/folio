@@ -4,7 +4,7 @@ The current state of Folio, for whoever picks the work up next — a person or
 an agent. It describes what exists now. It is rewritten with every public
 update rather than appended to, so there is no history to dig through.
 
-Version: **0.4.17**.
+Version: **0.4.20**.
 
 ## What Folio is
 
@@ -330,8 +330,26 @@ it are dropped until it reloads.
   migration runner lifts it for its own connection, and deleting a space raises
   it for its one cascading statement. Taking the version from Git
   (`resetSpaceToRemote`) flushes every room, closing ones included, then pauses
-  the saves of the space (`withSpaceSavesPaused`), and so does the fetch and merge
-  of a sync (`performSync`): a live room's save is refused and retried after; a
+  the saves of the space (`withSpaceSavesPaused`), and so does the merge of a
+  sync (`performSync`) when the fetch brings new remote commits or the space
+  has not yet completed a clean full scan in this process (`isSpaceFullyScanned`
+  in `storage.ts`, cleared on boot, cluster fence, at the start of every full
+  or scoped scan, before a merge, reset or conflict resolution, and after a
+  page write, move, rename, delete, copy, upload or import that failed
+  (a direct write refused with a 4xx keeps it), and set only when a scan finishes with zero failed, withheld,
+  unread-directory or skipped files and without overlapping another scan or a
+  concurrent repo mutation; overlapping or failed work also marks affected
+  pages and link resolution stale so the next scan refreshes them even if file
+  stats match). When `isSpaceFullyScanned(space)` is true (the last full scan
+  is under 30 minutes old), `origin/<branch>` is already an ancestor of `HEAD`
+  and no merge is in progress, a background `performSync` skips the pause and
+  rescan while still retrying held-back rooms and settling, committing and
+  pushing edits made during the fetch. "Sync now" never skips them, which is
+  how files changed directly in `data/repos` get into the index at once; a
+  background sync reads them within half an hour. The scan is skipped, never
+  run without the pause: a full scan ends by deleting the rows of files it did
+  not see, a page created meanwhile included. During the pause a live room's
+  save is refused and retried after; a
   room that closes during the pause stores only its snapshot (no pending hash,
   no file), so its next open finds the reset or merged file matching none of its
   hashes, takes it as an outside edit, and keeps the room text in the backup.
@@ -900,7 +918,31 @@ without their access rules.
   out `waitMs` and fails with `503`. It always takes an in-process FIFO mutex
   per space (`server/spaceLock.ts`), then the Redis lock when Redis is ready,
   within the same `waitMs` budget; a wait timeout or a Redis error answers
-  `503` and never runs the change unlocked. `withGitSpaceLock` keeps its own
+  `503` and never runs the change unlocked. While a Git merge or reset pauses
+  a space (`server/spaceWrites.ts`), `withSpaceWrite`, `withSpaceLock` (before
+  taking the local mutex, honoring an explicit `waitMs` or defaulting to 3 s),
+  `withDirectPageWrite` and `setDocMetadata` (before taking `withDocFileLock`,
+  re-reading the index entry inside the lock afterwards) wait up to
+  `DEFAULT_PAUSE_WAIT_MS` (3 s) for the pause to end before throwing `503`
+  `page_saving`; writes already queued on `withDocFileLock` or the space mutex
+  when a pause starts still fail immediately with `503` rather than holding the
+  lock across the merge, nested work of an admitted write never waits, and a
+  cluster fence or lease release wakes all paused waiters immediately
+  (`abortPausedSpaceWaits`). Link rewrites after a rename or move
+  (`rewriteDocLinks`) wait before reading, unless the page is open (its room
+  takes the change during a pause), and pass `baseRevision` on the first
+  two attempts, then fall back to an atomic `changeDocBody` transform so
+  neither a merge nor continuous live typing is lost or fails the rewrite with
+  `409` on normal pages. On a page with guest link notes or a guest present,
+  the fallback never rewrites text that changed since `rewritingLinks` ran: it
+  retries, and gives up after five conflicting attempts rather than rewriting
+  un-tracked text. A page whose links could not be rewritten is logged; the
+  other pages and the commit of the move go on. A write of the whole
+  content that does not check what it replaces (a body without `baseRevision`,
+  `writeBoardSvg`, `writeFormDoc`) does not wait: it would replace what the
+  merge brought, so it answers `503` at once. Whatever runs under `withSpaceLock` reads its index entry inside
+  the lock: the wait may have spanned a merge that moved the file.
+  `withGitSpaceLock` keeps its own
   queue, so a merge can drain a writer that holds the mutex.
 - Backfill: a `<stamp>/<space>` directory that any row covers is skipped
   whole; a leaf file next to a directory of its stem is one item; a directory

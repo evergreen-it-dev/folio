@@ -40,7 +40,7 @@ open the app's settings before the first start and set it.
 
 ## Update
 
-Change the image tag (`v0.4.17`) to the new release in the app's settings, or
+Change the image tag (`v0.4.19`) to the new release in the app's settings, or
 install the newer store version. The database migrates itself on start.
 
 ## Backup

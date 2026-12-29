@@ -250,76 +250,87 @@ export async function performSync(space: string, requestedBy?: GitIdentity): Pro
         // A fetch only brings objects in: the working tree is not touched, so the rooms keep saving while it runs,
         // and what they saved meanwhile is settled and committed once more before the merge.
         await git.fetch(dir, branch, askpass, space);
-        roomBases = await collab.settleRoomsForSync(space);
-        // No room save writes a file of this space while the merge rewrites them: a room closing meanwhile would put its
-        // pre-merge text over the merge result. A room closing then stores only its snapshot, and the merge is applied to
-        // its state like to an open room's; it is saved once the pause is over (collab.withSpaceSavesPaused).
-        const closed = new Map<string, YDoc>();
-        const reconciled = new Set<string>();
-        // Pages the merge touched and the merge could not be applied to (a failing `git show`, say).
-        const failed = new Set<string>();
-        let preMerge: string;
-        let conflict: boolean;
-        let kept = new Set<string>();
-        try {
-          ({ conflict, preMerge } = await collab.withSpaceSavesPaused(space, async () => {
-            // Include direct edits admitted while fetching. A dirty working tree here
-            // could otherwise make Git refuse to merge a file we have just edited.
-            await commitVerified(space, dir, 'folio:update', actor);
-            assertLease();
-            const base = await git.headSha(dir);
-            const merge = await git.mergeFetchedRemote(dir, branch, askpass, space);
-            kept = await settleRestrictedCollisions(space, dir, merge.collisions);
-            // What the remote brought is legitimate content: a later stale write is repaired to it, not to the old bytes.
-            if (cluster.isClusterMode()) await lateWrite.recordExternalPaths(space, (await git.filesChangedBetween(dir, base, 'HEAD')).filter((p) => !kept.has(p)));
-            if (merge.conflict) {
-              // Remember every conflicted path durably BEFORE the commit below
-              // clears git's unmerged index entries: deletion and binary conflicts
-              // leave no text markers, so without the ledger the next sync would
-              // read the clone as clean and push the unresolved merge.
-              await git.recordMergeConflicts(dir);
-              await git.commitConflictState(dir);
-            }
-            await storageMod.scanMergedSpace(space);
-            // A room's merge is applied once (a second fork of the same base would insert the merged text twice): a room
-            // is marked done only when the merge reached it, and a second pass picks up the rooms that closed meanwhile.
-            await reconcileMergedRooms(space, dir, base, roomBases, askpass, reconciled, undefined, failed, true, kept);
-            await reconcileMergedRooms(space, dir, base, roomBases, askpass, reconciled, undefined, failed, true, kept);
-            return { conflict: merge.conflict, preMerge: base };
-          }, { resumeClosed: closed }));
-        } catch (err) {
-          // The merge failed: nothing is saved over the files; the pages open the ordinary way.
-          collab.releaseClosedRooms(closed);
-          throw err;
-        }
-        // Rooms that closed in the last moments of the pause have not had the merge yet: it is applied to their state
-        // now, before they are saved.
-        let applied = false;
-        try {
-          await reconcileMergedRooms(space, dir, preMerge, roomBases, askpass, reconciled, closed, failed, false, kept);
-          applied = true;
-        } finally {
-          // Saved only when the merge reached them: their pre-merge text would be written over the merged files otherwise.
-          if (applied) {
-            // A closed room the merge touched but did not reach would write its pre-merge text over the merged file: it is
-            // given up instead (its text goes to the backup, and the file wins when the page opens).
-            const unmerged = new Map([...closed].filter(([id]) => failed.has(id)));
-            await collab.discardClosedRooms(unmerged);
-            await collab.saveClosedRooms(new Map([...closed].filter(([id]) => !failed.has(id))));
-          } else collab.releaseClosedRooms(closed);
-        }
-        // An open room the merge could not be applied to is held back (collab.holdRoomBack, inside the pause) and keeps its
-        // file back until it is applied; its text goes to the backup, and the sync is not clean meanwhile.
-        for (const id of failed) {
-          if (closed.has(id) || !collab.isRoomHeldBack(id)) continue;
-          await collab.backupHeldRoom(id);
-          heldBack += 1;
-        }
-        collab.endHoldWindow(space);
-        if (conflict) {
-          await setSpaceStatus(space, { status: 'conflict', lastSyncAt: true, lastError: 'merge produced conflict markers' }, actor);
-          const ab = await git.aheadBehind(dir, branch);
-          return { status: 'conflict', ahead: ab.ahead, behind: ab.behind, lastError: 'merge produced conflict markers' };
+        // "Sync now" always takes the full path: it is how somebody asks Folio to read files changed on the disk.
+        if (!requestedBy && storageMod.isSpaceFullyScanned(space) && (await git.remoteIsMerged(dir, branch))) {
+          // Remote brought nothing new and this process has lately completed a full, clean scan
+          // of the space: skip pausing writes and rescanning, while still settling and committing
+          // edits made during fetch before pushing (held-back rooms were already retried above).
+          await collab.settleRoomsForSync(space);
+          assertLease();
+          await commitVerified(space, dir, 'folio:update', actor);
+        } else {
+          roomBases = await collab.settleRoomsForSync(space);
+          // No room save writes a file of this space while the merge rewrites them: a room closing meanwhile would put its
+          // pre-merge text over the merge result. A room closing then stores only its snapshot, and the merge is applied to
+          // its state like to an open room's; it is saved once the pause is over (collab.withSpaceSavesPaused).
+          const closed = new Map<string, YDoc>();
+          const reconciled = new Set<string>();
+          // Pages the merge touched and the merge could not be applied to (a failing `git show`, say).
+          const failed = new Set<string>();
+          let preMerge: string;
+          let conflict: boolean;
+          let kept = new Set<string>();
+          try {
+            ({ conflict, preMerge } = await collab.withSpaceSavesPaused(space, async () => {
+              // Include direct edits admitted while fetching. A dirty working tree here
+              // could otherwise make Git refuse to merge a file we have just edited.
+              await commitVerified(space, dir, 'folio:update', actor);
+              assertLease();
+              const base = await git.headSha(dir);
+              storageMod.markSpaceNeedsScan(space);
+              const merge = await git.mergeFetchedRemote(dir, branch, askpass, space);
+              kept = await settleRestrictedCollisions(space, dir, merge.collisions);
+              // What the remote brought is legitimate content: a later stale write is repaired to it, not to the old bytes.
+              if (cluster.isClusterMode()) await lateWrite.recordExternalPaths(space, (await git.filesChangedBetween(dir, base, 'HEAD')).filter((p) => !kept.has(p)));
+              if (merge.conflict) {
+                // Remember every conflicted path durably BEFORE the commit below
+                // clears git's unmerged index entries: deletion and binary conflicts
+                // leave no text markers, so without the ledger the next sync would
+                // read the clone as clean and push the unresolved merge.
+                await git.recordMergeConflicts(dir);
+                await git.commitConflictState(dir);
+              }
+              await storageMod.scanMergedSpace(space);
+              // A room's merge is applied once (a second fork of the same base would insert the merged text twice): a room
+              // is marked done only when the merge reached it, and a second pass picks up the rooms that closed meanwhile.
+              await reconcileMergedRooms(space, dir, base, roomBases, askpass, reconciled, undefined, failed, true, kept);
+              await reconcileMergedRooms(space, dir, base, roomBases, askpass, reconciled, undefined, failed, true, kept);
+              return { conflict: merge.conflict, preMerge: base };
+            }, { resumeClosed: closed }));
+          } catch (err) {
+            // The merge failed: nothing is saved over the files; the pages open the ordinary way.
+            collab.releaseClosedRooms(closed);
+            throw err;
+          }
+          // Rooms that closed in the last moments of the pause have not had the merge yet: it is applied to their state
+          // now, before they are saved.
+          let applied = false;
+          try {
+            await reconcileMergedRooms(space, dir, preMerge, roomBases, askpass, reconciled, closed, failed, false, kept);
+            applied = true;
+          } finally {
+            // Saved only when the merge reached them: their pre-merge text would be written over the merged files otherwise.
+            if (applied) {
+              // A closed room the merge touched but did not reach would write its pre-merge text over the merged file: it is
+              // given up instead (its text goes to the backup, and the file wins when the page opens).
+              const unmerged = new Map([...closed].filter(([id]) => failed.has(id)));
+              await collab.discardClosedRooms(unmerged);
+              await collab.saveClosedRooms(new Map([...closed].filter(([id]) => !failed.has(id))));
+            } else collab.releaseClosedRooms(closed);
+          }
+          // An open room the merge could not be applied to is held back (collab.holdRoomBack, inside the pause) and keeps its
+          // file back until it is applied; its text goes to the backup, and the sync is not clean meanwhile.
+          for (const id of failed) {
+            if (closed.has(id) || !collab.isRoomHeldBack(id)) continue;
+            await collab.backupHeldRoom(id);
+            heldBack += 1;
+          }
+          collab.endHoldWindow(space);
+          if (conflict) {
+            await setSpaceStatus(space, { status: 'conflict', lastSyncAt: true, lastError: 'merge produced conflict markers' }, actor);
+            const ab = await git.aheadBehind(dir, branch);
+            return { status: 'conflict', ahead: ab.ahead, behind: ab.behind, lastError: 'merge produced conflict markers' };
+          }
         }
 
         // Unresolved conflicts block the push: text conflicts (markers still
@@ -524,6 +535,7 @@ export async function resetSpaceToRemote(space: string, requestedBy?: GitIdentit
       // Until the open rooms hold the reset files, a save firing meanwhile would write their old state back over them.
       const { backupRef, changed } = await collab.withSpaceSavesPaused(space, async () => {
         assertLease();
+        storageMod.markSpaceNeedsScan(space);
         const reset = await git.resetToRemote(dir, branch, askpass, space);
         const kept = await settleRestrictedCollisions(space, dir, reset.collisions);
         await lateWrite.recordExternalPaths(space, reset.changed.filter((p) => !kept.has(p)));
@@ -682,6 +694,7 @@ export async function resolveConflict(space: string, repoPath: string, choice: G
     // Land pending editor writes first, so they are not written over the choice afterwards.
     await collab.flushAll();
     const abs = path.join(dir, rec.path);
+    storageMod.markSpaceNeedsScan(space);
     if (choice === 'delete-page') {
       // An indexed page was already moved to the trash by deletePage above: removing the path again could delete a
       // file recreated since, with no trash copy. Only a file the index never knew still needs removing.

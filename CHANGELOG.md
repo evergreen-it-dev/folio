@@ -2,6 +2,29 @@
 
 Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.4.20] - 2026-12-29
+
+It fixes two security problems reported privately by [@babs](https://github.com/babs), who also sent a fix and tests for each, and saving no longer fails while a space syncs with Git. There are no new migrations.
+
+### Security
+
+- **A visitor of a public site stops receiving a page once it is taken down.** Somebody without an account who had a published page open kept receiving what members typed on it after the page was moved to the trash, deleted or put on the scan-ignore list, until the tab was closed. The connection is now closed within seconds. The same holds for a guest whose share link included such a page as a child. All versions up to 0.4.19 are affected ([GHSA-8r94-rghj-gqjh](https://github.com/evergreen-it-dev/folio/security/advisories/GHSA-8r94-rghj-gqjh)).
+- **Copies of restricted pages stay closed when a standby takes over.** With `FOLIO_CLUSTER_MODE=hot-standby`, when the active pod froze in the middle of copying restricted pages, the pod that took over showed the copies made so far to every member of the space. A single instance (`off`, the default) is not affected. Versions from 0.4.15 to 0.4.19 are affected ([GHSA-h2r7-4xh6-9hfx](https://github.com/evergreen-it-dev/folio/security/advisories/GHSA-h2r7-4xh6-9hfx)).
+
+### Changed
+
+- The install templates for CapRover, CasaOS, Dokploy and Umbrel now install 0.4.19 instead of 0.4.17, which misses the security fixes of 0.4.18 and 0.4.19. If you installed from one of them, update to 0.4.20. If your Git server is on a private address, read the note on `FOLIO_GIT_PRIVATE_HOSTS` under 0.4.19 first.
+- The VPS kit passes `FOLIO_GIT_PRIVATE_HOSTS` from `.env` to the server. With an older copy of its `docker-compose.yml`, add the line under `environment:`.
+- **A Git sync that brings nothing new no longer stops saving** (#122, by [@babs](https://github.com/babs)). Every sync, also the one every three minutes, paused all writes of the space and read the space again, for several seconds on slow storage. A background sync now does that only when the remote has new commits, when the last full read of the space is half an hour old, or when something went wrong while the space was read or written. "Sync now" always reads the whole space, files changed directly on the disk included.
+- Updated 22 packages. `mermaid`, `js-yaml` and the Node.js types stay at their major versions.
+
+### Fixed
+
+- **Saving while Git merges into the space waits instead of failing** (#121, by [@babs](https://github.com/babs)). A write that met the pause of a merge was answered with `503` at once. It now waits for the merge, as a rule for up to 3 seconds, and applies to the merged page. A write that brings the whole content and does not say which revision it replaces (a page without `baseRevision`, a whiteboard, a form) still gets `503` at once, because after the wait it would replace what the merge brought.
+- **Renaming or moving a page keeps what somebody types into a page that links to it.** The last words could get lost while the links were rewritten. One page whose links cannot be rewritten no longer stops the others.
+- A renamed whiteboard is found by its new title at once, and no longer by the old one.
+- A search by property sees a new icon, cover or position of a page at once.
+
 ## [0.4.19] - 2026-12-28
 
 Migrations 089 and 090 run on start.

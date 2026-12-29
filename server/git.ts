@@ -859,6 +859,25 @@ export async function headSha(dir: string): Promise<string> {
 }
 
 /**
+ * True only when `refs/remotes/origin/<branch>` exists, is already an ancestor
+ * of `HEAD`, and no merge is in progress. False on any error (missing tracking
+ * ref, unborn HEAD, etc.) so callers fall back to the full merge path.
+ */
+export async function remoteIsMerged(dir: string, branch: string): Promise<boolean> {
+  try {
+    const inProgress = await execGit(dir, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).then(
+      () => true,
+      () => false,
+    );
+    if (inProgress) return false;
+    await execGit(dir, ['merge-base', '--is-ancestor', `refs/remotes/origin/${branch}`, 'HEAD']);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Is the file in the working tree exactly what commit `rev` holds at `relPath`? Local and cheap (`git hash-object` against
  * `git rev-parse rev:path`), no blob is fetched. False on any error: the file is then not known to be the merge result.
  */

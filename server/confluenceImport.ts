@@ -2821,7 +2821,10 @@ async function writeImport(jobId: string, space: string, files: { contentId: str
     await mergeConfluenceMap(space, map);
     await storage.scanSpace(space);
     await lateWrite.commitAllVerified(space, storage.getRepoDir(space), () => git.commitAll(storage.getRepoDir(space), message, author));
-  }, { waitMs: 60_000 }); // a git sync can hold the lock for longer than the usual 5 seconds
+  }, { waitMs: 60_000 }).catch((err) => {
+    storage.markSpaceNeedsScan(space);
+    throw err;
+  }); // a git sync can hold the lock for longer than the usual 5 seconds
 }
 
 function setJob(id: string, patch: Partial<JobInternal>): void {

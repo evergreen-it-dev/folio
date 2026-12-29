@@ -244,6 +244,8 @@ function onNotification(state: Running, message: Notification): void {
   const { schema, space } = parsed as { schema?: unknown; space?: unknown };
   if (typeof schema !== 'string' || typeof space !== 'string' || schema !== state.schema) return;
   state.coalescer.note(space);
+  // A page that leaves the index closes to the visitors of a public site, and the access channel does not say so.
+  state.accessCoalescer.note(ACCESS_SIGNAL_CHANNEL);
 }
 
 /** `{schema, space, id}` from migration 049: the page id waits in propertiesSignal, the space is coalesced here. */

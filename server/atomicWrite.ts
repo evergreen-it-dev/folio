@@ -57,11 +57,27 @@ function tempPathFor(dir: string, base: string): string {
  * and not `.md`, so no scan indexes it, and is removed if anything fails.
  */
 export async function writeFileAtomic(abs: string, content: string | Buffer): Promise<void> {
-  if (repoWriteHook?.tracks(abs)) {
-    const bytes = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
-    return repoWriteHook.write(abs, bytes, () => rawWriteFileAtomic(abs, bytes), { exclusive: false });
+  notifyRepoPathMutation(abs);
+  try {
+    if (repoWriteHook?.tracks(abs)) {
+      const bytes = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
+      return await repoWriteHook.write(abs, bytes, () => rawWriteFileAtomic(abs, bytes), { exclusive: false });
+    }
+    return await rawWriteFileAtomic(abs, content);
+  } finally {
+    notifyRepoPathMutation(abs);
   }
-  return rawWriteFileAtomic(abs, content);
+}
+
+type RepoPathMutationObserver = (abs: string) => void;
+const repoPathMutationObservers = new Set<RepoPathMutationObserver>();
+/** Observes repo path mutations (atomic writes, deletes, renames) without adding storage dependencies to this leaf module. */
+export function registerRepoPathMutationObserver(observer: RepoPathMutationObserver): () => void {
+  repoPathMutationObservers.add(observer);
+  return () => repoPathMutationObservers.delete(observer);
+}
+export function notifyRepoPathMutation(abs: string): void {
+  for (const observer of repoPathMutationObservers) observer(abs);
 }
 
 /**
@@ -126,7 +142,15 @@ export async function writeFileAtomicExclusive(
       if (reserve && ((await fs.lstat(absPath).then(() => true, () => false)) || !(await reserve.claim(name)))) continue;
       let published = false;
       try {
-        const publish = (op: () => Promise<void>) => (repoWriteHook?.tracks(absPath) ? repoWriteHook.write(absPath, content, op, { exclusive: true }) : op());
+        const publish = async (op: () => Promise<void>) => {
+          notifyRepoPathMutation(absPath);
+          try {
+            if (repoWriteHook?.tracks(absPath)) await repoWriteHook.write(absPath, content, op, { exclusive: true });
+            else await op();
+          } finally {
+            notifyRepoPathMutation(absPath);
+          }
+        };
         if (linksWork) {
           try {
             await publish(() => fs.link(tmp, absPath));

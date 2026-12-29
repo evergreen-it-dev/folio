@@ -29,7 +29,7 @@ import * as syncProtocol from 'y-protocols/sync';
 import * as storage from './storage.js';
 import * as session from './auth/session.js';
 import * as gitSync from './gitSync.js';
-import { guestArrives, guestLeaves, rememberGuest, rewritingLinks } from './guestLinks.js';
+import { guestActivityGen, guestArrives, guestLeaves, mayHaveGuest, rememberGuest, rewritingLinks } from './guestLinks.js';
 import { translitSlug } from './translit.js';
 import * as links from './links.js';
 import * as pageIndex from './indexV2/store.js';
@@ -39,7 +39,7 @@ import { resolveRelative } from './indexV2/resolve.js';
 import { accessMark, resolveCollabAccess, trackCollabSocket, type CollabCredentials } from './collabAccess.js';
 import { query, queryOne } from './db/pool.js';
 import type { GitIdentity } from './git.js';
-import { pauseSpaceWrites, resumeSpaceWrites, withSpaceWrite } from './spaceWrites.js';
+import { abortPausedSpaceWaits, isSpacePaused, pauseSpaceWrites, resumeSpaceWrites, waitForWritableSpace, withSpaceWrite } from './spaceWrites.js';
 import { badRequest, HttpError, pageSaving } from './errors.js';
 import { captureServerException } from './sentry.js';
 import { tableColumnSchema, tableViewSchema } from '../shared/contracts.js';
@@ -539,11 +539,6 @@ export async function retryUnmergedRooms(space: string): Promise<number> {
     if (!(await reapplyUnmerged(id, held.room))) left += 1;
   }
   return left;
-}
-
-/** Frontmatter-only writes of an open page (order, icon, cover) are direct writes of its file: not while a merge rewrites the files. */
-export function requireSpaceNotPaused(space: string): void {
-  if (pausedSpaces.has(space)) throw pageSaving();
 }
 
 /** Rooms whose last save was refused by a pause: not a failure of theirs; the writer is rescheduled when the pause ends. */
@@ -4255,6 +4250,7 @@ function clearRoomMaps(): void {
   closingRooms.clear();
   closingRoomDocs.clear();
   pausedSpaces.clear();
+  abortPausedSpaceWaits();
 }
 
 /** Open rooms right now (tests, probes). */
@@ -4664,7 +4660,7 @@ export interface BodyChange {
  * (entry lookup, icon/cover persist) is done before it or after it. A
  * BodyTransform runs in that block too.
  */
-export async function applyMarkdownUpdate(id: string, body: string | BodyTransform, overrideIcon?: string | null, overrideCover?: string | null, baseRevision?: string): Promise<BodyChange | undefined> {
+export async function applyMarkdownUpdate(id: string, body: string | BodyTransform, overrideIcon?: string | null, overrideCover?: string | null, baseRevision?: string, keepInBody = typeof body !== 'string'): Promise<BodyChange | undefined> {
   const doc = docs.get(id);
   if (!doc) return undefined;
   // Opened since the caller looked and still empty: whatever was written now would stand next to the text it loads.
@@ -4673,8 +4669,8 @@ export async function applyMarkdownUpdate(id: string, body: string | BodyTransfo
   // Early refusal, before anything is persisted (icon/cover below). Re-checked right before the replacement.
   if (baseRevision !== undefined && bodyRevision(ytext.toString()) !== baseRevision) throw new RevisionConflictError(bodyRevision(ytext.toString()));
   const entry = await storage.getEntry(id);
-  // Only for a BodyTransform (edit_page): a whole text given as a string is written as it always was, front matter and all.
-  const requireKept = entry && typeof body !== 'string' ? await storage.bodyKeptCheck(entry) : undefined;
+  // Only for a BodyTransform that enforces keepInBody (edit_page): a whole text or link rewrite is written as it always was.
+  const requireKept = entry && keepInBody ? await storage.bodyKeptCheck(entry) : undefined;
 
   // Admit a combined edit before modifying the room. Otherwise a 503 for
   // the metadata could leave a rejected request's text in the live document.
@@ -4707,7 +4703,8 @@ export async function applyMarkdownUpdate(id: string, body: string | BodyTransfo
     const change = await apply();
     if (baseRevision !== undefined) await saveMetadata();
     return change;
-  });
+    // A whole body without a revision does not wait: the merge would have changed the room meanwhile.
+  }, typeof body === 'string' && baseRevision === undefined ? { waitMs: 0 } : {});
 }
 
 /**
@@ -4721,8 +4718,8 @@ export async function applyMarkdownUpdate(id: string, body: string | BodyTransfo
  * in the room backup, backupRoomText). To refuse a write based on a stale read,
  * pass `baseRevision` — the `bodyRevision` that read_page / GET returned; a
  * mismatch throws RevisionConflictError and writes nothing. Without it the
- * write is unconditional. Internal callers (tags, link rewrites, history
- * restore) leave it out on purpose. An edit of a part of the page goes through
+ * write is unconditional. Internal callers (tags, history restore) leave it out
+ * on purpose. An edit of a part of the page goes through
  * changeDocBody below with a BodyTransform.
  *
  * For a closed page the check runs under both locks. If a room opened while
@@ -4738,13 +4735,13 @@ export async function editDocBody(id: string, rawMarkdown: string, overrideIcon?
  * kept even without `baseRevision` — and tells what the write changed. A
  * transform that changes nothing writes nothing.
  */
-export async function changeDocBody(id: string, body: string | BodyTransform, overrideIcon?: string | null, overrideCover?: string | null, baseRevision?: string): Promise<BodyChange & { meta: PageMeta }> {
+export async function changeDocBody(id: string, body: string | BodyTransform, overrideIcon?: string | null, overrideCover?: string | null, baseRevision?: string, keepInBody = typeof body !== 'string'): Promise<BodyChange & { meta: PageMeta }> {
   if (typeof body === 'string') storage.requireStorableText(body);
   storage.requireStorableValue([overrideIcon, overrideCover]);
   // A closing room is not live, but its final save would write its old text over this one.
   await roomSettled(id);
   if (isDocLive(id)) {
-    const change = await applyMarkdownUpdate(id, body, overrideIcon, overrideCover, baseRevision);
+    const change = await applyMarkdownUpdate(id, body, overrideIcon, overrideCover, baseRevision, keepInBody);
     if (!change) throw pageSaving();
     return { ...change, meta: storage.toPageMeta(await storage.requireEntry(id)) };
   }
@@ -4759,7 +4756,7 @@ export async function changeDocBody(id: string, body: string | BodyTransform, ov
     const current = normalizeEol(raw);
     const { text } = body(current);
     return text === current ? null : text;
-  }, overrideIcon, overrideCover, typeof body !== 'string');
+  }, overrideIcon, overrideCover, keepInBody, typeof body === 'string' && baseRevision === undefined);
   return { meta, before: normalizeEol(before), after: normalizeEol(after) };
 }
 
@@ -5007,28 +5004,80 @@ export async function rewriteLinksAfterMove(moved: storage.SlugRenameMove[], by?
       continue;
     }
     if (!srcEntry || srcEntry.kind !== 'doc') continue; // boards never carry markdown links (see scanSpace)
-    // A room still closing has not written its last text to the file yet: read after it has.
-    await roomSettled(sourceId);
-    const currentBody = isDocLive(sourceId) ? (getLiveText(sourceId) ?? (await storage.readFreshDocBody(sourceId))) : await storage.readFreshDocBody(sourceId);
-    let rewritten = currentBody;
-    // The source may have moved with the rename (a directory rename carries its pages along): its old folder is where its wikilinks were written against.
-    const sourceWiki = wiki ? { ...wiki, sourceOldDir: wikiDirOf(wiki.oldPathOf(srcEntry.relPath)) } : undefined;
-    for (const t of targets) rewritten = links.rewriteRelativeLinks(rewritten, srcEntry.dirPath, t.oldRelPath, t.newRelPath, sourceWiki);
-    if (rewritten !== currentBody) await saveRewrittenLinks(srcEntry, currentBody, rewritten);
+    await tryRewriteDocLinks(sourceId, (fresh, currentBody) => {
+      // The source may have moved with the rename (a directory rename carries its pages along): its old folder is where its wikilinks were written against.
+      const sourceWiki = wiki ? { ...wiki, sourceOldDir: wikiDirOf(wiki.oldPathOf(fresh.relPath)) } : undefined;
+      let rewritten = currentBody;
+      for (const t of targets) rewritten = links.rewriteRelativeLinks(rewritten, fresh.dirPath, t.oldRelPath, t.newRelPath, sourceWiki);
+      return rewritten;
+    });
   }
   // Index v2: the whole space's links resolved once more, now that every rewritten source is saved (each save
   // resolved only its own links; a link the rename made point elsewhere is settled here).
   if (space) await resolveSpaceLinksAfterMove(space);
 }
 
-/** Saves a page whose links follow a rename or a move, live or not. */
-async function saveRewrittenLinks(entry: storage.PageIndexEntry, from: string, to: string): Promise<void> {
-  const saved = await rewritingLinks(entry, await readRepoTextFile(entry.absPath), from, to);
-  try {
-    await editDocBody(entry.id, to);
-    await flushDoc(entry.id);
-  } finally {
-    saved();
+/** The files have moved by now: a page whose links cannot be rewritten is logged, the others and the commit go on. */
+async function tryRewriteDocLinks(sourceId: string, rewrite: (entry: storage.PageIndexEntry, body: string) => string): Promise<void> {
+  await rewriteDocLinks(sourceId, rewrite).catch((err) => {
+    // eslint-disable-next-line no-console
+    console.error(`[links] failed to rewrite the links of page ${sourceId} after a move:`, err);
+  });
+}
+
+/**
+ * Rewrites links in one doc after a rename or move, live or not. A closed page
+ * waits for any active space pause before reading (an open one is changed in
+ * its room, which a pause does not hold up) and passes `baseRevision` on the first two
+ * attempts so guest-link tracking matches the exact text saved and a concurrent
+ * Git merge is never overwritten; if edits keep landing (e.g. continuous typing
+ * in a live room), falls back to an atomic `changeDocBody` transform so the
+ * post-move link rewrite does not fail with 409 on normal pages. On a page with
+ * guest link notes or an active guest, the fallback never rewrites text that
+ * changed since `rewritingLinks` ran: it retries, and after five conflicting
+ * attempts fails with 409 rather than risking un-tracked guest links.
+ */
+async function rewriteDocLinks(sourceId: string, rewrite: (entry: storage.PageIndexEntry, body: string) => string): Promise<void> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const initial = await storage.getEntry(sourceId);
+    if (!initial || initial.kind !== 'doc') return;
+    if (!isDocLive(sourceId) && isSpacePaused(initial.space)) await waitForWritableSpace(initial.space);
+    const entry = await storage.getEntry(sourceId);
+    if (!entry || entry.kind !== 'doc') return;
+    // A room still closing has not written its last text to the file yet: read after it has.
+    await roomSettled(sourceId);
+    const currentBody = isDocLive(sourceId) ? (getLiveText(sourceId) ?? (await storage.readFreshDocBody(sourceId))) : await storage.readFreshDocBody(sourceId);
+    const rewritten = rewrite(entry, currentBody);
+    if (rewritten === currentBody) return;
+    const guestGenBefore = guestActivityGen(entry.id);
+    const saved = await rewritingLinks(entry, await readRepoTextFile(entry.absPath), currentBody, rewritten);
+    try {
+      if (attempt < 2) {
+        await editDocBody(entry.id, rewritten, undefined, undefined, bodyRevision(currentBody));
+      } else {
+        await changeDocBody(
+          entry.id,
+          (latest) => {
+            // Never rewrite text that changed under guest activity without re-running rewritingLinks on it.
+            if (latest !== currentBody && (guestActivityGen(entry.id) !== guestGenBefore || mayHaveGuest(entry.id))) {
+              throw new RevisionConflictError(bodyRevision(latest));
+            }
+            return { text: rewrite(entry, latest) };
+          },
+          undefined,
+          undefined,
+          undefined,
+          false,
+        );
+      }
+      await flushDoc(entry.id);
+      return;
+    } catch (err) {
+      if (err instanceof RevisionConflictError && attempt < 4) continue;
+      throw err;
+    } finally {
+      saved();
+    }
   }
 }
 
@@ -5124,11 +5173,9 @@ export async function movePage(id: string, toParentPath: string, author: GitIden
       continue;
     }
     if (!srcEntry || srcEntry.kind !== 'doc') continue;
-    // A room still closing has not written its last text to the file yet: read after it has.
-    await roomSettled(sourceId);
-    const currentBody = isDocLive(sourceId) ? (getLiveText(sourceId) ?? (await storage.readFreshDocBody(sourceId))) : await storage.readFreshDocBody(sourceId);
-    const rebased = links.rebaseRelativeLinks(currentBody, oldDirOfMoved.get(sourceId) ?? srcEntry.dirPath, srcEntry.dirPath, movedFiles, movedDirMap, wiki);
-    if (rebased !== currentBody) await saveRewrittenLinks(srcEntry, currentBody, rebased);
+    const oldDir = oldDirOfMoved.get(sourceId);
+    await tryRewriteDocLinks(sourceId, (fresh, currentBody) =>
+      links.rebaseRelativeLinks(currentBody, oldDir ?? fresh.dirPath, fresh.dirPath, movedFiles, movedDirMap, wiki));
   }
   await resolveSpaceLinksAfterMove(meta.space);
 

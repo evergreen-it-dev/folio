@@ -6,7 +6,8 @@
  * A socket is given its role once, at upgrade. Without the second moment a
  * removed member, a demoted editor or the holder of a revoked share link kept
  * reading and writing until they closed the tab. The database says when to look
- * (db/migrations/082_access_change_notify.sql, heard by treeSignal.ts), a slow
+ * (db/migrations/082_access_change_notify.sql, and 031_tree_change_notify.sql
+ * for a page that leaves the index; both heard by treeSignal.ts), a slow
  * timer there covers what no trigger sees (an expired session, a signal lost
  * while the LISTEN connection was down).
  *
@@ -202,10 +203,13 @@ async function recheckOnce(): Promise<void> {
       const [first] = group;
       try {
         // A page that is out of the index at the moment (the trash, a sync replacing files) is judged where it last was.
-        const entry = (await storage.getEntry(first.entry.id)) ?? first.entry;
+        const current = await storage.getEntry(first.entry.id);
+        const entry = current ?? first.entry;
         const now = await resolveCollabAccess(await userOf(first.credentials.sessionToken), first.credentials, entry);
         for (const socket of group) {
-          if (stillCovers(socket.granted, now)) socket.entry = entry;
+          // A visitor has no access of their own to keep: a page that is out of the index is not published.
+          const published = current !== undefined || socket.granted.via !== 'public';
+          if (published && stillCovers(socket.granted, now)) socket.entry = entry;
           else if (open.has(socket)) closeForAccess(socket);
         }
       } catch (err) {

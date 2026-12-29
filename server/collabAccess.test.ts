@@ -13,7 +13,7 @@ import * as Y from 'yjs';
 import type { PageMeta, User } from '../shared/contracts.js';
 import * as authStore from './auth/store.js';
 import * as collab from './collab.js';
-import { query } from './db/pool.js';
+import { newListenClient, query } from './db/pool.js';
 import { deleteTestSpace, setUpTestSchema } from './db/testSchema.js';
 import * as pageAccess from './pageAccess.js';
 import * as shares from './shares.js';
@@ -176,6 +176,54 @@ describe('access withdrawn from an open collaboration socket', { timeout: 30_000
     await shares.revokeShare(link.id);
     await until(() => guest.closes.includes(4403), 'the guest is gone');
     expect(otherGuest.closes).toEqual([]);
+  });
+
+  /** Until the signals of earlier changes have been heard and answered: only what comes next can close a socket. */
+  async function signalsSettled(): Promise<void> {
+    const { accessMark } = await import('./collabAccess.js');
+    let mark: number;
+    do {
+      mark = accessMark();
+      await new Promise((resolve) => setTimeout(resolve, 800));
+    } while (mark !== accessMark());
+  }
+
+  it.each<[string, (entry: storage.PageIndexEntry) => Promise<unknown>]>([
+    ['is moved to the trash', (entry) => storage.deletePage(entry.id, owner.id, async () => {})],
+    ['leaves the index while its file stays', (entry) => storage.setSpaceScanSettings(space, { scanIgnore: [entry.relPath] })],
+    [
+      'is taken out of the index by another process',
+      async (entry) => {
+        const other = newListenClient();
+        await other.connect();
+        await other.query('DELETE FROM pages_index WHERE id = $1', [entry.id]).finally(() => other.end());
+      },
+    ],
+  ])('a visitor of the public site goes by the signal alone when the page %s, a member stays', async (_, withdraw) => {
+    const bulletin = await storage.createPage({ space, parentPath: '', title: 'Bulletin', kind: 'doc' });
+    try {
+      await query(`UPDATE spaces SET visibility = 'public' WHERE slug = $1`, [space]);
+      const reader = connect({ token: (await member('subscriber', 'editor')).token, pageId: bulletin.id });
+      const visitor = connect({ pageId: bulletin.id });
+      await Promise.all([reader.synced(), visitor.synced()]);
+      await signalsSettled();
+      expect(visitor.closes).toEqual([]);
+
+      await withdraw(await storage.requireEntry(bulletin.id));
+      expect(await storage.getEntry(bulletin.id)).toBeUndefined();
+      // Well below the timer that asks once a minute.
+      await until(() => visitor.closes.length > 1, 'the visitor is gone and refused', 4000);
+      expect(visitor.closes[0]).toBe(4403);
+      expect(reader.closes).toEqual([]);
+      reader.text.insert(0, 'typed later');
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(visitor.text.toString()).not.toContain('typed later');
+    } finally {
+      for (const client of clients.splice(0)) client.provider.destroy();
+      await query(`UPDATE spaces SET visibility = 'private' WHERE slug = $1`, [space]);
+      await storage.setSpaceScanSettings(space, { scanIgnore: [] });
+      await collab.roomSettled(bulletin.id);
+    }
   });
 
   it('a page moved below a restricted page closes at once for those the restriction shuts out', async () => {

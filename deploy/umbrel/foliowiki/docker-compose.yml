@@ -10,7 +10,7 @@ services:
       PROXY_AUTH_WHITELIST: "/mcp"
 
   server:
-    image: ghcr.io/evergreen-it-dev/folio:v0.4.17@sha256:5f72f5c444fb42bf9585dd9b75f0e02791de3fadb8bce042ce3b425f517f5b8b
+    image: ghcr.io/evergreen-it-dev/folio:v0.4.19@sha256:8d973a771fdede015ef978adb73f6719e0a2ecb2323f6c3b09dd59c8a6a66ee7
     # No `user:`. The image starts as root and writes Git repositories under /app/data.
     init: true
     restart: on-failure
