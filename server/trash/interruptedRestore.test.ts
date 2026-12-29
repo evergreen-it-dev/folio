@@ -461,6 +461,15 @@ describe('an interrupted restore keeps the access rules', { timeout: 30_000 }, (
       },
     ],
     [
+      'its marker is JSON null',
+      async () => {
+        const lost = await loseMovedFile();
+        await fs.rm(lost.at.childrenInTrash, { recursive: true });
+        await query(`UPDATE trash_items SET restoring = 'null'::jsonb WHERE id = $1`, [lost.item]);
+        return lost;
+      },
+    ],
+    [
       'it is a space that is registered again',
       async () => {
         const space = await makeSpace();

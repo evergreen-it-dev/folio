@@ -133,7 +133,7 @@ function resetMocks(): void {
 }
 
 /** How many times the code read trash row `id` (requireVisibleRow before the lock, rereadRow under it). */
-const rowReads = (id: string) => seen.filter((c) => c.sql === 'SELECT * FROM trash_items WHERE id = $1' && c.params?.[0] === id).length;
+const rowReads = (id: string) => seen.filter((c) => c.sql.endsWith('FROM trash_items WHERE id = $1') && c.params?.[0] === id).length;
 
 async function until(cond: () => boolean): Promise<void> {
   for (let i = 0; !cond(); i++) {

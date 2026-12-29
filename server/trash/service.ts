@@ -78,7 +78,11 @@ export interface TrashRow {
    * cannot be read (restoreBlocksPurge).
    */
   restoring?: RestoringMarker | null;
+  /** Whether the column is SQL non-NULL (distinguishes `'null'::jsonb` from NULL, which node-pg both parse as `null`). */
+  has_restoring?: boolean;
 }
+
+const SELECT_TRASH = 'SELECT *, restoring IS NOT NULL AS has_restoring FROM trash_items';
 
 interface TrashRowJoined extends TrashRow {
   deleted_by_name: string | null;
@@ -127,7 +131,7 @@ function rowVisible(row: TrashRow, user: User, scope: TrashScope, viaToken: bool
 
 async function requireVisibleRow(actor: User, id: string, viaToken: boolean): Promise<TrashRow> {
   if (!UUID_RE.test(id)) throw notFound('trash item');
-  const row = await queryOne<TrashRow>('SELECT * FROM trash_items WHERE id = $1', [id]);
+  const row = await queryOne<TrashRow>(`${SELECT_TRASH} WHERE id = $1`, [id]);
   if (!row) throw notFound('trash item');
   const scope = await trashScopeFor(actor, viaToken);
   if (!rowVisible(row, actor, scope, viaToken)) {
@@ -206,7 +210,7 @@ async function removeTrashFiles(row: TrashRow): Promise<void> {
 
 /** The row as it is now: re-read under the space lock, since deletePage/deleteSpace insert it before moving the files. */
 function rereadRow(id: string): Promise<TrashRow | undefined> {
-  return queryOne<TrashRow>('SELECT * FROM trash_items WHERE id = $1', [id]);
+  return queryOne<TrashRow>(`${SELECT_TRASH} WHERE id = $1`, [id]);
 }
 
 /** The last step of a purge: the row goes, and with it, in one transaction, what is kept under the ids it holds. `sealFiles`: purgeFiles did not run. Returns the rows deleted. */
@@ -235,7 +239,7 @@ async function purgeDeletedSpaceLeftovers(spaceRow: TrashRow): Promise<number> {
     [spaceRow.space_slug],
   );
   if (held?.held) return 0;
-  const leftovers = await query<TrashRow>('SELECT * FROM trash_items WHERE space_slug = $1 AND kind <> \'space\' AND deleted_at <= $2', [
+  const leftovers = await query<TrashRow>(`${SELECT_TRASH} WHERE space_slug = $1 AND kind <> 'space' AND deleted_at <= $2`, [
     spaceRow.space_slug,
     spaceRow.deleted_at,
   ]);
@@ -422,7 +426,7 @@ async function requireTrashContent(row: TrashRow): Promise<{ main: string; sibli
     // Every owned path confirmed gone (hand-cleaned trash dir, older purge
     // crash): a row pointing at nothing only misleads; drop it. A sibling
     // still on disk keeps the row, so a purge can still remove it.
-    if (!sibling && !row.restoring) {
+    if (!sibling && !row.restoring && !row.has_restoring) {
       await forgetPurgedSpaceToken(row);
       await deletePurgedRow(row, true);
       await cleanupEmptyTrashDirs(path.dirname(owned.main));
@@ -620,7 +624,8 @@ async function restorePageItem(actor: User, staleRow: TrashRow): Promise<TrashRe
     await storage.requireSettled(space);
     // A restore that stopped half way is finished (or taken back) first.
     let resumed: string | undefined;
-    if ((await rereadRow(staleRow.id))?.restoring) {
+    const current = await rereadRow(staleRow.id);
+    if (current?.restoring || current?.has_restoring) {
       const outcome = await restoring.settleRestore(staleRow.id);
       if (outcome === 'conflict' || outcome === 'busy') throw conflict(NOT_FINISHED);
       if (outcome === 'gone') throw notFound('trash item content');
@@ -753,14 +758,14 @@ async function restoreSpaceItem(actor: User, staleRow: TrashRow): Promise<TrashR
   const { slug, origSlug, renamed } = await withSpaceLock(staleRow.space_slug, async () => {
     let row = await rereadRow(staleRow.id);
     if (!row) throw notFound('trash item');
-    if (row.restoring) {
-      const target = row.restoring.space;
+    if (row.restoring || row.has_restoring) {
       const outcome = await restoring.settleRestore(row.id);
       if (outcome === 'conflict' || outcome === 'busy') throw conflict(NOT_FINISHED);
       if (outcome === 'gone') throw notFound('trash item content');
       if (outcome === 'arrived') {
         const orig = row.page_id || row.space_slug;
-        const marker = row.restoring;
+        const marker = row.restoring!;
+        const target = marker.space;
         const finish = async () => {
           await openRestoredRepo(marker, orig);
           await storage.scanSpace(target);

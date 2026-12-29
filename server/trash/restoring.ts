@@ -116,10 +116,12 @@ export async function stateOf(row: RestoringRow): Promise<RestoreState> {
  * Whether a purge has to leave the item alone: a restore of it is not finished and something of it is, or may be, still
  * there. Purged is only what is confirmed gone from everywhere it could be; an unreadable marker or disk confirms nothing.
  */
-export async function restoreBlocksPurge(row: Omit<RestoringRow, 'restoring'> & { restoring?: RestoringMarker | null }): Promise<boolean> {
-  if (!row.restoring) return false;
+export async function restoreBlocksPurge(
+  row: Omit<RestoringRow, 'restoring'> & { restoring?: RestoringMarker | null; has_restoring?: boolean },
+): Promise<boolean> {
+  if (!row.restoring && !row.has_restoring) return false;
   try {
-    const { restoring: marker } = checked({ ...row, restoring: row.restoring });
+    const { restoring: marker } = checked({ ...row, restoring: row.restoring as RestoringMarker });
     // The restored space is registered: its item is not for a purge to drop.
     if (row.kind === 'space' && marker.committed) return true;
     // Under the lock: content that another process is moving would be seen at neither end.
