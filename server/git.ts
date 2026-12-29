@@ -840,7 +840,7 @@ export async function mergeFetchedRemote(
         console.error(`[git] ${space}: a failed merge is not settled yet, the next sync tries again: ${cause.message}`);
       };
       // The held files only once the merge is settled; also without a marker, writing it may be what failed.
-      await recoverInterruptedMerge(space, dir).then(() => (ownsRepo() ? settleLeftovers(space, dir) : undefined)).catch(later);
+      await recoverInterruptedMerge(space, dir).then((merge) => (merge !== 'left' && ownsRepo() ? settleLeftovers(space, dir) : undefined)).catch(later);
     }
     throw err;
   }
@@ -929,10 +929,15 @@ interface MergeMarker {
   target: string;
   branch: string;
   createdAt: string;
+  /** The conflict ledger before the merge; absent in a marker of an older version. */
+  conflictsBefore?: ConflictRecord[];
 }
 
-/** finished: git had completed it (or had nothing to do). left: not ours to touch, somebody moved HEAD or the marker is unreadable. */
-export type InterruptedMerge = 'none' | 'finished' | 'undone' | 'left';
+/**
+ * finished: git had completed it (or had nothing to do). foreign: not ours to touch, somebody moved HEAD or the marker is
+ * unreadable. left: what it wrote cannot be told, so the marker and the held files stay and nothing is committed.
+ */
+export type InterruptedMerge = 'none' | 'finished' | 'undone' | 'foreign' | 'left';
 
 const MERGE_MARKER = 'folio-merge-in-progress.json';
 const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -964,6 +969,7 @@ async function writeMergeMarker(dir: string, branch: string): Promise<void> {
     target: await commit(`refs/remotes/origin/${branch}`),
     branch,
     createdAt: new Date().toISOString(),
+    conflictsBefore: await readConflictLedger(dir),
   };
   const file = await gitFile(dir, MERGE_MARKER);
   const tmp = `${file}.tmp`;
@@ -1017,8 +1023,8 @@ export async function abortMerge(dir: string, signal?: AbortSignal): Promise<voi
 
 /**
  * Settles the merge the marker speaks of: a completed one stays, one cut short is undone. The caller made sure no git is
- * running here and moved stale locks aside. It puts the held files back afterwards and only then removes the marker, so a
- * recovery that is killed itself starts over.
+ * running here and moved stale locks aside. Unless the answer is `left`, it puts the held files back afterwards and only
+ * then removes the marker, so a recovery that is killed itself starts over.
  */
 export async function settleInterruptedMerge(dir: string, check?: () => void, signal?: AbortSignal): Promise<InterruptedMerge> {
   const found = await mergeMarker(dir);
@@ -1029,7 +1035,7 @@ export async function settleInterruptedMerge(dir: string, check?: () => void, si
   const mergeHead = await readMergeHead(dir);
   if (!marker) {
     warn(`the marker of an interrupted merge is unreadable, ${mergeHead === null ? 'nothing is undone' : 'the merge in progress is aborted'}`);
-    if (mergeHead === null) return 'left';
+    if (mergeHead === null) return 'foreign';
     check?.();
     await abortMerge(dir, signal);
     return 'undone';
@@ -1044,7 +1050,7 @@ export async function settleInterruptedMerge(dir: string, check?: () => void, si
   signal?.throwIfAborted();
   if (!ours || !known || !(completed || head === initialHead)) {
     warn(`a merge was interrupted at ${initialHead}, but HEAD is ${head}${ours ? '' : ` and ${mergeHead} is being merged`}: nothing is undone, check the repository`);
-    return 'left';
+    return 'foreign';
   }
   if (completed || (await run(['merge-base', '--is-ancestor', target, 'HEAD']).then(() => true, () => false))) {
     check?.();
@@ -1053,22 +1059,48 @@ export async function settleInterruptedMerge(dir: string, check?: () => void, si
     return 'finished';
   }
   signal?.throwIfAborted();
-  const { restored, removed, kept } = await undoPartialMerge(dir, marker, found.writtenAt, check, signal);
+  const result = await mergeResultTree(dir, marker, mergeHead, found.writtenAt, signal);
+  if (result === null) {
+    warn(`a merge of ${target} was interrupted and what it wrote cannot be told (git merge-tree failed: a damaged repository, or a git older than 2.39?): nothing is undone or committed until a later sync can`);
+    return 'left';
+  }
+  const { restored, removed, kept } = await undoPartialMerge(dir, marker, result, found.writtenAt, check, signal);
   // A merge git refused (unrelated histories, say) left nothing to undo.
   if (mergeHead !== null || restored + removed + kept.length > 0) warn(`undid a merge that was interrupted: ${restored} file(s) restored, ${removed} removed${kept.length ? `, left as somebody changed them since: ${JSON.stringify(kept)}` : ''}`);
   return 'undone';
 }
 
-/** The tree the interrupted merge was writing, conflict markers included (they name both sides, so the names are the same). */
-async function mergeResultTree(dir: string, marker: MergeMarker, signal?: AbortSignal): Promise<string> {
+/**
+ * The tree the interrupted merge was writing, conflict markers included (they name both sides, so the names are the same);
+ * the commit it started from when it wrote nothing; null when that cannot be told.
+ */
+async function mergeResultTree(dir: string, marker: MergeMarker, mergeHead: string | null, since: number, signal?: AbortSignal): Promise<string | null> {
+  // Git refuses unrelated histories before it writes anything. Exit code 1: no common commit; any other is a failure.
+  if (mergeHead === null && (await spawnGit({ cwd: dir, args: ['merge-base', 'HEAD', marker.target], signal }).then(() => false, (err: GitExecFailure) => err.code === 1))) return marker.initialHead;
   const ref = `refs/remotes/origin/${marker.branch}`;
   const theirs = await execGit(dir, ['rev-parse', ref], undefined, undefined, signal).then((r) => (r.stdout.trim() === marker.target ? ref : marker.target), () => marker.target);
   // `--stdin` exits 0 on conflicts too, and answers `<clean?> NUL <tree> NUL ...`.
   const out = await spawnGit({ cwd: dir, args: ['merge-tree', '--write-tree', '--no-messages', '--stdin'], input: `HEAD ${theirs}\n`, signal }).then((r) => r.stdout, () => '');
   signal?.throwIfAborted();
   const tree = out.split('\0')[1] ?? '';
-  // Without it (an older git) the files that come from the remote as they are, nearly all, are still known.
-  return COMMIT_ID.test(tree) ? tree : marker.target;
+  if (COMMIT_ID.test(tree)) return tree;
+  // Never the remote's own tree instead: merged and conflicted files differ from it and would pass for local edits.
+  return mergeHead === null && (await nothingWritten(dir, since, signal)) ? marker.initialHead : null;
+}
+
+/**
+ * Git works out the whole merge before it writes a file. One that failed there (a partial clone could not fetch a text) left
+ * no file missing or newer than the marker; `merge-tree` fails for the same reason, which must not block the space.
+ */
+async function nothingWritten(dir: string, since: number, signal?: AbortSignal): Promise<boolean> {
+  for (const args of [['diff', '--name-only', '--no-renames', '-z', 'HEAD'], ['ls-files', '--others', '-z']]) {
+    const { stdout } = await execGit(dir, args, undefined, undefined, signal);
+    for (const rel of stdout.split('\0').filter(Boolean)) {
+      const st = await lstat(path.join(dir, rel)).catch(() => null);
+      if (!st || st.mtimeMs >= since) return false;
+    }
+  }
+  return true;
 }
 
 /** Whether git itself would write at `rel`: a tree of the remote can name anything, and git refuses it only later than we read it. */
@@ -1084,8 +1116,8 @@ function insideWorkTree(dir: string, rel: string): boolean {
  * `.git/folio-quarantine` first, as does one too large to compare. Everything else on disk belongs to somebody: no
  * `reset --hard`, no `clean`. HEAD is still the commit the merge started from.
  */
-async function undoPartialMerge(dir: string, marker: MergeMarker, since: number, check?: () => void, signal?: AbortSignal): Promise<{ restored: number; removed: number; kept: string[] }> {
-  const { stdout } = await execGit(dir, ['diff-tree', '-r', '-z', '--no-abbrev', '--no-renames', marker.initialHead, await mergeResultTree(dir, marker, signal)], undefined, undefined, signal);
+async function undoPartialMerge(dir: string, marker: MergeMarker, result: string, since: number, check?: () => void, signal?: AbortSignal): Promise<{ restored: number; removed: number; kept: string[] }> {
+  const { stdout } = await execGit(dir, ['diff-tree', '-r', '-z', '--no-abbrev', '--no-renames', marker.initialHead, result], undefined, undefined, signal);
   const fields = stdout.split('\0');
   const touched: Array<{ rel: string; added: boolean; before: string; after: string; st: Awaited<ReturnType<typeof lstat>> | null }> = [];
   for (let i = 0; i + 1 < fields.length; i += 2) {
@@ -1145,6 +1177,9 @@ async function undoPartialMerge(dir: string, marker: MergeMarker, since: number,
     else if (recent.has(t) && hashes.get(t.rel) !== t.before) kept.push(t.rel);
   }
 
+  check?.();
+  // Its conflicts may be recorded already, and go with it: the next merge records its own.
+  if (Array.isArray(marker.conflictsBefore)) await writeConflictLedger(dir, marker.conflictsBefore);
   check?.();
   await execGit(dir, ['reset', '-q'], undefined, undefined, signal); // the index, and MERGE_HEAD with what belongs to it
   // Written aside and moved into place: a kill in here must not leave half a page that looks like somebody's edit.

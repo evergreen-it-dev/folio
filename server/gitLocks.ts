@@ -274,12 +274,13 @@ async function settleInterrupted(space: string, dir: string, gitDir: string, war
 
 /**
  * Finishes or undoes a merge of Folio's that was cut short (git.settleInterruptedMerge), puts back what was set aside for
- * it, and only then drops its marker. Throws while that cannot be done: nothing may be committed or scanned until then.
+ * it, and only then drops its marker. Throws, or returns `left`, while that cannot be done: nothing may be committed, scanned
+ * or put back until then.
  * The caller holds the space's git lock, so no other merge of Folio's runs; a git that outlived its Folio may.
  */
-export async function recoverInterruptedMerge(space: string, dir: string): Promise<void> {
+export async function recoverInterruptedMerge(space: string, dir: string): Promise<git.InterruptedMerge> {
   const marker = await git.mergeMarker(dir);
-  if (!marker) return;
+  if (!marker) return 'none';
   const check = () => {
     if (!mayWrite()) throw new Error('this instance does not hold the cluster lease');
   };
@@ -297,18 +298,20 @@ export async function recoverInterruptedMerge(space: string, dir: string): Promi
     // eslint-disable-next-line no-console
     console.warn(`[git-locks] ${space}: removed ${path.relative(gitDir, lock)}, left by an interrupted merge (kept in folio-stale-locks)`);
   }
-  await git.settleInterruptedMerge(dir, check);
+  const merge = await git.settleInterruptedMerge(dir, check);
+  if (merge === 'left') return merge;
   check();
   await gitRestricted.settleLeftovers(space, dir);
   check();
   await git.clearMergeMarker(dir);
+  return merge;
 }
 
 /** Start-up pass over every space, before this process runs git in any of them. Hot standby does this at acquisition (cluster/recovery.ts). */
 export async function releaseStaleLocksAtBoot(slugs: readonly string[]): Promise<void> {
   for (const slug of slugs) {
     await withGitSpaceLock(slug, async () => {
-      await recoverInterruptedMerge(slug, path.join(REPOS_DIR, slug));
+      if ((await recoverInterruptedMerge(slug, path.join(REPOS_DIR, slug))) === 'left') return;
       await releaseStaleLocks(slug);
       // Before the boot scan: it must not read a pushed file as the restricted page it collided with.
       await gitRestricted.settleLeftovers(slug, path.join(REPOS_DIR, slug));

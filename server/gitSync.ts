@@ -128,7 +128,7 @@ export async function flushAllPendingSyncs(opts: { commitOnly?: boolean; deadlin
 
 /** Under the space's git lock, before anything commits: an interrupted merge, abandoned locks, then restricted files a sync left set aside. */
 async function recoverRepo(space: string, dir: string): Promise<void> {
-  await recoverInterruptedMerge(space, dir);
+  if ((await recoverInterruptedMerge(space, dir)) === 'left') throw new Error('an interrupted merge could not be undone, see the server log; nothing is committed until a later sync has done that');
   await releaseStaleLocks(space, dir);
   await gitRestricted.settleLeftovers(space, dir);
 }

@@ -84,6 +84,8 @@ export async function recoverSpaceGit(slug: string, ctx?: AcquireContext): Promi
     console.warn(`[cluster] ${slug}: quarantined ${locks.length} stale git lock(s) under ${path.join(gitDir, 'folio-stale-locks')}`);
   }
   const merge = await git.settleInterruptedMerge(dir, check, ctx?.signal);
+  // The marker keeps this space from being scanned or committed, the others are served.
+  if (merge === 'left') return { initialized: false, locks: locks.length, mergeAborted: false, restored: 0, collisions: 0 };
   let mergeAborted = merge === 'undone';
   // Without a marker (a merge of an older version, or a person's) MERGE_HEAD is all there is to go by.
   if (merge === 'none' && (await git.readMergeHead(dir)) !== null) {

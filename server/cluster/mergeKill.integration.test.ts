@@ -27,8 +27,8 @@ import { AcquisitionAborted, recoverSpaceGit } from './recovery.js';
 const ROOT = path.resolve(import.meta.dirname, '../..');
 const MODES = ['off', 'hot-standby'] as const;
 type Mode = (typeof MODES)[number];
-/** Where git waits: writing `outside-05.md`, before its commit (MERGE_HEAD is there), or right after the merge. */
-type Point = 'checkout' | 'commit' | 'done';
+/** Where git waits: writing `outside-05.md`, before its commit (MERGE_HEAD is there), right after the merge, or after the commit of a conflicted one. */
+type Point = 'checkout' | 'commit' | 'done' | 'conflict committed';
 
 let teardown: () => Promise<void>;
 let root: string;
@@ -115,8 +115,12 @@ async function waitAt(f: Fixture, point: Point): Promise<void> {
     // `exec` keeps git itself the parent of the script.
     sh(f.dir, 'config', 'filter.wait.smudge', `cat; exec ${wait}`);
   } else {
-    // Only the merge has a MERGE_HEAD or runs post-merge: the commit before it does not wait.
-    const [hook, only] = point === 'commit' ? ['commit-msg', '[ -e .git/MERGE_HEAD ] || exit 0\n'] : ['post-merge', ''];
+    // Only the merge has a MERGE_HEAD, runs post-merge or has that subject: the commit before it does not wait.
+    const [hook, only] = {
+      commit: ['commit-msg', '[ -e .git/MERGE_HEAD ] || exit 0\n'],
+      done: ['post-merge', ''],
+      'conflict committed': ['post-commit', `[ "$(git log -1 --format=%s)" = 'merge with conflicts' ] || exit 0\n`],
+    }[point];
     await fs.writeFile(path.join(f.dir, '.git/hooks', hook!), `#!/bin/sh\n${only}exec ${wait}\n`, { mode: 0o755 });
   }
   await fs.writeFile(f.armed, '');
@@ -146,15 +150,30 @@ async function syncUntil(f: Fixture, point: Point): Promise<{ folio: number; mer
   return { folio: child.pid!, merge };
 }
 
-/** SIGKILL of Folio and of the `git merge` it runs, at `point`. */
-async function killAt(f: Fixture, point: Point): Promise<void> {
+/** SIGKILL of Folio and of the git it runs (the merge, or `expected`), at `point`. */
+async function killAt(f: Fixture, point: Point, expected = /^\S*git .*\bmerge --no-edit\b/): Promise<void> {
   const { folio, merge } = await syncUntil(f, point);
   const command = execFileSync('ps', ['-o', 'args=', '-p', String(merge)]).toString();
   process.kill(folio, 'SIGKILL');
   process.kill(merge, 'SIGKILL');
   await gone(merge);
   await fs.rm(f.armed);
-  expect(command).toMatch(/^\S*git .*\bmerge --no-edit\b/);
+  expect(command).toMatch(expected);
+}
+
+/** Runs `fn` with a git that has no `merge-tree --write-tree`, as before 2.38 (`--stdin`: 2.39). */
+async function withoutMergeTree<T>(f: Fixture, fn: () => Promise<T>): Promise<T> {
+  const bin = path.join(path.dirname(f.armed), 'old-git');
+  const real = execFileSync('which', ['git']).toString().trim();
+  await fs.mkdir(bin, { recursive: true });
+  await fs.writeFile(path.join(bin, 'git'), `#!/bin/sh\n[ "$1" = merge-tree ] && exit 129\nexec ${real} "$@"\n`, { mode: 0o755 });
+  const { PATH } = process.env;
+  process.env.PATH = `${bin}:${PATH}`;
+  try {
+    return await fn();
+  } finally {
+    process.env.PATH = PATH;
+  }
 }
 
 /** Content by repository path of what was put aside in .git/folio-quarantine. */
@@ -202,7 +221,7 @@ describe.each(MODES)('a git merge killed with its Folio, recovery in mode %s', (
     await killAt(f, 'checkout');
     const marker = JSON.parse(await fs.readFile(f.marker, 'utf8'));
     const head = sh(f.dir, 'rev-parse', 'HEAD').trim();
-    expect(marker).toEqual({ initialHead: head, target: sh(f.bare, 'rev-parse', 'main').trim(), branch: 'main', createdAt: expect.stringMatching(/^\d{4}-.*Z$/) });
+    expect(marker).toEqual({ initialHead: head, target: sh(f.bare, 'rev-parse', 'main').trim(), branch: 'main', createdAt: expect.stringMatching(/^\d{4}-.*Z$/), conflictsBefore: [] });
     // Really half way: some files are there, some are not, and git left its lock.
     expect(await exists(path.join(f.dir, outside(4)))).toBe(true);
     expect(await exists(path.join(f.dir, outside(9)))).toBe(false);
@@ -304,6 +323,115 @@ describe.each(MODES)('a git merge killed with its Folio, recovery in mode %s', (
     expect((await git.readConflictLedger(f.dir)).map((r) => r.path)).toEqual(['mine.md']);
     expect(sh(f.dir, 'rev-list', '--parents', '-1', 'HEAD').trim().split(' ')).toHaveLength(3);
   }, 60_000);
+
+  it.each(['checkout', 'commit'] as const)('what the merge wrote cannot be told: everything waits for a recovery that can (killed at: %s)', async (point) => {
+    const f = await fixture({ secret: true, conflict: point === 'checkout' });
+    await killAt(f, point);
+    const head = sh(f.dir, 'rev-parse', 'HEAD').trim();
+    const held = path.join(f.dir, '.git/folio-held', outside(3));
+    const mine = await fs.readFile(path.join(f.dir, 'mine.md'), 'utf8');
+    if (point === 'checkout') expect(mine).toMatch(/^<{7} HEAD$/m);
+    await withoutMergeTree(f, async () => {
+      const warn = vi.spyOn(console, 'warn');
+      await recover(mode, f);
+      expect(await exists(f.marker)).toBe(true);
+      expect(warn.mock.calls.flat().join('\n')).toMatch(/cannot be told.*nothing is undone or committed/);
+      warn.mockRestore();
+      expect(await recoverInterruptedMerge(f.slug, f.dir)).toBe('left');
+      expect(await gitSync.performSync(f.slug)).toMatchObject({ status: 'error', lastError: expect.stringMatching(/interrupted merge/) });
+      expect((await storage.scanSpaceForBoot(f.slug)).filesRead).toBe(0);
+    });
+    expect(await exists(f.marker)).toBe(true);
+    expect(sh(f.dir, 'rev-parse', 'HEAD').trim()).toBe(head);
+    expect(await fs.readFile(path.join(f.dir, 'mine.md'), 'utf8')).toBe(mine);
+    expect(await exists(path.join(f.dir, outside(4)))).toBe(true);
+    expect(await fs.readFile(held, 'utf8')).toContain('THE-SECRET');
+    await recover(mode, f);
+    await expectUndone(f, head);
+    expect(await fs.readFile(path.join(f.dir, outside(3)), 'utf8')).toContain('THE-SECRET');
+  }, 60_000);
+
+  it('a refused merge of unrelated histories does not block the space, whatever was edited since', async () => {
+    const f = await fixture();
+    await git.commitAll(f.dir, 'local', { name: 'Folio', email: 'folio@example.com' });
+    sh(f.clone, 'checkout', '-q', '--orphan', 'unrelated');
+    sh(f.clone, 'commit', '-qm', 'unrelated');
+    sh(f.clone, 'push', '-qf', 'origin', 'HEAD:main');
+    await git.fetch(f.dir, 'main');
+    const [initialHead, target] = ['HEAD', 'origin/main'].map((rev) => sh(f.dir, 'rev-parse', rev).trim());
+    await fs.writeFile(f.marker, JSON.stringify({ initialHead, target, branch: 'main', createdAt: new Date().toISOString(), conflictsBefore: [] }));
+    await fs.appendFile(path.join(f.dir, 'changed.md'), '\nEdited since.\n');
+    await recover(mode, f);
+    expect(await exists(f.marker)).toBe(false);
+    expect(await fs.readFile(path.join(f.dir, 'changed.md'), 'utf8')).toContain('Edited since.');
+    expect((await gitSync.performSync(f.slug)).lastError).toMatch(/unrelated histories/);
+    expect(sh(f.dir, 'show', 'HEAD:changed.md')).toContain('Edited since.');
+  }, 60_000);
+
+  describe('the records of conflicts without text markers', () => {
+    const CONFLICT_COMMIT = /^\S*git .*\bcommit -m merge with conflicts/;
+    const older = { path: 'mine.md', kind: 'binary' as const, oursSha: '1'.repeat(40), theirsSha: '2'.repeat(40) };
+    const paths = async (f: Fixture) => (await git.readConflictLedger(f.dir)).map((r) => `${r.kind} ${r.path}`).sort();
+    const ALL = ['binary logo.bin', 'binary mine.md', 'deleted deleted.md'];
+    const pushFromClone = (f: Fixture, message: string) => {
+      sh(f.clone, 'add', '-A');
+      sh(f.clone, 'commit', '-qm', message);
+      sh(f.clone, 'push', '-q', 'origin', 'HEAD:main');
+    };
+    /** One conflict of an earlier merge is unresolved, and the next merge brings a deletion and a binary one. */
+    const conflicted = async () => {
+      const f = await fixture();
+      await git.writeConflictLedger(f.dir, [older]);
+      await fs.writeFile(path.join(f.clone, 'logo.bin'), 'theirs\0');
+      pushFromClone(f, 'logo');
+      await fs.writeFile(path.join(f.dir, 'logo.bin'), 'ours\0');
+      await fs.appendFile(path.join(f.dir, 'deleted.md'), '\nEdited here.\n');
+      return f;
+    };
+
+    it('go with a merge undone before its commit, the older one stays', async () => {
+      const f = await conflicted();
+      await killAt(f, 'commit', CONFLICT_COMMIT);
+      const head = sh(f.dir, 'rev-parse', 'HEAD').trim();
+      expect(await paths(f)).toEqual(ALL);
+      await recover(mode, f);
+      await expectUndone(f, head);
+      expect(await git.readConflictLedger(f.dir)).toEqual([older]);
+      // The remote takes this side of both: the next merge has no conflict, and only the older one holds the push up.
+      for (const name of ['logo.bin', 'deleted.md']) await fs.copyFile(path.join(f.dir, name), path.join(f.clone, name));
+      pushFromClone(f, 'resolved');
+      await gitSync.performSync(f.slug);
+      expect(await git.readConflictLedger(f.dir)).toEqual([older]);
+      await git.writeConflictLedger(f.dir, (await git.readConflictLedger(f.dir)).filter((r) => r.path !== older.path));
+      expect(await gitSync.performSync(f.slug)).toMatchObject({ status: 'clean', ahead: 0, behind: 0 });
+      expect(sh(f.bare, 'rev-parse', 'main')).toBe(sh(f.dir, 'rev-parse', 'HEAD'));
+    }, 60_000);
+
+    it('stay when the conflict was committed', async () => {
+      const f = await conflicted();
+      await killAt(f, 'conflict committed', CONFLICT_COMMIT);
+      const head = sh(f.dir, 'rev-parse', 'HEAD').trim();
+      expect(sh(f.dir, 'rev-list', '--parents', '-1', 'HEAD').trim().split(' ')).toHaveLength(3);
+      expect(await exists(f.marker)).toBe(true);
+      await recover(mode, f);
+      await expectSettled(f, head);
+      expect(await paths(f)).toEqual(ALL);
+      expect((await gitSync.performSync(f.slug)).lastError).toMatch(/unresolved conflicts remain/);
+    }, 60_000);
+
+    it('stay when the marker does not say what was there before', async () => {
+      const f = await conflicted();
+      await killAt(f, 'commit', CONFLICT_COMMIT);
+      const head = sh(f.dir, 'rev-parse', 'HEAD').trim();
+      const { atime, mtime } = await fs.stat(f.marker);
+      const { conflictsBefore: _, ...marker } = JSON.parse(await fs.readFile(f.marker, 'utf8'));
+      await fs.writeFile(f.marker, JSON.stringify(marker));
+      await fs.utimes(f.marker, atime, mtime);
+      await recover(mode, f);
+      await expectUndone(f, head);
+      expect(await paths(f)).toEqual(ALL);
+    }, 60_000);
+  });
 
   it('nothing to merge: the marker goes, nothing else changes', async () => {
     const f = await fixture();
@@ -562,6 +690,21 @@ it('a merge git refuses: no older file is read', async () => {
   expect(result.lastError).toMatch(/unrelated histories/);
   expect(hashed).toEqual([]);
   expect(await exists(f.marker)).toBe(false);
+}, 60_000);
+
+it('a merge that failed before it wrote anything does not block the space', async () => {
+  const f = await fixture({ conflict: true });
+  await git.commitAll(f.dir, 'local', { name: 'Folio', email: 'folio@example.com' });
+  await git.fetch(f.dir, 'main');
+  // A partial clone that could not fetch a text it has to merge: `git merge-tree` lacks it just the same.
+  const blob = sh(f.dir, 'rev-parse', 'origin/main:mine.md').trim();
+  const object = path.join(f.dir, '.git/objects', blob.slice(0, 2), blob.slice(2));
+  await fs.rename(object, `${object}.away`);
+  await expect(git.mergeFetchedRemote(f.dir, 'main')).rejects.toThrow();
+  expect(await exists(f.marker)).toBe(false);
+  expect(sh(f.dir, 'status', '--porcelain')).toBe('');
+  await fs.rename(`${object}.away`, object);
+  expect((await gitSync.performSync(f.slug)).status).toBe('conflict');
 }, 60_000);
 
 it('a file of more than 64 MiB that was cut short is recognized', async () => {

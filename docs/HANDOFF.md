@@ -552,11 +552,11 @@ saving the current state into a backup branch.
 A merge can be killed halfway. Git writes the files first, then the index, then
 `MERGE_HEAD` or the commit, so the files of the remote look like new local
 pages. `mergeFetchedRemote` therefore writes
-`.git/folio-merge-in-progress.json` (HEAD, the merged commit, branch, time;
-fsync, then rename) before git starts. It goes when the merge is done: after
-`commitConflictState` for a conflict, after the undo for a failure. While it is
-there, no scan reads the space, and `commitAll` and `commitPaths` refuse.
-`git.settleInterruptedMerge` decides by HEAD:
+`.git/folio-merge-in-progress.json` (HEAD, the merged commit, branch, time, the
+conflict ledger as it was; fsync, then rename) before git starts. It goes when
+the merge is done: after `commitConflictState` for a conflict, after the undo
+for a failure. While it is there, no scan reads the space, and `commitAll` and
+`commitPaths` refuse. `git.settleInterruptedMerge` decides by HEAD:
 
 | HEAD | What happens |
 |---|---|
@@ -572,8 +572,21 @@ its merged version was cut off by the kill or shortened by somebody: it is moved
 to `.git/folio-quarantine` before the old version comes back (or, for a file the
 merge added, nothing does), and so is one too large to compare (256 MiB). An
 empty one is taken back without a copy. Never put `reset --hard` or `clean`
-there. Files in `.git/folio-held` go back next, and the marker is removed last,
-so a recovery that is killed starts over. An unreadable marker undoes nothing;
+there. The conflict ledger (`.git/folio-conflicts.json`) goes back to what the
+marker holds, so records of the undone merge do not block later pushes; a
+completed merge keeps its records.
+
+When `merge-tree` fails, what the merge wrote cannot be told. The undo then
+returns `left`: marker, files and held files stay, and the space is neither
+scanned nor committed until a later sync can undo it. Never compare with the
+tree of the remote instead: merged and conflicted files would pass for local
+edits. Two cases wrote nothing and do not block: unrelated histories, which git
+refuses up front, and a merge that failed while git worked it out (no
+`MERGE_HEAD`, no file missing or newer than the marker). Git 2.39 is the oldest
+with `merge-tree --stdin`.
+
+Files in `.git/folio-held` go back next, and the marker is removed last, so a
+recovery that is killed starts over. An unreadable marker undoes nothing;
 only a merge that `MERGE_HEAD` shows is aborted.
 `gitLocks.recoverInterruptedMerge` runs this at start-up, before every sync and
 before a scan. It waits for a git that outlived its Folio, and moves the locks
