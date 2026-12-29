@@ -78,6 +78,7 @@ const SERVER_DIR = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(SERVER_DIR, '..');
 import { assertInsideOwnRepo, mkdirInRepo, readInOwnRepo, rootPathCache } from './repoBoundary.js';
 import { REPOS_DIR } from './reposDir.js';
+import { removePendingSnapshot } from './pendingSnapshots.js';
 export { REPOS_DIR };
 const LEGACY_SPACES_DIR = path.join(APP_ROOT, 'data', 'spaces');
 const TEMPLATES_DIR_NAME = '_templates';
@@ -2217,6 +2218,16 @@ export function isConnectionFailure(err: unknown): boolean {
   return code === 'ECONNREFUSED' || code === 'ECONNRESET' || code === 'ETIMEDOUT' || code === 'EPIPE';
 }
 
+/**
+ * An index update that fails the same way every time: PostgreSQL refuses the data itself (SQLSTATE class 22) or a limit
+ * is exceeded (class 54: a tsvector over 1 MB). Any other error, an unknown one included, may pass on a retry.
+ */
+export function isPermanentIndexError(err: unknown): boolean {
+  const cause = err instanceof FileWrittenError ? err.cause : err;
+  const code = (cause as { code?: unknown } | null | undefined)?.code;
+  return typeof code === 'string' && /^(?:22|54)[0-9A-Z]{3}$/.test(code);
+}
+
 /** Two values as jsonb would hold them (dates as ISO text, object keys in any order). */
 function sameJson(a: unknown, b: unknown): boolean {
   const canonical = (v: unknown): string =>
@@ -2845,13 +2856,16 @@ async function scanSpaceBody(space: string, scanGen: number, hadOtherActive: boo
     }
   }
   if (!scope) await noteFileIds(space, [...ruled].flatMap(([id, { path: at }]) => (existingByPath.has(at) && !stillPresent.has(at) ? [{ id, path: at }] : [])));
+  let removed: { id: string }[] = [];
   if (scope) {
     // nothing to clean up
   } else if (stillPresent.size > 0) {
-    await query('DELETE FROM pages_index WHERE space_slug = $1 AND NOT (path = ANY($2::text[]))', [space, [...stillPresent]]);
+    removed = await query<{ id: string }>('DELETE FROM pages_index WHERE space_slug = $1 AND NOT (path = ANY($2::text[])) RETURNING id', [space, [...stillPresent]]);
   } else {
-    await query('DELETE FROM pages_index WHERE space_slug = $1', [space]);
+    removed = await query<{ id: string }>('DELETE FROM pages_index WHERE space_slug = $1 RETURNING id', [space]);
   }
+  // As their row of ydoc_state, which goes with the index row.
+  for (const page of removed) await removePendingSnapshot(page.id);
 
   // The files index (wave 3), before the resolution below: a file that appeared resolves the links waiting for it,
   // one that went away turns its links unresolved.
@@ -7528,7 +7542,7 @@ export async function deleteSpace(space: string, deletedBy: string | null = null
     if (!snapshot) throw notFound('space');
     snapshot.fullRepo = true;
 
-    const pages = await query<{ count: string }>('SELECT COUNT(*)::text AS count FROM pages_index WHERE space_slug = $1', [space]);
+    const pages = await query<{ id: string }>('SELECT id FROM pages_index WHERE space_slug = $1', [space]);
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const trashPath = `${stamp}/${space}`;
     const destAbs = path.join(getTrashRoot(), trashPath);
@@ -7539,7 +7553,7 @@ export async function deleteSpace(space: string, deletedBy: string | null = null
       origPath: '',
       title: snapshot.name,
       trashPath,
-      childrenCount: Number(pages[0]?.count ?? 0),
+      childrenCount: pages.length,
       payload: snapshot,
     };
 
@@ -7636,6 +7650,7 @@ export async function deleteSpace(space: string, deletedBy: string | null = null
       }
     }
     forgetSpaceCaches(space);
+    for (const page of pages) await removePendingSnapshot(page.id);
     // Vanished meanwhile: the row and the moved repo are a consistent trash item, kept.
     if (gone.length === 0) throw notFound('space');
   });

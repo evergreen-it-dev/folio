@@ -62,7 +62,10 @@ export async function setUpTestSchema(): Promise<() => Promise<void>> {
 export async function deleteTestSpace(slug: string): Promise<void> {
   const { query } = await import('./pool.js');
   const storage = await import('../storage.js');
+  const { removePendingSnapshot } = await import('../pendingSnapshots.js');
+  const pages = await query<{ id: string }>('SELECT id FROM pages_index WHERE space_slug = $1', [slug]).catch(() => []);
   await query('DELETE FROM spaces WHERE slug = $1', [slug]).catch(() => {});
+  await Promise.all(pages.map((page) => removePendingSnapshot(page.id)));
   // Trash rows keep a slug reserved (uniqueSpaceSlug); a test recreating the name expects it back.
   await query('DELETE FROM trash_items WHERE space_slug = $1', [slug]).catch(() => {});
   await fs.rm(storage.getRepoDir(slug), { recursive: true, force: true }).catch(() => {});

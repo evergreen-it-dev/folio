@@ -309,7 +309,37 @@ it are dropped until it reloads.
   with the room text in the backup. A timer (`retryKeptStates`, growing pause,
   10 rounds) opens such a page the way a connection would and closes it again,
   which saves the state once the database is back; after the last round the
-  state stays in memory for the next open. A database failure after the file's
+  state stays in memory for the next open. With `FOLIO_CLUSTER_MODE=off`, a
+  final save that wrote its file but not its snapshot also puts the state on the
+  local disk (`keepOnDisk`, `server/pendingSnapshots.ts`), because the process
+  may end first: `data/pending-snapshots/<sha256 of the page id>.json`, outside
+  every repository, readable by the server's user only (0700 and 0600), with a
+  version, the hash of the written file (the one the room compares on open),
+  whether the index update is owed (`indexBehind`), the number of the room that
+  saved it (`epoch`, compared with `ydoc_state.room_epoch`) and a checksum of the
+  state.
+  The next open (`localKeptState`) resumes it, so a returning tab merges its own
+  operations and doubles nothing. When the page file has another hash the file
+  wins: a document or a table still resumes the state and takes the file over it,
+  as with a state kept in memory (the text of a document goes to
+  `page_text_backups`), while a board, whose elements merge by version, drops the
+  local state. A row with a higher `room_epoch` than the local state is newer and
+  wins (`currentLocalSnapshot`): the local file may outlive its removal (no
+  permission, a crash right after the commit) or a time in `hot-standby`. An equal
+  number is the same room, whose last save is the local one. While the row cannot
+  be read, the page does not open. A damaged file or one of another version is
+  logged and removed. A direct change of a closed page (`roomSettled`) first
+  stores a state kept in memory or on the disk (`storeLocalState`), and answers
+  503 `page_saving` while the database cannot take it. A read
+  (`roomSettled(id, false)`) stores nothing and opens no room.
+  The local file goes when a snapshot of the page is stored (`upsertSnapshotRow`)
+  and when the page leaves the index or its space is deleted; the operations on
+  the file of one page run one after the other, so a late write does not bring it
+  back. A snapshot refused because the page row is gone (`isPageGone`, 23503) ends
+  the save: nothing is kept, and the text of a document goes to the backup. A state whose file
+  was not written is never put there: the file step may have been refused because
+  of a guest. Cluster mode neither reads, writes nor removes these files.
+  A database failure after the file's
   rename is a `FileWrittenError`: the next save, or the next open, promotes the
   written hash and redoes the index update (title, search text). A snapshot
   that cannot be loaded fails the open instead of seeding from the file, and a
@@ -337,7 +367,10 @@ it are dropped until it reloads.
   `indexBehind`, and the room that resumes it redoes the update. An update that
   fails again stays owed: the open room retries it, and its close keeps the
   state again; for a document or a table the pending hash also stays in the row,
-  which outlives a restart. Boards obey the pause like pages. The pool
+  which outlives a restart. Only an error that may pass is owed
+  (`storage.isPermanentIndexError`): SQLSTATE classes 22 and 54, such as 54000
+  for a `tsvector` over 1 MB, are logged and given up, and the next full scan
+  indexes the page with its text capped. Boards obey the pause like pages. The pool
   has a statement timeout (60 s, `DB_STATEMENT_TIMEOUT_MS`, 0 turns it off); the
   migration runner lifts it for its own connection, and deleting a space raises
   it for its one cascading statement. Taking the version from Git
@@ -389,7 +422,7 @@ it are dropped until it reloads.
   (`createDebouncedWriter`). A kept state whose page is gone goes to
   `page_text_backups` with a log line; a board whose save is refused drops its
   kept state (logged). Kept states, the registry of rooms and the bounded waits
-  are per process: with several replicas (#39) two processes can hold different
+  are per process (the local copy above is for the next process of a single instance): with several replicas (#39) two processes can hold different
   states of one page, which this layer does not reconcile. Boards keep their own path and store no hash. Files
   are written atomically (temporary file, then rename; `server/atomicWrite.ts`,
   also used for boards and the local asset store); the temporary files are
@@ -1392,7 +1425,8 @@ PostgreSQL, not in Git.
   after. A file such a room writes is known to `ydoc_state` by one of the two
   hashes, except the final save of a closing room or a shutdown whose snapshot
   step failed (the room state is then kept in memory with the hashes of the
-  file, and never dropped silently), and a table whose canonical form does not
+  file, and on the local disk with `FOLIO_CLUSTER_MODE=off`, and never dropped
+  silently), and a table whose canonical form does not
   parse back (no hash: the file wins by key).
 - While files of a space are rewritten from outside (a reset to remote, the
   merge of a sync) no room save writes a file of that space, a closing room

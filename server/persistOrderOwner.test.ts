@@ -15,6 +15,9 @@ import * as gitSync from './gitSync.js';
 import * as git from './git.js';
 import * as tables from './tables/service.js';
 import * as proposals from './proposals.js';
+import * as cluster from './cluster/index.js';
+import * as pendingSnapshots from './pendingSnapshots.js';
+import { pendingSnapshotPath, readPendingSnapshot, removePendingSnapshot, writePendingSnapshot } from './pendingSnapshots.js';
 import { guestArrives } from './guestLinks.js';
 import { HttpError, httpErrorReply } from './errors.js';
 import { decodeScenePayload, extractScenePayload, renderSceneSvg, type ExcalidrawElement, type ExcalidrawScene } from './confluenceWhiteboard.js';
@@ -129,6 +132,8 @@ async function open(id: string): Promise<{ room: Y.Doc; type: (s: string) => voi
   return { room, type: (s) => text.insert(text.length, s) };
 }
 type Persistence = { writeState(id: string, doc: Y.Doc): Promise<void> };
+/** The copy of Yjs the server's rooms are made of; a browser tab has its own (`Y`). */
+const YCjs = createRequire(import.meta.url)('yjs') as typeof Y;
 const yws = createRequire(import.meta.url)('y-websocket/bin/utils') as {
   docs: Map<string, Y.Doc>;
   getPersistence: () => Persistence;
@@ -1179,6 +1184,610 @@ describe('persist order, the owner review', () => {
       await collab.retryKeptStates();
       const [row] = await realQuery<{ plain_text: string }>('SELECT plain_text FROM pages_index WHERE id = $1', [id]);
       expect(row.plain_text).toContain('typed in the outage');
+    });
+  });
+
+  describe('a tab that stays open over a shutdown with the database down', () => {
+    /** Both ways, as when a tab connects. */
+    function sync(room: Y.Doc, tab: Y.Doc): void {
+      YCjs.applyUpdate(room, Y.encodeStateAsUpdate(tab, YCjs.encodeStateVector(room)));
+      Y.applyUpdate(tab, YCjs.encodeStateAsUpdate(room, Y.encodeStateVector(tab)));
+    }
+    const element = { id: 'shape', type: 'rectangle', x: 0, y: 0, width: 10, height: 10, index: 'a0', version: 1, versionNonce: 1, isDeleted: false } as ExcalidrawElement;
+    const table = (text: string): TableDoc => parseTableFile(text) as TableDoc;
+    const tableState = ({ head, rows }: TableDoc) => ({ head, rows: rows.map((r) => [r.id, r.values.goal]) });
+    const kinds = {
+      doc: {
+        create: () => newPage('Open Tab', '# Tab\n\nbase\n'),
+        edit: (tab: Y.Doc) => tab.getText('content').insert(tab.getText('content').length, 'typed in the outage\n'),
+        ofRoom: (room: Y.Doc): unknown => room.getText('content').toString(),
+        ofFile: (raw: string): unknown => raw.replace(/^---\n[\s\S]*?\n---\n+/, ''),
+        after: '# Tab\n\nbase\ntyped in the outage\n' as unknown,
+        outside: (raw: string) => raw.replace('typed in the outage', 'changed outside'),
+        afterOutside: '# Tab\n\nbase\nchanged outside\n' as unknown,
+        elsewhere: (raw: string) => raw.replace('base', 'base from remote'),
+        afterElsewhere: '# Tab\n\nbase from remote\ntyped in the outage\n' as unknown,
+        indexed: 'typed in the outage',
+      },
+      table: {
+        create: () => newTable('Open Tab Table'),
+        edit: (tab: Y.Doc) =>
+          tab.transact(() => {
+            const { head, rows } = collab.tableRoots(tab);
+            head.insert(head.length, 'Text above.\n\n');
+            const goal = rows.get(0).get('goal') as Y.Text;
+            goal.insert(goal.length, ' today');
+            rows.push([new Y.Map<unknown>([['id', 'r0000003'], ['owner', 'new'], ['goal', new Y.Text('Third')]])]);
+          }),
+        ofRoom: (room: Y.Doc): unknown => tableState(collab.tableDocFromYDoc(room)),
+        ofFile: (raw: string): unknown => tableState(table(raw)),
+        after: { head: '# Plan\n\nText above.\n\n', rows: [['r0000001', 'Ship it today'], ['r0000002', 'Review it'], ['r0000003', 'Third']] } as unknown,
+        outside: (raw: string) => raw.replace('Ship it today', 'Changed outside'),
+        afterOutside: { head: '# Plan\n\nText above.\n\n', rows: [['r0000001', 'Changed outside'], ['r0000002', 'Review it'], ['r0000003', 'Third']] } as unknown,
+        elsewhere: (raw: string) => raw.replace('Review it', 'Reviewed'),
+        afterElsewhere: { head: '# Plan\n\nText above.\n\n', rows: [['r0000001', 'Ship it today'], ['r0000002', 'Reviewed'], ['r0000003', 'Third']] } as unknown,
+        indexed: 'Ship it today',
+      },
+      board: {
+        create: async () => (await storage.createPage({ space, parentPath: '', title: 'Open Tab Board', kind: 'board' })).id,
+        edit: (tab: Y.Doc) => tab.transact(() => collab.boardRoots(tab).elements.set('shape', element)),
+        ofRoom: (room: Y.Doc): unknown => [...collab.boardRoots(room).elements.values()].map((e) => [e.id, e.x]).sort(),
+        ofFile: (raw: string): unknown => decodeScenePayload(extractScenePayload(raw)!).elements.map((e) => [e.id, e.x]),
+        after: [['shape', 0]] as unknown,
+        outside: (raw: string) => {
+          const scene = decodeScenePayload(extractScenePayload(raw)!);
+          return renderSceneSvg({ ...scene, elements: scene.elements.map((e) => ({ ...e, x: 50, version: 2 })) }).replace('<svg', `${/<!-- folio-id:.*?-->/.exec(raw)?.[0] ?? ''}\n<svg`);
+        },
+        afterOutside: [['shape', 50]] as unknown,
+      },
+    };
+    const all = Object.entries(kinds).map(([kind, k]) => ({ kind, ...k }));
+    const texts = (['doc', 'table'] as const).map((kind) => ({ kind, ...kinds[kind] }));
+    const absOf = async (id: string): Promise<string> => (await storage.requireEntry(id)).absPath;
+    /** The process ends: what it kept in memory is gone. */
+    const restart = (): void => collab.clearRoomsAfterFlush();
+    const localFile = (id: string): Promise<boolean> => fs.access(pendingSnapshotPath(id)).then(() => true, () => false);
+
+    /** A change of the closed page past its room, as the API makes it. */
+    const direct = {
+      doc: (id: string) => collab.changeDocBody(id, (text) => ({ text: `${text}via api\n` })),
+      table: (id: string) => tables.updateRowCells(id, 'r0000002', { owner: 'via api' }),
+    };
+    const hasDirect = (room: Y.Doc, kind: 'doc' | 'table'): boolean => (kind === 'doc' ? room.getText('content').toString().endsWith('via api\n') : owners(room)[1] === 'via api');
+
+    describe('a local snapshot older than the row of the database', () => {
+      const folder = path.dirname(pendingSnapshotPath('any'));
+      afterEach(() => fs.chmod(folder, 0o700).catch(() => undefined));
+
+      /** A page resumed from its local snapshot, whose file could not be removed (EACCES) once the row had the state. */
+      async function unremovable(id: string, edit: (tab: Y.Doc) => void): Promise<{ room: Y.Doc; tab: Y.Doc }> {
+        const tab = await outage(id, edit);
+        await fs.chmod(folder, 0o500);
+        const room = await liveRoom(id);
+        await collab.flushDoc(id);
+        expect(await localFile(id)).toBe(true);
+        return { room, tab };
+      }
+
+      it.each(all)('$kind: does not come back over what later rooms stored', async ({ kind, create, edit, ofRoom }) => {
+        const id = await create();
+        const { room, tab } = await unremovable(id, edit);
+        sync(room, tab);
+        if (kind === 'doc') tab.getText('content').insert(tab.getText('content').length, 'newer\n');
+        else if (kind === 'table') (collab.tableRoots(tab).rows.get(1).get('goal') as Y.Text).insert(0, 'Newer: ');
+        else tab.transact(() => collab.boardRoots(tab).elements.set('newer', { ...element, id: 'newer', index: 'a1' }));
+        sync(room, tab);
+        const newest = ofRoom(tab);
+        // Only the row takes it: the file is still the one the local snapshot was saved with.
+        await withFileStepFailing(id, () => closeRoom(id));
+        restart();
+        await fs.chmod(folder, 0o700);
+
+        const reopened = await liveRoom(id);
+        expect(ofRoom(reopened)).toEqual(newest);
+        expect(await localFile(id)).toBe(false);
+        sync(reopened, tab);
+        expect(ofRoom(reopened)).toEqual(newest);
+        await closeRoom(id);
+      });
+
+      it.each(texts)('$kind: does not block a direct change while its file cannot be removed', async ({ kind, create, edit }) => {
+        const id = await create();
+        await unremovable(id, edit);
+        await closeRoom(id);
+        await direct[kind](id);
+        expect(await fs.readFile(await absOf(id), 'utf8')).toContain('via api');
+      });
+
+      it.each(texts)('$kind: the page does not open while the row cannot be read, and the local snapshot stays', async ({ create, edit, ofRoom, after }) => {
+        const id = await create();
+        await outage(id, edit);
+        cutDatabase(/room_epoch FROM ydoc_state/);
+        await expect(liveRoom(id)).rejects.toThrow('database cut');
+        restoreDatabase();
+        expect(await localFile(id)).toBe(true);
+        expect(ofRoom(await liveRoom(id))).toEqual(after);
+        await closeRoom(id);
+      });
+
+      it.each(all)('$kind: one saved by the same room after its last stored edit is newer than the row', async ({ kind, create, edit, ofRoom }) => {
+        const id = await create();
+        const room = await liveRoom(id);
+        const first = new Y.Doc();
+        sync(room, first);
+        if (kind === 'doc') first.getText('content').insert(0, 'first\n');
+        else if (kind === 'table') collab.tableRoots(first).head.insert(0, 'First. ');
+        else first.transact(() => collab.boardRoots(first).elements.set('first', { ...element, id: 'first', index: 'Zz' }));
+        sync(room, first);
+        await collab.flushDoc(id);
+        const tab = await outage(id, edit);
+        expect(JSON.parse(await fs.readFile(pendingSnapshotPath(id), 'utf8'))).toMatchObject({ epoch: (await collab.loadSnapshotRow(id))!.roomEpoch });
+        const reopened = await liveRoom(id);
+        const resumed = YCjs.decodeStateVector(YCjs.encodeStateVector(reopened)).get(tab.clientID);
+        expect(resumed).toBe(Y.decodeStateVector(Y.encodeStateVector(tab)).get(tab.clientID));
+        sync(reopened, tab);
+        expect(ofRoom(reopened)).toEqual(ofRoom(tab));
+        await closeRoom(id);
+      });
+    });
+
+    /** A tab edits page `id`, the database goes (`mid-save`: once the save has looked the page up), the room closes or stays open, the server shuts down and its process ends. */
+    async function outage(id: string, edit: (tab: Y.Doc) => void, how: 'shutdown' | 'close' | 'mid-save' = 'shutdown'): Promise<Y.Doc> {
+      const room = await liveRoom(id);
+      const tab = new Y.Doc();
+      sync(room, tab);
+      if (how === 'mid-save') cutDatabase(/UPDATE pages_index|INSERT INTO ydoc_state/);
+      else cutDatabase(/./, { from: true });
+      edit(tab);
+      sync(room, tab);
+      if (how !== 'shutdown') await closeRoom(id);
+      await collab.flushAll({ shutdown: true });
+      await collab.settleForShutdown(10_000);
+      restart();
+      restoreDatabase();
+      return tab;
+    }
+    afterEach(() => collab.setShuttingDownForTests(false));
+
+    it.each(all.flatMap((k) => (['shutdown', 'close', 'mid-save'] as const).map((how) => ({ ...k, how }))))(
+      '$kind, $how: the tab that comes back doubles nothing',
+      async ({ create, edit, ofRoom, ofFile, after, how }) => {
+        const id = await create();
+        const tab = await outage(id, edit, how);
+        const abs = await absOf(id);
+        expect(ofFile(await fs.readFile(abs, 'utf8'))).toEqual(after);
+
+        const room = await liveRoom(id);
+        const resumed = YCjs.decodeStateVector(YCjs.encodeStateVector(room)).get(tab.clientID);
+        sync(room, tab);
+        expect(ofRoom(room)).toEqual(after);
+        expect(ofRoom(tab)).toEqual(after);
+        // The room opened with the tab's own operations, not with a copy of them under another client id.
+        expect(resumed).toBe(Y.decodeStateVector(Y.encodeStateVector(tab)).get(tab.clientID));
+        await closeRoom(id);
+        expect(ofFile(await fs.readFile(abs, 'utf8'))).toEqual(after);
+        // Stored in the database now, so the local copy is gone.
+        expect(await localFile(id)).toBe(false);
+        const stored = new Y.Doc();
+        Y.applyUpdate(stored, (await collab.loadSnapshotRow(id))!.snapshot);
+        expect(ofRoom(stored)).toEqual(after);
+      },
+    );
+
+    it.each(all)('$kind: a file changed while the server was down wins, and the local snapshot is dropped', async ({ kind, create, edit, ofRoom, ofFile, outside, afterOutside }) => {
+      const id = await create();
+      await outage(id, edit);
+      expect(await localFile(id)).toBe(true);
+      const abs = await absOf(id);
+      await fs.writeFile(abs, outside(await fs.readFile(abs, 'utf8')), 'utf8');
+      const room = await liveRoom(id);
+      expect(await localFile(id)).toBe(false);
+      expect(ofRoom(room)).toEqual(afterOutside);
+      if (kind === 'doc') {
+        const kept = await realQuery<{ body: string }>('SELECT body FROM page_text_backups WHERE page_id = $1', [id]);
+        expect(kept.map((b) => b.body)).toContain('# Tab\n\nbase\ntyped in the outage\n');
+      }
+      await closeRoom(id);
+      expect(ofFile(await fs.readFile(abs, 'utf8'))).toEqual(afterOutside);
+    });
+
+    it.each(texts.flatMap((k) => [
+      { ...k, where: 'in the text typed in the outage', change: k.outside, expected: k.afterOutside },
+      { ...k, where: 'elsewhere in the page', change: k.elsewhere, expected: k.afterElsewhere },
+    ]))('$kind: a file changed $where while the server was down wins, and the tab that comes back doubles nothing', async ({ create, edit, ofRoom, ofFile, change, expected }) => {
+      const id = await create();
+      const tab = await outage(id, edit);
+      const abs = await absOf(id);
+      await fs.writeFile(abs, change(await fs.readFile(abs, 'utf8')), 'utf8');
+      const room = await liveRoom(id);
+      sync(room, tab);
+      expect(ofRoom(room)).toEqual(expected);
+      expect(ofRoom(tab)).toEqual(expected);
+      await closeRoom(id);
+      expect(ofFile(await fs.readFile(abs, 'utf8'))).toEqual(expected);
+      expect(await localFile(id)).toBe(false);
+    });
+
+    it.each(texts.flatMap((k) => (['shutdown', 'mid-save'] as const).map((how) => ({ ...k, how }))))(
+      '$kind, $how: the next process redoes the index update the outage cut, though the file does not change',
+      async ({ create, edit, how, indexed }) => {
+        const id = await create();
+        await outage(id, edit, how);
+        const inIndex = async () => (await realQuery<{ plain_text: string }>('SELECT plain_text FROM pages_index WHERE id = $1', [id]))[0].plain_text;
+        expect(await inIndex()).not.toContain(indexed);
+        await liveRoom(id);
+        await closeRoom(id);
+        expect(await inIndex()).toContain(indexed);
+        expect(await localFile(id)).toBe(false);
+      },
+    );
+
+    it.each(texts.flatMap((k) => [{ ...k, where: 'in memory' as const }, { ...k, where: 'on the local disk' as const }]))(
+      '$kind: a read of a closed page whose state is kept $where answers while the database takes no writes, and opens no room',
+      async ({ kind, create, edit, ofRoom, after, where }) => {
+        const id = await create();
+        if (where === 'on the local disk') await outage(id, edit);
+        else {
+          const room = await liveRoom(id);
+          const tab = new Y.Doc();
+          sync(room, tab);
+          edit(tab);
+          sync(room, tab);
+          cutDatabase(/./, { from: true });
+          await closeRoom(id);
+          restoreDatabase();
+        }
+        const abs = await absOf(id);
+        const before = await fs.readFile(abs, 'utf8');
+        cutDatabase(/INSERT INTO|UPDATE |DELETE FROM|nextval/);
+        const opened = vi.spyOn(yws.docs, 'set');
+        if (kind === 'doc') {
+          expect(await proposals.currentText(id)).toBe(after);
+          expect(await collab.readDocBody(id)).toBe(after);
+        } else expect(tableState(await collab.readTableForService(id))).toEqual(after);
+        expect(opened).not.toHaveBeenCalled();
+        restoreDatabase();
+        expect(await fs.readFile(abs, 'utf8')).toBe(before);
+        expect(await localFile(id)).toBe(true);
+        expect(ofRoom(await liveRoom(id))).toEqual(after);
+        await closeRoom(id);
+      },
+    );
+
+    it('a direct change of a document whose last text is in memory only is made on that text', async () => {
+      const { create, edit, ofFile } = kinds.doc;
+      const id = await create();
+      edit(await liveRoom(id));
+      cutDatabase(SNAPSHOT_STEP);
+      await withFileStepFailing(id, () => closeRoom(id)); // neither the row, nor the file, nor the local disk
+      restoreDatabase();
+      expect(await localFile(id)).toBe(false);
+      await direct.doc(id);
+      expect(ofFile(await fs.readFile(await absOf(id), 'utf8'))).toBe('# Tab\n\nbase\ntyped in the outage\nvia api\n');
+    });
+
+    it.each(all)('$kind: the log speaks of a backup only for a page that has a text', async ({ kind, create }) => {
+      const id = await create();
+      await liveRoom(id);
+      const { release, reached } = hangFirst(SNAPSHOT_STEP);
+      const closing = closeRoom(id);
+      await vi.waitFor(() => expect(reached()).toBe(true));
+      await storage.deletePage(id, null, allowDelete);
+      release();
+      await closing;
+      restoreDatabase();
+      const [line] = vi.mocked(console.warn).mock.calls.map(([text]) => String(text)).filter((text) => text.includes(id) && text.includes('was deleted while'));
+      expect(line).toBeDefined();
+      expect(line.includes('backup')).toBe(kind === 'doc');
+    });
+
+    it.each(texts)('$kind: a direct change is refused while the state on the local disk cannot be stored', async ({ kind, create, edit }) => {
+      const id = await create();
+      await outage(id, edit);
+      const abs = await absOf(id);
+      const before = await fs.readFile(abs, 'utf8');
+      const local = await fs.readFile(pendingSnapshotPath(id), 'utf8');
+      cutDatabase(SNAPSHOT_STEP);
+      await expect(direct[kind](id)).rejects.toMatchObject({ status: 503, code: 'page_saving' });
+      restoreDatabase();
+      expect(await fs.readFile(abs, 'utf8')).toBe(before);
+      expect(JSON.parse(await fs.readFile(pendingSnapshotPath(id), 'utf8'))).toMatchObject({ fileHash: JSON.parse(local).fileHash });
+      await liveRoom(id);
+      await closeRoom(id);
+    });
+
+    it.each(texts.flatMap((k) => [{ ...k, when: 'after the close' as const }, { ...k, when: 'during the close' as const }]))(
+      '$kind: a direct change $when, in the process that kept the state, stores that state first',
+      async ({ kind, create, edit, ofRoom, when }) => {
+        const id = await create();
+        const room = await liveRoom(id);
+        const tab = new Y.Doc();
+        sync(room, tab);
+        edit(tab);
+        sync(room, tab);
+        if (when === 'after the close') {
+          cutDatabase(/./, { from: true });
+          await closeRoom(id);
+          restoreDatabase();
+          await direct[kind](id);
+        } else {
+          let fail!: () => void;
+          const gate = new Promise<void>((resolve) => (fail = resolve));
+          let cut = false;
+          vi.spyOn(db, 'query').mockImplementation((async (sql: string, params?: unknown[]) => {
+            if (!cut && SNAPSHOT_STEP.test(sql)) {
+              cut = true;
+              await gate;
+              throw new Error('database cut (test)');
+            }
+            return realQuery(sql, params);
+          }) as never);
+          const closing = closeRoom(id);
+          await vi.waitFor(() => expect(cut).toBe(true));
+          const change = direct[kind](id);
+          await new Promise((resolve) => setImmediate(resolve));
+          fail();
+          await closing;
+          await change;
+          restoreDatabase();
+        }
+        restart();
+        const reopened = await liveRoom(id);
+        const alone = ofRoom(reopened);
+        expect(hasDirect(reopened, kind)).toBe(true);
+        sync(reopened, tab);
+        expect(ofRoom(reopened)).toEqual(alone);
+        await closeRoom(id);
+      },
+    );
+
+    it.each(all.flatMap((k) => (['page', 'space'] as const).flatMap((what) => [{ ...k, what, edited: true }, { ...k, what, edited: false }])))(
+      '$kind (edited: $edited): a $what deleted while the room closes leaves no local snapshot and nothing to retry',
+      async ({ kind, create, edit, what, edited }) => {
+        const shared = space;
+        if (what === 'space') space = (await storage.createSpace(`Closing Space ${Date.now()}`, null)).slug;
+        const own = space;
+        try {
+          const id = await create();
+          const room = await liveRoom(id);
+          if (edited) {
+            const tab = new Y.Doc();
+            sync(room, tab);
+            edit(tab);
+            sync(room, tab);
+          }
+          const { release, reached } = hangFirst(SNAPSHOT_STEP);
+          const closing = closeRoom(id);
+          await vi.waitFor(() => expect(reached()).toBe(true));
+          if (what === 'page') await storage.deletePage(id, null, allowDelete);
+          else await storage.deleteSpace(own);
+          release();
+          await closing;
+          restoreDatabase();
+          expect(await localFile(id)).toBe(false);
+          const looked = vi.spyOn(storage, 'getEntry');
+          await collab.retryKeptStates();
+          expect(looked).not.toHaveBeenCalled();
+          if (kind === 'doc' && edited) {
+            const kept = await realQuery<{ body: string }>('SELECT body FROM page_text_backups WHERE page_id = $1', [id]);
+            expect(kept.map((b) => b.body)).toContain('# Tab\n\nbase\ntyped in the outage\n');
+          }
+        } finally {
+          space = shared;
+          if (own !== shared) await deleteTestSpace(own);
+        }
+      },
+    );
+
+    it('a late local write of a room that a newer one replaced does not land', async () => {
+      const id = await kinds.doc.create();
+      const first = await liveRoom(id);
+      first.getText('content').insert(first.getText('content').length, 'first\n');
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let waiting = false;
+      const write = pendingSnapshots.writePendingSnapshot;
+      vi.spyOn(pendingSnapshots, 'writePendingSnapshot').mockImplementationOnce(async (...args) => {
+        waiting = true;
+        await gate;
+        return write(...args);
+      });
+      cutDatabase(SNAPSHOT_STEP);
+      const closing = closeRoom(id);
+      await vi.waitFor(() => expect(waiting).toBe(true));
+      restoreDatabase();
+      const opening = liveRoom(id);
+      await vi.advanceTimersByTimeAsync(1_100);
+      const second = await opening;
+      second.getText('content').insert(second.getText('content').length, 'second\n');
+      await collab.flushDoc(id);
+      // The newer room keeps a state of its own, in memory only: neither the row nor the file takes it.
+      second.getText('content').insert(second.getText('content').length, 'third\n');
+      await withFileStepFailing(id, async () => {
+        cutDatabase(SNAPSHOT_STEP);
+        await closeRoom(id);
+        restoreDatabase();
+      });
+      release();
+      await closing;
+      expect(await localFile(id)).toBe(false);
+      expect((await liveRoom(id)).getText('content').toString()).toBe('# Tab\n\nbase\nfirst\nsecond\nthird\n');
+      await closeRoom(id);
+    });
+
+    describe('the local file', () => {
+      const snapshot = (text: string) => ({ state: new TextEncoder().encode(text), fileHash: text });
+      const page = 'a page id/../../with a path';
+      const read = async () => (await readPendingSnapshot(page))?.fileHash;
+      afterEach(() => removePendingSnapshot(page));
+
+      it('a write still running when the page is deleted does not bring the file back', async () => {
+        await Promise.all([writePendingSnapshot(page, snapshot('late')), removePendingSnapshot(page)]);
+        expect(await read()).toBeUndefined();
+      });
+
+      it('a write that is not wanted any more lands nowhere, and leaves the later one alone', async () => {
+        expect(await writePendingSnapshot(page, snapshot('unwanted'), () => false)).toBe(false);
+        expect(await read()).toBeUndefined();
+        let wanted = true;
+        const older = writePendingSnapshot(page, snapshot('older'), () => {
+          const now = wanted;
+          wanted = false; // replaced while the file is being written
+          return now;
+        });
+        const newer = writePendingSnapshot(page, snapshot('newer'));
+        expect(await older).toBe(false);
+        expect(await newer).toBe(true);
+        expect(await read()).toBe('newer');
+      });
+
+      it('only the server\'s own user can read it, also in a folder that was open to others', async () => {
+        await writePendingSnapshot(page, snapshot('first'));
+        const file = pendingSnapshotPath(page);
+        const mode = async (p: string) => ((await fs.stat(p)).mode & 0o777).toString(8);
+        await fs.chmod(path.dirname(file), 0o755);
+        await fs.chmod(file, 0o644);
+        await writePendingSnapshot(page, snapshot('second'));
+        expect([await mode(path.dirname(file)), await mode(file)]).toEqual(['700', '600']);
+      });
+    });
+
+    it.each([
+      { what: 'cut short', damage: (raw: string) => raw.slice(0, raw.length / 2) },
+      { what: 'empty', damage: () => '' },
+      { what: 'with other bytes', damage: (raw: string) => raw.replace(/"state":"..../, '"state":"AAAA') },
+      { what: 'of another version', damage: (raw: string) => raw.replace('"version":1', '"version":2') },
+      { what: 'with an epoch that is no room number', damage: (raw: string) => raw.replace(/"epoch":\d+/, '"epoch":-1') },
+      { what: 'with a field of another type', damage: (raw: string) => raw.replace(/"version":1,(?:"indexBehind":\w+,)?/, '"version":1,"indexBehind":"yes",').replace(/,"indexBehind":(?:true|false)/, '') },
+    ])('a local snapshot $what is ignored: the page opens from its file', async ({ damage }) => {
+      const { create, edit, ofRoom, after } = kinds.table;
+      const id = await create();
+      await outage(id, edit);
+      const file = pendingSnapshotPath(id);
+      await fs.writeFile(file, damage(await fs.readFile(file, 'utf8')), 'utf8');
+      expect(ofRoom(await liveRoom(id))).toEqual(after);
+      expect(vi.mocked(console.warn).mock.calls.map(([text]) => String(text))).toContain(`[collab] ignoring the local snapshot of page ${id}:`);
+      expect(await localFile(id)).toBe(false);
+      await closeRoom(id);
+    });
+
+    it('a direct change of the closed page before the tab is back goes on top of the local snapshot', async () => {
+      const doc = await kinds.doc.create();
+      const docTab = await outage(doc, kinds.doc.edit);
+      await collab.editDocBody(doc, '# Tab\n\nbase\ntyped in the outage\nvia api\n');
+      const docRoom = await liveRoom(doc);
+      sync(docRoom, docTab);
+      expect(docRoom.getText('content').toString()).toBe('# Tab\n\nbase\ntyped in the outage\nvia api\n');
+      await closeRoom(doc);
+
+      const id = await kinds.table.create();
+      const tab = await outage(id, kinds.table.edit);
+      await tables.updateRowCells(id, 'r0000002', { owner: 'via api' });
+      const room = await liveRoom(id);
+      sync(room, tab);
+      expect(kinds.table.ofRoom(room)).toEqual(kinds.table.after);
+      expect(owners(room)).toEqual(['sk', 'via api', 'new']);
+      await closeRoom(id);
+    });
+
+    it('a page or a space that is deleted takes its local snapshot along', async () => {
+      const id = await kinds.doc.create();
+      await outage(id, kinds.doc.edit);
+      expect(await localFile(id)).toBe(true);
+      await storage.deletePage(id, null, allowDelete);
+      expect(await localFile(id)).toBe(false);
+
+      const other = (await storage.createSpace(`Outage Space ${Date.now()}`, null)).slug;
+      const page = await storage.createPage({ space: other, parentPath: '', title: 'Going', kind: 'doc' });
+      await outage(page.id, kinds.doc.edit);
+      expect(await localFile(page.id)).toBe(true);
+      await storage.deleteSpace(other);
+      expect(await localFile(page.id)).toBe(false);
+      await deleteTestSpace(other);
+    });
+
+    it('in cluster mode no local snapshot is written, read or removed', async () => {
+      const { create, edit } = kinds.doc;
+      const mode = vi.spyOn(cluster, 'isClusterMode');
+      mode.mockReturnValue(true);
+      await writePendingSnapshot('cluster-page', { state: new Uint8Array([0, 0]), fileHash: 'hash' });
+      expect(await localFile('cluster-page')).toBe(false);
+      mode.mockReturnValue(false);
+      const id = await create();
+      await outage(id, edit);
+      mode.mockReturnValue(true);
+      expect(await readPendingSnapshot(id)).toBeUndefined();
+      await removePendingSnapshot(id);
+      mode.mockReturnValue(false);
+      expect(await localFile(id)).toBe(true);
+      await liveRoom(id);
+      await closeRoom(id);
+    });
+  });
+
+  describe('an index update the database will always refuse', () => {
+    /** More distinct words than a tsvector holds (1 MB): PostgreSQL answers 54000 every time. */
+    const words = Array.from({ length: 160_000 }, (_, i) => `w${i.toString(36)}`).join(' ');
+    // In a space of their own: every later scan of the shared one would read these pages again.
+    const shared = { space: '' };
+    beforeAll(async () => {
+      shared.space = space;
+      space = (await storage.createSpace(`Too Long ${Date.now()}`, null)).slug;
+    });
+    afterAll(async () => {
+      await deleteTestSpace(space);
+      space = shared.space;
+    });
+    const refuseBoardDate = () =>
+      vi.spyOn(db, 'query').mockImplementation((async (sql: string, params?: unknown[]) => {
+        if (/UPDATE pages_index SET updated_at/.test(sql)) throw Object.assign(new Error('program limit exceeded (test)'), { code: '54000' });
+        return realQuery(sql, params);
+      }) as never);
+
+    it.each([
+      { kind: 'doc', create: () => newPage('Too Long', '# Too Long\n\nbase\n'), edit: (room: Y.Doc) => room.getText('content').insert(room.getText('content').length, words), refuse: () => undefined },
+      { kind: 'table', create: () => newTable('Too Long Table'), edit: (room: Y.Doc) => room.transact(() => collab.tableRoots(room).head.insert(0, `${words}\n\n`)), refuse: () => undefined },
+      {
+        kind: 'board',
+        create: async () => (await storage.createPage({ space, parentPath: '', title: 'Too Long Board', kind: 'board' })).id,
+        edit: (room: Y.Doc) => room.transact(() => collab.boardRoots(room).elements.set('b', { id: 'b', type: 'rectangle', x: 0, y: 0, width: 10, height: 10, index: 'a0', version: 1, isDeleted: false } as ExcalidrawElement)),
+        refuse: refuseBoardDate,
+      },
+    ])('$kind: it is logged and given up; the file and the snapshot are stored, and nothing is kept or tried again', async ({ create, edit, refuse }) => {
+      const id = await create();
+      const room = await liveRoom(id);
+      edit(room);
+      vi.clearAllTimers();
+      refuse();
+      expect(await collab.persistDoc(id, room)).toBe(true); // nothing for the writer to retry
+      edit(room);
+      await closeRoom(id);
+      const refusals = vi.mocked(console.error).mock.calls.filter(([text]) => /index update .* refused/.test(String(text)));
+      expect(refusals.length).toBeGreaterThan(0);
+
+      const opened = vi.spyOn(storage, 'getEntry');
+      await collab.retryKeptStates();
+      expect(opened).not.toHaveBeenCalled();
+      const { marker, pending } = await hashes(id);
+      expect(pending).toBeNull();
+      expect(marker).not.toBeNull();
+      const stored = YCjs.decodeStateVector(YCjs.encodeStateVector(await liveRoom(id)));
+      for (const [client, clock] of YCjs.decodeStateVector(YCjs.encodeStateVector(room))) expect(stored.get(client)).toBe(clock);
+      await closeRoom(id);
+    });
+
+    it('a table whose refused update was left pending in its row opens without owing it again', async () => {
+      const id = await newTable('Too Long Row');
+      const room = await liveRoom(id);
+      room.transact(() => collab.tableRoots(room).head.insert(0, `${words}\n\n`));
+      cutDatabase(MARKER_STEP);
+      await closeRoom(id);
+      collab.clearRoomsAfterFlush();
+      restoreDatabase();
+      expect((await hashes(id)).pending).not.toBeNull();
+      await liveRoom(id);
+      expect((await hashes(id)).pending).toBeNull();
+      await closeRoom(id);
     });
   });
 

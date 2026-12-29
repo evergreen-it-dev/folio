@@ -71,6 +71,7 @@ import { serveShownRoom } from './shownRoom.js';
 import * as cluster from './cluster/index.js';
 import { frameNestsTooDeep, nestsTooDeep, withoutDeepTypes } from './updateDepth.js';
 import { readRepoTextFile } from './cluster/lateWrite.js';
+import { readPendingSnapshot, removePendingSnapshot, writePendingSnapshot, type PendingSnapshot } from './pendingSnapshots.js';
 
 interface PersistenceHooks {
   bindState: (docName: string, doc: Y.Doc) => Promise<void> | void;
@@ -621,17 +622,62 @@ export function closedDuringPause(space: string): Map<string, Y.Doc> {
  * the merge makes of it, and is not read as an outside edit that replaces the text. An index update a kept state still
  * owes passes to the opening room `ydoc`, whose next save redoes it.
  */
-function takeKeptState(docName: string, space: string, ydoc: Y.Doc): { kept: KeptState | undefined; fromClosed: boolean } {
-  const pause = pausedSpaces.get(space);
+async function takeKeptState(docName: string, entry: storage.PageIndexEntry, ydoc: Y.Doc): Promise<{ kept: KeptState | undefined; fromClosed: boolean }> {
+  const pause = pausedSpaces.get(entry.space);
   const closed = pause?.closed.get(docName);
   if (pause && closed) {
     pause.closed.delete(docName);
     const known = roomFileHashes.get(closed);
     return { kept: { state: yEngineFor(closed).encodeStateAsUpdate(closed), fileHashes: known ? [known] : [], indexBehind: false }, fromClosed: true };
   }
-  const kept = unstoredStates.get(docName);
+  const kept = unstoredStates.get(docName) ?? (await localKeptState(docName, entry));
   if (kept?.indexBehind) indexBehind.add(ydoc);
   return { kept, fromClosed: false };
+}
+
+/**
+ * The state an earlier process left on the local disk (keepOnDisk). A document or a table resumes it whatever its file
+ * holds now: a file changed since wins in the bind, as over a state kept in memory, and lands on the operations a returning
+ * tab still holds. A board is merged by element version, which could put the local state over a newer file: there the state
+ * counts only with the file it was saved with. The local file stays until the state is in the database (upsertSnapshotRow).
+ */
+async function localKeptState(docName: string, entry: storage.PageIndexEntry): Promise<KeptState | undefined> {
+  const local = await currentLocalSnapshot(docName);
+  if (!local) return undefined;
+  if (isBoardEntry(entry)) {
+    const fileHash = await storage.readBoardSvg(docName).then(
+      (svg) => storage.boardSceneHash(extractScenePayload(svg)),
+      (err: unknown) => {
+        // Not a changed file: the state is resumed, like a stored snapshot whose file cannot be read.
+        // eslint-disable-next-line no-console
+        console.error(`[collab] could not compare the file of board ${docName} with its local snapshot; resuming the snapshot:`, err);
+        return local.fileHash;
+      },
+    );
+    if (fileHash !== local.fileHash) {
+      // eslint-disable-next-line no-console
+      console.warn(`[collab] the file of board ${docName} changed after its local snapshot was saved; the file wins and the snapshot is dropped`);
+      await removePendingSnapshot(docName);
+      return undefined;
+    }
+  }
+  return { state: local.state, fileHashes: [local.fileHash], indexBehind: Boolean(local.indexBehind) };
+}
+
+/**
+ * The local snapshot of a page, unless a later room has stored its state since: the file outlived its removal (no
+ * permission, a crash right after the commit, a time in cluster mode), and the row is newer. An equal number is the same
+ * room, whose last save is the local one. Throws when the row cannot be read: which of the two is newer is not known then.
+ */
+async function currentLocalSnapshot(docName: string): Promise<PendingSnapshot | undefined> {
+  const local = await readPendingSnapshot(docName);
+  if (!local) return undefined;
+  const row = await loadSnapshotRow(docName);
+  if (!row || row.roomEpoch <= (local.epoch ?? 0)) return local;
+  // eslint-disable-next-line no-console
+  console.warn(`[collab] the local snapshot of page ${docName} is older than its state in the database; the snapshot is dropped`);
+  await removePendingSnapshot(docName);
+  return undefined;
 }
 
 /** The last save of rooms that closed during a pause, once it is over, for a state a merge has brought up to the merged files. A page opened again meanwhile has its own room. */
@@ -746,15 +792,44 @@ export async function withSpaceSavesPaused<T>(space: string, fn: () => Promise<T
 /** Rooms that roomSettled sees opening one after the other before it gives up. */
 const SETTLE_ATTEMPTS = 5;
 
-/** Waits for a room of `id` that is opening (seed in flight) or closing (final save running), so a direct file write is not overwritten by it. */
-export async function roomSettled(id: string): Promise<void> {
+/**
+ * Waits for a room of `id` that is opening (seed in flight) or closing (final save running), so a direct file write is not
+ * overwritten by it. `store`: also stores a kept state first (storeLocalState); false for a caller that only reads.
+ */
+export async function roomSettled(id: string, store = true): Promise<void> {
   for (let attempt = 0; attempt < SETTLE_ATTEMPTS; attempt++) {
     await seedingPromises.get(id)?.catch(() => undefined);
     await requireClosingRoomSaved(id);
-    // While the closing room was saved, the next one may have begun to open.
-    if (!seedingPromises.has(id)) return;
+    if (store && (await storeLocalState(id))) continue;
+    // Meanwhile the next room may have begun to open, or to close.
+    if (!seedingPromises.has(id) && !closingRooms.has(id)) return;
   }
   throw pageSaving();
+}
+
+/**
+ * A state kept in memory or on the local disk is stored in the database before a direct write changes the page file: the
+ * page is opened and closed once. After the write, a returning tab would otherwise merge onto a room that never had its
+ * operations. False: nothing is kept, or the page is open and its room has the state. Throws pageSaving when it cannot be stored.
+ */
+async function storeLocalState(id: string): Promise<boolean> {
+  const kept = async () => unstoredStates.has(id) || (await currentLocalSnapshot(id)) !== undefined;
+  const busy = () => docs.has(id) || closingRooms.has(id);
+  let stored: boolean;
+  try {
+    if (busy() || !(await kept()) || busy()) return false;
+    await ensureDocSeeded(id);
+    const room = docs.get(id);
+    if (room) await closeIdleRoom(id, room);
+    // Somebody joined the room: it stays open and saves the state itself.
+    stored = busy() || !(await kept());
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.error(`[collab] could not store the kept state of ${id} before a direct access:`, err);
+    throw pageSaving();
+  }
+  if (!stored) throw pageSaving();
+  return true;
 }
 
 /**
@@ -778,6 +853,8 @@ interface KeptState {
   fileHashes: string[];
   /** The file was written but its index update failed (indexBehind): the room that resumes this state owes it. */
   indexBehind: boolean;
+  /** Also on the local disk (keepOnDisk): the end of the process does not lose it. */
+  onDisk?: boolean;
 }
 
 /**
@@ -786,8 +863,9 @@ interface KeptState {
  * (`indexBehind`), by page: the next open resumes it, so the
  * last typing is not lost and a client reconnecting with that history does not
  * merge a second copy of the text; retryKeptStates saves it when the database
- * is back. In memory only: lost on a restart or a cluster fence, when the file
- * then wins on open. Never dropped silently: it leaves only once a snapshot was
+ * is back. In memory only, lost on a restart or a cluster fence, when the file
+ * then wins on open; with FOLIO_CLUSTER_MODE=off a state whose file was written
+ * is on the local disk too (keepOnDisk). Never dropped silently: it leaves only once a snapshot was
  * stored (an index update still owed then passes to the open room, whose close
  * keeps the state again), the page is gone, or an outside edit of the file won
  * over it (the text then goes to the backup).
@@ -810,6 +888,24 @@ function keepState(docName: string, ydoc: Y.Doc, ...fileHashes: (string | null |
     indexBehind: indexBehind.has(ydoc),
   });
   scheduleKeptRetry();
+}
+
+/**
+ * After a last save that wrote the page file (`fileHash`) but could not store the state: the state also goes to the local
+ * disk, for the process may end before the database is back. Never a state whose file was not written: the file step may
+ * have been refused for a reason the next process does not know (a guest's links nobody noted).
+ */
+async function keepOnDisk(docName: string, ydoc: Y.Doc, fileHash: string | null | undefined): Promise<void> {
+  const kept = unstoredStates.get(docName);
+  if (!kept || typeof fileHash !== 'string' || cluster.isClusterMode() || !(shuttingDown || closingDocs.has(ydoc))) return;
+  // A newer room may store or keep its own state while this one is written.
+  const wanted = () => !superseded(docName, ydoc) && unstoredStates.get(docName) === kept;
+  try {
+    kept.onDisk = await writePendingSnapshot(docName, { state: kept.state, fileHash, indexBehind: kept.indexBehind, epoch: roomEpochs.get(ydoc) }, wanted);
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.error(`[collab] could not save the state of ${docName} on the local disk; it stays in memory only:`, err);
+  }
 }
 
 const KEPT_RETRY_BASE_MS = 5_000;
@@ -867,6 +963,7 @@ async function runKeptRetry(opts: { once?: boolean }): Promise<void> {
         if (!(await storage.getEntry(id))) {
           await backupGoneKeptState(id);
           unstoredStates.delete(id);
+          await removePendingSnapshot(id);
           continue;
         }
         await ensureDocSeeded(id);
@@ -881,8 +978,11 @@ async function runKeptRetry(opts: { once?: boolean }): Promise<void> {
     keptRetryRunning = false;
     if (unstoredStates.size === 0) keptRound = 0;
     else if (opts.once) {
+      const onDisk = [...unstoredStates.values()].filter((kept) => kept.onDisk).length;
       // eslint-disable-next-line no-console
-      console.error(`[collab] ${unstoredStates.size} kept room state(s) could not be saved before shutdown and are lost with the process`);
+      if (onDisk > 0) console.warn(`[collab] ${onDisk} kept room state(s) are saved on the local disk; the next open of their pages resumes them`);
+      // eslint-disable-next-line no-console
+      if (unstoredStates.size > onDisk) console.error(`[collab] ${unstoredStates.size - onDisk} kept room state(s) could not be saved before shutdown and are lost with the process`);
     } else if (keptRound >= KEPT_RETRY_ATTEMPTS) {
       // eslint-disable-next-line no-console
       console.error(`[collab] giving up saving ${unstoredStates.size} kept room state(s) after ${keptRound} rounds; they stay in memory for the next open`);
@@ -906,6 +1006,22 @@ async function backupGoneKeptState(docName: string, room?: Y.Doc): Promise<void>
   // eslint-disable-next-line no-console
   console.warn(`[collab] page ${docName} is gone; the text its failed last save kept (${text.length} characters) goes to the backup`);
   await backupRoomText(docName, 'page deleted while its last save was kept in memory', text);
+}
+
+/** PostgreSQL refused a snapshot because the page is not in the index any more: it was deleted while its room was saving. */
+function isPageGone(err: unknown): boolean {
+  const { code, constraint } = (err ?? {}) as { code?: unknown; constraint?: unknown };
+  return code === '23503' && constraint === 'ydoc_state_page_id_fkey';
+}
+
+/** Ends the save of a room whose page is gone (isPageGone): there is nothing to save to or to retry. The text of a document goes to the backup; a table or a board has none. */
+async function dropGoneRoom(docName: string, ydoc: Y.Doc): Promise<void> {
+  const text = ydoc.getText('content').toString();
+  // eslint-disable-next-line no-console
+  console.warn(`[collab] page ${docName} was deleted while its room was saving${text.trim() ? '; its text goes to the backup' : ''}`);
+  await backupRoomText(docName, 'page deleted while its room was saving', text);
+  unstoredStates.delete(docName);
+  await removePendingSnapshot(docName);
 }
 
 /** The final save and removal of a room opened only for retryKeptStates, like y-websocket's closeConn. A room somebody joined meanwhile stays. */
@@ -987,6 +1103,7 @@ export async function persistDoc(docName: string, ydoc: Y.Doc): Promise<boolean>
     // Page deleted; nothing to persist to. A kept state's text is not dropped silently, though.
     await backupGoneKeptState(docName, ydoc);
     unstoredStates.delete(docName);
+    await removePendingSnapshot(docName);
     return true;
   }
   // An open room a sync merge could not be applied to must not write its pre-merge state over the merged file.
@@ -1040,9 +1157,14 @@ export async function persistDoc(docName: string, ydoc: Y.Doc): Promise<boolean>
           return false;
         }
       } catch (snapErr) {
+        if (isPageGone(snapErr)) {
+          if (!superseded(docName, ydoc)) await dropGoneRoom(docName, ydoc);
+          return true;
+        }
         // eslint-disable-next-line no-console
         console.error(`[collab] ALSO failed to store the snapshot of board ${docName}:`, snapErr);
         keepIfFinalSave(docName, ydoc);
+        if (writtenBoards.has(ydoc)) await keepOnDisk(docName, ydoc, roomFileHashes.get(ydoc));
         return false;
       }
     }
@@ -1157,6 +1279,10 @@ async function persistInOrder(docName: string, ydoc: Y.Doc, steps: PersistSteps)
     unstoredStates.delete(docName);
   } catch (err) {
     if (superseded(docName, ydoc)) return true;
+    if (isPageGone(err)) {
+      await dropGoneRoom(docName, ydoc);
+      return true;
+    }
     snapshotStored = false;
     // eslint-disable-next-line no-console
     console.error(`[collab] failed to store the snapshot of ${label} ${docName}; ${lastChance ? 'writing its file anyway, the room is closing' : 'not writing its file, retrying'}:`, err);
@@ -1180,7 +1306,7 @@ async function persistInOrder(docName: string, ydoc: Y.Doc, steps: PersistSteps)
       return false;
     }
     written = true;
-    markErr = err;
+    if (indexOwed(label, docName, err)) markErr = err;
   }
   if (superseded(docName, ydoc)) return true;
   // The file now holds this save's content (or already did): what the room last knew of it.
@@ -1193,6 +1319,7 @@ async function persistInOrder(docName: string, ydoc: Y.Doc, steps: PersistSteps)
   else if (written) indexBehind.delete(ydoc);
   if (!snapshotStored) {
     keepState(docName, ydoc, pending);
+    await keepOnDisk(docName, ydoc, pending);
     return false;
   }
   if (!markErr && indexBehind.has(ydoc)) {
@@ -1201,7 +1328,8 @@ async function persistInOrder(docName: string, ydoc: Y.Doc, steps: PersistSteps)
       await steps.reindex();
       indexBehind.delete(ydoc);
     } catch (err) {
-      markErr = err;
+      if (indexOwed(label, docName, err)) markErr = err;
+      else indexBehind.delete(ydoc);
     }
   }
   if (pending !== null) markErr ??= await markFileWritten(docName, pending, roomEpochs.get(ydoc) ?? Number.MAX_SAFE_INTEGER).then(() => undefined, (err: unknown) => err);
@@ -1284,6 +1412,17 @@ const unmarkedWrites = new WeakMap<Y.Doc, string>();
 /** Rooms whose file was written but whose index update failed (storage.FileWrittenError): the next save redoes it. */
 const indexBehind = new WeakSet<Y.Doc>();
 
+/** Whether a failed index update is tried again. One the database will always refuse is logged and given up: the file and the snapshot do not depend on it. */
+function indexOwed(label: string, docName: string, err: unknown): boolean {
+  if (!storage.isPermanentIndexError(err)) return true;
+  // eslint-disable-next-line no-console
+  console.error(`[collab] the index update of ${label} ${docName} is refused by the database and not tried again:`, err);
+  return false;
+}
+
+/** Board rooms whose file holds what their current save says; the save may still fail to store the snapshot. */
+const writtenBoards = new WeakSet<Y.Doc>();
+
 /** Rooms in their final save (writeState); with `shuttingDown`, the saves that are never retried. */
 const closingDocs = new WeakSet<Y.Doc>();
 let shuttingDown = false;
@@ -1348,15 +1487,17 @@ export async function loadSnapshot(pageId: string): Promise<Uint8Array | undefin
   return (await loadSnapshotRow(pageId))?.snapshot;
 }
 
-/** loadSnapshot plus the snapshot's file marker and pending hash (see docFileWins). */
+/** loadSnapshot plus the snapshot's file marker and pending hash (see docFileWins), and the number of the room that stored it. */
 export async function loadSnapshotRow(
   pageId: string,
-): Promise<{ snapshot: Uint8Array; fileBodySha256: string | null; pendingFileSha256: string | null } | undefined> {
-  const row = await queryOne<{ snapshot: Buffer; file_body_sha256: string | null; pending_file_sha256: string | null }>(
-    'SELECT snapshot, file_body_sha256, pending_file_sha256 FROM ydoc_state WHERE page_id = $1',
+): Promise<{ snapshot: Uint8Array; fileBodySha256: string | null; pendingFileSha256: string | null; roomEpoch: number } | undefined> {
+  const row = await queryOne<{ snapshot: Buffer; file_body_sha256: string | null; pending_file_sha256: string | null; room_epoch: string }>(
+    'SELECT snapshot, file_body_sha256, pending_file_sha256, room_epoch FROM ydoc_state WHERE page_id = $1',
     [pageId],
   );
-  return row ? { snapshot: new Uint8Array(row.snapshot), fileBodySha256: row.file_body_sha256, pendingFileSha256: row.pending_file_sha256 } : undefined;
+  return row
+    ? { snapshot: new Uint8Array(row.snapshot), fileBodySha256: row.file_body_sha256, pendingFileSha256: row.pending_file_sha256, roomEpoch: Number(row.room_epoch) }
+    : undefined;
 }
 
 /** A state stored before such updates were refused (updateDepth.ts): loaded as it is, the page might never open again. */
@@ -1426,7 +1567,10 @@ async function upsertSnapshotRow(pageId: string, snapshot: Uint8Array, hashes: S
      RETURNING page_id`,
     [pageId, Buffer.from(snapshot), hashes.marker ?? null, hashes.marker !== undefined, hashes.pending ?? null, hashes.pending !== undefined, epoch],
   );
-  return rows.length > 0;
+  if (rows.length === 0) return false;
+  // The row holds the newer state from here on.
+  await removePendingSnapshot(pageId);
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -2756,7 +2900,7 @@ async function newerTableState(id: string, file: TableDoc): Promise<TableDoc | u
 }
 
 export async function readTableForService(id: string): Promise<TableDoc> {
-  if (!isLiveTable(id)) await roomSettled(id);
+  if (!isLiveTable(id)) await roomSettled(id, false);
   const live = getLiveTable(id);
   if (live) return live;
   const file = await storage.readFreshTableDoc(id);
@@ -2804,7 +2948,7 @@ function roomTableHash(ydoc: Y.Doc): string | undefined {
  * file wins, by key. Returns true when the stored state is newer than the file.
  */
 async function bindTableState(docName: string, ydoc: Y.Doc, entry: TableEntry): Promise<boolean> {
-  const { kept, fromClosed } = takeKeptState(docName, entry.space, ydoc);
+  const { kept, fromClosed } = await takeKeptState(docName, entry, ydoc);
   // A load error fails the open, as for documents: seeding from the file would overwrite a newer stored state.
   const row = kept ? undefined : await loadSnapshotRow(docName);
   const snapshot = loadableState(docName, kept?.state ?? row?.snapshot);
@@ -2886,10 +3030,12 @@ async function promoteOpenedPending(docName: string, ydoc: Y.Doc, fileHash: stri
   } catch (err) {
     // eslint-disable-next-line no-console
     console.error(`[collab] failed to redo the index of ${docName} on open:`, err);
-    indexBehind.add(ydoc);
-    // The next snapshot step replaces the pending hash: without this file as the marker, it would read as an outside edit.
-    unmarkedWrites.set(ydoc, fileHash);
-    return;
+    if (indexOwed('page', docName, err)) {
+      indexBehind.add(ydoc);
+      // The next snapshot step replaces the pending hash: without this file as the marker, it would read as an outside edit.
+      unmarkedWrites.set(ydoc, fileHash);
+      return;
+    }
   }
   await markFileWritten(docName, fileHash, roomEpochs.get(ydoc) ?? Number.MAX_SAFE_INTEGER).catch((err) => {
     // eslint-disable-next-line no-console
@@ -3613,7 +3759,7 @@ function boardSceneFromYDoc(ydoc: Y.Doc): ExcalidrawScene {
 /** Board-kind branch of bindState: restore the snapshot, seed a blank room from the file, or reconcile a resumed one against it (file wins, by version). */
 async function bindBoardState(docName: string, ydoc: Y.Doc, entry: BoardEntry): Promise<boolean> {
   // A state kept by a closing save that could not store it (persistDoc, page not found) is newer than the stored one.
-  const { kept } = takeKeptState(docName, entry.space, ydoc);
+  const { kept } = await takeKeptState(docName, entry, ydoc);
   const row = kept ? undefined : await loadSnapshotRow(docName).catch((err) => {
     // eslint-disable-next-line no-console
     console.error(`[collab] failed to load snapshot for board ${docName}:`, err);
@@ -3739,6 +3885,7 @@ function boardSceneHasFileContent(scene: ExcalidrawScene, svg: string): boolean 
  */
 async function persistBoardDoc(docName: string, ydoc: Y.Doc, entry: BoardEntry, entryHint?: storage.PageIndexEntry): Promise<void> {
   if (superseded(docName, ydoc)) return;
+  writtenBoards.delete(ydoc);
   // The same rule as for documents and tables (persistInOrder): while a reset or a sync merge rewrites the files of the
   // space, an open room waits and a closing room stores only its snapshot. Otherwise its old scene lands on the new
   // file, and resetStoredBoardAfterReset then takes it for the file from Git.
@@ -3797,8 +3944,11 @@ async function persistBoardDoc(docName: string, ydoc: Y.Doc, entry: BoardEntry, 
     if (superseded(docName, ydoc)) return;
     const marker = storage.boardSceneHash(extractScenePayload(onDisk));
     roomFileHashes.set(ydoc, marker);
+    writtenBoards.add(ydoc);
     if (indexBehind.has(ydoc)) {
-      await storage.indexBoardWrite(entry);
+      await storage.indexBoardWrite(entry).catch((err: unknown) => {
+        if (indexOwed('board', docName, err)) throw err;
+      });
       indexBehind.delete(ydoc);
     }
     if (!(await storeSnapshot(docName, ydoc, { marker }))) {
@@ -3815,21 +3965,26 @@ async function persistBoardDoc(docName: string, ydoc: Y.Doc, entry: BoardEntry, 
   // Before the snapshot step: if that fails, the retry finds the file already written and would not report it.
   const fileWritten = () => {
     roomFileHashes.set(ydoc, marker);
+    writtenBoards.add(ydoc);
     gitSync.noteActivity(entry.space);
   };
   try {
     await storage.writeRoomBoardSvg(docName, svg, roomFileHashes.get(ydoc), entryHint);
   } catch (err) {
     if (err instanceof storage.FileWrittenError) {
-      fileWritten();
-      indexBehind.add(ydoc);
+      if (indexOwed('board', docName, err)) {
+        fileWritten();
+        indexBehind.add(ydoc);
+        throw err;
+      }
+    } else {
+      // Not a refusal: the disk or the database failed, a transient 5xx (e.g. 503 pageSaving), or the remembered path is another page's. persistDoc stores the snapshot.
+      if (!(err instanceof HttpError) || err.status >= 500 || (entryHint && err.status === 409)) throw err;
+      // eslint-disable-next-line no-console
+      console.error(`[collab] board ${docName} write refused:`, err instanceof Error ? err.message : err);
+      dropRefusedKeptState(docName, ydoc);
+      return;
     }
-    // Not a refusal: the disk or the database failed, a transient 5xx (e.g. 503 pageSaving), or the remembered path is another page's. persistDoc stores the snapshot.
-    if (!(err instanceof HttpError) || err.status >= 500 || (entryHint && err.status === 409)) throw err;
-    // eslint-disable-next-line no-console
-    console.error(`[collab] board ${docName} write refused:`, err instanceof Error ? err.message : err);
-    dropRefusedKeptState(docName, ydoc);
-    return;
   }
   fileWritten();
   indexBehind.delete(ydoc);
@@ -4015,7 +4170,8 @@ async function bindStateInner(docName: string, ydoc: Y.Doc): Promise<void> {
       snapshotAheadOfFile = await bindBoardState(docName, ydoc, entry);
       checkNotFenced();
     } else if (entry && entry.kind === 'doc') {
-      const { kept, fromClosed } = takeKeptState(docName, entry.space, ydoc);
+      const { kept, fromClosed } = await takeKeptState(docName, entry, ydoc);
+      checkNotFenced();
       // A load error fails the open (ensureDocSeeded drops the room): seeding from the file would overwrite a newer stored state.
       const row = kept ? undefined : await loadSnapshotRow(docName);
       checkNotFenced();
@@ -4605,7 +4761,7 @@ export function getLiveText(id: string): string | undefined {
  * closing. A read never fails for that wait: a room that failed to load or to save in time leaves the file.
  */
 export async function readDocBody(id: string): Promise<string> {
-  await roomSettled(id).catch(() => undefined);
+  await roomSettled(id, false).catch(() => undefined);
   return getLiveText(id) ?? storage.readFreshDocBody(id);
 }
 

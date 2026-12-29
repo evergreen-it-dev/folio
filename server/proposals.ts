@@ -91,7 +91,7 @@ export function hashText(text: string): string {
 /** What the page says right now: the live room when one is open, else the file. */
 export async function currentText(pageId: string): Promise<string> {
   // A room still closing has not written its last text to the file yet: read after it has.
-  await collab.roomSettled(pageId);
+  await collab.roomSettled(pageId, false);
   return collab.getLiveText(pageId) ?? (await storage.readFreshDocBody(pageId));
 }
 

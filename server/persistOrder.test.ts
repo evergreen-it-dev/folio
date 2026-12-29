@@ -496,7 +496,7 @@ describe('room lifecycle', () => {
     expect(await storage.readFreshDocBody(id)).toBe('# Closing\n\nbase\nlast words\n');
     expect(await hashes(id)).toEqual(before);
 
-    // In this process the unstored state is kept in memory; after a restart the file would win over the older row, with a backup.
+    // In this process the unstored state is kept in memory; after a restart it comes from the local disk (persistOrderOwner.test.ts).
     const reopened = await liveRoom(id);
     expect(reopened.getText('content').toString()).toBe('# Closing\n\nbase\nlast words\n');
     expect(await backups(id)).toBe(0);
