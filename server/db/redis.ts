@@ -232,7 +232,8 @@ async function advisoryLock<T>(space: string, fn: () => Promise<T>, options: Spa
     // Counted before the first await: the call that took the lock may end while Redis is being asked.
     outerLock.holders += 1;
     try {
-      if (!(await confirmHeld(outerLock, waitMs > 0 ? Math.min(waitMs, outerLock.ttlMs) : outerLock.ttlMs))) throw pageSaving();
+      const confirmBudgetMs = Math.min(waitMs > 0 ? waitMs : 1_000, outerLock.ttlMs);
+      if (!(await confirmHeld(outerLock, confirmBudgetMs))) throw pageSaving();
       return await fn();
     } finally {
       await releaseHolder(outerLock, waitMs);

@@ -960,8 +960,9 @@ without their access rules.
   the last holder (`releaseHolder`) stops the renewals and deletes the key.
   After `closing` nothing borrows: later work of that chain takes a lock of its
   own, and gets `503` after `waitMs` if the key is still held. The wait for the
-  release is bounded to 1 s, or less with a shorter `waitMs` or TTL; without an
-  answer from Redis the key ends with its TTL. `readyToScan`
+  release is bounded to 1 s, or less with a shorter positive `waitMs` or TTL; a
+  release Redis has not answered may still run later; otherwise the key ends
+  with its TTL. `readyToScan`
   (`server/gitRestricted.ts`) takes the git lock only when `pendingHeld` lists a
   file.
 - Backfill: a `<stamp>/<space>` directory that any row covers is skipped

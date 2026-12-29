@@ -529,4 +529,42 @@ describe('withSpaceLock with Redis ready', () => {
     expect(redis.set).toHaveBeenCalledTimes(2);
     expect(keys.size).toBe(0);
   });
+
+  it('caps a nested confirmation wait at 1 s when waitMs is 0 instead of waiting a long outer TTL', async () => {
+    realKeys();
+    const fn = vi.fn(async () => 'never');
+    await withSpaceLock('zero-wait', async () => {
+      await expect(withGitSpaceLock('zero-wait', async () => 'ok', { waitMs: 0 })).resolves.toBe('ok');
+      redis.eval.mockImplementationOnce(() => new Promise(() => {}));
+      const started = performance.now();
+      await expect(withGitSpaceLock('zero-wait', fn, { waitMs: 0 })).rejects.toMatchObject({ status: 503 });
+      const elapsed = performance.now() - started;
+      expect(elapsed).toBeLessThan(2_500);
+    }, { ttlMs: 5_000 });
+    expect(fn).not.toHaveBeenCalled();
+  });
+
+  it('keeps sending interval renewals before expiry even when an earlier renewal reply stalls', async () => {
+    const ends = new Map<string, { token: string; at: number }>();
+    const alive = (key: string) => (ends.get(key)?.at ?? 0) > Date.now();
+    redis.set.mockImplementation(async (key: string, token: string, _px: string, ttl: number) =>
+      alive(key) ? null : (ends.set(key, { token, at: Date.now() + ttl }), 'OK'));
+    const stalled = gate();
+    let seen = 0;
+    redis.eval.mockImplementation(async (...args: unknown[]) => {
+      const [script, , key, token, ttl] = args as [string, number, string, string, number];
+      if (script.includes('"pexpire"') && ++seen === 1) return stalled.wait.then(() => 0);
+      if (!alive(key) || ends.get(key)!.token !== token) return 0;
+      if (script.includes('"del"')) ends.delete(key);
+      else ends.set(key, { token, at: Date.now() + ttl });
+      return 1;
+    });
+    await withSpaceLock('stalled-renewal', async () => {
+      await sleep(220);
+      expect(renewals()).toBeGreaterThanOrEqual(2);
+      expect(await redis.set('folio:lock:space:stalled-renewal', 'another process', 'PX', 150)).toBeNull();
+      stalled.open();
+    }, { ttlMs: 150 });
+    expect(ends.size).toBe(0);
+  });
 });
