@@ -72,11 +72,7 @@ export interface TrashRow {
   children_count: number;
   /** kind='space': the full snapshot; any other kind: the page access rules the item carries (see ./access.ts); null when it carries none. */
   payload: (TrashPagePayload & Partial<TrashSpaceSnapshot>) | null;
-  /**
-   * A restore in progress (./restoring.ts). A purge leaves the item alone while any of its content is in the trash or at
-   * its destination, when it is a space whose restore already registered it again, and when the marker or the disk
-   * cannot be read (restoreBlocksPurge).
-   */
+  /** A restore in progress (./restoring.ts); when it holds back a purge: restoreBlocksPurge. */
   restoring?: RestoringMarker | null;
   /** Whether the column is SQL non-NULL (distinguishes `'null'::jsonb` from NULL, which node-pg both parse as `null`). */
   has_restoring?: boolean;
@@ -624,8 +620,7 @@ async function restorePageItem(actor: User, staleRow: TrashRow): Promise<TrashRe
     await storage.requireSettled(space);
     // A restore that stopped half way is finished (or taken back) first.
     let resumed: string | undefined;
-    const current = await rereadRow(staleRow.id);
-    if (current?.restoring || current?.has_restoring) {
+    if ((await rereadRow(staleRow.id))?.restoring) {
       const outcome = await restoring.settleRestore(staleRow.id);
       if (outcome === 'conflict' || outcome === 'busy') throw conflict(NOT_FINISHED);
       if (outcome === 'gone') throw notFound('trash item content');
@@ -758,14 +753,14 @@ async function restoreSpaceItem(actor: User, staleRow: TrashRow): Promise<TrashR
   const { slug, origSlug, renamed } = await withSpaceLock(staleRow.space_slug, async () => {
     let row = await rereadRow(staleRow.id);
     if (!row) throw notFound('trash item');
-    if (row.restoring || row.has_restoring) {
+    if (row.restoring) {
+      const target = row.restoring.space;
       const outcome = await restoring.settleRestore(row.id);
       if (outcome === 'conflict' || outcome === 'busy') throw conflict(NOT_FINISHED);
       if (outcome === 'gone') throw notFound('trash item content');
       if (outcome === 'arrived') {
         const orig = row.page_id || row.space_slug;
-        const marker = row.restoring!;
-        const target = marker.space;
+        const marker = row.restoring;
         const finish = async () => {
           await openRestoredRepo(marker, orig);
           await storage.scanSpace(target);
