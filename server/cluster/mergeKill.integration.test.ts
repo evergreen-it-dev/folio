@@ -16,8 +16,10 @@ import * as authStore from '../auth/store.js';
 import { deleteTestSpace, setUpTestSchema } from '../db/testSchema.js';
 import * as git from '../git.js';
 import { STALE_LOCK_AGE_MS, recoverInterruptedMerge, releaseStaleLocksAtBoot } from '../gitLocks.js';
+import { readyToScan } from '../gitRestricted.js';
 import * as gitSync from '../gitSync.js';
 import * as pageAccess from '../pageAccess.js';
+import { withSpaceWrite } from '../spaceWrites.js';
 import * as storage from '../storage.js';
 import { parseClusterConfig } from './config.js';
 import * as gitExec from './gitExec.js';
@@ -843,4 +845,49 @@ it('the age of a marker is read from the clock of the volume', async () => {
     clock.mockRestore();
   }
   await expectMerged(f);
+}, 60_000);
+
+it('live recovery pauses page writes so a save between comparison and rename is not overwritten', async () => {
+  const f = await fixture();
+  await killAt(f, 'checkout');
+  await fs.rm(path.join(f.dir, '.git/index.lock'), { force: true });
+  const realSpawn = gitExec.spawnGit;
+  let savePromise: Promise<void> | undefined;
+  const spy = vi.spyOn(gitExec, 'spawnGit').mockImplementation(async (opts) => {
+    if (opts.args[0] === 'checkout-index' && !savePromise) {
+      savePromise = withSpaceWrite(f.slug, async () => {
+        await fs.writeFile(path.join(f.dir, 'changed.md'), '# Changed\n\nSaved during recovery.\n');
+      });
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    }
+    return realSpawn(opts);
+  });
+  try {
+    await recoverInterruptedMerge(f.slug, f.dir);
+    expect(savePromise).toBeDefined();
+    await savePromise;
+  } finally {
+    spy.mockRestore();
+  }
+  expect(await fs.readFile(path.join(f.dir, 'changed.md'), 'utf8')).toContain('Saved during recovery.');
+  expect(await exists(f.marker)).toBe(false);
+}, 60_000);
+
+it('readyToScan inside withSpaceWrite drains a concurrent page write before recovery without deadlocking', async () => {
+  const f = await fixture();
+  await killAt(f, 'checkout');
+  await fs.rm(path.join(f.dir, '.git/index.lock'), { force: true });
+  let releaseWrite!: () => void;
+  const writeGate = new Promise<void>((resolve) => { releaseWrite = resolve; });
+  const inFlight = withSpaceWrite(f.slug, async () => {
+    await writeGate;
+    await fs.writeFile(path.join(f.dir, 'changed.md'), '# Changed\n\nIn-flight edit before compare.\n');
+  });
+  const scanning = withSpaceWrite(f.slug, () => readyToScan(f.slug));
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  releaseWrite();
+  const [, ready] = await Promise.all([inFlight, scanning]);
+  expect(ready).toBe(true);
+  expect(await fs.readFile(path.join(f.dir, 'changed.md'), 'utf8')).toContain('In-flight edit before compare.');
+  expect(await exists(f.marker)).toBe(false);
 }, 60_000);

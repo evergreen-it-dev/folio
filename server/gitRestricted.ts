@@ -198,8 +198,8 @@ export async function settleLeftovers(space: string, dir: string): Promise<void>
 export async function readyToScan(space: string, scope?: { dirs?: readonly string[]; files?: readonly string[] }): Promise<boolean> {
   const dir = storage.getRepoDir(space);
   if (!(await git.mergeMarker(dir)) && !(await git.hasHeldFiles(dir))) return true;
+  const { recoverInterruptedMerge } = await import('./gitLocks.js');
   if (!gitSpaceLockBusy(space)) {
-    const { recoverInterruptedMerge } = await import('./gitLocks.js');
     await withGitSpaceLock(space, () => recoverInterruptedMerge(space, dir).then((merge) => (merge === 'left' ? undefined : settleLeftovers(space, dir)))).catch((err) => {
       // eslint-disable-next-line no-console
       console.error(`[scan] ${space}: could not settle what a sync left behind:`, err);

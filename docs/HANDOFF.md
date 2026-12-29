@@ -588,9 +588,11 @@ with `merge-tree --stdin`.
 Files in `.git/folio-held` go back next, and the marker is removed last, so a
 recovery that is killed starts over. An unreadable marker undoes nothing;
 only a merge that `MERGE_HEAD` shows is aborted.
-`gitLocks.recoverInterruptedMerge` runs this at start-up, before every sync and
-before a scan. It waits for a git that outlived its Folio, and moves the locks
-of the dead one aside at once. Hot standby does it at acquisition.
+`gitLocks.recoverInterruptedMerge` runs this under `collab.withSpaceSavesPaused`
+(draining in-flight writes and pausing page saves across comparison and
+replacement) at start-up, before every sync and before a scan. It waits for a
+git that outlived its Folio, and moves the locks of the dead one aside at once.
+Hot standby does it at acquisition.
 
 Running git: `spawnGit` (`server/cluster/gitExec.ts`) starts every git process
 of the server (timeout, output limit, `AbortSignal`, errors without
