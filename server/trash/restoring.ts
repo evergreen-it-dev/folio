@@ -115,9 +115,12 @@ export async function stateOf(row: RestoringRow): Promise<RestoreState> {
 /**
  * Whether a purge has to leave the item alone: a restore of it is not finished and something of it is, or may be, still
  * there. Purged is only what is confirmed gone from everywhere it could be; an unreadable marker or disk confirms nothing.
+ * `single`: somebody asked to purge this very item. Children left in the trash do not hold it back then: without its main
+ * file no restore can finish, so the item would stay, and reserve its slug, for good.
  */
 export async function restoreBlocksPurge(
   row: Omit<RestoringRow, 'restoring'> & { restoring?: RestoringMarker | null; has_restoring?: boolean },
+  { single = false } = {},
 ): Promise<boolean> {
   if (!row.restoring && !row.has_restoring) return false;
   try {
@@ -127,7 +130,8 @@ export async function restoreBlocksPurge(
     // Under the lock: content that another process is moving would be seen at neither end.
     return await withRestoreLock(row.id, () => true, async () => {
       const owned = [trashPathAbs(row.trash_path), reposPath(marker.item)];
-      if (marker.childDir) owned.push(trashPathAbs(marker.childDir.from), reposPath(marker.childDir.to));
+      if (marker.childDir) owned.push(reposPath(marker.childDir.to));
+      if (marker.childDir && !single) owned.push(trashPathAbs(marker.childDir.from));
       for (const abs of owned) if (await exists(abs)) return true;
       return false;
     });

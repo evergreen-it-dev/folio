@@ -922,9 +922,17 @@ without their access rules.
   and when the marker or the disk cannot be read (`restoreBlocksPurge`).
   Such an item is purged only once it is confirmed gone from all of these
   places, together with the access rules its restore had inserted for pages
-  that are not indexed. The
-  self-heal in `requireTrashContent` drops a row only when every owned path is
-  confirmed gone (`ENOENT`).
+  that are not indexed. One exception: `purgeTrashItem`, which purges a single
+  item on request, also takes an item whose main file is at neither end and
+  whose children directory is only in the trash. No restore can finish it, so
+  it would keep its slug reserved for good. `emptyTrash`, the retention purge
+  and the cleanup after a purged space keep refusing it.
+  A marker with an unknown version blocks purge and restore of the item and
+  every scan of the space it names, so creating or deleting pages there and
+  deleting the space fail too; only a downgrade or a manual edit of the row
+  can leave one.
+  The self-heal in `requireTrashContent` drops a row only when every owned path
+  is confirmed gone (`ENOENT`).
 - Locks: a restore or a purge takes `withSpaceLock` on the row's space once
   and re-reads the row under it; `emptyTrash` and the retention purge lock row
   by row, so a long purge never outlives the lock's 10 s TTL.

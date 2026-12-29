@@ -337,21 +337,20 @@ describe('an interrupted restore keeps the access rules', { timeout: 30_000 }, (
     return { space, page, item, file: path.join(trashRoot, row.trash_path) };
   }
 
+  async function sweepByRetention(item: string): Promise<void> {
+    await query(`UPDATE trash_items SET deleted_at = now() - interval '30 days' WHERE id = $1`, [item]);
+    await query('INSERT INTO trash_settings (id, retention_days) VALUES (1, 7) ON CONFLICT (id) DO UPDATE SET retention_days = 7');
+    try {
+      await service.listTrash(owner, false);
+    } finally {
+      await query('UPDATE trash_settings SET retention_days = NULL WHERE id = 1');
+    }
+  }
+
   it.each<[string, (item: string, space: string) => Promise<void>]>([
     ['one by one', (item) => expect(service.purgeTrashItem(owner, item, false)).rejects.toMatchObject({ status: 409 })],
     ['with "empty the trash"', async (_item, space) => expect(await service.emptyTrash(owner, false, space)).toEqual({ removed: 0 })],
-    [
-      'by the retention period',
-      async (item) => {
-        await query(`UPDATE trash_items SET deleted_at = now() - interval '30 days' WHERE id = $1`, [item]);
-        await query('INSERT INTO trash_settings (id, retention_days) VALUES (1, 7) ON CONFLICT (id) DO UPDATE SET retention_days = 7');
-        try {
-          await service.listTrash(owner, false);
-        } finally {
-          await query('UPDATE trash_settings SET retention_days = NULL WHERE id = 1');
-        }
-      },
-    ],
+    ['by the retention period', sweepByRetention],
   ])('h) an item whose restore stopped before its files moved is not purged %s, and restores afterwards', async (_way, purge) => {
     const { space, page, item, file } = await stopBeforeMove();
 
@@ -430,8 +429,67 @@ describe('an interrupted restore keeps the access rules', { timeout: 30_000 }, (
     expect(await storage.isSpaceSlugTaken(space)).toBe(false);
   });
 
+  it('h) an item whose moved file is lost and whose children are still in the trash is purged only when asked for by itself', async () => {
+    // Another page holds the id of the plan, so its rule waits under a placeholder only the marker names.
+    const { space, child, item, inserted, at } = await loseMovedFile((id, slug, plan) => tookId(id, slug, 'copy.md', plan.id));
+    expect(inserted).toHaveLength(2);
+    await expect(service.restoreTrashItem(owner, item, false)).rejects.toMatchObject({ status: 404 });
+
+    expect(await service.emptyTrash(owner, false, space)).toEqual({ removed: 0 });
+    await sweepByRetention(item);
+    expect(await rowOf(item)).toBeDefined();
+    expect(await ruleOf(child.id)).toBeDefined();
+    expect(await exists(at.childrenInTrash)).toBe(true);
+
+    await expect(service.purgeTrashItem(owner, item, false)).resolves.toEqual({ ok: true });
+
+    expect(await rowOf(item)).toBeUndefined();
+    expect(await exists(at.childrenInTrash)).toBe(false);
+    for (const id of inserted) expect(await ruleOf(id)).toBeUndefined();
+  });
+
+  it('h) purging a deleted space keeps such an item; purging the item by itself then frees the slug', async () => {
+    const { space, item, inserted, at } = await loseMovedFile();
+    const spaceItem = await trashSpace(space);
+
+    await service.purgeTrashItem(owner, spaceItem, false);
+
+    expect(await rowOf(spaceItem)).toBeUndefined();
+    expect(await rowOf(item)).toBeDefined();
+    expect(await exists(at.childrenInTrash)).toBe(true);
+    expect(await storage.isSpaceSlugTaken(space)).toBe(true);
+
+    await expect(service.purgeTrashItem({ ...owner, isAdmin: true }, item, false)).resolves.toEqual({ ok: true });
+
+    expect(await rowOf(item)).toBeUndefined();
+    expect(await exists(at.childrenInTrash)).toBe(false);
+    for (const id of inserted) expect(await ruleOf(id)).toBeUndefined();
+    expect(await storage.isSpaceSlugTaken(space)).toBe(false);
+  });
+
+  /** `loseMovedFile` with its children still in the trash, then `change`. */
+  const stuckThen = (change: (lost: Awaited<ReturnType<typeof loseMovedFile>>) => Promise<unknown>) => async () => {
+    const lost = await loseMovedFile();
+    await change(lost);
+    expect(await exists(lost.at.childrenInTrash)).toBe(true);
+    return lost;
+  };
+
   it.each<[string, () => Promise<{ space: string; item: string }>]>([
-    ['its children are still in the trash', () => loseMovedFile()],
+    ['its children are in the trash and its main file is back there', stuckThen(({ at }) => fs.writeFile(at.trash, '# Plan\n'))],
+    ['its children are in the trash and its main file is back at the destination', stuckThen(({ at }) => fs.writeFile(at.moved, '# Plan\n'))],
+    ['its children are in the trash and at the destination', stuckThen(({ at }) => fs.mkdir(at.childrenMoved, { recursive: true }))],
+    [
+      'its children are in the trash and its destination cannot be read',
+      stuckThen(async ({ space }) => {
+        await fs.rm(inSpace(space, 'box'), { recursive: true });
+        await fs.symlink('box', inSpace(space, 'box')); // a loop: ELOOP, also for root
+      }),
+    ],
+    [
+      'its children are in the trash and its marker has an unknown version',
+      stuckThen(({ item }) => query(`UPDATE trash_items SET restoring = jsonb_set(restoring, '{version}', '9') WHERE id = $1`, [item])),
+    ],
     [
       'its children are at the destination',
       async () => {
@@ -470,6 +528,16 @@ describe('an interrupted restore keeps the access rules', { timeout: 30_000 }, (
       },
     ],
     [
+      'it is a space whose content arrived before the space was registered',
+      async () => {
+        const space = await makeSpace();
+        const item = await trashSpace(space);
+        sim.onRename = (from) => (fromTrash(from) ? 'after' : undefined);
+        await restoreAndStop(item);
+        return { space, item };
+      },
+    ],
+    [
       'it is a space that is registered again',
       async () => {
         const space = await makeSpace();
@@ -481,7 +549,7 @@ describe('an interrupted restore keeps the access rules', { timeout: 30_000 }, (
         return { space, item };
       },
     ],
-  ])('h) an item whose main content is gone is not purged when %s', async (_why, arrange) => {
+  ])('h) an item whose restore is not finished is not purged when %s', async (_why, arrange) => {
     const { space, item } = await arrange();
 
     await expect(service.purgeTrashItem(owner, item, false)).rejects.toMatchObject({ status: 409 });
@@ -491,9 +559,12 @@ describe('an interrupted restore keeps the access rules', { timeout: 30_000 }, (
     await query('UPDATE trash_items SET restoring = NULL WHERE id = $1', [item]);
   });
 
-  it('h) an item another process is restoring is not purged, wherever its content seems to be', async () => {
+  it.each([
+    ['nowhere', false],
+    ['only in the trash, as children', true],
+  ])('h) an item another process is restoring is not purged when its content seems to be %s', async (_where, childrenLeft) => {
     const { item, at } = await loseMovedFile();
-    await fs.rm(at.childrenInTrash, { recursive: true });
+    if (!childrenLeft) await fs.rm(at.childrenInTrash, { recursive: true });
 
     await withRestoreLock(
       item,

@@ -980,7 +980,7 @@ export async function purgeTrashItem(actor: User, id: string, viaToken: boolean)
   await withSpaceLock(visible.space_slug, async () => {
     const row = await rereadRow(visible.id);
     if (!row) throw notFound('trash item');
-    if (await restoring.restoreBlocksPurge(row)) throw conflict('a restore of this item is not finished: restore it first');
+    if (await restoring.restoreBlocksPurge(row, { single: true })) throw conflict('a restore of this item is not finished: restore it first');
     await removeTrashFiles(row);
     await forgetPurgedSpaceToken(row);
     await purgeFiles(row);
