@@ -2,6 +2,12 @@
 
 Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- The install templates for CapRover, CasaOS, Dokploy and Umbrel install 0.4.20.
+
 ## [0.4.20] - 2026-12-29
 
 It fixes two security problems reported privately by [@babs](https://github.com/babs), who also sent a fix and tests for each, and saving no longer fails while a space syncs with Git. There are no new migrations.
