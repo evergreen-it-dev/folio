@@ -197,13 +197,14 @@ export async function settleLeftovers(space: string, dir: string): Promise<void>
 export async function readyToScan(space: string, scope?: { dirs?: readonly string[]; files?: readonly string[] }): Promise<boolean> {
   const dir = storage.getRepoDir(space);
   if (!(await git.hasHeldFiles(dir))) return true;
-  if (!gitSpaceLockBusy(space)) {
+  let { untracked, tracked } = await git.pendingHeld(dir);
+  if ((untracked.length > 0 || tracked.length > 0) && !gitSpaceLockBusy(space)) {
     await withGitSpaceLock(space, () => settleLeftovers(space, dir)).catch((err) => {
       // eslint-disable-next-line no-console
       console.error(`[scan] ${space}: could not settle the restricted files set aside by a sync:`, err);
     });
+    ({ untracked, tracked } = await git.pendingHeld(dir));
   }
-  const { untracked, tracked } = await git.pendingHeld(dir);
   const rootPath = storage.getRootPath(space);
   let pending = [...untracked, ...tracked].map((p) => (rootPath && p.startsWith(`${rootPath}/`) ? p.slice(rootPath.length + 1) : p));
   if (scope) pending = pending.filter((p) => scope.files?.includes(p) || scope.dirs?.some((d) => p.startsWith(`${d}/`)));

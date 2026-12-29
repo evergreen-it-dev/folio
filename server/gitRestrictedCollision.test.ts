@@ -15,6 +15,7 @@ import type { User } from '../shared/contracts.js';
 import * as authStore from './auth/store.js';
 import * as session from './auth/session.js';
 import { query } from './db/pool.js';
+import * as redis from './db/redis.js';
 import { setUpTestSchema, deleteTestSpace } from './db/testSchema.js';
 import * as lateWrite from './cluster/lateWrite.js';
 import * as collab from './collab.js';
@@ -24,6 +25,7 @@ import * as trash from './trash/service.js';
 import { HttpError } from './errors.js';
 import { registerFileRoutes } from './fileAccess.js';
 import * as git from './git.js';
+import { readyToScan } from './gitRestricted.js';
 import * as fileOwners from './fileOwners.js';
 import * as gitSync from './gitSync.js';
 import * as pageAccess from './pageAccess.js';
@@ -395,6 +397,28 @@ describe('a pushed file at the path of a restricted file', () => {
     const kept = await treeFiles(path.join(s.dir, '.git', 'folio-quarantine'));
     expect(kept).toHaveLength(1);
     expect(await read(s, `.git/folio-quarantine/${kept[0]}`)).toBe('NEWER-ON-DISK');
+  });
+
+  it('a scan takes the git lock only when a set-aside file can be settled', async () => {
+    const s = await connectedSpace('RC no lock');
+    // Bytes git has never seen are at the path: the older copy stays aside and nothing is pending.
+    await write(await git.heldRootFor(s.dir), 'note.bin', 'OLDER-SET-ASIDE');
+    await write(s.dir, 'note.bin', 'NEWER-ON-DISK');
+    expect(await git.hasHeldFiles(s.dir)).toBe(true);
+    expect(await git.pendingHeld(s.dir)).toEqual({ untracked: [], tracked: [] });
+    const lock = vi.spyOn(redis, 'withGitSpaceLock');
+    try {
+      await expect(readyToScan(s.slug)).resolves.toBe(true);
+      expect(lock).not.toHaveBeenCalled();
+      expect(await read(s, 'note.bin')).toBe('NEWER-ON-DISK');
+
+      await fs.rm(path.join(s.dir, 'note.bin'));
+      await expect(readyToScan(s.slug)).resolves.toBe(true);
+      expect(lock).toHaveBeenCalledTimes(1);
+      expect(await read(s, 'note.bin')).toBe('OLDER-SET-ASIDE');
+    } finally {
+      lock.mockRestore();
+    }
   });
 
   const trySync = (s: Space) => gitSync.performSync(s.slug);

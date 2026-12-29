@@ -949,7 +949,21 @@ without their access rules.
   merge brought, so it answers `503` at once. Whatever runs under `withSpaceLock` reads its index entry inside
   the lock: the wait may have spanned a merge that moved the file.
   `withGitSpaceLock` keeps its own
-  queue, so a merge can drain a writer that holds the mutex.
+  queue, so a merge can drain a writer that holds the mutex. Both use the same
+  Redis key, and only that key is reentrant (`heldAdvisoryLocks`,
+  `server/db/redis.ts`): a git lock taken below a space lock of the same space,
+  or the reverse, borrows the key its async chain holds, after asking Redis
+  whether the token is still there. A lock that is gone or cannot be confirmed
+  in time is `lost` for good: new nested work gets `503`, while the timer goes
+  on renewing the key for the work already running. The call that took the lock
+  sets `closing` when it ends and never waits for nested work it did not await;
+  the last holder (`releaseHolder`) stops the renewals and deletes the key.
+  After `closing` nothing borrows: later work of that chain takes a lock of its
+  own, and gets `503` after `waitMs` if the key is still held. The wait for the
+  release is bounded to 1 s, or less with a shorter `waitMs` or TTL; without an
+  answer from Redis the key ends with its TTL. `readyToScan`
+  (`server/gitRestricted.ts`) takes the git lock only when `pendingHeld` lists a
+  file.
 - Backfill: a `<stamp>/<space>` directory that any row covers is skipped
   whole; a leaf file next to a directory of its stem is one item; a directory
   holding `.git` is a space; links are never followed. A page whose own space was
