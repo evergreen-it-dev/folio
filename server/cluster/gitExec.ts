@@ -41,15 +41,38 @@ export interface GitExecFailure extends Error {
   cmd?: string;
 }
 
-/** Git processes started here that may hold lock files, until their output closes: a helper can outlive git and hold it open. */
-const runningGit = new Set<ChildProcess>();
+/** Git process groups started here that may still hold lock files: a helper can outlive git, even with redirected stdio. */
+const runningGit = new Map<ChildProcess, Promise<void>>();
 /** Those that were told to stop from here. */
 const stoppedGit = new WeakSet<ChildProcess>();
 
+function groupAlive(child: ChildProcess): boolean {
+  return process.platform !== 'win32' && signalGroup(child, 0);
+}
+
 function trackGit(child: ChildProcess): void {
-  runningGit.add(child);
-  const done = () => runningGit.delete(child);
-  child.once('close', done).once('error', done);
+  let finish!: () => void;
+  const done = new Promise<void>((resolve) => (finish = resolve));
+  runningGit.set(child, done);
+  let settled = false;
+  const untrack = () => {
+    if (settled) return;
+    settled = true;
+    runningGit.delete(child);
+    finish();
+  };
+  const onClose = () => {
+    if (!groupAlive(child)) return untrack();
+    // A helper with redirected stdio outlived git: keep tracking the group until it exits.
+    const poll = setInterval(() => {
+      if (!groupAlive(child)) {
+        clearInterval(poll);
+        untrack();
+      }
+    }, 50);
+    poll.unref();
+  };
+  child.once('close', onClose).once('error', untrack);
 }
 
 /** Signals git and everything it started. False: nothing of the group is left. */
@@ -68,16 +91,18 @@ function signalGroup(child: ChildProcess, signal: NodeJS.Signals | 0): boolean {
 function stopGroup(child: ChildProcess): void {
   if (!signalGroup(child, 'SIGTERM')) return;
   const kill = setTimeout(() => signalGroup(child, 'SIGKILL'), TERMINATE_GRACE_MS);
+  kill.unref();
   // Once the whole group is gone its number may go to another process.
   const ended = () => {
     if (!signalGroup(child, 0)) clearTimeout(kill);
   };
   child.once('exit', ended).once('close', ended);
+  runningGit.get(child)?.then(() => clearTimeout(kill));
 }
 
 /** For a pod that lost the lease: none of its git processes may go on changing a repository. */
 export function stopRunningGit(): void {
-  for (const child of runningGit) stopGroup(child);
+  for (const child of runningGit.keys()) stopGroup(child);
 }
 
 /**
@@ -88,13 +113,13 @@ export async function finishRunningGit(waitMs: number): Promise<void> {
   const exited = (ms: number) => {
     let timer: NodeJS.Timeout | undefined;
     return Promise.race([
-      Promise.all([...runningGit].map((child) => new Promise((resolve) => child.once('close', resolve).once('error', resolve)))),
+      Promise.all([...runningGit.values()]),
       new Promise((resolve) => (timer = setTimeout(resolve, ms))),
     ]).finally(() => clearTimeout(timer));
   };
   await exited(waitMs);
   if (runningGit.size === 0) return;
-  const stopped = [...runningGit];
+  const stopped = [...runningGit.keys()];
   for (const child of stopped) signalGroup(child, 'SIGTERM');
   await exited(1_000);
   for (const child of stopped) signalGroup(child, 'SIGKILL');

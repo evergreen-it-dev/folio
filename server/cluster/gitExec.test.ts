@@ -109,6 +109,19 @@ describe('spawnGit', () => {
     await expect(ended).resolves.toMatchObject({ stderr: '' });
   });
 
+  it.runIf(process.platform === 'linux').each([
+    ['a fence', async () => stopRunningGit()],
+    ['shutdown', () => git.finishRunningGit(0)],
+  ])('stops a helper with redirected stdio that outlives git: at %s', async (_when, stop) => {
+    const pids = path.join(dir, `pid-${Math.random()}`);
+    await expect(spawnGit(tree(`sleep 30 </dev/null >/dev/null 2>&1 & echo $! > ${pids}; exit 0`))).resolves.toMatchObject({ stderr: '' });
+    const helper = Number(await fs.readFile(pids, 'utf8'));
+    expect(helper).toBeGreaterThan(0);
+    expect(alive(helper)).toBe(true);
+    await stop();
+    await vi.waitFor(() => expect(alive(helper)).toBe(false));
+  });
+
   it.runIf(process.platform === 'linux')('keeps the success of a git whose helper runs into the timeout, and stops the helper', async () => {
     const pids = path.join(dir, `pid-${Math.random()}`);
     // As a hook would that leaves something behind: git is done, its output is still held open.
