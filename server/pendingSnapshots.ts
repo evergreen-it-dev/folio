@@ -63,15 +63,22 @@ export async function writePendingSnapshot(pageId: string, { state, fileHash, in
   });
 }
 
-/** undefined: there is none, or it is damaged or of another version (logged and removed), or it cannot be read (logged). Never throws. */
+/** undefined: there is none, or it is damaged or of another version (logged and removed). Throws when it is there and cannot be read: its page must not open without it. */
 export async function readPendingSnapshot(pageId: string): Promise<PendingSnapshot | undefined> {
   if (isClusterMode()) return undefined;
   return inOrder(pageId, () => readFile(pageId));
 }
 
 async function readFile(pageId: string): Promise<PendingSnapshot | undefined> {
+  let raw: string;
   try {
-    const file = JSON.parse(await fs.readFile(pendingSnapshotPath(pageId), 'utf8')) as Record<string, unknown> | null;
+    raw = await fs.readFile(pendingSnapshotPath(pageId), 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw err;
+  }
+  try {
+    const file = JSON.parse(raw) as Record<string, unknown> | null;
     if (file?.version !== VERSION || file.pageId !== pageId) throw new Error('not a snapshot of this page and version');
     const state = new Uint8Array(Buffer.from(String(file.state), 'base64'));
     const { fileHash, indexBehind, epoch } = file;
@@ -85,20 +92,29 @@ async function readFile(pageId: string): Promise<PendingSnapshot | undefined> {
     }
     return { state, fileHash, indexBehind, epoch: epoch as number | undefined };
   } catch (err) {
-    const { code } = err as NodeJS.ErrnoException;
-    if (code === 'ENOENT') return undefined;
     // eslint-disable-next-line no-console
     console.warn(`[collab] ignoring the local snapshot of page ${pageId}:`, err);
-    // A disk that failed to read it says nothing about its content.
-    if (!code) await removeFile(pageId);
+    await removeFile(pageId);
     return undefined;
   }
 }
 
-/** Never throws. */
-export async function removePendingSnapshot(pageId: string): Promise<void> {
+/** `maxEpoch`: only one saved by a room up to that number; a later one, or one that cannot be read, stays. Never throws. */
+export async function removePendingSnapshot(pageId: string, { maxEpoch }: { maxEpoch?: number } = {}): Promise<void> {
   if (isClusterMode()) return;
-  await inOrder(pageId, () => removeFile(pageId));
+  await inOrder(pageId, async () => {
+    if (maxEpoch !== undefined) {
+      try {
+        const local = await readFile(pageId);
+        if (!local || (local.epoch ?? 0) > maxEpoch) return;
+      } catch (err) {
+        // eslint-disable-next-line no-console
+        console.warn(`[collab] could not read the local snapshot of page ${pageId}; it stays:`, err);
+        return;
+      }
+    }
+    await removeFile(pageId);
+  });
 }
 
 async function removeFile(pageId: string): Promise<void> {

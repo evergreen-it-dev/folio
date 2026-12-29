@@ -1310,6 +1310,63 @@ describe('persist order, the owner review', () => {
         await closeRoom(id);
       });
 
+      it.each(all)('$kind: one that cannot be read keeps the page closed and stays, and is resumed once it can be', async ({ kind, create, edit, ofRoom, after }) => {
+        const id = await create();
+        const tab = await outage(id, edit);
+        const file = pendingSnapshotPath(id);
+        await fs.chmod(file, 0o000);
+        try {
+          await expect(liveRoom(id)).rejects.toMatchObject({ code: 'EACCES' });
+          expect(yws.docs.has(id)).toBe(false);
+          if (kind !== 'board') await expect(direct[kind as 'doc' | 'table'](id)).rejects.toMatchObject({ status: 503, code: 'page_saving' });
+          expect(await localFile(id)).toBe(true);
+        } finally {
+          await fs.chmod(file, 0o600).catch(() => undefined);
+        }
+        const room = await liveRoom(id);
+        sync(room, tab);
+        expect(ofRoom(room)).toEqual(after);
+        await closeRoom(id);
+        expect(await localFile(id)).toBe(false);
+      });
+
+      it.each(all)('$kind: a late write of an earlier room leaves the one of a later room alone', async ({ create, edit, ofRoom, after }) => {
+        const id = await create();
+        await liveRoom(id);
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => (release = resolve));
+        let hung = false;
+        vi.spyOn(db, 'query').mockImplementation((async (sql: string, params?: unknown[]) => {
+          if (SNAPSHOT_STEP.test(sql)) {
+            if (hung) throw new Error('database cut (test)');
+            hung = true;
+            await gate; // the earlier room's write: slow, but it lands
+          }
+          return realQuery(sql, params);
+        }) as never);
+        const closing = closeRoom(id);
+        await vi.waitFor(() => expect(hung).toBe(true));
+        const opening = liveRoom(id);
+        await vi.advanceTimersByTimeAsync(1_100);
+        const later = await opening;
+        const tab = new Y.Doc();
+        sync(later, tab);
+        edit(tab);
+        sync(later, tab);
+        await closeRoom(id);
+        const saved = await fs.readFile(pendingSnapshotPath(id), 'utf8');
+        release();
+        await closing;
+        restoreDatabase();
+        expect((await collab.loadSnapshotRow(id))!.roomEpoch).toBeLessThan((JSON.parse(saved) as { epoch: number }).epoch);
+        expect(await fs.readFile(pendingSnapshotPath(id), 'utf8').catch(() => 'gone')).toBe(saved);
+        restart();
+        const reopened = await liveRoom(id);
+        sync(reopened, tab);
+        expect(ofRoom(reopened)).toEqual(after);
+        await closeRoom(id);
+      });
+
       it.each(all)('$kind: one saved by the same room after its last stored edit is newer than the row', async ({ kind, create, edit, ofRoom }) => {
         const id = await create();
         const room = await liveRoom(id);
@@ -1639,6 +1696,24 @@ describe('persist order, the owner review', () => {
         expect(await older).toBe(false);
         expect(await newer).toBe(true);
         expect(await read()).toBe('newer');
+      });
+
+      it('a removal up to a room number leaves a later one, and one it cannot read, alone', async () => {
+        const removed = async (epoch: number | undefined, maxEpoch: number) => {
+          await writePendingSnapshot(page, { ...snapshot('kept'), epoch });
+          await removePendingSnapshot(page, { maxEpoch });
+          return !(await localFile(page));
+        };
+        expect([await removed(6, 5), await removed(6, 6), await removed(6, 7), await removed(undefined, 0)]).toEqual([false, true, true, true]);
+        const file = pendingSnapshotPath(page);
+        await writePendingSnapshot(page, { ...snapshot('kept'), epoch: 6 });
+        await fs.chmod(file, 0o000);
+        await removePendingSnapshot(page, { maxEpoch: 7 });
+        expect(await localFile(page)).toBe(true);
+        await fs.chmod(file, 0o600);
+        await fs.writeFile(file, 'damaged', 'utf8');
+        await removePendingSnapshot(page, { maxEpoch: 0 });
+        expect(await localFile(page)).toBe(false);
       });
 
       it('only the server\'s own user can read it, also in a folder that was open to others', async () => {

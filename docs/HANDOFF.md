@@ -325,14 +325,15 @@ it are dropped until it reloads.
   `page_text_backups`), while a board, whose elements merge by version, drops the
   local state. A row with a higher `room_epoch` than the local state is newer and
   wins (`currentLocalSnapshot`): the local file may outlive its removal (no
-  permission, a crash right after the commit) or a time in `hot-standby`. An equal
-  number is the same room, whose last save is the local one. While the row cannot
-  be read, the page does not open. A damaged file or one of another version is
-  logged and removed. A direct change of a closed page (`roomSettled`) first
-  stores a state kept in memory or on the disk (`storeLocalState`), and answers
-  503 `page_saving` while the database cannot take it. A read
-  (`roomSettled(id, false)`) stores nothing and opens no room.
-  The local file goes when a snapshot of the page is stored (`upsertSnapshotRow`)
+  permission, a crash right after the commit) or a time in `hot-standby`. An
+  equal number is the same room, whose last save is the local one. While the row
+  or the local file cannot be read, the page does not open. A damaged file or
+  one of another version is logged and removed. A direct change of a closed page
+  (`roomSettled`) first stores a state kept in memory or on the disk
+  (`storeLocalState`), and answers 503 `page_saving` while the database cannot
+  take it or the local file cannot be read. A read (`roomSettled(id, false)`) stores nothing and opens no room.
+  The local file goes when the same or a later room stores a snapshot of the page
+  (`upsertSnapshotRow`; the late write of an earlier room leaves it)
   and when the page leaves the index or its space is deleted; the operations on
   the file of one page run one after the other, so a late write does not bring it
   back. A snapshot refused because the page row is gone (`isPageGone`, 23503) ends

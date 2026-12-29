@@ -23,6 +23,7 @@ const ALLOWLIST: Array<{ file: string; why: string; only?: RegExp }> = [
   { file: 'assistant/codexHome.ts', why: 'Codex run directories outside data/repos' },
   { file: 'assistant/cursorCliConfig.ts', why: 'Cursor CLI config file outside data/repos' },
   { file: 'assistant/workspace.ts', why: 'assistant workspace outside data/repos' },
+  { file: 'pendingSnapshots.ts', why: 'local pending Yjs snapshots under data/pending-snapshots, outside data/repos' },
   { file: 'auth/importJson.ts', why: 'one-shot JSON import file in data/, never a space repository' },
   { file: 'fileTestKit.ts', why: 'shared set-up of the file access tests, never imported by the server' },
   { file: 'serverProcessKit.ts', why: 'starts a server for the cost tests in a copy of the checkout, never imported by the server' },

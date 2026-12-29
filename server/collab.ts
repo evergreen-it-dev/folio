@@ -667,7 +667,7 @@ async function localKeptState(docName: string, entry: storage.PageIndexEntry): P
 /**
  * The local snapshot of a page, unless a later room has stored its state since: the file outlived its removal (no
  * permission, a crash right after the commit, a time in cluster mode), and the row is newer. An equal number is the same
- * room, whose last save is the local one. Throws when the row cannot be read: which of the two is newer is not known then.
+ * room, whose last save is the local one. Throws when either cannot be read: which of the two is newer is not known then.
  */
 async function currentLocalSnapshot(docName: string): Promise<PendingSnapshot | undefined> {
   const local = await readPendingSnapshot(docName);
@@ -676,7 +676,7 @@ async function currentLocalSnapshot(docName: string): Promise<PendingSnapshot | 
   if (!row || row.roomEpoch <= (local.epoch ?? 0)) return local;
   // eslint-disable-next-line no-console
   console.warn(`[collab] the local snapshot of page ${docName} is older than its state in the database; the snapshot is dropped`);
-  await removePendingSnapshot(docName);
+  await removePendingSnapshot(docName, { maxEpoch: row.roomEpoch - 1 });
   return undefined;
 }
 
@@ -1568,8 +1568,8 @@ async function upsertSnapshotRow(pageId: string, snapshot: Uint8Array, hashes: S
     [pageId, Buffer.from(snapshot), hashes.marker ?? null, hashes.marker !== undefined, hashes.pending ?? null, hashes.pending !== undefined, epoch],
   );
   if (rows.length === 0) return false;
-  // The row holds the newer state from here on.
-  await removePendingSnapshot(pageId);
+  // The row holds the newer state from here on, except over a later room's: this write may have been slow to land.
+  await removePendingSnapshot(pageId, { maxEpoch: epoch });
   return true;
 }
 
