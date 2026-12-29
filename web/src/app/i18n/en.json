@@ -890,7 +890,7 @@
     },
     "credentials": {
       "title": "Git access",
-      "intro": "Saved tokens are used automatically when creating a space from a repository on the same host — no need to enter it again.",
+      "intro": "Saved tokens are used automatically when creating a space from a repository on the same host. A space keeps its own copy: after you change a token here, Folio offers to replace it in your spaces.",
       "loadFailed": "Could not load saved credentials.",
       "empty": "No saved credentials yet.",
       "deleteFailed": "Could not delete the credential",
@@ -907,6 +907,21 @@
       "saveFailed": "Could not save the credential",
       "connecting": "Connecting…",
       "connect": "Connect",
+      "edit": {
+        "action": "Change token",
+        "actionNamed": "Change the token of \"{{name}}\"",
+        "title": "New token for {{host}}",
+        "save": "Save"
+      },
+      "apply": {
+        "action": "Use this token in your spaces",
+        "actionNamed": "Use the \"{{name}}\" token in your spaces",
+        "title": "Replace the token in your spaces?",
+        "intro": "These spaces are connected to {{host}} and keep their own copy of a token. Folio checks the new token with the repository of each space; where the check fails, the current token stays.",
+        "submit": "Replace in selected: {{n}}",
+        "done": "Replaced",
+        "later": "Not now"
+      },
       "github": {
         "connect": "Connect with GitHub",
         "connectHint": "Sign in on GitHub and Folio saves access to github.com for you. It replaces a github.com token saved here, if any.",

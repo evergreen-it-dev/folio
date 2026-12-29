@@ -598,7 +598,10 @@ and the branch/tree probes (the token goes in the token field). A stored
 git reads the URL from the stored value and the clone's `origin`. A person's
 saved git token (`server/userGitCredentials.ts`) goes only to the host it was
 saved for and only for their own session: a request with an API token never uses
-it.
+it. A space keeps a copy of the token. `PUT /api/spaces/:space/git/token` takes
+`credentialId` instead of `token`, and "Git access" uses it to give a changed
+token to every space on the host that the person administers, one request per
+space (`ApplyGitTokenToSpaces.tsx`).
 
 ### Spaces inside a product repository
 

@@ -4,6 +4,10 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 ## [Unreleased]
 
+### Added
+
+- **Change a saved Git token once, for all your spaces.** "Git access" in the user menu could only add and delete a token. A token can now be changed there, and Folio then offers to replace it in the spaces you administer on that host. It checks the new token with the repository of each space and keeps the current one where the check fails.
+
 ### Changed
 
 - The install templates for CapRover, CasaOS, Dokploy and Umbrel install 0.4.20.

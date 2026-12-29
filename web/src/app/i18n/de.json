@@ -890,7 +890,7 @@
     },
     "credentials": {
       "title": "Git-Zugriff",
-      "intro": "Gespeicherte Tokens werden automatisch verwendet, wenn du einen Bereich aus einem Repository auf demselben Host erstellst – du musst sie nicht noch einmal eingeben.",
+      "intro": "Gespeicherte Tokens werden automatisch verwendet, wenn du einen Bereich aus einem Repository auf demselben Host erstellst. Jeder Bereich behält eine eigene Kopie: Wenn du hier ein Token änderst, bietet Folio an, es in deinen Bereichen zu ersetzen.",
       "loadFailed": "Die gespeicherten Zugangsdaten konnten nicht geladen werden.",
       "empty": "Noch keine Zugangsdaten gespeichert.",
       "deleteFailed": "Die Zugangsdaten konnten nicht gelöscht werden",
@@ -907,6 +907,21 @@
       "saveFailed": "Die Zugangsdaten konnten nicht gespeichert werden",
       "connecting": "Wird verbunden…",
       "connect": "Verbinden",
+      "edit": {
+        "action": "Token ändern",
+        "actionNamed": "Token „{{name}}“ ändern",
+        "title": "Neues Token für {{host}}",
+        "save": "Speichern"
+      },
+      "apply": {
+        "action": "Dieses Token in deinen Bereichen verwenden",
+        "actionNamed": "Token „{{name}}“ in deinen Bereichen verwenden",
+        "title": "Token in deinen Bereichen ersetzen?",
+        "intro": "Diese Bereiche sind mit {{host}} verbunden und behalten jeweils eine eigene Kopie des Tokens. Folio prüft das neue Token mit dem Repository jedes Bereichs; schlägt die Prüfung fehl, bleibt das bisherige Token.",
+        "submit": "In ausgewählten ersetzen: {{n}}",
+        "done": "Ersetzt",
+        "later": "Nicht jetzt"
+      },
       "github": {
         "connect": "Mit GitHub verbinden",
         "connectHint": "Melde dich bei GitHub an, und Folio speichert für dich den Zugriff auf github.com. Falls hier schon ein Token für github.com gespeichert ist, wird es dadurch ersetzt.",

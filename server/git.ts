@@ -707,7 +707,7 @@ export async function remoteAuthEnv(askpassScript?: string, spaceSlug?: string, 
 }
 
 /** The address of origin as git would use it (`url.<base>.insteadOf` applied); without an origin git prints the name back. */
-async function originUrl(dir: string): Promise<string> {
+export async function originUrl(dir: string): Promise<string> {
   return (await execGit(dir, ['ls-remote', '--get-url', 'origin'])).stdout.trim();
 }
 

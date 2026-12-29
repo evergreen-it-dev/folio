@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { Plus, Trash2 } from 'lucide-react';
+import { FolderSync, Pencil, Plus, Trash2 } from 'lucide-react';
 import type { GitCredentialInfo } from '@shared/contracts';
 import { api } from '../api';
 import { useApiErrorText } from '../errorText';
@@ -10,6 +10,8 @@ import { useToast } from '../ui/Toast';
 import { Modal } from '../ui/Modal';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { GitCredentialForm } from './GitCredentialForm';
+import { ApplyGitTokenToSpaces } from './ApplyGitTokenToSpaces';
+import { spacesTakingTokenOf } from '../sidebar/gitRepos';
 import { ConfluenceCredentialsSection } from './ConfluenceCredentialsSection';
 import { ConnectGitHubButton, useGitHubOAuthEnabled, type GitConnectResult } from './ConnectGitHubButton';
 import { clearGitConnectResult } from './gitConnectReturn';
@@ -30,7 +32,8 @@ type Tab = 'git' | 'confluence';
 
 /**
  * "Git access" (round 11) — user-menu section: saved git PATs, list/add/
- * delete. Never shows a token value — only metadata, same one-time-reveal-
+ * change/delete, and giving a saved token to the spaces already connected to
+ * its host (ApplyGitTokenToSpaces). Never shows a token value — only metadata, same one-time-reveal-
  * elsewhere convention as ApiTokensModal.tsx (there it's shown once on
  * create; a git credential's token is never echoed back at all, not even
  * once).
@@ -48,9 +51,13 @@ export function GitCredentialsSettings({ onClose, connectResult = null }: GitCre
   const showToast = useToast();
   const [tab, setTab] = useState<Tab>('git');
   const [adding, setAdding] = useState(false);
+  const [editing, setEditing] = useState<GitCredentialInfo | null>(null);
+  const [applying, setApplying] = useState<GitCredentialInfo | null>(null);
   const [removing, setRemoving] = useState<GitCredentialInfo | null>(null);
 
   const credentials = useQuery({ queryKey: CREDENTIALS_QUERY_KEY, queryFn: api.getGitCredentials, retry: false });
+  const spaces = useQuery({ queryKey: ['spaces'], queryFn: api.listSpaces });
+  const spacesFor = (cred: GitCredentialInfo) => spacesTakingTokenOf(cred.host, spaces.data?.spaces ?? []);
   const githubOAuth = useGitHubOAuthEnabled();
 
   // A ref, not state: StrictMode runs effects twice, the toast must appear once.
@@ -65,6 +72,14 @@ export function GitCredentialsSettings({ onClose, connectResult = null }: GitCre
 
   function invalidate() {
     queryClient.invalidateQueries({ queryKey: CREDENTIALS_QUERY_KEY });
+  }
+
+  function onSaved(cred: GitCredentialInfo) {
+    setAdding(false);
+    setEditing(null);
+    invalidate();
+    showToast(t('git.credentials.saved'), 'info');
+    if (spacesFor(cred).length > 0) setApplying(cred);
   }
 
   const remove = useMutation({
@@ -89,7 +104,11 @@ export function GitCredentialsSettings({ onClose, connectResult = null }: GitCre
 
       {tab === 'confluence' && <ConfluenceCredentialsSection />}
 
-      {tab === 'git' && (
+      {tab === 'git' && applying && (
+        <ApplyGitTokenToSpaces key={applying.id} credential={applying} spaces={spacesFor(applying)} onClose={() => setApplying(null)} />
+      )}
+
+      {tab === 'git' && !applying && (
         <div className="flex flex-col gap-3">
           <p className="text-xs text-neutral-500 dark:text-neutral-400">{t('git.credentials.intro')}</p>
 
@@ -110,7 +129,11 @@ export function GitCredentialsSettings({ onClose, connectResult = null }: GitCre
 
           {credentials.data && credentials.data.credentials.length > 0 && (
             <ul className="flex flex-col gap-1.5">
-              {credentials.data.credentials.map((cred) => (
+              {credentials.data.credentials.map((cred) => editing?.id === cred.id ? (
+                <li key={cred.id}>
+                  <GitCredentialForm editing={cred} onSaved={onSaved} onCancel={() => setEditing(null)} />
+                </li>
+              ) : (
                 <li
                   key={cred.id}
                   className="flex items-center justify-between gap-2 rounded-md border border-neutral-200 px-2.5 py-1.5 dark:border-neutral-700"
@@ -131,15 +154,42 @@ export function GitCredentialsSettings({ onClose, connectResult = null }: GitCre
                       {PROVIDER_LABEL[cred.provider]} · {cred.host}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    title={t('ui.delete')}
-                    aria-label={t('git.credentials.deleteNamed', { name: cred.label || cred.host })}
-                    onClick={() => setRemoving(cred)}
-                    className="shrink-0 rounded p-1.5 text-neutral-400 hover:bg-neutral-100 hover:text-red-600 dark:hover:bg-neutral-800"
-                  >
-                    <Trash2 size={14} />
-                  </button>
+                  <div className="flex shrink-0 items-center">
+                    {spacesFor(cred).length > 0 && (
+                      <button
+                        type="button"
+                        title={t('git.credentials.apply.action')}
+                        aria-label={t('git.credentials.apply.actionNamed', { name: cred.label || cred.host })}
+                        onClick={() => setApplying(cred)}
+                        className="rounded p-1.5 text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+                      >
+                        <FolderSync size={14} />
+                      </button>
+                    )}
+                    {cred.source === 'pat' && (
+                      <button
+                        type="button"
+                        title={t('git.credentials.edit.action')}
+                        aria-label={t('git.credentials.edit.actionNamed', { name: cred.label || cred.host })}
+                        onClick={() => {
+                          setAdding(false);
+                          setEditing(cred);
+                        }}
+                        className="rounded p-1.5 text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+                      >
+                        <Pencil size={14} />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      title={t('ui.delete')}
+                      aria-label={t('git.credentials.deleteNamed', { name: cred.label || cred.host })}
+                      onClick={() => setRemoving(cred)}
+                      className="rounded p-1.5 text-neutral-400 hover:bg-neutral-100 hover:text-red-600 dark:hover:bg-neutral-800"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
                 </li>
               ))}
             </ul>
@@ -147,17 +197,16 @@ export function GitCredentialsSettings({ onClose, connectResult = null }: GitCre
 
           {adding ? (
             <GitCredentialForm
-              onSaved={() => {
-                setAdding(false);
-                invalidate();
-                showToast(t('git.credentials.saved'), 'info');
-              }}
+              onSaved={onSaved}
               onCancel={() => setAdding(false)}
             />
           ) : (
             <button
               type="button"
-              onClick={() => setAdding(true)}
+              onClick={() => {
+                setEditing(null);
+                setAdding(true);
+              }}
               className="flex items-center justify-center gap-1.5 rounded-md border border-dashed border-neutral-300 px-3 py-1.5 text-sm text-neutral-600 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-400 dark:hover:bg-neutral-900"
             >
               <Plus size={14} />

@@ -17,6 +17,7 @@ import * as storage from './storage.js';
 import * as git from './git.js';
 import { ensureAskpassScript, getSpaceToken, hasSpaceToken, removeSpaceToken, setSpaceToken } from './gitCredentials.js';
 import { registerRoutes } from './routes.js';
+import { saveCredential } from './userGitCredentials.js';
 import { startGitHttpServer, type GitHttpServer } from './testGitHttp.js';
 
 const execFileAsync = promisify(execFile);
@@ -117,6 +118,45 @@ describe('PUT /api/spaces/:space/git/token (real PG + real git over http with au
     expect(res.statusCode, res.body).toBe(200);
     return { space, repoUrl };
   }
+
+  it('takes a token saved in "Git access" by its id: only for its own host, its owner and a space they administer', async () => {
+    const { space, repoUrl } = await connectedSpace('Saved Token');
+    remoteAuth.token = 'tok-right-2';
+    expect(await syncStatus(space)).toBe('error');
+
+    const host = new URL(repoUrl).host;
+    const apply = (credentialId: string, headers: Record<string, string> = { cookie: adminCookie }) =>
+      app.inject({ method: 'PUT', url: `/api/spaces/${space}/git/token`, payload: { credentialId }, headers });
+    const right = await saveCredential(adminId, host, 'gitlab', 'tok-right-2');
+    const elsewhere = await saveCredential(adminId, 'git.elsewhere.example', 'gitlab', 'tok-right-2');
+    const ofEditor = await saveCredential(editorId, host, 'gitlab', 'tok-right-2');
+
+    expect((await apply(elsewhere.id)).statusCode).toBe(404);
+    expect((await apply(ofEditor.id)).statusCode).toBe(404);
+    expect((await apply(ofEditor.id, { cookie: editorCookie })).statusCode).toBe(403);
+    expect((await apply(right.id, { authorization: `Bearer ${adminPat}` })).statusCode).toBe(403);
+    expect(await storedToken(space)).toBe('tok-right-1');
+
+    // Neither a made-up id nor an ambiguous body is guessed at.
+    expect((await apply('abc')).statusCode).toBe(400);
+    const both = await app.inject({ method: 'PUT', url: `/api/spaces/${space}/git/token`, payload: { token: '', credentialId: right.id }, headers: { cookie: adminCookie } });
+    expect(both.statusCode).toBe(400);
+    // The host is that of the address git pushes to, whatever the row of the space says.
+    await execFileAsync('git', ['remote', 'set-url', 'origin', openGit.url('elsewhere')], { cwd: storage.getRepoDir(space) });
+    expect((await apply(right.id)).statusCode).toBe(404);
+    await execFileAsync('git', ['remote', 'set-url', 'origin', repoUrl], { cwd: storage.getRepoDir(space) });
+    expect(await storedToken(space)).toBe('tok-right-1');
+
+    const res = await apply(right.id);
+    expect(res.statusCode, res.body).toBe(204);
+    expect(await storedToken(space)).toBe('tok-right-2');
+    expect(await syncStatus(space)).toBe('clean');
+
+    // A saved token the repository refuses leaves the space with the one it has.
+    await saveCredential(adminId, host, 'gitlab', 'tok-wrong');
+    expect((await apply(right.id)).statusCode).toBe(400);
+    expect(await storedToken(space)).toBe('tok-right-2');
+  });
 
   it('gives a connected space that lost its token a working one back, and rotates it after the remote changes it', async () => {
     const { space } = await connectedSpace('Token Back');

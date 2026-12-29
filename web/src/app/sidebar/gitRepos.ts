@@ -1,4 +1,4 @@
-import type { GitProviderRepo } from '@shared/contracts';
+import type { GitProviderRepo, SpaceInfo } from '@shared/contracts';
 import { ApiError } from '../api';
 import { humanize } from '../header/Breadcrumbs';
 
@@ -145,4 +145,17 @@ export function providerReposErrorText(t: (key: string, values?: Record<string, 
 /** A token authenticates only an http(s) remote; an SSH one uses a key (PUT /api/spaces/:space/git/token answers 400). */
 export function takesGitToken(repoUrl: string | null | undefined): boolean {
   return !!repoUrl && /^https?:\/\//i.test(repoUrl);
+}
+
+/** The spaces a token saved for `host` can be given to: connected over http(s) to that host, administered by this person. */
+export function spacesTakingTokenOf(host: string, spaces: readonly SpaceInfo[]): SpaceInfo[] {
+  return spaces.filter((space) => {
+    const repoUrl = space.git?.repoUrl;
+    if (space.myRole !== 'admin' || !repoUrl || !takesGitToken(repoUrl)) return false;
+    try {
+      return new URL(repoUrl).host.toLowerCase() === host;
+    } catch {
+      return false;
+    }
+  });
 }

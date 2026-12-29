@@ -847,8 +847,18 @@ export function registerRoutes(app: FastifyInstance): void {
     await session.requireSpaceRole(request, space, 'admin');
     session.requireWriteScope(request);
     const body = parseBody(setSpaceGitTokenBodySchema, request.body);
-    await storage.setSpaceGitToken(space, body.token);
-    recordAudit(request.authUser!.id, body.token ? 'space.git_token_set' : 'space.git_token_removed', space);
+    const userId = request.authUser!.id;
+    if ('credentialId' in body) {
+      await storage.setSpaceGitToken(space, async (repoUrl) => {
+        const cred = await userGitCredentials.getDecryptedTokenById(userId, body.credentialId, repoUrl);
+        if (!cred) throw notFound('a saved git credential');
+        return cred.token;
+      });
+      recordAudit(userId, 'space.git_token_set', space);
+    } else {
+      await storage.setSpaceGitToken(space, body.token);
+      recordAudit(userId, body.token ? 'space.git_token_set' : 'space.git_token_removed', space);
+    }
     reply.status(204);
     return null;
   });

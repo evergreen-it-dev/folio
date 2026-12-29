@@ -900,7 +900,7 @@
     },
     "credentials": {
       "title": "Accès Git",
-      "intro": "Les jetons enregistrés sont utilisés automatiquement lors de la création d’un espace à partir d’un dépôt du même hôte — inutile de les saisir à nouveau.",
+      "intro": "Les jetons enregistrés sont utilisés automatiquement lors de la création d’un espace à partir d’un dépôt du même hôte. Chaque espace garde sa propre copie : quand vous modifiez un jeton ici, Folio propose de le remplacer dans vos espaces.",
       "loadFailed": "Impossible de charger les identifiants enregistrés.",
       "empty": "Aucun identifiant enregistré pour l’instant.",
       "deleteFailed": "Impossible de supprimer l’identifiant",
@@ -917,6 +917,21 @@
       "saveFailed": "Impossible d’enregistrer l’identifiant",
       "connecting": "Connexion…",
       "connect": "Connecter",
+      "edit": {
+        "action": "Modifier le jeton",
+        "actionNamed": "Modifier le jeton « {{name}} »",
+        "title": "Nouveau jeton pour {{host}}",
+        "save": "Enregistrer"
+      },
+      "apply": {
+        "action": "Utiliser ce jeton dans vos espaces",
+        "actionNamed": "Utiliser le jeton « {{name}} » dans vos espaces",
+        "title": "Remplacer le jeton dans vos espaces ?",
+        "intro": "Ces espaces sont connectés à {{host}} et gardent chacun leur propre copie du jeton. Folio vérifie le nouveau jeton avec le dépôt de chaque espace ; si la vérification échoue, le jeton actuel est conservé.",
+        "submit": "Remplacer dans la sélection : {{n}}",
+        "done": "Remplacé",
+        "later": "Pas maintenant"
+      },
       "github": {
         "connect": "Se connecter avec GitHub",
         "connectHint": "Connectez-vous sur GitHub et Folio enregistre pour vous l’accès à github.com. Cela remplace un éventuel jeton github.com enregistré ici.",

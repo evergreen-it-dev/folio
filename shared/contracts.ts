@@ -2080,7 +2080,11 @@ export type ConnectSpaceGitBody = z.infer<typeof connectSpaceGitBodySchema>;
  * already has an http(s) repository (400 otherwise); the token must pass a dry-run push before it is stored (400
  * and the old token kept otherwise). An empty token removes the stored one. Never returned by the API.
  */
-export const setSpaceGitTokenBodySchema = z.object({ token: z.string().trim().max(5000) });
+export const setSpaceGitTokenBodySchema = z.union([
+  z.strictObject({ token: z.string().trim().max(5000) }),
+  /** The caller's own saved git credential (GitCredentialInfo.id): the token itself stays on the server. */
+  z.strictObject({ credentialId: z.uuid() }),
+]);
 
 // ---------- API tokens and MCP (round 7) ----------
 

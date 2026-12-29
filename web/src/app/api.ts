@@ -557,6 +557,9 @@ export const api = {
   /** Replaces the https token of a connected space (GitTokenDialog); 400 when Folio cannot push to the repository with the token (refused or unreachable), the old token stays. */
   setSpaceGitToken: (space: string, token: string) =>
     request<void>(`/api/spaces/${encodeURIComponent(space)}/git/token`, { method: 'PUT', body: JSON.stringify({ token }) }),
+  /** The same with a token saved in "Git access"; 404 when it was saved for another host than the space's repository. */
+  applySavedGitToken: (space: string, credentialId: string) =>
+    request<void>(`/api/spaces/${encodeURIComponent(space)}/git/token`, { method: 'PUT', body: JSON.stringify({ credentialId }) }),
 
   /** POST /api/spaces/:space/writing-rules — the starter `.agent/writing-rules.md` (space admins; 409 when it already exists). */
   createWritingRules: async (space: string) => {

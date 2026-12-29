@@ -900,7 +900,7 @@
     },
     "credentials": {
       "title": "Acesso ao Git",
-      "intro": "Os tokens salvos são usados automaticamente ao criar um espaço a partir de um repositório no mesmo host — não é preciso inseri-los de novo.",
+      "intro": "Os tokens salvos são usados automaticamente ao criar um espaço a partir de um repositório no mesmo host. Cada espaço guarda a própria cópia: quando você muda um token aqui, o Folio oferece substituí-lo nos seus espaços.",
       "loadFailed": "Não foi possível carregar as credenciais salvas.",
       "empty": "Ainda não há credenciais salvas.",
       "deleteFailed": "Não foi possível excluir a credencial",
@@ -917,6 +917,21 @@
       "saveFailed": "Não foi possível salvar a credencial",
       "connecting": "Conectando…",
       "connect": "Conectar",
+      "edit": {
+        "action": "Alterar token",
+        "actionNamed": "Alterar o token de \"{{name}}\"",
+        "title": "Novo token para {{host}}",
+        "save": "Salvar"
+      },
+      "apply": {
+        "action": "Usar este token nos seus espaços",
+        "actionNamed": "Usar o token \"{{name}}\" nos seus espaços",
+        "title": "Substituir o token nos seus espaços?",
+        "intro": "Estes espaços estão conectados a {{host}} e cada um guarda a própria cópia do token. O Folio verifica o novo token com o repositório de cada espaço; onde a verificação falha, o token atual é mantido.",
+        "submit": "Substituir nos selecionados: {{n}}",
+        "done": "Substituído",
+        "later": "Agora não"
+      },
       "github": {
         "connect": "Conectar com o GitHub",
         "connectHint": "Faça login no GitHub e o Folio salva o acesso a github.com para você. Isso substitui um token de github.com salvo aqui, se houver.",

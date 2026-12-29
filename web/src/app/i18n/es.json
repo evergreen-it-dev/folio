@@ -900,7 +900,7 @@
     },
     "credentials": {
       "title": "Acceso a Git",
-      "intro": "Los tokens guardados se usan automáticamente al crear un espacio desde un repositorio del mismo host: no hace falta ingresarlos de nuevo.",
+      "intro": "Los tokens guardados se usan automáticamente al crear un espacio desde un repositorio del mismo host. Cada espacio guarda su propia copia: cuando cambies un token aquí, Folio te ofrecerá reemplazarlo en tus espacios.",
       "loadFailed": "No se pudieron cargar las credenciales guardadas.",
       "empty": "Aún no hay credenciales guardadas.",
       "deleteFailed": "No se pudo eliminar la credencial",
@@ -917,6 +917,21 @@
       "saveFailed": "No se pudo guardar la credencial",
       "connecting": "Conectando…",
       "connect": "Conectar",
+      "edit": {
+        "action": "Cambiar token",
+        "actionNamed": "Cambiar el token de «{{name}}»",
+        "title": "Nuevo token para {{host}}",
+        "save": "Guardar"
+      },
+      "apply": {
+        "action": "Usar este token en tus espacios",
+        "actionNamed": "Usar el token «{{name}}» en tus espacios",
+        "title": "¿Reemplazar el token en tus espacios?",
+        "intro": "Estos espacios están conectados a {{host}} y cada uno guarda su propia copia del token. Folio comprueba el nuevo token con el repositorio de cada espacio; donde la comprobación falla, se conserva el token actual.",
+        "submit": "Reemplazar en los seleccionados: {{n}}",
+        "done": "Reemplazado",
+        "later": "Ahora no"
+      },
       "github": {
         "connect": "Conectar con GitHub",
         "connectHint": "Inicia sesión en GitHub y Folio guarda por ti el acceso a github.com. Reemplaza un token de github.com guardado aquí, si lo hay.",

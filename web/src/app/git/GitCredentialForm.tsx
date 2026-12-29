@@ -28,6 +28,8 @@ export function createTokenUrl(provider: 'github' | 'gitlab', rawHost: string): 
 export interface GitCredentialFormProps {
   onSaved: (credential: GitCredentialInfo) => void;
   onCancel?: () => void;
+  /** Change the token of this saved credential: the host and the provider stay. */
+  editing?: GitCredentialInfo;
 }
 
 /**
@@ -36,14 +38,15 @@ export interface GitCredentialFormProps {
  * "connect" affordance and the user-menu "Git access" section, so the one
  * form only needs building/maintaining once.
  */
-export function GitCredentialForm({ onSaved, onCancel }: GitCredentialFormProps) {
+export function GitCredentialForm({ onSaved, onCancel, editing }: GitCredentialFormProps) {
   const { t } = useTranslation('app');
   const errorText = useApiErrorText();
   const showToast = useToast();
-  const [host, setHost] = useState('');
-  const [provider, setProvider] = useState<'github' | 'gitlab'>('github');
+  const [host, setHost] = useState(editing?.host ?? '');
+  const [provider, setProvider] = useState<'github' | 'gitlab'>(editing?.provider ?? 'github');
   const [token, setToken] = useState('');
-  const [label, setLabel] = useState('');
+  // A credential without a label is listed under its host.
+  const [label, setLabel] = useState(editing && editing.label !== editing.host ? editing.label : '');
   const githubOAuth = useGitHubOAuthEnabled();
 
   const save = useMutation({
@@ -57,21 +60,29 @@ export function GitCredentialForm({ onSaved, onCancel }: GitCredentialFormProps)
 
   return (
     <div className="flex flex-col gap-2 rounded-md border border-neutral-200 p-3 dark:border-neutral-700">
-      <label className="flex flex-col gap-1 text-sm">
-        <span className="text-neutral-600 dark:text-neutral-400">{t('git.credentials.provider')}</span>
-        <select
-          value={provider}
-          onChange={(e) => setProvider(e.target.value as 'github' | 'gitlab')}
-          className="rounded-md border border-neutral-300 bg-transparent px-2 py-1.5 text-sm text-neutral-800 dark:border-neutral-700 dark:text-neutral-200"
-        >
-          <option value="github">GitHub</option>
-          <option value="gitlab">GitLab</option>
-        </select>
-      </label>
-      <LabeledInput label={t('git.credentials.host')} placeholder="github.com" value={host} onChange={(e) => setHost(e.target.value)} />
+      {editing ? (
+        <p className="text-sm font-medium text-neutral-900 dark:text-neutral-100">{t('git.credentials.edit.title', { host: editing.host })}</p>
+      ) : (
+        <>
+          <label className="flex flex-col gap-1 text-sm">
+            <span className="text-neutral-600 dark:text-neutral-400">{t('git.credentials.provider')}</span>
+            <select
+              value={provider}
+              onChange={(e) => setProvider(e.target.value as 'github' | 'gitlab')}
+              className="rounded-md border border-neutral-300 bg-transparent px-2 py-1.5 text-sm text-neutral-800 dark:border-neutral-700 dark:text-neutral-200"
+            >
+              <option value="github">GitHub</option>
+              <option value="gitlab">GitLab</option>
+            </select>
+          </label>
+          <LabeledInput label={t('git.credentials.host')} placeholder="github.com" value={host} onChange={(e) => setHost(e.target.value)} />
+        </>
+      )}
       <LabeledInput
         label={t('git.credentials.token')}
         type="password"
+        autoFocus={!!editing}
+        autoComplete="off"
         placeholder="ghp_… / glpat-…"
         value={token}
         onChange={(e) => setToken(e.target.value)}
@@ -86,7 +97,7 @@ export function GitCredentialForm({ onSaved, onCancel }: GitCredentialFormProps)
         >
           {t('git.credentials.tokenHelp.createLink')}
         </a>
-        {provider === 'github' && githubOAuth && <span className="mt-1 block">{t('git.credentials.tokenHelp.oauthNote')}</span>}
+        {!editing && provider === 'github' && githubOAuth && <span className="mt-1 block">{t('git.credentials.tokenHelp.oauthNote')}</span>}
       </p>
       <LabeledInput
         label={t('git.credentials.label')}
@@ -115,7 +126,7 @@ export function GitCredentialForm({ onSaved, onCancel }: GitCredentialFormProps)
           onClick={() => save.mutate()}
           className="rounded-md bg-neutral-900 px-3 py-1.5 text-sm text-white disabled:opacity-50 dark:bg-white dark:text-neutral-900"
         >
-          {save.isPending ? t('git.credentials.connecting') : t('git.credentials.connect')}
+          {save.isPending ? t('git.credentials.connecting') : t(editing ? 'git.credentials.edit.save' : 'git.credentials.connect')}
         </button>
       </div>
     </div>

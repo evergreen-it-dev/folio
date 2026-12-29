@@ -594,7 +594,10 @@ Data tables, forms, file uploads and templates need a connection.
   automatically for repositories on the same host, and list your repositories
   in the "create space" dialog. On an instance with a GitHub OAuth App
   configured, **"Connect with GitHub"** saves github.com access in one click
-  instead of pasting a token (see `INSTALL.md`).
+  instead of pasting a token (see `INSTALL.md`). A saved token can be changed.
+  Every space keeps its own copy, so Folio then offers to replace the token in
+  the spaces you administer on that host, all at once. It checks the new token
+  with the repository of each space first.
 
 ## 6. Access
 

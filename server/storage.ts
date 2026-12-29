@@ -4710,13 +4710,15 @@ export async function connectSpaceToRepo(
  * The new token must pass a dry-run push (git.checkPushToken) before it is stored; a refused one leaves the
  * stored token as it was. SSH remotes take no token (400). Under the space lock, so no sync runs with a half-changed credential.
  */
-export async function setSpaceGitToken(space: string, token: string): Promise<void> {
-  if (token) assertGitTokenCanBeStored();
+export async function setSpaceGitToken(space: string, tokenOrFor: string | ((repoUrl: string) => Promise<string>)): Promise<void> {
+  if (tokenOrFor) assertGitTokenCanBeStored();
   await withSpaceLock(space, async () => {
     const row = await queryOne<{ repo_url: string | null }>('SELECT repo_url FROM spaces WHERE slug = $1', [space]);
     if (!row) throw notFound('space');
     if (!row.repo_url) throw badRequest('space is not connected to a git repository');
     if (!/^https?:\/\//i.test(row.repo_url)) throw badRequest('a token is used only with an http(s) repository');
+    // A saved token belongs to one host: it is chosen by the address the push below really goes to, not by the row.
+    const token = typeof tokenOrFor === 'string' ? tokenOrFor : await tokenOrFor(await git.originUrl(repoDir(space)));
     if (!token) {
       await removeSpaceToken(space);
       return;
