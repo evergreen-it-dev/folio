@@ -73,6 +73,65 @@ describe('a space far behind its repository', () => {
     expect(await fs.readFile(path.join(dir, `note-${FILES - 1}.txt`), 'utf8')).toBe(`whole ${FILES - 1}\n`);
   }, 120_000);
 
+  /** A checkout that stops at the first `note-7*` file, after it has written others. */
+  async function stopAtSeven(dir: string) {
+    await fs.appendFile(path.join(dir, '.git/info/attributes'), 'note-7*.txt filter=slow\n');
+    await run('git', ['config', 'filter.slow.smudge', 'sleep 5; cat'], { cwd: dir });
+    git.__setMergeTimeoutForTests(3_000);
+    return async () => {
+      git.__setMergeTimeoutForTests();
+      await run('git', ['config', '--unset', 'filter.slow.smudge'], { cwd: dir });
+    };
+  }
+  const notes = async (dir: string) => (await fs.readdir(dir)).filter((name) => name.startsWith('note-'));
+
+  it('pushes nothing after a merge that was cut off, until the version is taken from Git', async () => {
+    const { slug, dir } = await behindSpace('cut-off');
+    const remoteHead = async () => (await run('git', ['ls-remote', 'origin', 'refs/heads/main'], { cwd: dir })).stdout;
+    const pushed = await remoteHead();
+    const restore = await stopAtSeven(dir);
+    // Somebody outside of Folio changes a file while the merge runs.
+    const outside = vi.waitFor(async () => expect((await notes(dir)).length).toBeGreaterThan(0), { timeout: 30_000, interval: 10 }).then(() => fs.writeFile(path.join(dir, 'README.md'), '# Edited here\n'));
+    const cutOff = { status: 'error', lastError: expect.stringContaining('an earlier merge was cut off') };
+    try {
+      expect(await gitSync.performSync(slug)).toMatchObject(cutOff);
+    } finally {
+      await restore();
+    }
+    await outside;
+    const left = await notes(dir);
+    expect(left.length).toBeGreaterThan(0);
+
+    // As often as it is tried, a restart and an edit in between included.
+    await fs.writeFile(path.join(dir, 'mine.md'), '# Mine\n');
+    expect(await gitSync.performSync(slug)).toMatchObject(cutOff);
+    expect(await remoteHead()).toBe(pushed);
+    expect(await notes(dir)).toEqual(left);
+    expect(await fs.readFile(path.join(dir, 'README.md'), 'utf8')).toBe('# Edited here\n');
+
+    const { backupRef } = await gitSync.resetSpaceToRemote(slug);
+    const saved = (await run('git', ['show', `${backupRef}:README.md`, `${backupRef}:mine.md`], { cwd: dir })).stdout;
+    expect(saved).toContain('# Edited here');
+    expect(saved).toContain('# Mine');
+    expect(await notes(dir)).toHaveLength(FILES);
+    expect(await gitSync.performSync(slug)).toMatchObject({ status: 'clean', behind: 0 });
+    expect(await remoteHead()).toBe(pushed);
+  }, 120_000);
+
+  it('syncs again by itself when git refused before it wrote anything', async () => {
+    const { slug, dir } = await behindSpace('refused');
+    const merge = git.mergeFetchedRemote;
+    const spy = vi.spyOn(git, 'mergeFetchedRemote').mockImplementationOnce(async (...args) => {
+      await fs.writeFile(path.join(dir, 'note-5.txt'), 'appeared after the commit\n');
+      return merge(...args);
+    });
+    expect(await gitSync.performSync(slug)).toMatchObject({ status: 'error', lastError: expect.stringContaining('would be overwritten') });
+    spy.mockRestore();
+    expect(await fs.readFile(path.join(dir, 'note-5.txt'), 'utf8')).toBe('appeared after the commit\n');
+    await fs.rm(path.join(dir, 'note-5.txt'));
+    expect(await gitSync.performSync(slug)).toMatchObject({ status: 'clean', behind: 0 });
+  }, 120_000);
+
   it('keeps what one sync brought and goes on with the next one', async () => {
     const { slug, dir } = await behindSpace('parts');
     const prefetch = git.fetchMergeBlobs;

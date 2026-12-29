@@ -827,8 +827,40 @@ export async function mergeFetchedRemote(
 
 /** Tens of thousands of files take a slow disk longer than GIT_TIMEOUT_MS to write; a merge cut off starts from nothing. */
 const MERGE_TIMEOUT_MS = 300_000;
+let mergeTimeoutMs = MERGE_TIMEOUT_MS;
+
+export function __setMergeTimeoutForTests(ms: number = MERGE_TIMEOUT_MS): void {
+  mergeTimeoutMs = ms;
+}
+
+/** Stands from the start of a merge until its files are accounted for; holds the state before it. */
+async function mergeMarker(dir: string): Promise<string> {
+  const { stdout } = await execGit(dir, ['rev-parse', '--git-path', 'folio-merge-started']);
+  return path.resolve(dir, stdout.trim());
+}
+
+/** The commit and everything on the disk that differs from it. */
+async function stateOf(dir: string): Promise<string> {
+  return `${await headSha(dir)}\n${(await execGit(dir, ['status', '--porcelain', '-z', '--untracked-files=all'])).stdout}`;
+}
+
+/**
+ * A merge that was cut off (the timeout, a restart, a full disk) leaves a part of the remote's files on the disk without
+ * a word in the index. Committed as edits made here and pushed, they would undo or repeat other people's work. They
+ * cannot be told from a real edit for certain, so nothing is deleted: the space does not sync until somebody takes the
+ * version from Git, which keeps what is here in a backup branch.
+ */
+export async function requireNoCutOffMerge(dir: string): Promise<void> {
+  const marker = await mergeMarker(dir);
+  const before = await readFile(marker, 'utf8').catch(() => null);
+  if (before === null) return;
+  if (before === (await stateOf(dir))) return rm(marker, { force: true });
+  throw new GitError(['merge'], 'an earlier merge was cut off and left files behind, so this space is not synced; "Take the version from Git" repairs it and keeps a backup branch');
+}
 
 async function mergeOnce(dir: string, branch: string, env: NodeJS.ProcessEnv, restricted: RestrictedSet | null): Promise<{ conflict: boolean }> {
+  const marker = await mergeMarker(dir);
+  await writeFile(marker, await stateOf(dir));
   try {
     // `git merge` is already "merge, never rebase" — --no-rebase is a `git pull` disambiguator
     // (DEV-PLAN's "git pull --no-rebase (merge)"), not a valid `git merge` flag at all.
@@ -853,8 +885,9 @@ async function mergeOnce(dir: string, branch: string, env: NodeJS.ProcessEnv, re
         `refs/remotes/origin/${branch}`,
       ],
       env,
-      MERGE_TIMEOUT_MS,
+      mergeTimeoutMs,
     );
+    await rm(marker, { force: true });
     return { conflict: false };
   } catch (err) {
     if (!(err instanceof GitError)) throw err;
@@ -870,6 +903,7 @@ async function mergeOnce(dir: string, branch: string, env: NodeJS.ProcessEnv, re
     const { stdout } = await execGit(dir, ['diff', '--name-only', '-z', '--diff-filter=U']).catch(() => ({ stdout: '' }));
     const unmerged = stdout.split('\0').filter(Boolean);
     if (unmerged.length > 0) {
+      await rm(marker, { force: true });
       // The remote changed a file that is a restricted page here (not in this clone's tree any more): it stays deleted in
       // the merge, whatever the remote did to it, and the local file is not touched.
       const mine = restricted ? unmerged.filter((p) => isRestrictedPath(restricted, p)) : [];
@@ -883,6 +917,8 @@ async function mergeOnce(dir: string, branch: string, env: NodeJS.ProcessEnv, re
       return { conflict: true };
     }
     await execGit(dir, ['merge', '--abort'], env).catch(() => {});
+    // Git refused before it wrote anything: the marker goes, and its own words are the error. Otherwise it stays.
+    await requireNoCutOffMerge(dir);
     throw err;
   }
 }
@@ -1236,6 +1272,7 @@ export async function resetToRemote(
     collisions = await restoreHeld(dir, held);
   }
   await writeConflictLedger(dir, []);
+  await rm(await mergeMarker(dir), { force: true });
 
   return { backupRef, changed, collisions };
 }

@@ -15,6 +15,7 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 ### Fixed
 
 - **A space that is thousands of files behind its repository catches up.** The merge downloaded the changed files itself, with saving paused, was stopped after a minute and started over at every sync. The files are now downloaded before the merge, in parts that are kept, while people go on editing pages.
+- **A merge that was cut off is not pushed as if somebody had made its changes.** The files it had already written stayed in the clone, and the next sync committed them. Such a space now stops syncing and says so; "Take the version from Git" in the space menu repairs it and keeps a backup branch.
 
 ## [0.4.20] - 2026-12-29
 

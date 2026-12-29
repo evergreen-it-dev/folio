@@ -121,6 +121,7 @@ export async function flushAllPendingSyncs(opts: { commitOnly?: boolean; deadlin
     await withGitSpaceLock(space, async () => {
       const dir = storageMod.getRepoDir(space);
       await recoverRepo(space, dir);
+      await git.requireNoCutOffMerge(dir);
       await commitVerified(space, dir, 'folio:update', authorFor(space));
     }).catch((err) => console.error(`[git-sync] handover commit failed for "${space}":`, err));
   }
@@ -232,6 +233,7 @@ export async function performSync(space: string, requestedBy?: GitIdentity): Pro
     await setSpaceStatus(space, { status: 'syncing' }, actor);
     try {
       await recoverRepo(space, dir);
+      await git.requireNoCutOffMerge(dir);
       const remote = await git.hasRemote(dir);
       const askpass = remote && (await hasSpaceToken(space)) ? await ensureAskpassScript() : undefined;
       // Open rooms first: whatever they still hold unwritten goes into this
