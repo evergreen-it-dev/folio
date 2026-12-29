@@ -191,17 +191,25 @@ export async function settleLeftovers(space: string, dir: string): Promise<void>
 /**
  * Asked by every space scan. A file still set aside means the tree shows something else in a restricted file's place
  * (or nothing): an index built from that would drop the page's row and with it what closes its attachments. So the scan
- * settles first (when no git operation of this space is running) and, if files remain, leaves the index as it is.
+ * settles first (when no git operation of this space is running) and, if files remain, leaves the index as it is. The
+ * same goes for a merge that was cut short (gitLocks.recoverInterruptedMerge).
  * A scan of named paths only goes ahead when it touches none of them.
  */
 export async function readyToScan(space: string, scope?: { dirs?: readonly string[]; files?: readonly string[] }): Promise<boolean> {
   const dir = storage.getRepoDir(space);
-  if (!(await git.hasHeldFiles(dir))) return true;
+  if (!(await git.mergeMarker(dir)) && !(await git.hasHeldFiles(dir))) return true;
   if (!gitSpaceLockBusy(space)) {
-    await withGitSpaceLock(space, () => settleLeftovers(space, dir)).catch((err) => {
+    const { recoverInterruptedMerge } = await import('./gitLocks.js');
+    await withGitSpaceLock(space, () => recoverInterruptedMerge(space, dir).then(() => settleLeftovers(space, dir))).catch((err) => {
       // eslint-disable-next-line no-console
-      console.error(`[scan] ${space}: could not settle the restricted files set aside by a sync:`, err);
+      console.error(`[scan] ${space}: could not settle what a sync left behind:`, err);
     });
+  }
+  // Half of a merge is on disk: its files would be taken for new pages and get ids.
+  if (await git.mergeMarker(dir)) {
+    // eslint-disable-next-line no-console
+    console.warn(`[scan] ${space}: skipped, the index stays as it was: an interrupted merge is not settled yet`);
+    return false;
   }
   const { untracked, tracked } = await git.pendingHeld(dir);
   const rootPath = storage.getRootPath(space);

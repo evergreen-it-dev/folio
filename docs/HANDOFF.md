@@ -549,6 +549,36 @@ conflict leaves the markers in the text and marks the space until they are
 gone. "Take the version from Git" resets a space to the remote branch after
 saving the current state into a backup branch.
 
+A merge can be killed halfway. Git writes the files first, then the index, then
+`MERGE_HEAD` or the commit, so the files of the remote look like new local
+pages. `mergeFetchedRemote` therefore writes
+`.git/folio-merge-in-progress.json` (HEAD, the merged commit, branch, time;
+fsync, then rename) before git starts. It goes when the merge is done: after
+`commitConflictState` for a conflict, after the undo for a failure. While it is
+there, no scan reads the space, and `commitAll` and `commitPaths` refuse.
+`git.settleInterruptedMerge` decides by HEAD:
+
+| HEAD | What happens |
+|---|---|
+| the merged commit, or a merge commit of the two | the merge was completed and stays |
+| as before, and it contains the merged commit | nothing to undo |
+| as before otherwise, with or without `MERGE_HEAD` | undone |
+| anything else, or `MERGE_HEAD` names another commit | a warning and no undo: the marker goes, and the next sync commits what is there |
+
+The undo goes path by path over what `git merge-tree` says the merge writes. It
+takes back only files written since the marker with the merge's bytes, so later
+edits and ignored files stay. A non-empty file that holds just the beginning of
+its merged version was cut off by the kill or shortened by somebody: it is moved
+to `.git/folio-quarantine` before the old version comes back (or, for a file the
+merge added, nothing does), and so is one too large to compare (256 MiB). An
+empty one is taken back without a copy. Never put `reset --hard` or `clean`
+there. Files in `.git/folio-held` go back next, and the marker is removed last,
+so a recovery that is killed starts over. An unreadable marker undoes nothing;
+only a merge that `MERGE_HEAD` shows is aborted.
+`gitLocks.recoverInterruptedMerge` runs this at start-up, before every sync and
+before a scan. It waits for a git that outlived its Folio, and moves the locks
+of the dead one aside at once. Hot standby does it at acquisition.
+
 Running git: `spawnGit` (`server/cluster/gitExec.ts`) starts every git process
 of the server (timeout, output limit, `AbortSignal`, errors without
 credentials, the list shutdown waits for). `gitExecGuard.test.ts` fails on a
@@ -711,7 +741,8 @@ over on a crash, a `SIGTERM` or a rolling upgrade. Code: `server/cluster/`.
   startup steps that touch `data/` (Codex run root, git tokens, space registry,
   JSON import, trash backfill), reconciliation of the in-flight writes of
   earlier terms, then per space: stale `.git` locks moved to
-  `<gitDir>/folio-stale-locks/`, an interrupted merge aborted,
+  `<gitDir>/folio-stale-locks/`, an interrupted merge undone or finished
+  (see Git synchronization; without a marker, `MERGE_HEAD` is aborted),
   `.git/folio-held` put back (`git.recoverHeld`), then the scan.
 - **Version gate.** Each pod registers its migration count, highest migration
   and code version in `cluster_pods`. A live newer pod makes older ones step
@@ -1742,6 +1773,8 @@ Each of these was a real defect. They are here so that nobody pays twice.
 
 **Hot standby (#39 stage 2)**
 
+- A leader that is fenced but alive does not stop a `git merge` it is running
+  (60 s at most): files it writes after the new leader's recovery are not undone.
 - Trash restores (`server/trash/service.ts`) still move files with raw
   renames, pending Stage 1 item 8: a restored file is adopted by the next scan
   rather than fenced by the lease.

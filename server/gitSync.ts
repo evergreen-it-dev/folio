@@ -28,7 +28,7 @@ import type { PageIndexEntry } from './storage.js';
 import * as fileAccess from './fileAccess.js';
 import * as git from './git.js';
 import * as gitRestricted from './gitRestricted.js';
-import { releaseStaleLocks } from './gitLocks.js';
+import { recoverInterruptedMerge, releaseStaleLocks } from './gitLocks.js';
 import { GitError, type GitIdentity } from './git.js';
 import { ensureAskpassScript, hasSpaceToken } from './gitCredentials.js';
 import { canAdministerSpace, effectivePageRole, effectiveRole, requireMayDelete, roleAtLeast } from './auth/session.js';
@@ -126,8 +126,9 @@ export async function flushAllPendingSyncs(opts: { commitOnly?: boolean; deadlin
   }
 }
 
-/** Under the space's git lock, before anything commits: abandoned locks, then restricted files a sync left set aside. */
+/** Under the space's git lock, before anything commits: an interrupted merge, abandoned locks, then restricted files a sync left set aside. */
 async function recoverRepo(space: string, dir: string): Promise<void> {
+  await recoverInterruptedMerge(space, dir);
   await releaseStaleLocks(space, dir);
   await gitRestricted.settleLeftovers(space, dir);
 }

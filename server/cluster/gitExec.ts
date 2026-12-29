@@ -11,7 +11,7 @@ import { gitEnv } from '../gitEnv.js';
 
 export const GIT_TIMEOUT_MS = 60_000;
 export const GIT_MAX_BUFFER = 64 * 1024 * 1024;
-const GIT_MAX_BUFFER_BYTES = 256 * 1024 * 1024;
+export const GIT_MAX_BUFFER_BYTES = 256 * 1024 * 1024;
 
 export interface SpawnGitOptions {
   cwd: string;
@@ -122,9 +122,9 @@ export async function runGit(dir: string, args: string[], signal?: AbortSignal):
   }
 }
 
-export async function runGitBytes(dir: string, args: string[]): Promise<Buffer> {
+export async function runGitBytes(dir: string, args: string[], signal?: AbortSignal): Promise<Buffer> {
   try {
-    return (await spawnGit({ cwd: dir, args, encoding: 'buffer', maxBuffer: GIT_MAX_BUFFER_BYTES })).stdout;
+    return (await spawnGit({ cwd: dir, args, encoding: 'buffer', maxBuffer: GIT_MAX_BUFFER_BYTES, signal })).stdout;
   } catch (err) {
     throw describeFailure(args, err as GitExecFailure);
   }

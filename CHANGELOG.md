@@ -15,6 +15,7 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 ### Fixed
 
 - **A space that is thousands of files behind its repository catches up.** The merge downloaded the changed files itself, with saving paused, was stopped after a minute and started over at every sync. The files are now downloaded before the merge, in parts that are kept, while people go on editing pages.
+- **A Git sync interrupted mid-merge recovers cleanly without wiping unsaved edits.** If the server or `git merge` is killed before a merge finishes, the next sync or hot-standby takeover undoes only the files written by that merge, keeps any local edits made afterwards, and finishes cleanly without `git reset --hard` or `git clean`.
 
 ## [0.4.20] - 2026-12-29
 

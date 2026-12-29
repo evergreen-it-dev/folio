@@ -10,6 +10,7 @@
  *    When that cannot be told, the lock stays;
  *  - no rebase, cherry-pick, revert or bisect is in progress (Folio starts none, so a person is working there);
  *  - in hot standby, this pod holds the lease.
+ * The locks of a merge that Folio's marker shows to be interrupted go at once (recoverInterruptedMerge).
  * Anything left alone is logged.
  */
 import { execFile } from 'node:child_process';
@@ -193,6 +194,9 @@ const ageText = (ms: number): string => {
 
 const present = (p: string): Promise<boolean> => fs.lstat(p).then(() => true, () => false);
 
+/** Not searched for locks; `worktrees` and `modules` hold those of other work trees. */
+const OTHER_LOCKS = ['objects', 'folio-stale-locks', 'folio-held', 'folio-quarantine', 'worktrees', 'modules', 'lfs'];
+
 const mayWrite = (): boolean => !cluster.isClusterMode() || cluster.getHeldLease() !== null;
 
 /**
@@ -209,12 +213,10 @@ export async function releaseStaleLocks(space: string, dir: string = path.join(R
     const gitDir = dirs.own;
     // eslint-disable-next-line no-console
     const warn = (text: string) => console.warn(`[git-locks] ${space}: ${text}`);
-    // `worktrees` and `modules` hold the locks of other work trees.
-    const skip = ['objects', 'folio-stale-locks', 'folio-held', 'folio-quarantine', 'worktrees', 'modules', 'lfs'];
     if (dirs.shared) {
-      for (const lock of await lockFilesUnder(dirs.shared, skip)) warn(`${lock} is in a git dir shared with another repository, left alone`);
+      for (const lock of await lockFilesUnder(dirs.shared, OTHER_LOCKS)) warn(`${lock} is in a git dir shared with another repository, left alone`);
     }
-    const locks = await lockFilesUnder(gitDir, skip);
+    const locks = await lockFilesUnder(gitDir, OTHER_LOCKS);
     if (locks.length === 0) return moved;
     const now = await volumeNow(gitDir);
     const old: { lock: string; rel: string; age: number; mtime: number }[] = [];
@@ -270,10 +272,43 @@ async function settleInterrupted(space: string, dir: string, gitDir: string, war
   warn('committed an interrupted merge with its conflicts, to be resolved like any other');
 }
 
+/**
+ * Finishes or undoes a merge of Folio's that was cut short (git.settleInterruptedMerge), puts back what was set aside for
+ * it, and only then drops its marker. Throws while that cannot be done: nothing may be committed or scanned until then.
+ * The caller holds the space's git lock, so no other merge of Folio's runs; a git that outlived its Folio may.
+ */
+export async function recoverInterruptedMerge(space: string, dir: string): Promise<void> {
+  const marker = await git.mergeMarker(dir);
+  if (!marker) return;
+  const check = () => {
+    if (!mayWrite()) throw new Error('this instance does not hold the cluster lease');
+  };
+  check();
+  const gitDir = path.dirname(marker.file);
+  const running = await gitProcessIn([dir, gitDir]);
+  // No git Folio starts runs longer than the age of a stale lock.
+  if (running === 'running' || (running === 'unknown' && (await volumeNow(gitDir)) - marker.writtenAt < STALE_LOCK_AGE_MS)) {
+    throw new Error('a merge was interrupted and a git process may still be working in this repository; it is settled once that has ended');
+  }
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  for (const lock of await lockFilesUnder(gitDir, OTHER_LOCKS)) {
+    check();
+    if (!(await quarantineLock(gitDir, lock, stamp))) continue;
+    // eslint-disable-next-line no-console
+    console.warn(`[git-locks] ${space}: removed ${path.relative(gitDir, lock)}, left by an interrupted merge (kept in folio-stale-locks)`);
+  }
+  await git.settleInterruptedMerge(dir, check);
+  check();
+  await gitRestricted.settleLeftovers(space, dir);
+  check();
+  await git.clearMergeMarker(dir);
+}
+
 /** Start-up pass over every space, before this process runs git in any of them. Hot standby does this at acquisition (cluster/recovery.ts). */
 export async function releaseStaleLocksAtBoot(slugs: readonly string[]): Promise<void> {
   for (const slug of slugs) {
     await withGitSpaceLock(slug, async () => {
+      await recoverInterruptedMerge(slug, path.join(REPOS_DIR, slug));
       await releaseStaleLocks(slug);
       // Before the boot scan: it must not read a pushed file as the restricted page it collided with.
       await gitRestricted.settleLeftovers(slug, path.join(REPOS_DIR, slug));

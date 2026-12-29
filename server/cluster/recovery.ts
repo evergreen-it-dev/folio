@@ -28,7 +28,7 @@ import type { AcquireContext } from './coordinator.js';
 import type { PodRegistry } from './registry.js';
 import { discardPendingRetries, reconcileInflightWritesOnAcquire } from './lateWrite.js';
 import { runSweeperOnce } from './sweeper.js';
-import { gitOk, runGit } from './gitExec.js';
+import { runGit } from './gitExec.js';
 
 export class AcquisitionAborted extends Error {
   constructor() {
@@ -38,7 +38,7 @@ export class AcquisitionAborted extends Error {
 
 /**
  * One space's git working tree made usable again: initialized if local and missing, stale locks moved aside (not deleted: a
- * remote kernel may still hold one), an interrupted merge aborted, parked restricted files put back.
+ * remote kernel may still hold one), an interrupted merge undone or finished, parked restricted files put back.
  */
 export async function recoverSpaceGit(slug: string, ctx?: AcquireContext): Promise<{ initialized: boolean; locks: number; mergeAborted: boolean; restored: number; collisions: number }> {
   const check = () => {
@@ -83,18 +83,13 @@ export async function recoverSpaceGit(slug: string, ctx?: AcquireContext): Promi
     // eslint-disable-next-line no-console
     console.warn(`[cluster] ${slug}: quarantined ${locks.length} stale git lock(s) under ${path.join(gitDir, 'folio-stale-locks')}`);
   }
-  let mergeAborted = false;
-  if (await fs.stat(path.join(gitDir, 'MERGE_HEAD')).then(() => true, (err) => {
-    if (err.code === 'ENOENT') return false;
-    throw err;
-  })) {
+  const merge = await git.settleInterruptedMerge(dir, check, ctx?.signal);
+  let mergeAborted = merge === 'undone';
+  // Without a marker (a merge of an older version, or a person's) MERGE_HEAD is all there is to go by.
+  if (merge === 'none' && (await git.readMergeHead(dir)) !== null) {
     check();
-    mergeAborted = await gitOk(dir, ['merge', '--abort'], ctx?.signal);
-    if (!mergeAborted) {
-      check();
-      mergeAborted = await gitOk(dir, ['reset', '--merge'], ctx?.signal);
-    }
-    if (!mergeAborted) throw new Error(`[cluster] ${slug}: could not abort interrupted merge`);
+    await git.abortMerge(dir, ctx?.signal);
+    mergeAborted = true;
     // eslint-disable-next-line no-console
     console.warn(`[cluster] ${slug}: interrupted merge aborted`);
   }
@@ -105,6 +100,8 @@ export async function recoverSpaceGit(slug: string, ctx?: AcquireContext): Promi
   // One space's stuck file must not stop the acquisition: its scan keeps the old index, its sync reports the error.
   if (trackedCollisions.length > 0) await gitRestricted.settleCollisions(slug, dir, heldRoot, trackedCollisions).catch((err) => console.error(`[cluster] ${slug}: restricted files stay set aside:`, err));
   await removeEmptyDirs(heldRoot, check);
+  check();
+  await git.clearMergeMarker(dir);
   return { initialized: false, locks: locks.length, mergeAborted, restored: restored.length, collisions: trackedCollisions.length };
 }
 
