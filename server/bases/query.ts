@@ -13,8 +13,9 @@
  * reads them. A link to a page the reader may not open is shown as written,
  * never resolved to it (the "closed page looks like a missing one" rule).
  */
-import fs from 'node:fs/promises';
 import path from 'node:path';
+import * as spaceFs from '../cluster/spaceFs.js';
+import { unlessRefused } from '../cluster/spaceContext.js';
 import type { BaseConfig, BaseQueryResponse } from '../../shared/bases/types.js';
 import { BASE_SCAN_CAP } from '../../shared/bases/types.js';
 import { baseReadsFields, pickView, runBase } from '../../shared/bases/engine.js';
@@ -135,7 +136,7 @@ async function attachCtime(rows: BaseRowData[], space: string): Promise<void> {
   const root = storage.getSpaceDir(space);
   await Promise.all(
     rows.map(async (r) => {
-      const st = await fs.stat(path.join(root, ...r.path.split('/'))).catch(() => null);
+      const st = await spaceFs.stat(path.join(root, ...r.path.split('/'))).catch(unlessRefused(null));
       r.ctime = st ? (st.birthtimeMs > 0 ? st.birthtimeMs : st.mtimeMs) : null;
     }),
   );

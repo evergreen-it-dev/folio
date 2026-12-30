@@ -5,8 +5,9 @@
  *
  * Imports no storage.ts: storage.ts imports this module.
  */
-import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import * as spaceFs from '../cluster/spaceFs.js';
+import { rethrowRefusal } from '../cluster/spaceContext.js';
 import { isInsideOwnRepo } from '../repoBoundary.js';
 import { query, queryOn, queryOne, withTransaction, type Query } from '../db/pool.js';
 import * as propsSidecar from '../propsSidecar.js';
@@ -88,7 +89,7 @@ export async function pendingRow(id: string): Promise<RestoringRow | undefined> 
 /** False only for a confirmed absence: any other error is thrown, so nothing is decided on an unreadable disk. */
 async function exists(abs: string): Promise<boolean> {
   try {
-    await fs.lstat(abs);
+    await spaceFs.lstat(abs);
     return true;
   } catch (err) {
     // ENOTDIR: a parent is a file, so nothing is there either.
@@ -159,7 +160,7 @@ async function forget(row: RestoringRow): Promise<void> {
 async function releaseReservation(marker: RestoringMarker): Promise<void> {
   const repo = path.join(REPOS_DIR, marker.space);
   for (let dir = reposPath(marker.item); dir === repo || dir.startsWith(repo + path.sep); dir = path.dirname(dir)) {
-    await fs.rmdir(dir).catch(() => undefined);
+    await spaceFs.rmdir(dir).catch(() => undefined);
   }
 }
 
@@ -182,14 +183,15 @@ async function takeBack(row: RestoringRow): Promise<SettleOutcome> {
   if (await exists(main)) return 'conflict';
   try {
     const repoItem = reposPath(row.restoring.item);
-    await fs.mkdir(path.dirname(main), { recursive: true });
+    await spaceFs.mkdir(path.dirname(main), { recursive: true });
     notifyRepoPathMutation(repoItem);
     try {
-      await renameWithRecords(repoItem, main, fs.rename);
+      await renameWithRecords(repoItem, main, spaceFs.rename);
     } finally {
       notifyRepoPathMutation(repoItem);
     }
   } catch (err) {
+    rethrowRefusal(err);
     // eslint-disable-next-line no-console
     console.error(`[trash] could not move ${row.restoring.item} back to the trash:`, err);
     return 'conflict';
@@ -212,10 +214,10 @@ async function settleLocked(row: RestoringRow): Promise<SettleOutcome> {
     if (state === 'arrived') {
       const back = trashPathAbs(row.trash_path);
       const repoItem = reposPath(marker.item);
-      await fs.mkdir(path.dirname(back), { recursive: true });
+      await spaceFs.mkdir(path.dirname(back), { recursive: true });
       notifyRepoPathMutation(repoItem);
       try {
-        await fs.rename(repoItem, back);
+        await spaceFs.rename(repoItem, back);
       } finally {
         notifyRepoPathMutation(repoItem);
       }
@@ -236,10 +238,10 @@ async function settleLocked(row: RestoringRow): Promise<SettleOutcome> {
       const to = reposPath(marker.childDir.to);
       // Never overwrite, never through a link out of the space: the item goes back to the trash as a whole, to be restored under a free name.
       if ((await exists(to)) || !(await isInsideOwnRepo(to))) return takeBack(row);
-      await fs.mkdir(path.dirname(to), { recursive: true });
+      await spaceFs.mkdir(path.dirname(to), { recursive: true });
       notifyRepoPathMutation(to);
       try {
-        await renameWithRecords(from, to, fs.rename);
+        await renameWithRecords(from, to, spaceFs.rename);
       } finally {
         notifyRepoPathMutation(to);
       }

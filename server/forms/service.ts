@@ -14,6 +14,7 @@
  */
 import { createHash } from 'node:crypto';
 import { isAgentPath } from '../agentPath.js';
+import { rethrowRefusal } from '../cluster/spaceContext.js';
 import { badRequest, forbidden, HttpError, notFound } from '../errors.js';
 import * as storage from '../storage.js';
 import type { PageIndexEntry } from '../storage.js';
@@ -215,7 +216,8 @@ export async function buildFormChoices(formEntry: PageIndexEntry, viewerIsMember
     const needsUsers = viewerIsMember && form.fields.some((f) => f.kind === 'user');
     const users = viewerIsMember ? (needsUsers ? await listMentionableUsers(formEntry.space) : []) : null;
     return buildChoicesFor(form.fields, columns, users);
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     return {};
   }
 }
@@ -528,7 +530,8 @@ export async function readFormDefinition(formEntry: PageIndexEntry, reader?: Use
   try {
     tableId = (reader && (await editablePairedTable(formEntry, reader))) ?? (await resolvePairedTableId(formEntry, doc.table, { tableId: doc.tableId }));
     if (reader && !roleAtLeast(await effectivePageRole(reader, await storage.requireEntry(tableId)), 'viewer')) tableId = null;
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     tableId = null;
   }
   return {

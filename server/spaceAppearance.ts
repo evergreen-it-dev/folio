@@ -27,8 +27,10 @@
  * to publish /etc/passwd as a site stylesheet).
  */
 import { createHash } from 'node:crypto';
-import fs from 'node:fs/promises';
 import path from 'node:path';
+import * as spaceFs from './cluster/spaceFs.js';
+import { rethrowRefusal, unlessRefused } from './cluster/spaceContext.js';
+import { readRepoBytes, readRepoTextFile, removeRepoPath } from './cluster/spaceFs.js';
 import {
   APPEARANCE_DIR,
   PDF_CHROME_MAX_BYTES,
@@ -55,7 +57,6 @@ import type { GitIdentity } from './git.js';
 import * as gitSync from './gitSync.js';
 import { classifyForServing, contentDisposition, SANDBOX_CSP } from './safeServe.js';
 import * as storage from './storage.js';
-import { readRepoBytes, readRepoTextFile, removeRepoPath } from './cluster/lateWrite.js';
 import { assertInsideOwnRepo, isInsideOwnRepo } from './repoBoundary.js';
 
 export const APPEARANCE_FILES: readonly AppearanceFile[] = ['site.json', 'site.css', 'export.css', 'pdf-header.html', 'pdf-footer.html'];
@@ -97,11 +98,12 @@ type Kind = 'file' | 'dir';
 async function plainStat(abs: string, kind: Kind): Promise<import('node:fs').Stats | null> {
   try {
     await assertInsideOwnRepo(abs);
-    const st = await fs.lstat(abs);
+    const st = await spaceFs.lstat(abs);
     if (st.isSymbolicLink()) return null;
     if (kind === 'file' ? !st.isFile() : !st.isDirectory()) return null;
     return st;
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     return null;
   }
 }
@@ -110,16 +112,17 @@ async function plainStat(abs: string, kind: Kind): Promise<import('node:fs').Sta
 async function dirIsSafe(abs: string): Promise<boolean> {
   if (!(await isInsideOwnRepo(abs))) return false;
   try {
-    const st = await fs.lstat(abs);
+    const st = await spaceFs.lstat(abs);
     return st.isDirectory() && !st.isSymbolicLink();
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     return true; // missing: nothing to read, and mkdir creates a real one
   }
 }
 
 async function ensureRealDir(abs: string): Promise<void> {
   if (!(await dirIsSafe(abs))) throw conflict(`${path.basename(abs)} is not a directory in the repository`);
-  await fs.mkdir(abs, { recursive: true });
+  await spaceFs.mkdir(abs, { recursive: true });
 }
 
 interface CachedText {
@@ -178,7 +181,7 @@ function assetVersion(st: { size: number; mtimeMs: number }): string {
 async function listAssetEntries(space: string): Promise<AssetEntry[]> {
   const dir = assetsDirAbs(space);
   if (!(await dirIsSafe(appearanceDir(space))) || !(await plainStat(dir, 'dir'))) return [];
-  const names = await fs.readdir(dir).catch(() => [] as string[]);
+  const names = await spaceFs.readdir(dir).catch(unlessRefused([] as string[]));
   const out: AssetEntry[] = [];
   for (const name of names.sort()) {
     if (!isValidAssetName(name)) continue;
@@ -253,7 +256,7 @@ export async function readAsset(space: string, name: string): Promise<ServedAsse
 
 /** `data:` URI of an asset for the PDF renderer (which loads nothing over the network), or null. */
 async function assetDataUri(space: string, name: string): Promise<string | null> {
-  const asset = await readAsset(space, name).catch(() => null);
+  const asset = await readAsset(space, name).catch(unlessRefused(null));
   if (!asset) return null;
   const type = asset.headers['Content-Type'];
   // Same treatment as an SVG downloaded for a legacy template (headerFooterImages.ts).
@@ -283,7 +286,7 @@ async function readPlainFile(abs: string): Promise<string | undefined> {
 async function readLegacy(space: string): Promise<LegacyState> {
   const metaAbs = await storage.folioMetaPath(space);
   const state: LegacyState = { hasExportSection: false, metaAbs };
-  const raw = await readPlainFile(metaAbs).catch(() => undefined);
+  const raw = await readPlainFile(metaAbs).catch(unlessRefused(undefined));
   if (raw !== undefined) {
     try {
       const parsed = JSON.parse(raw) as { export?: unknown };
@@ -306,7 +309,7 @@ async function readLegacy(space: string): Promise<LegacyState> {
     { abs: path.join(repoDir, 'export.css'), owned: false },
   ];
   for (const candidate of chain) {
-    const css = await readPlainFile(candidate.abs).catch(() => undefined);
+    const css = await readPlainFile(candidate.abs).catch(unlessRefused(undefined));
     if (css === undefined) continue;
     state.css = css;
     if (candidate.owned) state.cssAbs = candidate.abs;
@@ -607,7 +610,7 @@ interface AssetPool {
 async function loadAssetPool(space: string): Promise<AssetPool> {
   const pool: AssetPool = { byName: new Map(), bySha: new Map(), nextImage: new Map() };
   for (const entry of await listAssetEntries(space)) {
-    const bytes = await fs.readFile(path.join(assetsDirAbs(space), entry.name)).catch(() => null);
+    const bytes = await spaceFs.readFile(path.join(assetsDirAbs(space), entry.name)).catch(unlessRefused(null));
     pool.byName.set(entry.name, bytes);
     if (bytes) pool.bySha.set(sha1(bytes), entry.name);
   }
@@ -674,7 +677,7 @@ function validateChange(file: AppearanceFile, content: string): void {
 
 /** `<slug>.folio` without its `export` section, every other key kept; undefined when it cannot be rewritten safely. */
 async function folioMetaWithoutExport(metaAbs: string): Promise<string | undefined> {
-  const raw = await readPlainFile(metaAbs).catch(() => undefined);
+  const raw = await readPlainFile(metaAbs).catch(unlessRefused(undefined));
   if (raw === undefined) return undefined;
   try {
     const value = JSON.parse(raw) as unknown;
@@ -704,7 +707,7 @@ async function applyPlan(space: string, plan: Plan, extraAbs: Map<string, string
       if (await plainStat(abs, 'file')) await removeRepoPath(abs);
     } else {
       // Never write through a symlink planted at the file's own path.
-      const st = await fs.lstat(abs).catch(() => null);
+      const st = await spaceFs.lstat(abs).catch(unlessRefused(null));
       if (st?.isSymbolicLink()) await removeRepoPath(abs);
       await storage.writeFileAtomic(abs, value);
     }
@@ -927,8 +930,9 @@ async function pruneEmptyFolioDirs(space: string, relDir: string): Promise<void>
   let dir = relDir;
   while (dir.startsWith(`${APPEARANCE_DIR}/`)) {
     try {
-      await fs.rmdir(path.join(storage.getSpaceDir(space), ...dir.split('/')));
-    } catch {
+      await spaceFs.rmdir(path.join(storage.getSpaceDir(space), ...dir.split('/')));
+    } catch (err) {
+      rethrowRefusal(err);
       return;
     }
     dir = path.posix.dirname(dir);

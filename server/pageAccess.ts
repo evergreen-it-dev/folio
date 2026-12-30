@@ -1,5 +1,6 @@
-import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { rethrowRefusal } from './cluster/spaceContext.js';
+import * as spaceFs from './cluster/spaceFs.js';
 import type { PageAccessGrant, PageAccessGrantRole, PageAccessGroup, PageAccessInfo, SpaceRole, User } from '../shared/contracts.js';
 import type { PageIndexEntry } from './storage.js';
 import { adoptAfterChange } from './fileAdoption.js';
@@ -74,9 +75,12 @@ export async function waitingRestrictionsIn(space: string, dir: string): Promise
   const root = storage.getSpaceDir(space);
   // Only a confirmed absence counts: an unreadable place is there.
   const there = (rel: string): Promise<boolean> =>
-    fs.lstat(path.join(root, rel)).then(
+    spaceFs.lstat(path.join(root, rel)).then(
       () => true,
-      (err: NodeJS.ErrnoException) => err.code !== 'ENOENT' && err.code !== 'ENOTDIR',
+      (err: NodeJS.ErrnoException) => {
+        rethrowRefusal(err);
+        return err.code !== 'ENOENT' && err.code !== 'ENOTDIR';
+      },
     );
   const ids: string[] = [];
   for (const row of rows) if ((row.path.startsWith(`${dir}/`) && (await there(row.path))) || (row.prefix && (await there(row.prefix)))) ids.push(row.page_id);

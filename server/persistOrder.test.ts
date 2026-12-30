@@ -324,7 +324,7 @@ describe('an offline-created document', () => {
     const client = new Y.Doc();
     client.getText('content').insert(0, '# Offline Made\n\nwritten offline');
     const page = await storage.createPage({ space, parentPath: '', title: 'Untitled', kind: 'doc' }, { docBody: '# Offline Made\n\nwritten offline' });
-    await collab.storeClientSnapshot(page.id, Y.encodeStateAsUpdate(client), '# Offline Made\n\nwritten offline');
+    await collab.storeClientSnapshot(space, page.id, Y.encodeStateAsUpdate(client), '# Offline Made\n\nwritten offline');
     expect(await hashes(page.id)).toEqual({ marker: collab.docHash('# Offline Made\n\nwritten offline'), pending: null });
 
     const { room, type } = await open(page.id);
@@ -335,7 +335,7 @@ describe('an offline-created document', () => {
 
   it('stores no marker for a blank client body (the starter file is written instead)', async () => {
     const page = await storage.createPage({ space, parentPath: '', title: 'Blank Made', kind: 'doc' });
-    await collab.storeClientSnapshot(page.id, Y.encodeStateAsUpdate(new Y.Doc()), '  ');
+    await collab.storeClientSnapshot(space, page.id, Y.encodeStateAsUpdate(new Y.Doc()), '  ');
     expect(await hashes(page.id)).toEqual({ marker: null, pending: null });
   });
 });

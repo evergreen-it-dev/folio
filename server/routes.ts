@@ -1,3 +1,4 @@
+import { openInOwnRepo } from './cluster/spaceFs.js';
 import { withSpaceWrite } from './spaceWrites.js';
 import { z } from 'zod';
 import { setArtifactTitleIcon } from './artifact/service.js';
@@ -133,7 +134,6 @@ import { recordPageChange, snapshotPageChange } from './pageChanges.js';
 import * as bootScan from './bootScan.js';
 import { isGitHubConnectEnabled } from './auth/githubConnect.js';
 import { parseBase } from './bases/service.js';
-import { openInOwnRepo } from './repoBoundary.js';
 
 /**
  * Round 29: the shape every board write on this file funnels through — the
@@ -1068,7 +1068,7 @@ export function registerRoutes(app: FastifyInstance): void {
     // not fail a create whose file already exists — the page is correct, the room would
     // just seed from the file instead of resuming from the client's history.
     if (clientState) {
-      await collab.storeClientSnapshot(meta.id, clientState.snapshot, clientState.docBody).catch((err) => {
+      await collab.storeClientSnapshot(body.space, meta.id, clientState.snapshot, clientState.docBody).catch((err) => {
         // eslint-disable-next-line no-console
         console.error(`[offline] created page ${meta.id} but could not store the client's Y.Doc snapshot; the room will seed from the file:`, err);
       });

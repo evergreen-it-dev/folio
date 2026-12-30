@@ -703,13 +703,16 @@ space until the version is taken from Git. 0.4.20 and older know neither marker:
 let the space sync once before a downgrade to them.
 
 Running git: `spawnGit` (`server/cluster/gitExec.ts`) starts every git process
-of the server (timeout, output limit, `AbortSignal`, errors without
-credentials, the list shutdown waits for). `gitExecGuard.test.ts` fails on a
-direct call anywhere else. The environment is this process's own minus Folio's
-secrets (`server/gitEnv.ts`): secrets are named, not what may stay, because
-hooks rely on variables Folio cannot know. `gitEnv.test.ts` fails when the code,
-`.env.example` or a compose file has a variable that looks like a secret and
-`isFolioSecretEnv` does not know it.
+of the server (timeout, output limit, `AbortSignal`, errors without credentials,
+the list shutdown waits for). `gitExecGuard.test.ts` fails on a direct call
+anywhere else. Each git leads a process group of its own (not on Windows). A
+timeout, an abort, a lost lease and shutdown send `SIGTERM` to the whole group,
+so that `ssh`, `git-remote-https` and hooks end with it, and `SIGKILL` to what
+is left after two seconds (one at shutdown). The environment is this process's
+own minus Folio's secrets (`server/gitEnv.ts`): secrets are named, not what may
+stay, because hooks rely on variables Folio cannot know. `gitEnv.test.ts` fails
+when the code, `.env.example` or a compose file has a variable that looks like a
+secret and `isFolioSecretEnv` does not know it.
 
 Space tokens are in `space_git_tokens` (migration 086), encrypted with
 `FOLIO_SECRET`. A row has no foreign key to `spaces`: the token is stored before
@@ -1543,12 +1546,54 @@ PostgreSQL, not in Git.
   PostgreSQL work only (migrations, the secret fingerprint, the SSO sync); every
   step that touches `data/` runs on lease acquisition instead
   (`server/cluster/recovery.ts`), and the lease claim takes the same advisory key.
+- Files of a space are reached through `server/cluster/spaceFs.ts`, which names
+  their space to `assertPathAllowed` before each call. No mode checks that name
+  yet (`requireSpaceContext` in `spaceContext.ts` turns the check on), so today
+  the functions do what `node:fs`, `atomicWrite.ts`, `repoBoundary.ts` and
+  `lateWrite.ts` did. `spaceFsGuard.test.ts` fails on a file that goes around it
+  or on a direct `spaceFs` / `gitExec` call handled blindly without inspecting
+  the error beyond `console.*` (see `blindHandlers` in `spaceFsGuard.test.ts`
+  for the exact AST rules, including its no-op `.catch`/`.then` cleanup
+  exemption; use `rethrowRefusal` or `unlessRefused` from
+  `server/cluster/spaceContext.ts`).
+  It does not see the one exception: `/files/:space/*` answers with
+  `reply.sendFile` (`server/fileAccess.ts`), so `@fastify/static` opens the file
+  itself, after `spaceFs.realpath` and `spaceFs.open` have named the space.
+- A change of a table made from files is `spaceQuery(space, sql, params)` or runs
+  in `spaceTx(space, fn)` (`server/cluster/spaceTx.ts`). The tables are `TABLES`
+  in `spaceTxGuard.test.ts`, which fails on any other change: `pages_index`,
+  `page_links`, `page_tags`, `page_headings`, `page_blocks`, `page_files`,
+  `page_file_grants`, `page_file_marks`, `page_files_adopted`,
+  `page_text_backups`, `page_change_history`, `ydoc_state`, `space_files`,
+  `artifact_state`, `space_git_tokens`, and the deletion of a `spaces` row. Access
+  rules, proposals, guest links and the `cluster_*` and late-write tables are not
+  among them. Its `EXCEPTIONS` name no space: `importLegacyTokens` and
+  `pruneTextBackups` work on all spaces at once, `deleteSpace` deletes on a
+  connection taken before the repository moves. `spaceQuery` is for one
+  statement and sends no `BEGIN`; two that belong together, or a lock to hold,
+  need `spaceTx`. Every `query()` below a `spaceTx` callback joins its
+  transaction, `withTransaction` becomes a savepoint of it, and `poolQuery` stays
+  outside. Await what the callback starts: a query after the end throws
+  `SpaceTxClosedError`. A failed query undoes the transaction even when its error
+  is caught, and `spaceTx` then throws; wrap one that may fail in `withTransaction`.
+- A page id moves to another space only when its `pages_index` row is still at
+  the `(space_slug, path)` checked before `mayTakeId` (`upsertPagesIndexRow`),
+  so of two spaces that claim the id at once the second is refused and a space
+  that finds its own renamed file keeps the id.
+- A save whose file was written and whose index update failed is a
+  `FileWrittenError`, a 500. `errorHandler.ts` answers with 503 and `Retry-After`
+  only when the cause is a `SpaceOwnershipLostError`, never for another 503.
+  `SpaceOwnershipLostError` returns a neutral 503 message without the space
+  slug; `server/errorHandler.ts` logs `space` and `detail` server-side.
 - Cluster mode: a file under `data/repos` changes only through
-  `writeFileAtomic` or the `lateWrite.ts` wrappers (`renameRepoPath`,
-  `copyRepoPath`, `removeRepoPath`, `replaceRepoDir`);
+  `writeFileAtomic` or `renameRepoPath`, `copyRepoPath`, `removeRepoPath` and
+  `replaceRepoDir` (`lateWrite.ts`, called through `spaceFs.ts`);
   `server/cluster/repoWriteGuard.test.ts` fails on a new raw call. Readers of a
   repo file a stale write could have replaced use `readRepoTextFile` /
-  `readRepoBytes`, and commits go through `lateWrite.commitAllVerified`.
+  `readRepoBytes`, and commits go through `lateWrite.commitAllVerified`. After a
+  fence (`cluster.getHeldLease()` is null), `server/git.ts` does not run
+  `git diff` / `git merge --abort` or move `.git/folio-held` files on a stopped
+  merge.
   Nothing a pod does without the lease touches `data/`, `ydoc_state` or an
   `ai_runs` row of another pod; a standby only renews its own `cluster_pods`
   row. The sweeper never deletes under `data/repos` and never time-prunes
@@ -1972,9 +2017,6 @@ Each of these was a real defect. They are here so that nobody pays twice.
 - Trash restores (`server/trash/service.ts`) still move files with raw
   renames, pending Stage 1 item 8: a restored file is adopted by the next scan
   rather than fenced by the lease.
-- Until Stage 1 item 4 (one git spawn helper with process groups), a fence
-  stops git timers and aborts a sync between phases, but a `git` child already
-  running is bounded only by its timeout.
 - One leader serves everything: no per-space ownership, no relay between pods
   (stage 3), and the in-process limits (public-site downloads, Folio AI
   questions, demo limits) stay per pod (stage 4).

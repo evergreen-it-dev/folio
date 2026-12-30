@@ -8,6 +8,10 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 - The install templates for CapRover, CasaOS, Dokploy and Umbrel install 0.4.21.
 
+### Fixed
+
+- **A git that is stopped takes its helpers with it.** A sync that ran out of time or a server that shut down stopped only `git` itself: a connection or a hook it had started could go on and hold locks of the repository. In hot standby, a server that lost its lease left a running `git` going until its timeout, and a fenced merge recovery could still touch held or quarantined files in a repository that was no longer its own. **If you use Git hooks:** on POSIX systems (not Windows), a background job that stays in git's process group is now stopped along with git. When Folio stops a git that is still running (it took too long, was cancelled, the server shuts down or lost its lease), those jobs go too, also ones with redirected output. When git has already finished, a job in its group that keeps its output open is stopped once the time limit of the call is up, and any job still in its group, with redirected output or not, at shutdown or when the lease is lost. Start work that has to outlive git in its own session (for example with `setsid`) or outside the hook as a service.
+
 ## [0.4.21] - 2026-12-30
 
 It fixes two problems with restricted pages that we found ourselves, so please update. Search finds Thai words, an interrupted Git merge recovers by itself, and edits made while the database is down are kept.

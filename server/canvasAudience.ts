@@ -2,6 +2,8 @@
  * The pictures a converted board may carry (docs/spec-file-owners.md §4): a board holds the bytes themselves, so whoever
  * reads the board reads them. A picture is embedded only if every reader of the board could read it anyway.
  */
+import { readRepoTextFile } from './cluster/spaceFs.js';
+import { unlessRefused } from './cluster/spaceContext.js';
 import { closedPagesSql } from './access/roleSql.js';
 import * as roles from './access/roles.js';
 import { findUserById } from './auth/store.js';
@@ -13,7 +15,6 @@ import * as pageAccess from './pageAccess.js';
 import { getPublicSpace } from './publicSites.js';
 import * as storage from './storage.js';
 import { trashedRefs } from './trash/closedFiles.js';
-import { readRepoTextFile } from './cluster/lateWrite.js';
 
 /** Files some restricted page (live or in the trash) names: everything else is open to the space unless a record says not. */
 async function namedByRestricted(space: string): Promise<Set<string>> {
@@ -22,7 +23,7 @@ async function namedByRestricted(space: string): Promise<Set<string>> {
   if (closed.size === 0) return named;
   for (const entry of await storage.listEntryMetadata(space)) {
     if (!closed.has(entry.id)) continue;
-    const text = await readRepoTextFile(entry.absPath).catch(() => '');
+    const text = await readRepoTextFile(entry.absPath).catch(unlessRefused(''));
     for (const file of await sourceReferences(text, entry.relPath, space)) named.add(file);
   }
   return named;

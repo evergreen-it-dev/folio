@@ -8,14 +8,14 @@
  * mode the swap goes through the late-write protocol (server/cluster/lateWrite.ts).
  */
 import { randomBytes } from 'node:crypto';
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import JSZip from 'jszip';
+import * as spaceFs from '../cluster/spaceFs.js';
+import { rethrowRefusal } from '../cluster/spaceContext.js';
+import { mkdirInRepo, readRepoBytes, readRepoTextFile, repairIfStaleLateWrite, replaceRepoDir, writeFileAtomic } from '../cluster/spaceFs.js';
 import { ARTIFACT_LIMITS, type ArtifactManifest } from '../../shared/contracts.js';
 import { ARTIFACT_MANIFEST_FILE, htmlVisibleText, parseArtifactManifest, type ParsedArtifactManifest } from './manifest.js';
-import { writeFileAtomic } from '../atomicWrite.js';
-import { isInsideOwnRepo, isOwnPath, mkdirInRepo } from '../repoBoundary.js';
-import { readRepoBytes, readRepoTextFile, repairIfStaleLateWrite, replaceRepoDir } from '../cluster/lateWrite.js';
+import { isInsideOwnRepo, isOwnPath } from '../repoBoundary.js';
 
 /**
  * Temp siblings a bundle write leaves only when its process died mid-swap: `.q3.artifact.<pid>.<hex>.tmp` (new) and
@@ -31,10 +31,11 @@ export function isTempBundleName(name: string): boolean {
 /** Removes a leftover temp bundle directory older than `minAgeMs` (a live write holds the space lock for seconds at most). */
 export async function removeOrphanTempBundle(abs: string, minAgeMs = 10 * 60 * 1000): Promise<void> {
   try {
-    const st = await fs.lstat(abs);
+    const st = await spaceFs.lstat(abs);
     if (!st.isDirectory() || Date.now() - st.mtimeMs < minAgeMs) return;
-    await fs.rm(abs, { recursive: true, force: true });
-  } catch {
+    await spaceFs.rm(abs, { recursive: true, force: true });
+  } catch (err) {
+    rethrowRefusal(err);
     /* gone already */
   }
 }
@@ -70,16 +71,18 @@ export async function listBundleFiles(dirAbs: string, limit = ARTIFACT_LIMITS.ma
     if (depth > 32 || truncated) return;
     let st;
     try {
-      st = await fs.lstat(abs);
+      st = await spaceFs.lstat(abs);
     } catch (err) {
+      rethrowRefusal(err);
       if (!isMissingFsErr(err)) onReadError?.();
       return;
     }
     dirMtimeMs = Math.max(dirMtimeMs, st.mtimeMs);
     let dirents;
     try {
-      dirents = await fs.readdir(abs, { withFileTypes: true });
+      dirents = await spaceFs.readdir(abs, { withFileTypes: true });
     } catch (err) {
+      rethrowRefusal(err);
       if (!isMissingFsErr(err)) onReadError?.();
       return;
     }
@@ -95,9 +98,10 @@ export async function listBundleFiles(dirAbs: string, limit = ARTIFACT_LIMITS.ma
           return;
         }
         try {
-          const fst = await fs.lstat(childAbs);
+          const fst = await spaceFs.lstat(childAbs);
           if (fst.isFile()) files.push({ path: childRel, size: fst.size, mtimeMs: fst.mtimeMs });
         } catch (err) {
+          rethrowRefusal(err);
           if (!isMissingFsErr(err)) onReadError?.();
         }
       }
@@ -140,7 +144,7 @@ export async function readManifestText(dirAbs: string): Promise<string | null> {
   await repairIfStaleLateWrite(abs);
   let st;
   try {
-    st = await fs.lstat(abs);
+    st = await spaceFs.lstat(abs);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException | null)?.code;
     if (code === 'ENOENT' || code === 'ENOTDIR') return null;
@@ -179,13 +183,14 @@ export async function resolveBundleFile(dirAbs: string, rel: string, onReadError
   if (/[\u0000\\]/.test(rel)) return null;
   try {
     if (!(await isOwnPath(dirAbs))) return null;
-    const realDir = await fs.realpath(dirAbs);
+    const realDir = await spaceFs.realpath(dirAbs);
     const wanted = path.join(realDir, ...rel.split('/'));
-    const real = await fs.realpath(wanted);
+    const real = await spaceFs.realpath(wanted);
     if (real !== wanted) return null;
-    const st = await fs.lstat(real);
+    const st = await spaceFs.lstat(real);
     return st.isFile() ? real : null;
   } catch (err) {
+    rethrowRefusal(err);
     const code = (err as NodeJS.ErrnoException | null)?.code;
     if (typeof code === 'string' && !isInvalidEntryFsErr(err)) onReadError?.();
     return null;
@@ -202,8 +207,9 @@ export async function bundleSearchText(dirAbs: string, info: Pick<BundleInfo, 'm
     if (abs) {
       let st;
       try {
-        st = await fs.stat(abs);
+        st = await spaceFs.stat(abs);
       } catch (err) {
+        rethrowRefusal(err);
         const code = (err as NodeJS.ErrnoException | null)?.code;
         if (typeof code === 'string' && !isInvalidEntryFsErr(err)) onReadError?.();
         st = null;
@@ -212,6 +218,7 @@ export async function bundleSearchText(dirAbs: string, info: Pick<BundleInfo, 'm
         try {
           parts.push(htmlVisibleText(await readRepoTextFile(abs)));
         } catch (err) {
+          rethrowRefusal(err);
           const code = (err as NodeJS.ErrnoException | null)?.code;
           if (typeof code === 'string' && !isInvalidEntryFsErr(err)) onReadError?.();
         }
@@ -234,24 +241,24 @@ export async function writeBundleDir(targetAbs: string, files: ReadonlyMap<strin
   const tmp = path.join(parent, `.${name}.${process.pid}.${tag}.tmp`);
   const old = path.join(parent, `.${name}.${process.pid}.${tag}o.tmp`);
   await mkdirInRepo(parent);
-  await fs.mkdir(tmp);
+  await spaceFs.mkdir(tmp);
   try {
     for (const [rel, bytes] of files) {
       const abs = path.join(tmp, ...rel.split('/'));
       if (!abs.startsWith(tmp + path.sep)) throw new Error(`unsafe bundle path ${rel}`);
-      await fs.mkdir(path.dirname(abs), { recursive: true });
-      await fs.writeFile(abs, bytes);
+      await spaceFs.mkdir(path.dirname(abs), { recursive: true });
+      await spaceFs.writeFile(abs, bytes);
     }
-    if (manifestText !== null) await fs.writeFile(path.join(tmp, ARTIFACT_MANIFEST_FILE), manifestText, 'utf8');
+    if (manifestText !== null) await spaceFs.writeFile(path.join(tmp, ARTIFACT_MANIFEST_FILE), manifestText, 'utf8');
   } catch (err) {
-    await fs.rm(tmp, { recursive: true, force: true }).catch(() => {});
+    await spaceFs.rm(tmp, { recursive: true, force: true }).catch(() => {});
     throw err;
   }
   try {
     // The swap is tracked per file in cluster mode (server/cluster/lateWrite.ts); staging stays an untracked temp dir.
     await replaceRepoDir(tmp, targetAbs, old);
   } catch (err) {
-    await fs.rm(tmp, { recursive: true, force: true }).catch(() => {});
+    await spaceFs.rm(tmp, { recursive: true, force: true }).catch(() => {});
     throw err;
   }
 }

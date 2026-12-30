@@ -8,7 +8,8 @@
  * lives in the parent page's localStorage.
  */
 import { ARTIFACT_LIMITS, type ArtifactState, type ArtifactStatePut } from '../../shared/contracts.js';
-import { query, queryOne, withTransaction } from '../db/pool.js';
+import { query, queryOne } from '../db/pool.js';
+import { spaceQuery, spaceTx } from '../cluster/spaceTx.js';
 import { HttpError } from '../errors.js';
 
 const NIL_UUID = '00000000-0000-0000-0000-000000000000';
@@ -24,11 +25,12 @@ export async function readArtifactState(pageId: string, userId: string): Promise
 }
 
 /** One key set (or deleted with value null). Throws 413/400 past the limits. Returns the reader's whole state after the write. */
-export async function writeArtifactState(pageId: string, userId: string, put: ArtifactStatePut): Promise<ArtifactState> {
+export async function writeArtifactState(space: string, pageId: string, userId: string, put: ArtifactStatePut): Promise<ArtifactState> {
   if (put.key.length > ARTIFACT_LIMITS.maxStateKeyChars) throw new HttpError(400, `a key is at most ${ARTIFACT_LIMITS.maxStateKeyChars} characters`);
   const owner = put.shared ? null : userId;
   if (put.value === null) {
-    await query(
+    await spaceQuery(
+      space,
       `DELETE FROM artifact_state WHERE page_id = $1 AND coalesce(user_id, '${NIL_UUID}'::uuid) = coalesce($2::uuid, '${NIL_UUID}'::uuid) AND key = $3`,
       [pageId, owner, put.key],
     );
@@ -36,7 +38,7 @@ export async function writeArtifactState(pageId: string, userId: string, put: Ar
   }
   const bytes = Buffer.byteLength(put.value, 'utf8');
   if (bytes > ARTIFACT_LIMITS.maxStateValueBytes) throw new HttpError(413, `a value is at most ${ARTIFACT_LIMITS.maxStateValueBytes / 1024} KB`);
-  await withTransaction(async (client) => {
+  await spaceTx(space, async (client) => {
     // One writer per (page, owner) at a time, so two writes cannot both slip under the total.
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`artifact_state:${pageId}:${owner ?? 'shared'}`]);
     const total = await client.query<{ total: string | null }>(

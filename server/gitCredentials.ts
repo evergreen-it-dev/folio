@@ -16,7 +16,8 @@ import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { PoolClient } from 'pg';
-import { query, queryOn, withTransaction, type Query } from './db/pool.js';
+import { spaceQuery, spaceTx } from './cluster/spaceTx.js';
+import { query, withTransaction } from './db/pool.js';
 import { HttpError } from './errors.js';
 import { decryptSecret, encryptSecret, hasSecretConfigured, secretFingerprint } from './secretCrypto.js';
 
@@ -96,8 +97,8 @@ function legacyToken(tokens: LegacyTokens | null, space: string): string | null 
 // The database
 // ---------------------------------------------------------------------------
 
-async function readRow(space: string, run: Query = query): Promise<TokenRow | undefined> {
-  return (await run<TokenRow>('SELECT space_slug, token_enc, retired, in_legacy_file FROM space_git_tokens WHERE space_slug = $1', [space]))[0];
+async function readRow(space: string): Promise<TokenRow | undefined> {
+  return (await query<TokenRow>('SELECT space_slug, token_enc, retired, in_legacy_file FROM space_git_tokens WHERE space_slug = $1', [space]))[0];
 }
 
 /**
@@ -105,19 +106,19 @@ async function readRow(space: string, run: Query = query): Promise<TokenRow | un
  * would drop one's change. The rows are written before the file and committed after it, so a file that cannot be
  * written changes nothing.
  */
-function changingTokens<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
-  return withTransaction(async (client) => {
+function changingTokens<T>(begin: typeof withTransaction, fn: (client: PoolClient) => Promise<T>): Promise<T> {
+  return begin(async (client) => {
     await client.query(`SELECT pg_advisory_xact_lock(hashtextextended('folio:git-tokens:' || COALESCE(current_schema(), ''), 0))`);
     return fn(client);
   });
 }
 
-async function saveRow(client: PoolClient, row: TokenRow): Promise<void> {
-  await client.query(
-    `INSERT INTO space_git_tokens (space_slug, token_enc, retired, in_legacy_file) VALUES ($1, $2, $3, $4)
-     ON CONFLICT (space_slug) DO UPDATE SET token_enc = EXCLUDED.token_enc, retired = EXCLUDED.retired, in_legacy_file = EXCLUDED.in_legacy_file, updated_at = now()`,
-    [row.space_slug, row.token_enc, row.retired, row.in_legacy_file],
-  );
+const SAVE_ROW = `INSERT INTO space_git_tokens (space_slug, token_enc, retired, in_legacy_file) VALUES ($1, $2, $3, $4)
+     ON CONFLICT (space_slug) DO UPDATE SET token_enc = EXCLUDED.token_enc, retired = EXCLUDED.retired, in_legacy_file = EXCLUDED.in_legacy_file, updated_at = now()`;
+const rowValues = (row: TokenRow) => [row.space_slug, row.token_enc, row.retired, row.in_legacy_file];
+
+async function saveRow(row: TokenRow): Promise<void> {
+  await spaceQuery(row.space_slug, SAVE_ROW, rowValues(row));
 }
 
 const fingerprint = (space: string, token: string): string => secretFingerprint('git-token-retired', `${space}\0${token}`);
@@ -150,11 +151,11 @@ export function assertGitTokenCanBeStored(): void {
 
 export async function setSpaceToken(space: string, token: string): Promise<void> {
   assertGitTokenCanBeStored();
-  await changingTokens(async (client) => {
-    const row = await readRow(space, queryOn(client));
+  await changingTokens((change) => spaceTx(space, change), async () => {
+    const row = await readRow(space);
     const file = await readLegacyFile();
     const inFile = file !== null && Object.hasOwn(file, space);
-    await saveRow(client, {
+    await saveRow({
       space_slug: space,
       token_enc: encryptSecret(token),
       retired: retire(row, space, [tokenOf(row), legacyToken(file, space)], token),
@@ -165,12 +166,12 @@ export async function setSpaceToken(space: string, token: string): Promise<void>
 }
 
 export async function removeSpaceToken(space: string): Promise<void> {
-  await changingTokens(async (client) => {
-    const row = await readRow(space, queryOn(client));
+  await changingTokens((change) => spaceTx(space, change), async () => {
+    const row = await readRow(space);
     const file = await readLegacyFile();
     const inFile = file !== null && Object.hasOwn(file, space);
     if (!row?.token_enc && !inFile) return;
-    await saveRow(client, { space_slug: space, token_enc: null, retired: retire(row, space, [tokenOf(row), legacyToken(file, space)], null), in_legacy_file: false });
+    await saveRow({ space_slug: space, token_enc: null, retired: retire(row, space, [tokenOf(row), legacyToken(file, space)], null), in_legacy_file: false });
     if (inFile) {
       const { [space]: _removed, ...rest } = file;
       await writeLegacyFile(rest);
@@ -245,7 +246,9 @@ export interface LegacyImport {
  */
 export async function importLegacyTokens(): Promise<LegacyImport> {
   const result: LegacyImport = { imported: 0, removed: 0, dropped: 0 };
-  await changingTokens(async (client) => {
+  // Every space at once, at the start: no one space to name.
+  await changingTokens(withTransaction, async (client) => {
+    const save = (row: TokenRow) => client.query(SAVE_ROW, rowValues(row));
     const file = await readLegacyFile();
     if (!file) {
       // From here on the file, should an older version make a new one, says nothing about these spaces.
@@ -260,21 +263,21 @@ export async function importLegacyTokens(): Promise<LegacyImport> {
       const row = rows.get(space);
       const current = tokenOf(row);
       if (current === token) {
-        if (!row!.in_legacy_file) await saveRow(client, { ...row!, in_legacy_file: true });
+        if (!row!.in_legacy_file) await save({ ...row!, in_legacy_file: true });
       } else if (row?.retired.includes(fingerprint(space, token))) {
         delete kept[space];
-        if (row.in_legacy_file) await saveRow(client, { ...row, in_legacy_file: false });
+        if (row.in_legacy_file) await save({ ...row, in_legacy_file: false });
         result.dropped += 1;
         // eslint-disable-next-line no-console
         console.warn(`[git] a token of space "${space}" that was replaced or removed is back in ${path.basename(legacyFile)}: ignored and deleted there`);
       } else {
-        await saveRow(client, { space_slug: space, token_enc: encryptSecret(token), retired: retire(row, space, [current], token), in_legacy_file: true });
+        await save({ space_slug: space, token_enc: encryptSecret(token), retired: retire(row, space, [current], token), in_legacy_file: true });
         result.imported += 1;
       }
     }
     for (const row of rows.values()) {
       if (!row.in_legacy_file || !row.token_enc || Object.hasOwn(file, row.space_slug)) continue;
-      await saveRow(client, { ...row, token_enc: null, retired: retire(row, row.space_slug, [tokenOf(row)], null), in_legacy_file: false });
+      await save({ ...row, token_enc: null, retired: retire(row, row.space_slug, [tokenOf(row)], null), in_legacy_file: false });
       result.removed += 1;
       // eslint-disable-next-line no-console
       console.warn(`[git] the token of space "${row.space_slug}" was removed by an older version of Folio: removed here too`);

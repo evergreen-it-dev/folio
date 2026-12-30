@@ -6,6 +6,7 @@
 import path from 'node:path';
 import { childPrefixSql, closedPagesSql, rulePrefixSql } from './access/roleSql.js';
 import { query, queryOne } from './db/pool.js';
+import { spaceQuery } from './cluster/spaceTx.js';
 import { linkTargetsOf, pageReferences } from './fileAccess.js';
 import { currentDigest, pathKey } from './fileOwners.js';
 import * as git from './git.js';
@@ -172,7 +173,8 @@ export async function adoptFiles(space: string, options: AdoptOptions = {}): Pro
     const digest = await currentDigest(space, file);
     if (!digest) return;
     const [owner, ...others] = referrers;
-    const row = await queryOne<{ id: string }>(
+    const [row] = await spaceQuery<{ id: string }>(
+      space,
       `INSERT INTO page_files (space_slug, path, path_key, owner_page_id, origin, sha256, size, was_restricted)
        VALUES ($1, $2, $3, $4, 'adopted', $5, $6, true) ON CONFLICT (space_slug, path_key) DO NOTHING RETURNING id`,
       [space, file, pathKey(file), owner.id, digest.sha256, digest.size],
@@ -181,7 +183,7 @@ export async function adoptFiles(space: string, options: AdoptOptions = {}): Pro
     made++;
     for (const other of others) {
       if (other.trashed || other.id === owner.id) continue;
-      await query("INSERT INTO page_file_grants (file_id, page_id, source) VALUES ($1, $2, 'legacy') ON CONFLICT DO NOTHING", [row.id, other.id]);
+      await spaceQuery(space, "INSERT INTO page_file_grants (file_id, page_id, source) VALUES ($1, $2, 'legacy') ON CONFLICT DO NOTHING", [row.id, other.id]);
     }
   };
   for (let i = 0; i < due.length; i += ADOPT_AT_ONCE) await Promise.all(due.slice(i, i + ADOPT_AT_ONCE).map(give));
@@ -239,7 +241,8 @@ export async function adoptSpace(slug: string): Promise<{ files: number; error?:
     // Held aside: nothing can be read from the tree now.
     if (await git.hasHeldFiles(storage.getRepoDir(slug))) throw new Error('restricted files are set aside by a sync');
     const files = await adoptFiles(slug);
-    await query(
+    await spaceQuery(
+      slug,
       `INSERT INTO page_files_adopted (space_slug, adopted_at) VALUES ($1, now())
        ON CONFLICT (space_slug) DO UPDATE SET adopted_at = now(), failed_at = NULL, error = NULL`,
       [slug],
@@ -249,7 +252,8 @@ export async function adoptSpace(slug: string): Promise<{ files: number; error?:
     const error = (err instanceof Error ? err.message : String(err)).split('\n')[0];
     // eslint-disable-next-line no-console
     console.error(`[files] "${slug}" has NOT been migrated to file owners; it keeps the older rule until a retry or the next start:`, err);
-    await query(
+    await spaceQuery(
+      slug,
       `INSERT INTO page_files_adopted (space_slug, failed_at, error) VALUES ($1, now(), $2)
        ON CONFLICT (space_slug) DO UPDATE SET failed_at = now(), error = $2`,
       [slug, error],
@@ -296,7 +300,7 @@ export async function noteLinkChange(space: string, pageId: string, before: read
   const later = new Set(after);
   if (restricted) {
     const added = after.filter((file) => !earlier.has(file)).map(pathKey);
-    if (added.length > 0) await query("DELETE FROM page_file_marks WHERE space_slug = $1 AND kind = 'dropped' AND path_key = ANY($2::text[])", [space, added]);
+    if (added.length > 0) await spaceQuery(space, "DELETE FROM page_file_marks WHERE space_slug = $1 AND kind = 'dropped' AND path_key = ANY($2::text[])", [space, added]);
   } else {
     await markDropped(space, before.filter((file) => !later.has(file)));
   }
@@ -305,7 +309,8 @@ export async function noteLinkChange(space: string, pageId: string, before: read
 /** An open page no longer shows these files (edited, or deleted). */
 export async function markDropped(space: string, files: readonly string[]): Promise<void> {
   if (files.length === 0) return;
-  await query(
+  await spaceQuery(
+    space,
     "INSERT INTO page_file_marks (space_slug, path_key, kind) SELECT $1, k, 'dropped' FROM unnest($2::text[]) AS k ON CONFLICT (space_slug, path_key) DO NOTHING",
     [space, [...new Set(files.map(pathKey))]],
   );
@@ -316,9 +321,10 @@ export async function markDropped(space: string, files: readonly string[]): Prom
  * again, and nothing adopts it any more. Uploaded and copied files stay their page's. True when there was such a file.
  */
 export async function releaseAdopted(space: string, relPath: string): Promise<boolean> {
-  const rows = await query("DELETE FROM page_files WHERE space_slug = $1 AND path_key = $2 AND origin = 'adopted' RETURNING id", [space, pathKey(relPath)]);
+  const rows = await spaceQuery(space, "DELETE FROM page_files WHERE space_slug = $1 AND path_key = $2 AND origin = 'adopted' RETURNING id", [space, pathKey(relPath)]);
   if (rows.length === 0) return false;
-  await query(
+  await spaceQuery(
+    space,
     "INSERT INTO page_file_marks (space_slug, path_key, kind) VALUES ($1, $2, 'released') ON CONFLICT (space_slug, path_key) DO UPDATE SET kind = 'released'",
     [space, pathKey(relPath)],
   );

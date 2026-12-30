@@ -6,8 +6,35 @@
  * per-run schema (CREATE SCHEMA test_xxx + this pool's search_path) without
  * this module needing to know anything about tests.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { Client, Pool, type PoolClient } from 'pg';
 import { loadEnv } from '../env.js';
+
+/** The open spaceTx (server/cluster/spaceTx.ts) of the current async context. */
+export interface TxStore {
+  readonly client: PoolClient;
+  readonly space: string;
+  /** Set before COMMIT or ROLLBACK is sent: from then on the connection may serve somebody else. */
+  closed: boolean;
+  savepoints: number;
+}
+
+export const txClientAls = new AsyncLocalStorage<TxStore>();
+
+/** Work a spaceTx callback started and did not await: its queries must not reach a connection that went back to the pool. */
+export class SpaceTxClosedError extends Error {
+  constructor(space: string) {
+    super(`query on a finished transaction of space "${space}"`);
+    this.name = 'SpaceTxClosedError';
+  }
+}
+
+/** The transaction this code runs in, if any. Throws when that transaction is over. */
+export function activeTx(): TxStore | undefined {
+  const store = txClientAls.getStore();
+  if (store?.closed) throw new SpaceTxClosedError(store.space);
+  return store;
+}
 
 let pool: Pool | undefined;
 
@@ -92,8 +119,9 @@ export function newClusterLeaseClient(): Client {
   });
 }
 
+/** On the transaction of the surrounding spaceTx, else on the pool. */
 export async function query<T extends object = Record<string, unknown>>(text: string, params?: unknown[]): Promise<T[]> {
-  const res = await getPool().query(text, params);
+  const res = await (activeTx()?.client ?? getPool()).query(text, params);
   return res.rows as T[];
 }
 
@@ -109,8 +137,35 @@ export function queryOn(client: PoolClient): Query {
   return async <T extends object>(text: string, params?: unknown[]) => (await client.query(text, params)).rows as T[];
 }
 
-/** Runs `fn` inside a BEGIN/COMMIT, ROLLBACK on throw. */
-export async function withTransaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+/** For what must be committed (or seen) whatever the surrounding spaceTx does: always on the pool. */
+export async function poolQuery<T extends object = Record<string, unknown>>(text: string, params?: unknown[]): Promise<T[]> {
+  return (await getPool().query(text, params)).rows as T[];
+}
+
+export async function poolQueryOne<T extends object = Record<string, unknown>>(text: string, params?: unknown[]): Promise<T | undefined> {
+  return (await poolQuery<T>(text, params))[0];
+}
+
+async function withSavepoint<T>(store: TxStore, fn: (client: PoolClient) => Promise<T>): Promise<T> {
+  const name = `folio_sp_${++store.savepoints}`;
+  await store.client.query(`SAVEPOINT ${name}`);
+  try {
+    const result = await fn(store.client);
+    await store.client.query(`RELEASE SAVEPOINT ${name}`);
+    return result;
+  } catch (err) {
+    await store.client.query(`ROLLBACK TO SAVEPOINT ${name}; RELEASE SAVEPOINT ${name}`).catch(() => undefined);
+    throw err;
+  }
+}
+
+/**
+ * Runs `fn` inside a BEGIN/COMMIT, ROLLBACK on throw. Inside a spaceTx it is a savepoint of that transaction.
+ * `mustCommit`: throws when PostgreSQL answers COMMIT with a rollback, because `fn` caught the error of a failed query.
+ */
+export async function withTransaction<T>(fn: (client: PoolClient) => Promise<T>, { mustCommit = false } = {}): Promise<T> {
+  const outer = activeTx();
+  if (outer) return withSavepoint(outer, fn);
   const client = await getPool().connect();
   // The pool drops its 'error' listener on checkout: a connection lost mid-transaction would otherwise be an uncaught exception.
   let lost: Error | undefined;
@@ -121,7 +176,8 @@ export async function withTransaction<T>(fn: (client: PoolClient) => Promise<T>)
   try {
     await client.query('BEGIN');
     const result = await fn(client);
-    await client.query('COMMIT');
+    const { command } = await client.query('COMMIT');
+    if (mustCommit && command !== 'COMMIT') throw new Error('the transaction was rolled back: a query in it failed and its error was caught');
     return result;
   } catch (err) {
     await client.query('ROLLBACK').catch((e: Error) => onLost(e));

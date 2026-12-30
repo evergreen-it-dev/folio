@@ -18,9 +18,11 @@
  * documented simplification, not silently dropped.
  */
 import path from 'node:path';
+import * as spaceFs from './cluster/spaceFs.js';
+import { rethrowRefusal, unlessRefused } from './cluster/spaceContext.js';
+import { readInOwnRepo } from './cluster/spaceFs.js';
 import { matter } from '../shared/frontMatter.js';
 import type { Doc as YDoc } from 'yjs';
-import * as fsp from 'node:fs/promises';
 import { query } from './db/pool.js';
 import { withGitSpaceLock } from './db/redis.js';
 import * as storageMod from './storage.js';
@@ -43,7 +45,7 @@ import * as cluster from './cluster/index.js';
 import * as lateWrite from './cluster/lateWrite.js';
 import { pageSaving } from './errors.js';
 import { pageRelOfSidecar } from './propsSidecar.js';
-import { assertInsideOwnRepo, readInOwnRepo } from './repoBoundary.js';
+import { assertInsideOwnRepo } from './repoBoundary.js';
 
 const FOLIO_IDENTITY: GitIdentity = { name: 'Folio', email: 'folio@instance' };
 const QUIET_PERIOD_MS = 90_000;
@@ -184,9 +186,9 @@ async function setSpaceStatus(
 const UNRESOLVED_MESSAGE = 'unresolved conflicts remain';
 
 async function fileExists(abs: string): Promise<boolean> {
-  return fsp.access(abs).then(
+  return spaceFs.access(abs).then(
     () => true,
-    () => false,
+    unlessRefused(false),
   );
 }
 
@@ -412,8 +414,9 @@ async function applyMergeFromDisk(entry: storageMod.PageIndexEntry, id: string, 
   let raw: string;
   try {
     await assertInsideOwnRepo(entry.absPath);
-    raw = await fsp.readFile(entry.absPath, 'utf8');
-  } catch {
+    raw = await spaceFs.readFile(entry.absPath, 'utf8');
+  } catch (err) {
+    rethrowRefusal(err);
     return false;
   }
   try {
@@ -622,7 +625,8 @@ export async function getSpaceConflicts(space: string, viewer: User): Promise<Sp
     }
     const have = new Set(found.map((f) => f.path));
     for (const p of await git.listConflictedFiles(dir)) if (!have.has(p)) found.push({ path: p, kind: 'text' });
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     return [];
   }
   const out: SpaceGitConflict[] = [];
@@ -728,7 +732,7 @@ export async function resolveConflict(space: string, repoPath: string, choice: G
     if (choice === 'delete-page') {
       // An indexed page was already moved to the trash by deletePage above: removing the path again could delete a
       // file recreated since, with no trash copy. Only a file the index never knew still needs removing.
-      if (!id) await lateWrite.removeRepoPath(abs);
+      if (!id) await spaceFs.removeRepoPath(abs);
     } else if (choice === 'take-git') {
       if (!rec.theirsSha) throw badRequest('the remote version of this file is not recorded');
       const askpass = (await hasSpaceToken(space)) ? await ensureAskpassScript() : undefined;
@@ -819,7 +823,7 @@ async function openPageFile(pageId: string) {
   const askpass = (await hasSpaceToken(entry.space)) ? await ensureAskpassScript() : undefined;
   const carriesId = !KINDS_WITHOUT_FILE_ID.has(entry.kind);
   // The id in the file can differ from the page's (another page has it, storage.ts fileIdIsOwn): both are this page.
-  const inFile = carriesId ? fileIdOf(entry.kind, (await readInOwnRepo(entry.absPath).catch(() => '')).toString()) : undefined;
+  const inFile = carriesId ? fileIdOf(entry.kind, (await readInOwnRepo(entry.absPath).catch(unlessRefused(''))).toString()) : undefined;
   const whose = (raw: string): 'page' | 'other' | 'unknown' => {
     const id = carriesId ? fileIdOf(entry.kind, raw) : undefined;
     if (id === undefined) return 'unknown';
@@ -930,7 +934,8 @@ export async function getFilePageRevisionInfo(pageId: string, sha: string): Prom
   let size: number;
   try {
     size = await git.fileSizeAt(found.dir, found.sha, found.repoPath, found.askpass, found.entry.space);
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     throw notFound('revision');
   }
   return { path: found.relPath, ext: path.posix.extname(found.relPath).toLowerCase(), size };
@@ -942,7 +947,8 @@ export async function getFilePageRevisionBytes(pageId: string, sha: string): Pro
   let bytes: Buffer;
   try {
     bytes = await git.showFileBytesAt(found.dir, found.sha, found.repoPath, found.askpass, found.entry.space);
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     throw notFound('revision');
   }
   return { path: found.relPath, ext: path.posix.extname(found.relPath).toLowerCase(), size: bytes.length, bytes };
@@ -981,10 +987,10 @@ export async function getPageAtSha(pageId: string, sha: string): Promise<PageAtS
   }
   const file = await openPageFile(pageId);
   // Text that carries the page's id is the page's; any other has to be in its own history (where it may have had another path).
-  let raw = file.carriesId ? await file.textAt(sha, file.repoPath).catch(() => undefined) : undefined;
+  let raw = file.carriesId ? await file.textAt(sha, file.repoPath).catch(unlessRefused(undefined)) : undefined;
   if (raw === undefined || file.whose(raw) !== 'page') {
     const revision = await findOwnRevision(file, sha);
-    raw = revision ? await file.textAt(revision.sha, revision.path).catch(() => undefined) : undefined;
+    raw = revision ? await file.textAt(revision.sha, revision.path).catch(unlessRefused(undefined)) : undefined;
     if (raw === undefined || file.whose(raw) === 'other') throw notFound('revision');
   }
   if (entry.kind === 'board') return { svg: raw };

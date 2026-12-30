@@ -18,6 +18,7 @@ import * as gitSync from './gitSync.js';
 import * as session from './auth/session.js';
 import * as trash from './trash/service.js';
 import { query, queryOne } from './db/pool.js';
+import { spaceQuery } from './cluster/spaceTx.js';
 import { HttpError, conflict, forbidden, notFound } from './errors.js';
 
 interface PageChangeRow {
@@ -96,7 +97,8 @@ export async function recordPageChange(
   before: PageChangeState | undefined,
   after: PageChangeState,
 ): Promise<void> {
-  await query(
+  await spaceQuery(
+    space,
     `INSERT INTO page_change_history (actor_id, space_slug, page_id, action, before_state, after_state)
      VALUES ($1,$2,$3,$4,$5,$6)`,
     [actorId, space, pageId, action, before ? JSON.stringify(before) : null, JSON.stringify(after)],
@@ -157,7 +159,7 @@ async function undoPageDelete(actor: User, space: string, row: PageChangeRow, vi
   const restoredEntry = await storage.requireEntry(restored.pageId);
   const page = storage.toPageMeta(restoredEntry);
 
-  await query('UPDATE page_change_history SET undone_at = now() WHERE id = $1 AND actor_id = $2 AND undone_at IS NULL', [row.id, actor.id]);
+  await spaceQuery(space, 'UPDATE page_change_history SET undone_at = now() WHERE id = $1 AND actor_id = $2 AND undone_at IS NULL', [row.id, actor.id]);
   gitSync.noteActivity(space);
   return { undone: toInfo(row), page };
 }
@@ -216,7 +218,7 @@ export async function undoPageChange(actor: User, space: string, id: string, via
       break;
   }
 
-  await query('UPDATE page_change_history SET undone_at = now() WHERE id = $1 AND actor_id = $2 AND undone_at IS NULL', [row.id, actor.id]);
+  await spaceQuery(space, 'UPDATE page_change_history SET undone_at = now() WHERE id = $1 AND actor_id = $2 AND undone_at IS NULL', [row.id, actor.id]);
   gitSync.noteActivity(space);
   const undone = toInfo(row);
   return page ? { undone, page } : { undone };

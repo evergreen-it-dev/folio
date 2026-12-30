@@ -2,11 +2,12 @@
  * Records follow the bytes through what Folio does with files (docs/spec-file-owners.md §4): moves, the trash and back,
  * purge, copies, and a space that is deleted and restored.
  */
-import fs from 'node:fs/promises';
 import path from 'node:path';
+import * as spaceFs from './cluster/spaceFs.js';
+import { unlessRefused } from './cluster/spaceContext.js';
 import type { User } from '../shared/contracts.js';
-import { query, queryOne, type Query } from './db/pool.js';
-import * as lateWrite from './cluster/lateWrite.js';
+import { query, queryOne } from './db/pool.js';
+import { spaceQuery } from './cluster/spaceTx.js';
 import { conflict } from './errors.js';
 import { linkTargetsOf, pageReferences } from './fileAccess.js';
 import { mayGrant, pathKey, type FileRecord } from './fileOwners.js';
@@ -35,7 +36,7 @@ function placeOf(abs: string): { space: string; path: string } | undefined {
 
 /** Whether both paths name one entry of one folder, as two spellings do on a volume that ignores letter case. A link and what it leads to are two: a rename moves only the link. */
 async function isSameEntry(a: string, b: string): Promise<boolean> {
-  const [left, right] = await Promise.all([a, b].map((abs) => fs.lstat(abs).catch(() => null)));
+  const [left, right] = await Promise.all([a, b].map((abs) => spaceFs.lstat(abs).catch(unlessRefused(null))));
   return !!left && !!right && left.ino === right.ino && left.dev === right.dev;
 }
 
@@ -69,7 +70,7 @@ async function moveRecords(from: string, to: string): Promise<void> {
   ]);
   const goals = new Set(moved.map(nextOf));
   for (const other of met) {
-    const there = await fs.lstat(path.join(storage.getSpaceDir(space), other.path)).catch((err: NodeJS.ErrnoException) => {
+    const there = await spaceFs.lstat(path.join(storage.getSpaceDir(space), other.path)).catch((err: NodeJS.ErrnoException) => {
       if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return null;
       throw err;
     });
@@ -79,13 +80,13 @@ async function moveRecords(from: string, to: string): Promise<void> {
   for (const record of moved) {
     const next = nextOf(record);
     // A record left behind at the destination speaks of a file that is not there: the moved one takes its place.
-    await query('DELETE FROM page_files WHERE space_slug = $1 AND path_key = $2 AND id <> $3', [space, pathKey(next), record.id]);
-    await query('UPDATE page_files SET path = $2, path_key = $3 WHERE id = $1', [record.id, next, pathKey(next)]);
+    await spaceQuery(space, 'DELETE FROM page_files WHERE space_slug = $1 AND path_key = $2 AND id <> $3', [space, pathKey(next), record.id]);
+    await spaceQuery(space, 'UPDATE page_files SET path = $2, path_key = $3 WHERE id = $1', [record.id, next, pathKey(next)]);
   }
 }
 
 /** A rename that takes the records along: they are rewritten first, and back again if the rename fails. */
-export async function renameWithRecords(from: string, to: string, rename: (from: string, to: string) => Promise<void> = lateWrite.renameRepoPath): Promise<void> {
+export async function renameWithRecords(from: string, to: string, rename: (from: string, to: string) => Promise<void> = spaceFs.renameRepoPath): Promise<void> {
   await moveRecords(from, to);
   try {
     await rename(from, to);
@@ -97,22 +98,24 @@ export async function renameWithRecords(from: string, to: string, rename: (from:
 
 /** The files of these pages are with the deletion `trashId` from now: it speaks for a page no rule of the item names. What an earlier deletion took stays with that one. */
 export async function noteTrashedOwners(space: string, pageIds: readonly string[], trashId: string): Promise<void> {
-  await query('UPDATE page_files SET owner_trash_id = $3 WHERE space_slug = $1 AND owner_page_id = ANY($2::text[]) AND owner_trash_id IS NULL', [space, pageIds, trashId]);
-  await query('UPDATE page_file_grants g SET trash_id = $3 FROM page_files f WHERE g.file_id = f.id AND f.space_slug = $1 AND g.page_id = ANY($2::text[]) AND g.trash_id IS NULL', [space, pageIds, trashId]);
+  await spaceQuery(space, 'UPDATE page_files SET owner_trash_id = $3 WHERE space_slug = $1 AND owner_page_id = ANY($2::text[]) AND owner_trash_id IS NULL', [space, pageIds, trashId]);
+  await spaceQuery(space, 'UPDATE page_file_grants g SET trash_id = $3 FROM page_files f WHERE g.file_id = f.id AND f.space_slug = $1 AND g.page_id = ANY($2::text[]) AND g.trash_id IS NULL', [space, pageIds, trashId]);
 }
 
 /**
  * Before the pages of a restore are indexed: a page that has one of their ids by now is another page, and the restored one
  * gets a new id. The files that were restricted go to nobody, and the grants go. `trashId`: only what that deletion took.
  */
-export async function sealTaken(space: string, trashId: string | null, run: Query): Promise<void> {
+export async function sealTaken(space: string, trashId: string | null): Promise<void> {
   const taken = (column: string) => `(EXISTS (SELECT 1 FROM pages_index p WHERE p.id = ${column}) OR EXISTS (SELECT 1 FROM page_access a WHERE a.page_id = ${column}))`;
-  await run(
+  await spaceQuery(
+    space,
     `UPDATE page_files SET owner_page_id = NULL, owner_trash_id = NULL
       WHERE space_slug = $1 AND ($2::uuid IS NULL OR owner_trash_id = $2) AND was_restricted AND ${taken('owner_page_id')}`,
     [space, trashId],
   );
-  await run(
+  await spaceQuery(
+    space,
     `DELETE FROM page_file_grants g USING page_files f
       WHERE g.file_id = f.id AND f.space_slug = $1 AND ($2::uuid IS NULL OR g.trash_id = $2) AND ${taken('g.page_id')}`,
     [space, trashId],
@@ -120,15 +123,15 @@ export async function sealTaken(space: string, trashId: string | null, run: Quer
 }
 
 /** An item goes because its files are gone, not by a purge: the restricted files it took belong to nobody, and its grants go. No file is deleted, for the trash may only be out of reach. */
-export async function sealFilesOfItem(trashId: string, run: Query): Promise<void> {
-  await run('UPDATE page_files SET owner_page_id = NULL, owner_trash_id = NULL WHERE owner_trash_id = $1 AND was_restricted', [trashId]);
-  await run('DELETE FROM page_file_grants WHERE trash_id = $1', [trashId]);
+export async function sealFilesOfItem(space: string, trashId: string): Promise<void> {
+  await spaceQuery(space, 'UPDATE page_files SET owner_page_id = NULL, owner_trash_id = NULL WHERE owner_trash_id = $1 AND was_restricted', [trashId]);
+  await spaceQuery(space, 'DELETE FROM page_file_grants WHERE trash_id = $1', [trashId]);
 }
 
 /** After a restore: what belonged to a deletion whose item is gone belongs to its page again. */
 export async function wakeRestored(space: string): Promise<void> {
-  await query('UPDATE page_files f SET owner_trash_id = NULL WHERE f.space_slug = $1 AND owner_trash_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM trash_items t WHERE t.id = f.owner_trash_id)', [space]);
-  await query('UPDATE page_file_grants g SET trash_id = NULL FROM page_files f WHERE g.file_id = f.id AND f.space_slug = $1 AND g.trash_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM trash_items t WHERE t.id = g.trash_id)', [space]);
+  await spaceQuery(space, 'UPDATE page_files f SET owner_trash_id = NULL WHERE f.space_slug = $1 AND owner_trash_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM trash_items t WHERE t.id = f.owner_trash_id)', [space]);
+  await spaceQuery(space, 'UPDATE page_file_grants g SET trash_id = NULL FROM page_files f WHERE g.file_id = f.id AND f.space_slug = $1 AND g.trash_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM trash_items t WHERE t.id = g.trash_id)', [space]);
 }
 
 // ---------------------------------------------------------------------------
@@ -196,7 +199,8 @@ export async function purgeFiles(row: TrashRow): Promise<void> {
   const plan = await planPurge(row);
   // The grants of the pages that are gone for good go with them: a later page of the same id shows nothing.
   if (row.kind !== 'space') {
-    await query(
+    await spaceQuery(
+      row.space_slug,
       `DELETE FROM page_file_grants g USING page_files f WHERE g.file_id = f.id AND f.space_slug = $1
          AND (g.trash_id = $2 OR (g.page_id = ANY($3::text[]) AND NOT EXISTS (SELECT 1 FROM pages_index p WHERE p.id = g.page_id)))`,
       [row.space_slug, row.id, [row.page_id, ...accessEntriesOf(row).filter((e) => !e.inheritedFrom?.length).map((e) => e.pageId)].filter(Boolean)],
@@ -204,15 +208,15 @@ export async function purgeFiles(row: TrashRow): Promise<void> {
   }
   const root = storage.getSpaceDir(row.space_slug);
   for (const record of plan.remove) {
-    await lateWrite.removeRepoPath(path.join(root, record.path)).catch((err) => {
+    await spaceFs.removeRepoPath(path.join(root, record.path)).catch((err) => {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     });
-    await query('DELETE FROM space_files WHERE space_slug = $1 AND path = $2', [row.space_slug, record.path]);
+    await spaceQuery(row.space_slug, 'DELETE FROM space_files WHERE space_slug = $1 AND path = $2', [row.space_slug, record.path]);
   }
   const forget = [...plan.gone, ...plan.remove, ...plan.release].map((r) => r.id);
-  if (forget.length > 0) await query('DELETE FROM page_files WHERE id = ANY($1::bigint[])', [forget]);
+  if (forget.length > 0) await spaceQuery(row.space_slug, 'DELETE FROM page_files WHERE id = ANY($1::bigint[])', [forget]);
   if (plan.seal.length > 0) {
-    await query('UPDATE page_files SET owner_page_id = NULL, owner_trash_id = NULL, was_restricted = true WHERE id = ANY($1::bigint[])', [plan.seal.map((r) => r.id)]);
+    await spaceQuery(row.space_slug, 'UPDATE page_files SET owner_page_id = NULL, owner_trash_id = NULL, was_restricted = true WHERE id = ANY($1::bigint[])', [plan.seal.map((r) => r.id)]);
   }
 }
 
@@ -264,7 +268,8 @@ export async function recordCopies(
     const copied = record.owner_page_id ? copyOf.get(record.owner_page_id) : undefined;
     // In another space the old owner means nothing: what is not the copy's own is left unrecorded (open owners only, see filesThatStayHome).
     if (from !== to && !copied) continue;
-    await query(
+    await spaceQuery(
+      to,
       `INSERT INTO page_files (space_slug, path, path_key, owner_page_id, origin, sha256, size, was_restricted)
        VALUES ($1, $2, $3, $4, 'copy', $5, $6, $7) ON CONFLICT (space_slug, path_key) DO NOTHING`,
       [to, file.to, pathKey(file.to), copied ?? record.owner_page_id, record.sha256, record.size, record.was_restricted],
@@ -280,7 +285,7 @@ export async function recordCopies(
     for (const file of owned) {
       // As by hand: only what the person reads on the owner page, never what a grant alone lets them see.
       if (!(await mayGrant(grantTo, from, file.path))) continue;
-      await query("INSERT INTO page_file_grants (file_id, page_id, source, granted_by) VALUES ($1, $2, 'copy', $3) ON CONFLICT DO NOTHING", [file.id, copyId, grantTo.id]);
+      await spaceQuery(to, "INSERT INTO page_file_grants (file_id, page_id, source, granted_by) VALUES ($1, $2, 'copy', $3) ON CONFLICT DO NOTHING", [file.id, copyId, grantTo.id]);
     }
   }
 }
@@ -321,16 +326,17 @@ export async function snapshotFileRecords(space: string): Promise<FileRecordSnap
 }
 
 /** Puts the records back under `space`, the slug the space was restored as. Users that are gone leave the column empty. */
-export async function restoreFileRecords(space: string, snapshot: readonly FileRecordSnapshot[] | undefined, run: Query): Promise<void> {
+export async function restoreFileRecords(space: string, snapshot: readonly FileRecordSnapshot[] | undefined): Promise<void> {
   for (const file of snapshot ?? []) {
-    const [row] = await run<{ id: string }>(
+    const [row] = await spaceQuery<{ id: string }>(
+      space,
       `INSERT INTO page_files (space_slug, path, path_key, owner_page_id, owner_trash_id, origin, uploader_id, sha256, size, was_restricted)
        VALUES ($1, $2, $3, $4, $5, $6, (SELECT id FROM users WHERE id = $7), $8, $9, $10) ON CONFLICT (space_slug, path_key) DO NOTHING RETURNING id`,
       [space, file.path, pathKey(file.path), file.ownerPageId, file.ownerTrashId, file.origin, file.uploaderId, file.sha256, file.size, file.wasRestricted],
     );
     if (!row) continue;
     for (const g of file.grants) {
-      await run('INSERT INTO page_file_grants (file_id, page_id, source, granted_by, trash_id) VALUES ($1, $2, $3, (SELECT id FROM users WHERE id = $4), $5) ON CONFLICT DO NOTHING', [
+      await spaceQuery(space, 'INSERT INTO page_file_grants (file_id, page_id, source, granted_by, trash_id) VALUES ($1, $2, $3, (SELECT id FROM users WHERE id = $4), $5) ON CONFLICT DO NOTHING', [
         row.id,
         g.pageId,
         g.source,
@@ -339,5 +345,5 @@ export async function restoreFileRecords(space: string, snapshot: readonly FileR
       ]);
     }
   }
-  await sealTaken(space, null, run);
+  await sealTaken(space, null);
 }

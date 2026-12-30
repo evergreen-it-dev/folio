@@ -25,6 +25,7 @@
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { readFileForExport, type MayReadFile } from '../fileAccess.js';
+import { rethrowRefusal } from '../cluster/spaceContext.js';
 import * as storage from '../storage.js';
 import type { PageIndexEntry } from '../storage.js';
 import { PALETTE, PALETTE_TOKENS } from '../../shared/palette.js';
@@ -124,7 +125,8 @@ export async function inlineLocalAssets(html: string, space: string, baseUrl: st
         inlined = `<img${before} src="data:${mime};base64,${data.toString('base64')}"${after}>`;
       }
       replacements.set(whole, put(m, inlined) ? inlined : null);
-    } catch {
+    } catch (err) {
+      rethrowRefusal(err);
       // Missing/unreadable file: leave the original tag. A broken image is a
       // far better outcome than a failed export.
     }

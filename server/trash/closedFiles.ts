@@ -5,8 +5,9 @@
  * or the destination of an unfinished restore); links are resolved from where each page was written. Restoring or
  * purging the item removes its row, and with it what is derived here.
  */
-import fs from 'node:fs/promises';
 import path from 'node:path';
+import * as spaceFs from '../cluster/spaceFs.js';
+import { unlessRefused } from '../cluster/spaceContext.js';
 import { query, queryOne } from '../db/pool.js';
 import * as pageAccess from '../pageAccess.js';
 import * as storage from '../storage.js';
@@ -23,7 +24,7 @@ const SOURCE_MAX_BYTES = 4 * 1024 * 1024;
 const cache = new Map<string, { key: string; refs: Set<string> }>();
 const CACHE_MAX = 5000;
 
-const present = (abs: string): Promise<boolean> => fs.lstat(abs).then(() => true, () => false);
+const present = (abs: string): Promise<boolean> => spaceFs.lstat(abs).then(() => true, unlessRefused(false));
 
 /** Where the file that was at `rel` (content-relative) before the deletion of `row` is now. */
 async function locate(row: TrashRow): Promise<(rel: string) => string | undefined> {
@@ -47,7 +48,7 @@ async function locate(row: TrashRow): Promise<(rel: string) => string | undefine
 }
 
 async function walk(abs: string, rel: string, out: Set<string>): Promise<void> {
-  for (const entry of await fs.readdir(abs, { withFileTypes: true }).catch(() => [])) {
+  for (const entry of await spaceFs.readdir(abs, { withFileTypes: true }).catch(unlessRefused([]))) {
     const name = `${rel}${entry.name}`;
     if (entry.isDirectory()) await walk(path.join(abs, entry.name), `${name}/`, out);
     else if (entry.isFile() && SOURCE_RE.test(name)) out.add(name);
@@ -55,12 +56,12 @@ async function walk(abs: string, rel: string, out: Set<string>): Promise<void> {
 }
 
 async function referencesOf(abs: string, rel: string, space: string, targets: LinkTargets): Promise<Set<string>> {
-  const stat = await fs.lstat(abs).catch(() => null);
+  const stat = await spaceFs.lstat(abs).catch(unlessRefused(null));
   if (!stat?.isFile() || stat.size > SOURCE_MAX_BYTES) return new Set();
   const key = `${rel}\0${stat.mtimeMs}\0${stat.size}`;
   const cached = cache.get(abs);
   if (cached?.key === key) return cached.refs;
-  const refs = await sourceReferences(await fs.readFile(abs, 'utf8'), rel, space, targets);
+  const refs = await sourceReferences(await spaceFs.readFile(abs, 'utf8'), rel, space, targets);
   cache.set(abs, { key, refs });
   if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value!);
   return refs;

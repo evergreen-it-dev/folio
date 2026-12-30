@@ -10,6 +10,7 @@
  * creators take themselves (that lock is not re-entrant, so it cannot also wrap the lookup).
  */
 import * as nodePath from 'node:path';
+import { removeRepoPath } from './cluster/spaceFs.js';
 import type { User } from '../shared/contracts.js';
 import { DEFAULT_JOURNAL_FOLDER, MAX_JOURNAL_FOLDER_LENGTH, MAX_JOURNAL_RANGE_DAYS, isJournalDate, type JournalDay, type JournalSettings } from '../shared/journal.js';
 import { isAgentPath } from './agentPath.js';
@@ -22,7 +23,6 @@ import { recordPageChange, snapshotPageChange } from './pageChanges.js';
 import * as gitSync from './gitSync.js';
 import * as storage from './storage.js';
 import { substituteTemplate } from './templateVars.js';
-import { removeRepoPath } from './cluster/lateWrite.js';
 
 export { DEFAULT_JOURNAL_FOLDER };
 

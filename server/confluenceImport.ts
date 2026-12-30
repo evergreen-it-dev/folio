@@ -29,13 +29,15 @@
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { Worker } from 'node:worker_threads';
-import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { z } from 'zod';
 import TurndownService from 'turndown';
 import { gfm } from 'turndown-plugin-gfm';
 import { JSDOM, type DomAttr, type DomDocument, type DomElement, type DomNode, type DomTableElement } from 'jsdom';
 import { ulid } from 'ulidx';
+import * as spaceFs from './cluster/spaceFs.js';
+import { rethrowRefusal } from './cluster/spaceContext.js';
+import { mkdirInRepo, writeFileAtomic } from './cluster/spaceFs.js';
 import { matter } from '../shared/frontMatter.js';
 import { confluenceTargetSpaceModeSchema, type ConfluenceSource, type ImportJob, type User } from '../shared/contracts.js';
 import { translitSlug } from './translit.js';
@@ -68,8 +70,6 @@ import { ConfluenceAddressError, confluenceFetch } from './confluenceFetch.js';
 import { RemoteLimitError } from './assistant/guardedFetch.js';
 import { badRequest, conflict, forbidden, notFound } from './errors.js';
 import { serverText } from './serverText.js';
-import { writeFileAtomic } from './atomicWrite.js';
-import { mkdirInRepo } from './repoBoundary.js';
 import * as lateWrite from './cluster/lateWrite.js';
 
 // ---------------------------------------------------------------------------
@@ -339,7 +339,7 @@ const pageIdKey = (id: string): string => `page:${id}`;
 
 export async function readConfluenceMap(spaceSlug: string): Promise<Record<string, string>> {
   // Propagate DB/lease errors (e.g. 57P01, pageSaving 503) so mergeConfluenceMap never overwrites the map with {}.
-  const raw = await lateWrite.readRepoTextFileOptional(path.join(storage.getSpaceDir(spaceSlug), CONFLUENCE_MAP_FILE));
+  const raw = await spaceFs.readRepoTextFileOptional(path.join(storage.getSpaceDir(spaceSlug), CONFLUENCE_MAP_FILE));
   if (raw === undefined) return {};
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -2677,7 +2677,7 @@ async function mayWrite(space: string, closed: ReadonlySet<string>, map: Record<
   const names = [path.posix.basename(relPath)];
   if (names[0] === 'index.md') names.push('README.md', 'README.mdx');
   for (const name of names) {
-    const onDisk = await fs.lstat(path.join(storage.getSpaceDir(space), path.posix.dirname(relPath), name)).catch((err: NodeJS.ErrnoException) => {
+    const onDisk = await spaceFs.lstat(path.join(storage.getSpaceDir(space), path.posix.dirname(relPath), name)).catch((err: NodeJS.ErrnoException) => {
       if (err.code !== 'ENOENT' && err.code !== 'ENOTDIR') throw err;
     });
     if (onDisk) return false;
@@ -2741,9 +2741,10 @@ export async function chooseRootBaseDir(
   const spaceDir = storage.getSpaceDir(spaceSlug);
   const exists = async (rel: string): Promise<boolean> => {
     try {
-      await fs.stat(path.join(spaceDir, rel));
+      await spaceFs.stat(path.join(spaceDir, rel));
       return true;
-    } catch {
+    } catch (err) {
+      rethrowRefusal(err);
       return false;
     }
   };

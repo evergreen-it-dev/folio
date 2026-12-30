@@ -5,20 +5,22 @@ import { describe, expect, it } from 'vitest';
 /**
  * Every mutation of a file under data/repos must go through writeFileAtomic or a lateWrite.ts wrapper: in cluster mode
  * that is what fences it with the lease and records it for late-write detection. This guard fails on any new raw
- * fs/fsp writeFile/rename/rm/unlink/cp/copyFile in server/ outside the reviewed allowlist below.
+ * writeFile/rename/rm/unlink/cp/copyFile of node:fs, or of its twins in spaceFs.ts, in server/ outside the reviewed
+ * allowlist below.
  */
 const SERVER = path.resolve(import.meta.dirname, '..');
 
 /** file (relative to server/) -> why its raw calls never touch a repo file, optionally limited to lines matching `only`. */
 const ALLOWLIST: Array<{ file: string; why: string; only?: RegExp }> = [
   { file: 'atomicWrite.ts', why: 'the write primitive itself (temp file + rename); repo targets go through its hook' },
+  { file: 'cluster/spaceFs.ts', why: 'the twins of node:fs themselves: this guard looks at who calls them' },
   { file: 'cluster/lateWrite.ts', why: 'the late-write protocol: every raw call is inside a fenced, recorded mutation' },
   { file: 'gitLocks.ts', why: '.git internals only (stale lock quarantine and the volume clock probe)' },
   { file: 'git.ts', why: 'git internals and .git/folio-held parking, owned by git operations' },
   { file: 'trash/service.ts', why: 'restore paths belong to Stage 1 item 8 (pending); scans adopt restored files' },
   { file: 'trash/restoring.ts', why: 'the moves of an interrupted restore, split out of trash/service.ts: same reason' },
   { file: 'artifact/bundle.ts', why: 'temp staging directory and orphan temp cleanup only; the swap is replaceRepoDir' },
-  { file: 'storage.ts', why: 'legacy data/spaces migration at boot, and cleanup of a space whose creation failed', only: /fs\.rename\(from, to\)|fs\.rm\(repoDir\(slug\)/ },
+  { file: 'storage.ts', why: 'legacy data/spaces migration at boot, and cleanup of a space whose creation failed', only: /spaceFs\.rename\(from, to\)|spaceFs\.rm\(repoDir\(slug\)/ },
   { file: 'roomSpool.ts', why: 'data/room-spool, beside data/repos; the module checks the lease itself' },
   { file: 'gitCredentials.ts', why: 'data/system (the token file of 0.4.17 and older), never a space repository' },
   { file: 'assistant/codexHome.ts', why: 'Codex run directories outside data/repos' },
@@ -43,8 +45,8 @@ const ALLOWLIST: Array<{ file: string; why: string; only?: RegExp }> = [
 
 const MUTATORS = ['writeFile', 'writeFileSync', 'rename', 'renameSync', 'rm', 'rmSync', 'unlink', 'unlinkSync', 'cp', 'cpSync', 'copyFile', 'copyFileSync'];
 const MUTATOR_RE = MUTATORS.join('|');
-const RAW_CALL = new RegExp(`\\b(?:fs|fsp|fsSync|fsPromises|promises)\\.(?:${MUTATOR_RE})\\(`);
-const RAW_IMPORT_ALL = /import\s*\{([^}]*)\}\s*from\s*['"]node:fs(?:\/promises)?['"]/g;
+const RAW_CALL = new RegExp(`\\b(?:fs|fsp|fsSync|fsPromises|promises|nodeFs|spaceFs)\\.(?:${MUTATOR_RE})\\(`);
+const RAW_IMPORT_ALL = /import\s*\{([^}]*)\}\s*from\s*['"](?:node:fs(?:\/promises)?|[./\w]*spaceFs\.js)['"]/g;
 const DYNAMIC_FS_IMPORT = /import\(\s*['"]node:fs(?:\/promises)?['"]\s*\)(?!\s*\.\s*[A-Z])/;
 
 function sources(dir: string): string[] {
@@ -102,6 +104,8 @@ describe('repo write guard (AC8)', () => {
     expect(scanSourceText('example.ts', "await fs.writeFile(abs, 'x', 'utf8');")).toHaveLength(1);
     expect(scanSourceText('example.ts', 'await fsp.rm(abs, { force: true });')).toHaveLength(1);
     expect(scanSourceText('example.ts', 'await fsSync.writeFileSync(abs, "x");')).toHaveLength(1);
+    expect(scanSourceText('example.ts', 'await spaceFs.rename(a, b);')).toHaveLength(1);
+    expect(scanSourceText('example.ts', `import { rm, lstat } from './cluster/spaceFs.js';\nawait rm(abs);`)).toHaveLength(1);
     expect(scanSourceText('example.ts', 'await fs.rename(a, b).catch(() => {});')).toHaveLength(1);
     expect(scanSourceText('example.ts', 'await fs.cp(a, b, { recursive: true });')).toHaveLength(1);
     expect(
@@ -112,6 +116,6 @@ describe('repo write guard (AC8)', () => {
     ).toHaveLength(1);
     expect(scanSourceText('example.ts', `const m = await import('node:fs/promises');`)).toHaveLength(1);
     expect(scanSourceText('example.ts', 'await writeFileAtomic(abs, x);')).toEqual([]);
-    expect(scanSourceText('example.ts', 'await lateWrite.renameRepoPath(a, b);')).toEqual([]);
+    expect(scanSourceText('example.ts', 'await spaceFs.renameRepoPath(a, b);')).toEqual([]);
   });
 });

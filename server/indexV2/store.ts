@@ -41,7 +41,8 @@
 import { adoptAfterChange, noteLinkChange } from '../fileAdoption.js';
 import type { CanvasDocument, LinkKind } from '../../shared/contracts.js';
 import { INDEX_META_VERSION } from '../../shared/contracts.js';
-import { query, withTransaction } from '../db/pool.js';
+import { query } from '../db/pool.js';
+import { spaceQuery, spaceTx } from '../cluster/spaceTx.js';
 import { timeSlicer } from '../markdownAst.js';
 import { instanceHost } from '../publicUrl.js';
 import { buildPagePathIndex, wikilinkBasenames } from '../wikilinks.js';
@@ -133,7 +134,7 @@ interface ParsedMetaItem {
   frontmatter: Record<string, unknown> | null | undefined;
 }
 
-/** Replaces the rows of every page of `items` in ONE transaction (one statement per table, however many pages). */
+/** Replaces the rows of every page of `items` (all of one space) in ONE transaction (one statement per table, however many pages). */
 async function writePagesMeta(items: readonly ParsedMetaItem[]): Promise<void> {
   if (items.length === 0) return;
   // No pages and no files known yet: the kinds are provisional (phase 2 settles them); the space makes `/files/<space>/…` a path of the space.
@@ -144,7 +145,7 @@ async function writePagesMeta(items: readonly ParsedMetaItem[]): Promise<void> {
   });
   const ids = [...new Set(classified.map((c) => c.page.id))].sort();
   const rowsOf = <T,>(pick: (c: (typeof classified)[number]) => T[]): T[] => classified.flatMap(pick);
-  await withTransaction(async (client) => {
+  await spaceTx(items[0].page.space, async (client) => {
     // Two saves of one page (a debounced write-back and a REST PUT) index one after the other: without the row
     // lock the second DELETE would not see the first one's fresh rows and both sets would stay. NO KEY UPDATE
     // does not block the FK checks (KEY SHARE) of links pointing at this page. Locked in id order, so two
@@ -500,7 +501,8 @@ export async function resolveLinks(space: string, scope: ResolveScope): Promise<
     if (changed.length > 0) {
       changed.sort((a, b) => Number(a.id) - Number(b.id)); // one lock order for every writer of these rows
       // A target deleted since the load gets NULL (the subquery), never an FK error; the next resolution marks it.
-      await query(
+      await spaceQuery(
+        space,
         `UPDATE page_links l
             SET kind = v.kind, target_path = v.target_path,
                 target_page_id = (SELECT t.id FROM pages_index t WHERE t.id = v.target_page_id)
@@ -516,7 +518,8 @@ export async function resolveLinks(space: string, scope: ResolveScope): Promise<
     scope === 'all'
       ? { sql: `l2.source_page_id IN (SELECT id FROM pages_index WHERE space_slug = $1)`, params: [space] as unknown[] }
       : { sql: `(l2.id = ANY($1::bigint[]) OR l2.target_page_id = ANY($2::text[]))`, params: [rows.map((r) => r.id), [...new Set(scope.targetIds ?? [])]] as unknown[] };
-  await query(
+  await spaceQuery(
+    space,
     `UPDATE page_links l SET fragment_resolved = v.ok
        FROM (
          SELECT l2.id,

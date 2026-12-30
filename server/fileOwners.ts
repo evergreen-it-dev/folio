@@ -7,9 +7,10 @@
  * path are still the recorded ones, is worked out each time.
  */
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import fs from 'node:fs/promises';
 import path from 'node:path';
+import * as spaceFs from './cluster/spaceFs.js';
+import { unlessRefused } from './cluster/spaceContext.js';
+import { spaceQuery } from './cluster/spaceTx.js';
 import type { User } from '../shared/contracts.js';
 import * as session from './auth/session.js';
 import { childPrefixSql } from './access/roleSql.js';
@@ -62,7 +63,7 @@ export const LIVE_GRANT = '(g.trash_id IS NULL OR NOT EXISTS (SELECT 1 FROM tras
  */
 export async function currentDigest(space: string, relPath: string): Promise<{ sha256: string; size: number } | undefined> {
   const abs = path.join(storage.getSpaceDir(space), relPath);
-  const stat = await fs.lstat(abs).catch(() => null);
+  const stat = await spaceFs.lstat(abs).catch(unlessRefused(null));
   if (!stat?.isFile()) return undefined;
   const row = await queryOne<{ size: string; mtime: Date; sha256: string | null }>('SELECT size, mtime, sha256 FROM space_files WHERE space_slug = $1 AND path = $2', [space, relPath]);
   const listed = !!row && Number(row.size) === stat.size && new Date(row.mtime).getTime() === stat.mtime.getTime();
@@ -71,13 +72,13 @@ export async function currentDigest(space: string, relPath: string): Promise<{ s
   let sha256 = unlistedDigests.get(abs)?.key === key ? unlistedDigests.get(abs)!.sha256 : undefined;
   if (!sha256) {
     const hash = createHash('sha256');
-    for await (const chunk of createReadStream(abs)) hash.update(chunk as Buffer);
+    for await (const chunk of spaceFs.createReadStream(abs)) hash.update(chunk as Buffer);
     sha256 = hash.digest('hex');
     unlistedDigests.delete(abs);
     unlistedDigests.set(abs, { key, sha256 });
     if (unlistedDigests.size > DIGEST_CACHE_MAX) unlistedDigests.delete(unlistedDigests.keys().next().value!);
   }
-  if (listed) await query('UPDATE space_files SET sha256 = $3 WHERE space_slug = $1 AND path = $2 AND size = $4', [space, relPath, sha256, stat.size]);
+  if (listed) await spaceQuery(space, 'UPDATE space_files SET sha256 = $3 WHERE space_slug = $1 AND path = $2 AND size = $4', [space, relPath, sha256, stat.size]);
   return { sha256, size: stat.size };
 }
 
@@ -239,7 +240,8 @@ export function uploadClaim(space: string, pageId: string, uploaderId: string, d
   return {
     async claim(relPath: string): Promise<boolean> {
       const restricted = (await pageState(space, pageId)) === 'restricted';
-      const rows = await query(
+      const rows = await spaceQuery(
+        space,
         `INSERT INTO page_files (space_slug, path, path_key, owner_page_id, origin, uploader_id, sha256, size, was_restricted)
          VALUES ($1, $2, $3, $4, 'upload', $5, $6, $7, $8) ON CONFLICT (space_slug, path_key) DO NOTHING RETURNING id`,
         [space, relPath, pathKey(relPath), pageId, uploaderId, sha256, data.length, restricted],
@@ -247,7 +249,7 @@ export function uploadClaim(space: string, pageId: string, uploaderId: string, d
       return rows.length > 0;
     },
     async release(relPath: string): Promise<void> {
-      await query('DELETE FROM page_files WHERE space_slug = $1 AND path_key = $2 AND owner_page_id = $3', [space, pathKey(relPath), pageId]);
+      await spaceQuery(space, 'DELETE FROM page_files WHERE space_slug = $1 AND path_key = $2 AND owner_page_id = $3', [space, pathKey(relPath), pageId]);
     },
   };
 }
@@ -256,7 +258,7 @@ export function uploadClaim(space: string, pageId: string, uploaderId: string, d
 export async function markRestrictedOwners(space: string): Promise<void> {
   const restricted = [...(await pageAccess.restrictedPageIds(space))];
   if (restricted.length === 0) return;
-  await query('UPDATE page_files SET was_restricted = true WHERE space_slug = $1 AND owner_page_id = ANY($2::text[])', [space, restricted]);
+  await spaceQuery(space, 'UPDATE page_files SET was_restricted = true WHERE space_slug = $1 AND owner_page_id = ANY($2::text[])', [space, restricted]);
 }
 
 // ---------------------------------------------------------------------------
@@ -334,15 +336,16 @@ export async function grant(user: User, space: string, pageId: string, relPath: 
     // Somebody who reads the file through its owner shows the new bytes: the record is about them from now on.
     const digest = await currentDigest(space, relPath);
     if (digest) {
-      await query('DELETE FROM page_file_grants WHERE file_id = $1', [record.id]);
-      await query('UPDATE page_files SET sha256 = $2, size = $3 WHERE id = $1', [record.id, digest.sha256, digest.size]);
+      await spaceQuery(space, 'DELETE FROM page_file_grants WHERE file_id = $1', [record.id]);
+      await spaceQuery(space, 'UPDATE page_files SET sha256 = $2, size = $3 WHERE id = $1', [record.id, digest.sha256, digest.size]);
       record = { ...record, sha256: digest.sha256 };
     }
   }
   if (await queryOne('SELECT 1 FROM page_file_grants WHERE file_id = $1 AND page_id = $2', [record.id, pageId])) return { granted: true };
   const widens = await widening(record, pageId);
   if (widens && !confirmWiden) return { widens };
-  await query(
+  await spaceQuery(
+    space,
     `INSERT INTO page_file_grants (file_id, page_id, source, granted_by) VALUES ($1, $2, 'person', $3) ON CONFLICT DO NOTHING`,
     [record.id, pageId, user.id],
   );
@@ -351,7 +354,7 @@ export async function grant(user: User, space: string, pageId: string, relPath: 
 
 /** Removes the grant of `pageId` for the file; true when there was one. */
 export async function revoke(record: FileRecord, pageId: string): Promise<boolean> {
-  const rows = await query('DELETE FROM page_file_grants WHERE file_id = $1 AND page_id = $2 RETURNING page_id', [record.id, pageId]);
+  const rows = await spaceQuery(record.space_slug, 'DELETE FROM page_file_grants WHERE file_id = $1 AND page_id = $2 RETURNING page_id', [record.id, pageId]);
   return rows.length > 0;
 }
 
@@ -434,15 +437,16 @@ export async function filesForGit(space: string): Promise<{ hold: Set<string>; r
     await Promise.all(
       unhashed.slice(i, i + HASH_AT_ONCE).map(async (file) => {
         const abs = path.join(root, file.path);
-        const stat = await fs.lstat(abs).catch(() => null);
+        const stat = await spaceFs.lstat(abs).catch(unlessRefused(null));
         if (!stat?.isFile()) return;
-        file.sha256 = digestOf(await fs.readFile(abs));
+        file.sha256 = digestOf(await spaceFs.readFile(abs));
         if (stat.size === Number(file.size) && stat.mtime.getTime() === new Date(file.mtime).getTime()) computed.push({ ...file, sha256: file.sha256 });
       }),
     );
   }
   if (computed.length > 0) {
-    await query(
+    await spaceQuery(
+      space,
       `UPDATE space_files f SET sha256 = c.sha256 FROM unnest($2::text[], $3::text[], $4::bigint[]) AS c(path, sha256, size)
         WHERE f.space_slug = $1 AND f.path = c.path AND f.size = c.size`,
       [space, computed.map((c) => c.path), computed.map((c) => c.sha256), computed.map((c) => c.size)],
@@ -511,9 +515,9 @@ export async function restrictPreview(space: string, pageId: string): Promise<{ 
  * still in the trash keeps its place there (the item's rules speak for it).
  */
 export async function forgetEarlierPage(space: string, pageId: string): Promise<void> {
-  await query('DELETE FROM page_file_grants g USING page_files f WHERE g.file_id = f.id AND f.space_slug = $1 AND g.page_id = $2 AND g.trash_id IS NULL', [space, pageId]);
-  await query('UPDATE page_files SET owner_page_id = NULL WHERE space_slug = $1 AND owner_page_id = $2 AND owner_trash_id IS NULL AND was_restricted', [space, pageId]);
-  await query('DELETE FROM page_files WHERE space_slug = $1 AND owner_page_id = $2 AND owner_trash_id IS NULL AND NOT was_restricted', [space, pageId]);
+  await spaceQuery(space, 'DELETE FROM page_file_grants g USING page_files f WHERE g.file_id = f.id AND f.space_slug = $1 AND g.page_id = $2 AND g.trash_id IS NULL', [space, pageId]);
+  await spaceQuery(space, 'UPDATE page_files SET owner_page_id = NULL WHERE space_slug = $1 AND owner_page_id = $2 AND owner_trash_id IS NULL AND was_restricted', [space, pageId]);
+  await spaceQuery(space, 'DELETE FROM page_files WHERE space_slug = $1 AND owner_page_id = $2 AND owner_trash_id IS NULL AND NOT was_restricted', [space, pageId]);
 }
 
 export interface ShownElsewhere {

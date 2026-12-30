@@ -40,9 +40,10 @@
  * for a non-admin, are never touched and never counted (they do not exist for
  * that caller, and a count would tell them how many there are).
  */
+import { readRepoTextFileOptional } from './cluster/spaceFs.js';
+import { spaceQuery } from './cluster/spaceTx.js';
 import { readManifestText, writeManifestFile } from './artifact/bundle.js';
 import { ARTIFACT_MANIFEST_FILE } from './artifact/manifest.js';
-import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { matter } from '../shared/frontMatter.js';
 import type { Nodes, Root, Text } from 'mdast';
@@ -53,7 +54,6 @@ import * as session from './auth/session.js';
 import * as collab from './collab.js';
 import { query } from './db/pool.js';
 import { withSpaceLock } from './db/redis.js';
-import { readRepoTextFileOptional } from './cluster/lateWrite.js';
 import { badRequest, notFound } from './errors.js';
 import * as git from './git.js';
 import * as gitSync from './gitSync.js';
@@ -591,7 +591,7 @@ async function renameOwnPropertyTag(entry: storage.PageIndexEntry, from: string,
   const next = unwrapSidecar(renamed);
   await putSidecarText(root, entry.relPath, next);
   try {
-    await query('UPDATE pages_index SET updated_at = $2 WHERE id = $1', [entry.id, new Date().toISOString()]);
+    await spaceQuery(entry.space, 'UPDATE pages_index SET updated_at = $2 WHERE id = $1', [entry.id, new Date().toISOString()]);
     if (!(await storage.reindexSidecarProperties(entry, parseSidecar(next).data))) {
       storage.markPageMetaStale(entry.space, entry.id);
     }
@@ -628,7 +628,7 @@ async function renamePageTag(entry: storage.PageIndexEntry, from: string, to: st
   } else {
     // Only the front matter changed: rebuild the page's index rows and stamp the change.
     try {
-      await query('UPDATE pages_index SET updated_at = $2 WHERE id = $1', [entry.id, new Date().toISOString()]);
+      await spaceQuery(entry.space, 'UPDATE pages_index SET updated_at = $2 WHERE id = $1', [entry.id, new Date().toISOString()]);
       if (!(await reindexSavedPage({ id: entry.id, space: entry.space, relPath: entry.relPath }, currentBody, matter(nextRaw!, {}).data as Record<string, unknown>))) {
         storage.markPageMetaStale(entry.space, entry.id);
       }

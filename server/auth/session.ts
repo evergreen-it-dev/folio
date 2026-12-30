@@ -6,9 +6,10 @@
  * Express + MySQL. Every role/store lookup is now a real query, so this
  * module's role-resolution helpers are async where round 2's were sync.
  */
-import { realpath } from 'node:fs/promises';
 import * as path from 'node:path';
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import { realpath } from '../cluster/spaceFs.js';
+import { unlessRefused } from '../cluster/spaceContext.js';
 import type { ApiTokenScope, SpaceRole, User } from '../../shared/contracts.js';
 import * as store from './store.js';
 import * as storage from '../storage.js';
@@ -225,7 +226,7 @@ export async function requireAgentWriteAllowed(user: User, space: string, target
   const dir = storage.normalizeDirParam(targetDirPath);
   const root = storage.getSpaceDir(space);
   const landing = await landingFolder(root, dir);
-  const agent = await realpath(path.join(root, AGENT_FOLDER)).catch(() => undefined);
+  const agent = await realpath(path.join(root, AGENT_FOLDER)).catch(unlessRefused(undefined));
   // A volume that ignores case opens `.AGENT` as `.agent`; elsewhere such a hidden folder is of no use to anybody.
   const inside = isAgentPath(dir.toLowerCase()) || (agent !== undefined && (landing === agent || landing.startsWith(agent + path.sep)));
   if (inside && !(await canAdministerSpace(user, space))) throw forbidden('.agent is admin-only');
@@ -237,7 +238,7 @@ export async function requireAgentWriteAllowed(user: User, space: string, target
 /** Where a write into `dir` lands: the real path of the nearest folder that exists, and the rest of `dir` below it. */
 async function landingFolder(root: string, dir: string): Promise<string> {
   for (let at = dir; at !== '.'; at = path.posix.dirname(at)) {
-    const real = await realpath(path.join(root, at)).catch(() => undefined);
+    const real = await realpath(path.join(root, at)).catch(unlessRefused(undefined));
     if (real) return path.join(real, dir.slice(at.length));
     if (at === '') return path.join(root, dir);
   }

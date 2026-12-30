@@ -20,6 +20,7 @@
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { PUBLIC_SITE_PATH_PREFIX, type SiteSettings } from '../shared/contracts.js';
+import { unlessRefused } from './cluster/spaceContext.js';
 import { isAgentPath } from './agentPath.js';
 import { notFound } from './errors.js';
 import { mayReadFile } from './fileAccess.js';
@@ -73,7 +74,7 @@ interface SiteContext {
 }
 
 async function siteContext(record: PublicSpace, originFallback: string): Promise<SiteContext | null> {
-  const site = await readSiteSettings(record.slug).catch(() => ({}) as SiteSettings);
+  const site = await readSiteSettings(record.slug).catch(unlessRefused({} as SiteSettings));
   if (!llmsEnabled(record, site)) return null;
   const base = canonicalSiteBase(record, originFallback);
   const [homePageId, readable] = await Promise.all([publicHomePageId(record.slug), publicReadablePageIds(record.slug)]);
