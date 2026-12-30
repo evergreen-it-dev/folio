@@ -2805,6 +2805,7 @@ async function writeImport(jobId: string, space: string, files: { contentId: str
   const map = Object.fromEntries(files.flatMap((f) => [[f.contentId, f.relPath], [pageIdKey(f.contentId), f.pageId], [pageIdKey(f.pageId), f.contentId]]));
   await withSpaceLock(space, async () => {
     const importer = await assertImporterActive(jobId, space);
+    await storage.requireSettled(space); // the index follows by a scan of the whole space
     const closed = await pageAccess.closedPageIds(importer.id, space, 'editor');
     const priorMap = await readConfluenceMap(space);
     for (const { contentId, relPath, pageId } of files) {

@@ -784,7 +784,8 @@ then tell the database that the migrations are not applied, and start 0.4.17:
 
 ```sql
 DELETE FROM schema_migrations
-WHERE name IN ('086_space_git_tokens.sql', '087_id_twins.sql', '088_page_access_file_id.sql', '089_user_email_unconfirmed.sql');
+WHERE name IN ('086_space_git_tokens.sql', '087_id_twins.sql', '088_page_access_file_id.sql', '089_user_email_unconfirmed.sql',
+  '090_page_guest_links.sql', '091_thai_search.sql', '092_page_access_place.sql');
 ```
 
 Leave the table `space_git_tokens` alone: the next update applies the migrations

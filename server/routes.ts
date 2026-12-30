@@ -1289,15 +1289,20 @@ export function registerRoutes(app: FastifyInstance): void {
   app.put('/api/pages/:id/access', async (request) => {
     assertNotDemoAccount(request.authUser!, 'Changing page permissions');
     const { id } = request.params as { id: string };
-    const entry = await session.requirePageRole(request, id, 'editor');
+    const opens = (request.body as { visibility?: unknown } | null | undefined)?.visibility === 'space';
+    const found = opens && request.authUser!.isAdmin ? await storage.getEntry(id) : undefined;
+    const lifts = found !== undefined && (await pageAccess.restrictedByClaim(found));
+    const entry = lifts ? found : await session.requirePageRole(request, id, 'editor');
     session.requireCookieAuth(request);
     const body = parseBody(updatePageAccessBodySchema, request.body);
     await pageAccess.setAccess(request.authUser!, entry, body.visibility, body.grants);
     // A page that became restricted leaves the repository (and the remote) with the next commit; one that was opened comes back.
     gitSync.noteActivity(entry.space);
     const role = await session.effectivePageRole(request.authUser!, entry);
-    recordAudit(request.authUser!.id, 'page.access', id, { visibility: body.visibility, grants: body.grants.length });
-    return pageAccess.getInfo(request.authUser!, entry, role!);
+    recordAudit(request.authUser!.id, 'page.access', id, { visibility: body.visibility, grants: body.grants.length, ...(lifts ? { reason: 'claimed page id' } : {}) });
+    // An instance administrator who lifted it need not be let in by the restrictions above the page.
+    if (!role) return { visibility: 'space', canManage: false, members: [], groups: [], inheritedFrom: [] };
+    return pageAccess.getInfo(request.authUser!, entry, role);
   });
 
   app.put('/api/pages/:id', async (request, reply) => {

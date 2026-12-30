@@ -255,6 +255,7 @@
     "revisionNotFound": "Essa versão não está mais no histórico.",
     "assetNotFound": "Arquivo não encontrado.",
     "trashItemNotFound": "Esse item não está mais na lixeira.",
+    "trashRestoreUnfinished": "A restauração deste item não foi concluída. Restaure-o primeiro.",
     "inviteInvalid": "Este convite não é mais válido — esgotado, revogado ou expirado.",
     "lastSpaceAdmin": "Este é o último administrador deste espaço — nomeie outro primeiro.",
     "lastInstanceAdmin": "Este é o último administrador ativo do Folio — nomeie outro primeiro.",
@@ -278,6 +279,7 @@
     "unavailable": "O servidor está temporariamente indisponível (pode estar sendo atualizado). Tente novamente em um minuto.",
     "pageSaving": "A página ainda está sendo salva. Tente novamente em instantes.",
     "spaceSettling": "O espaço ainda está se recuperando de uma sincronização git. Tente novamente em instantes.",
+    "spaceMergeLeft": "Uma mesclagem do Git interrompida deixou este espaço inacabado, por isso não é possível fazer isso agora. Peça a um administrador do espaço para escolher “Usar a versão do Git” no menu do espaço.",
     "tabOutOfDate": "Esta aba está desatualizada. Recarregue a página e tente novamente.",
     "status": {
       "badRequest": "O servidor rejeitou a solicitação: {{detail}}",
@@ -877,7 +879,7 @@
     "resetToRemote": {
       "menuLabel": "Usar a versão do Git",
       "confirmTitle": "Usar a versão do Git?",
-      "confirmBody": "As alterações locais que ainda não estão no Git serão substituídas pela versão do Git. Um backup do estado atual é mantido no servidor.",
+      "confirmBody": "As alterações locais que ainda não estão no Git serão substituídas pela versão do Git. Um backup do estado atual é mantido no servidor. Os arquivos ignorados pelo Git e os repositórios aninhados não ficam no backup.",
       "confirmButton": "Usar a versão do Git",
       "success": "Versão do Git aplicada — arquivos alterados: {{count}}",
       "failed": "Não foi possível usar a versão do Git"

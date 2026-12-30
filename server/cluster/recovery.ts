@@ -9,7 +9,7 @@ import { getPool } from '../db/pool.js';
 import { REPOS_DIR } from '../reposDir.js';
 import * as git from '../git.js';
 import * as gitRestricted from '../gitRestricted.js';
-import { lockFilesUnder, quarantineLock } from '../gitLocks.js';
+import { lockFilesUnder, noteRecoveryFailed, quarantineLock, recoveryBudget } from '../gitLocks.js';
 import * as storage from '../storage.js';
 import { clearSpaceAppearanceCache } from '../spaceAppearance.js';
 import * as gitSync from '../gitSync.js';
@@ -28,7 +28,7 @@ import type { AcquireContext } from './coordinator.js';
 import type { PodRegistry } from './registry.js';
 import { discardPendingRetries, reconcileInflightWritesOnAcquire } from './lateWrite.js';
 import { runSweeperOnce } from './sweeper.js';
-import { gitOk, runGit } from './gitExec.js';
+import { runGit } from './gitExec.js';
 
 export class AcquisitionAborted extends Error {
   constructor() {
@@ -38,9 +38,10 @@ export class AcquisitionAborted extends Error {
 
 /**
  * One space's git working tree made usable again: initialized if local and missing, stale locks moved aside (not deleted: a
- * remote kernel may still hold one), an interrupted merge aborted, parked restricted files put back.
+ * remote kernel may still hold one), an interrupted merge undone or finished, parked restricted files put back. `limit`: when
+ * it aborts, the merge is left for a later sync, so that one space does not hold the takeover of the others up.
  */
-export async function recoverSpaceGit(slug: string, ctx?: AcquireContext): Promise<{ initialized: boolean; locks: number; mergeAborted: boolean; restored: number; collisions: number }> {
+export async function recoverSpaceGit(slug: string, ctx?: AcquireContext, limit?: AbortSignal): Promise<{ initialized: boolean; locks: number; mergeAborted: boolean; restored: number; collisions: number }> {
   const check = () => {
     if (ctx && !ctx.isStillAcquiring()) throw new AcquisitionAborted();
   };
@@ -83,28 +84,42 @@ export async function recoverSpaceGit(slug: string, ctx?: AcquireContext): Promi
     // eslint-disable-next-line no-console
     console.warn(`[cluster] ${slug}: quarantined ${locks.length} stale git lock(s) under ${path.join(gitDir, 'folio-stale-locks')}`);
   }
-  let mergeAborted = false;
-  if (await fs.stat(path.join(gitDir, 'MERGE_HEAD')).then(() => true, (err) => {
-    if (err.code === 'ENOENT') return false;
-    throw err;
-  })) {
+  const left = (err: unknown): 'left' => {
     check();
-    mergeAborted = await gitOk(dir, ['merge', '--abort'], ctx?.signal);
-    if (!mergeAborted) {
-      check();
-      mergeAborted = await gitOk(dir, ['reset', '--merge'], ctx?.signal);
-    }
-    if (!mergeAborted) throw new Error(`[cluster] ${slug}: could not abort interrupted merge`);
+    ctx?.signal.throwIfAborted();
+    // eslint-disable-next-line no-console
+    console.error(`[cluster] ${slug}: an interrupted merge could not be settled:`, err);
+    return 'left';
+  };
+  const merge = await git.settleInterruptedMerge(dir, check, AbortSignal.any([ctx?.signal, limit].filter((s) => s !== undefined))).catch(left);
+  // The marker keeps this space from being scanned or committed, the others are served.
+  if (merge === 'left') {
+    await noteRecoveryFailed(dir).catch(() => undefined);
+    return { initialized: false, locks: locks.length, mergeAborted: false, restored: 0, collisions: 0 };
+  }
+  let mergeAborted = merge === 'undone';
+  // Without a marker (a merge of an older version, or a person's) MERGE_HEAD is all there is to go by.
+  if (merge === 'none' && (await git.readMergeHead(dir)) !== null) {
+    check();
+    await git.abortMerge(dir, ctx?.signal);
+    mergeAborted = true;
     // eslint-disable-next-line no-console
     console.warn(`[cluster] ${slug}: interrupted merge aborted`);
   }
   check();
-  const { restored, trackedCollisions } = await git.recoverHeld(dir, check);
+  const held = await git.recoverHeld(dir, check).catch((err) => {
+    if (merge === 'none') throw err;
+    return left(err); // the marker is still there
+  });
+  if (held === 'left') return { initialized: false, locks: locks.length, mergeAborted, restored: 0, collisions: 0 };
+  const { restored, trackedCollisions } = held;
   const heldRoot = await git.heldRootFor(dir);
   check();
   // One space's stuck file must not stop the acquisition: its scan keeps the old index, its sync reports the error.
   if (trackedCollisions.length > 0) await gitRestricted.settleCollisions(slug, dir, heldRoot, trackedCollisions).catch((err) => console.error(`[cluster] ${slug}: restricted files stay set aside:`, err));
   await removeEmptyDirs(heldRoot, check);
+  check();
+  await git.clearMergeMarker(dir).catch(left);
   return { initialized: false, locks: locks.length, mergeAborted, restored: restored.length, collisions: trackedCollisions.length };
 }
 
@@ -154,7 +169,8 @@ export async function acquireAllSpaces(ctx: AcquireContext, o: AcquireOptions): 
   await settlePendingRestores();
   check();
   // A broken Git recovery must stop acquisition. Only indexing errors are isolated per space.
-  for (const slug of slugs) await recoverSpaceGit(slug, ctx);
+  const budget = recoveryBudget();
+  for (const slug of slugs) await recoverSpaceGit(slug, ctx, budget());
   await runBootScan(slugs, async (slug) => {
     if (!ctx.isStillAcquiring()) return;
     await storage.scanSpaceForBoot(slug, { signal: ctx.signal });
@@ -163,6 +179,9 @@ export async function acquireAllSpaces(ctx: AcquireContext, o: AcquireOptions): 
   // Every service registered below must be rolled back immediately if a fence lands mid-await.
   try {
     o.registry.register('lateWrite.retries', discardPendingRetries);
+    // What an earlier leader saved while the database was failing, before a sync can change those files.
+    await collab.settleRoomSpool();
+    check();
     await gitSync.startPeriodicFetchForAllSpaces();
     o.registry.register('gitSync.timers', () => {
       gitSync.stopAllPeriodicFetch();

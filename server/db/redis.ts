@@ -5,6 +5,7 @@
  * the in-process mutex first; Redis adds the cross-process lock when it is
  * ready. A timeout or disconnect fails the call, never runs it unlocked.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
 import Redis from 'ioredis';
 import { getPauseWaitMs, isSpacePaused, requireWritableSpace, waitForWritableSpace, withSpaceWrite } from '../spaceWrites.js';
@@ -159,13 +160,86 @@ export async function withGitSpaceLock<T>(space: string, fn: () => Promise<T>, o
 
 const RENEW_SCRIPT = `if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("pexpire", KEYS[1], ARGV[2]) else return 0 end`;
 
+interface AdvisoryLock {
+  redis: Redis;
+  key: string;
+  token: string;
+  ttlMs: number;
+  /** Redis no longer has our token (expired, taken by another process) or did not say in time: nothing more may start under the lock. */
+  lost: boolean;
+  /** The call that took the lock and the nested ones running or waiting under it: the last to end gives the key back. */
+  holders: number;
+  /** The call that took the lock is done: a timer or task it left behind takes a lock of its own. */
+  closing: boolean;
+  released: boolean;
+  renew?: NodeJS.Timeout;
+}
+
+// The Redis locks held by the callers of the running code: settling under a space lock takes the git lock, on the same key.
+const heldAdvisoryLocks = new AsyncLocalStorage<ReadonlyMap<string, AdvisoryLock>>();
+
+/** The reply, or undefined when it takes longer than `ms`. */
+async function replyWithin<T>(request: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), Math.max(0, ms));
+  });
+  return Promise.race([request, expired]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Renews `lock` if Redis still has our token; anything else marks it lost: no connection, no answer within `ms`, or one
+ * this process read so late that the renewed key may be gone again. The timer goes on renewing a lost lock, because the
+ * work that started under it still runs; a key another process took is left alone.
+ */
+async function renewOnce(lock: AdvisoryLock, ms: number): Promise<void> {
+  const started = performance.now();
+  // Sent without a connection too: ioredis queues it, and a reconnection before the TTL ends can still renew the key.
+  const request = lock.redis.eval(RENEW_SCRIPT, 1, lock.key, lock.token, lock.ttlMs).catch(() => undefined);
+  const reply = isRedisReady() ? await replyWithin(request, ms) : undefined;
+  if (reply !== 1 || performance.now() - started >= ms) lock.lost = true;
+}
+
+/** Whether more work may start under `lock`: once lost, never again. */
+async function confirmHeld(lock: AdvisoryLock, ms: number): Promise<boolean> {
+  if (!lock.lost) await renewOnce(lock, ms);
+  return !lock.lost && !lock.released;
+}
+
+/** One holder of `lock` is done; the last one stops the renewals and gives the key back. */
+async function releaseHolder(lock: AdvisoryLock, waitMs: number): Promise<void> {
+  lock.holders -= 1;
+  if (lock.holders > 0) return;
+  lock.released = true;
+  clearInterval(lock.renew);
+  // Bounds the wait only. During a reconnection ioredis queues the script: it may run on a later one, or be dropped once
+  // maxRetriesPerRequest (1) is exceeded, which depends on the parity of retryAttempts. The TTL then ends the key.
+  const releaseBudgetMs = Math.min(waitMs > 0 ? waitMs : 1_000, lock.ttlMs, 1_000);
+  await replyWithin(lock.redis.eval(RELEASE_SCRIPT, 1, lock.key, lock.token).catch(() => undefined), releaseBudgetMs);
+}
+
 async function advisoryLock<T>(space: string, fn: () => Promise<T>, options: SpaceLockOptions): Promise<T> {
   const ttlMs = options.ttlMs ?? 10_000;
   const waitMs = options.waitMs ?? 5_000;
 
   // Hot standby: the PostgreSQL instance lease already makes this pod the only writer; a killed leader's 10 s Redis
   // key would otherwise block the takeover when the lease TTL is shorter. The local mutexes above still serialize.
-  if (isClusterMode() || !isRedisReady()) return fn();
+  if (isClusterMode()) return fn();
+  const outer = heldAdvisoryLocks.getStore();
+  const outerLock = outer?.get(space);
+  // Before asking whether Redis is there: a chain that took the lock in Redis does not go on without it.
+  if (outerLock && !outerLock.closing && !outerLock.released) {
+    // Counted before the first await: the call that took the lock may end while Redis is being asked.
+    outerLock.holders += 1;
+    try {
+      const confirmBudgetMs = Math.min(waitMs > 0 ? waitMs : 1_000, outerLock.ttlMs);
+      if (!(await confirmHeld(outerLock, confirmBudgetMs))) throw pageSaving();
+      return await fn();
+    } finally {
+      await releaseHolder(outerLock, waitMs);
+    }
+  }
+  if (!isRedisReady()) return fn();
 
   const redis = getRedis();
   const key = `folio:lock:space:${space}`;
@@ -181,11 +255,7 @@ async function advisoryLock<T>(space: string, fn: () => Promise<T>, options: Spa
       const started = Date.now();
       const until = Math.min(deadline, started + ttlMs);
       const request = redis.set(key, token, 'PX', ttlMs, 'NX');
-      let timer: NodeJS.Timeout | undefined;
-      const expired = new Promise<undefined>((resolve) => {
-        timer = setTimeout(() => resolve(undefined), Math.max(0, until - started));
-      });
-      const reply = await Promise.race([request, expired]).finally(() => clearTimeout(timer));
+      const reply = await replyWithin(request, until - started);
       if (reply === undefined || Date.now() >= started + ttlMs || (waitMs > 0 && Date.now() >= deadline)) {
         // A delayed SET can succeed after the caller has left. Only release our own token.
         void request.then((result) => {
@@ -207,15 +277,17 @@ async function advisoryLock<T>(space: string, fn: () => Promise<T>, options: Spa
 
   if (!acquired) throw pageSaving();
 
-  const renew = setInterval(() => {
-    void redis.eval(RENEW_SCRIPT, 1, key, token, ttlMs).catch(() => undefined);
+  const lock: AdvisoryLock = { redis, key, token, ttlMs, lost: false, holders: 1, closing: false, released: false };
+  lock.renew = setInterval(() => {
+    void renewOnce(lock, ttlMs);
   }, Math.max(1, Math.floor(ttlMs / 3)));
-  renew.unref();
+  lock.renew.unref();
 
   try {
-    return await fn();
+    return await heldAdvisoryLocks.run(new Map([...(outer ?? []), [space, lock]]), fn);
   } finally {
-    clearInterval(renew);
-    await redis.eval(RELEASE_SCRIPT, 1, key, token).catch(() => {});
+    // Never waits for the nested work left running: it may itself be waiting for the local lock this caller holds.
+    lock.closing = true;
+    await releaseHolder(lock, waitMs);
   }
 }

@@ -247,6 +247,7 @@
     "revisionNotFound": "Diese Version ist nicht mehr im Verlauf.",
     "assetNotFound": "Datei nicht gefunden.",
     "trashItemNotFound": "Dieses Element liegt nicht mehr im Papierkorb.",
+    "trashRestoreUnfinished": "Die Wiederherstellung dieses Elements ist nicht abgeschlossen. Stelle es zuerst wieder her.",
     "inviteInvalid": "Diese Einladung ist nicht mehr gültig – aufgebraucht, widerrufen oder abgelaufen.",
     "lastSpaceAdmin": "Das ist der letzte Admin dieses Bereichs – ernenne zuerst einen weiteren.",
     "lastInstanceAdmin": "Das ist der letzte aktive Instanz-Admin – ernenne zuerst einen weiteren.",
@@ -270,6 +271,7 @@
     "unavailable": "Der Server ist vorübergehend nicht erreichbar (vielleicht wird er gerade aktualisiert). Versuche es in einer Minute erneut.",
     "pageSaving": "Die Seite wird noch gespeichert. Versuche es gleich noch einmal.",
     "spaceSettling": "Der Bereich erholt sich noch von einer Git-Synchronisierung. Versuchen Sie es gleich erneut.",
+    "spaceMergeLeft": "Ein unterbrochener Git-Merge hat diesen Bereich unfertig hinterlassen, deshalb ist das jetzt nicht möglich. Bitten Sie einen Administrator des Bereichs, im Menü des Bereichs „Version aus Git übernehmen“ zu wählen.",
     "tabOutOfDate": "Dieser Tab ist veraltet. Lade die Seite neu und versuche es erneut.",
     "status": {
       "badRequest": "Der Server hat die Anfrage abgelehnt: {{detail}}",
@@ -867,7 +869,7 @@
     "resetToRemote": {
       "menuLabel": "Version aus Git übernehmen",
       "confirmTitle": "Version aus Git übernehmen?",
-      "confirmBody": "Lokale Änderungen, die noch nicht im Remote-Repository sind, werden durch die Version von dort ersetzt. Eine Sicherung des aktuellen Stands bleibt auf dem Server erhalten.",
+      "confirmBody": "Lokale Änderungen, die noch nicht im Remote-Repository sind, werden durch die Version von dort ersetzt. Eine Sicherung des aktuellen Stands bleibt auf dem Server erhalten. Von Git ignorierte Dateien und verschachtelte Repositorys sind nicht in der Sicherung.",
       "confirmButton": "Version aus Git übernehmen",
       "success": "Version aus Git übernommen – geänderte Dateien: {{count}}",
       "failed": "Die Version aus Git konnte nicht übernommen werden"

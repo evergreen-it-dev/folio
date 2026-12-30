@@ -184,6 +184,11 @@ function lastPrefixSql(column: string): string {
               ELSE regexp_replace(${column}, '([.]excalidraw[.]svg|[.]table[.]md|[.]form[.]md|[.][^./]+)$', '', 'i') || '/' END)`;
 }
 
+/** The folder a rule (`page_access` row `rule`) closes: `prefix`, or NULL for one that closes its page only (migration 092). */
+export function rulePrefixSql(rule: string, prefix: string): string {
+  return `(CASE WHEN ${rule}.page_only THEN NULL ELSE ${prefix} END)`;
+}
+
 /**
  * A SELECT of every restriction and the place it closes: `(page_id, owner_id,
  * indexed, space_slug, title, path, prefix)`, `prefix` as in childPrefixSql. A
@@ -201,11 +206,11 @@ export function restrictedPlacesSql(over?: string): string {
   const mayClose = over ? `
          AND (rp_a.last_path IS NULL OR starts_with(${over}, split_part(rp_a.last_path, '.', 1)) OR rp_a.last_path LIKE '%/index.%' OR rp_a.last_path LIKE '%/README.%')` : '';
   // Two branches of plain joins: one LEFT JOIN with an OR hides the row counts from the planner, and the page lists get slow.
-  return `SELECT rp_a.page_id, rp_a.owner_id, true AS indexed, rp_p.space_slug, rp_p.title, rp_p.path, ${childPrefixSql('rp_p')} AS prefix
+  return `SELECT rp_a.page_id, rp_a.owner_id, true AS indexed, rp_p.space_slug, rp_p.title, rp_p.path, ${rulePrefixSql('rp_a', childPrefixSql('rp_p'))} AS prefix
         FROM page_access rp_a
         JOIN pages_index rp_p ON rp_p.id = rp_a.page_id${mayClose}
       UNION ALL
-      SELECT rp_a.page_id, rp_a.owner_id, false, rp_a.space_slug, regexp_replace(rp_a.last_path, '^.*/', ''), rp_a.last_path, ${lastPrefixSql('rp_a.last_path')}
+      SELECT rp_a.page_id, rp_a.owner_id, false, rp_a.space_slug, regexp_replace(rp_a.last_path, '^.*/', ''), rp_a.last_path, ${rulePrefixSql('rp_a', lastPrefixSql('rp_a.last_path'))}
         FROM page_access rp_a
        WHERE NOT EXISTS (SELECT 1 FROM pages_index rp_p WHERE rp_p.id = rp_a.page_id)
          AND NOT EXISTS (SELECT 1 FROM pages_index rp_h WHERE rp_h.space_slug = rp_a.space_slug AND rp_h.path = rp_a.last_path)${mayClose}`;

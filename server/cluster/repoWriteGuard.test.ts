@@ -19,6 +19,7 @@ const ALLOWLIST: Array<{ file: string; why: string; only?: RegExp }> = [
   { file: 'trash/restoring.ts', why: 'the moves of an interrupted restore, split out of trash/service.ts: same reason' },
   { file: 'artifact/bundle.ts', why: 'temp staging directory and orphan temp cleanup only; the swap is replaceRepoDir' },
   { file: 'storage.ts', why: 'legacy data/spaces migration at boot, and cleanup of a space whose creation failed', only: /fs\.rename\(from, to\)|fs\.rm\(repoDir\(slug\)/ },
+  { file: 'roomSpool.ts', why: 'data/room-spool, beside data/repos; the module checks the lease itself' },
   { file: 'gitCredentials.ts', why: 'data/system (the token file of 0.4.17 and older), never a space repository' },
   { file: 'assistant/codexHome.ts', why: 'Codex run directories outside data/repos' },
   { file: 'assistant/cursorCliConfig.ts', why: 'Cursor CLI config file outside data/repos' },

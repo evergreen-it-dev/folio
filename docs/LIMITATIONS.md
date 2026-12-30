@@ -126,6 +126,23 @@ what is not there.
    characters), and in a very long page (roughly past 16 000 characters) a
    run of characters may not be found.
 
+   Thai is searched as a substring too. A short word also matches inside a
+   longer one (ชา, "tea", finds ชาว, "people"), and spelling must match
+   exactly, tone marks included; MAIYAMOK (ๆ) and PAIYANNOI (ฯ) are ordinary
+   characters of the word you type. Thai digits form whole words, as Latin
+   digits do. A word is found wherever it stands in a long page, but agent
+   search may miss it in its supplementary hits and section hints, and such a
+   page may rank lower. Other scripts written without spaces, such as Lao,
+   Khmer and Burmese, keep the old limit: a whole run is one index term, so a
+   word inside it is not found.
+
+   A snippet is made from the part of a page around the first place a typed word
+   or phrase stands (4,000 characters for CJK and Thai queries, 32,000 for
+   others), and marks only the first eight units of a long phrase. A query of
+   many CJK or Thai words is ranked by its first ones; all of them still have to
+   match. A page with very many different terms can be indexed only by the start
+   of its text (100,000 bytes), or by its title.
+
    **Agent search** can supplement one or two strict hits only for queries
    made up of at least two distinct ordinary words. If nothing matches,
    it can also relax a single word or the ordinary words in a filtered
@@ -140,9 +157,9 @@ what is not there.
    Agent search splits unspaced text into words where the runtime can
    identify them. Each CJK word still requires adjacent characters. It
    can shorten a run of Hangul syllables to match different endings.
-   Quoted phrases stay intact. Other scripts, such as Thai, can have a
-   whole sentence stored as one index term. Query segmentation alone
-   cannot find arbitrary words inside that term.
+   Quoted phrases stay intact. In Lao, Khmer, Burmese and other scripts
+   not listed above a whole sentence can be one index term; splitting the
+   query alone cannot find arbitrary words inside it.
    If no visible indexed match exists for an identifier containing
    `-`, `.`, `_` or `/` (5–128 characters), relaxed search also looks
    for literal text inside paths. It checks up to three identifiers in
@@ -152,7 +169,7 @@ what is not there.
    term for a section hint. A longer path can match without a hint.
    Agent queries over 1,000 characters or 96 text units (words and numbers
    in the search text, phrases and exclusions, counting CJK runs character
-   by character) are searched strictly only. The parser keeps up to 24 terms
+   by character and Thai runs letter by letter) are searched strictly only. The parser keeps up to 24 terms
    per category.
 
    `search_pages` looks for section hints in the first ten document hits,

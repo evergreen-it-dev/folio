@@ -15,7 +15,9 @@ import { query, queryOne } from './db/pool.js';
 import { setUpTestSchema, deleteTestSpace } from './db/testSchema.js';
 import * as gitSync from './gitSync.js';
 import * as pageAccess from './pageAccess.js';
+import * as propsSidecar from './propsSidecar.js';
 import * as storage from './storage.js';
+import { parserSafe } from './searchText.js';
 import * as service from './trash/service.js';
 import { __setTrashRootForTests } from './trash/paths.js';
 
@@ -542,6 +544,216 @@ describe('nothing below a restricted page is open between index writes', { timeo
     expect([...seen]).toEqual([]);
     expect((await storage.requireEntry(root.id)).relPath).toBe('zz.md');
     await expectClosed(space, 3);
+  });
+
+  /**
+   * A full scan of `other` that has passed its start and has not listed a folder yet. `finish` lets it go on and says
+   * what the member could read after any of its writes.
+   */
+  async function startedScan(other: string): Promise<() => Promise<string[]>> {
+    const real = propsSidecar.listSidecars;
+    let go!: () => void;
+    const gate = new Promise<void>((resolve) => { go = resolve; });
+    let scan!: Promise<unknown>;
+    await new Promise<void>((started) => {
+      vi.spyOn(propsSidecar, 'listSidecars').mockImplementationOnce(async (...args) => {
+        started();
+        await gate;
+        return real(...args);
+      });
+      scan = storage.scanSpace(other);
+    });
+    return async () => {
+      const seen = watch(other);
+      go();
+      await scan;
+      return [...seen, ...(await leaks(other))];
+    };
+  }
+
+  /** The restricted page to copy, and how many pages with the secret the copy has. */
+  const SOURCES: Record<string, (space: string) => Promise<{ id: string; pages: number }>> = {
+    'a page with its children': async (space) => ({ id: (await subtree(space)).root.id, pages: 3 }),
+    'a folder page': async (space) => {
+      const put = async (rel: string, id: string) => {
+        await fs.mkdir(path.dirname(path.join(storage.getSpaceDir(space), rel)), { recursive: true });
+        await fs.writeFile(path.join(storage.getSpaceDir(space), rel), `---\nid: ${id}-${space}\n---\n# ${id}\n\nTOPSECRET\n`);
+      };
+      await put('box/index.md', 'box');
+      await put('box/a.md', 'a');
+      await put('box/sub/x.md', 'x');
+      await storage.scanSpace(space);
+      await restrict(`box-${space}`);
+      return { id: `box-${space}`, pages: 3 };
+    },
+    'a page closed only by the one above': async (space) => {
+      const { inner } = await subtree(space);
+      return { id: inner.id, pages: 2 };
+    },
+  };
+
+  it.each(Object.keys(SOURCES).flatMap((what) => [[what, 'runs', false], [what, 'stopped', false], [what, 'runs', true], [what, 'stopped', true]] as const))(
+    'a full scan that began before a copy finds its files closed: %s, the copy %s, light footprint %s',
+    async (what, state, light) => {
+      const space = await makeSpace();
+      const { id, pages } = await SOURCES[what](space);
+      const other = await makeSpace();
+      if (light) await storage.setSpaceScanSettings(other, { lightFootprint: true });
+      const finish = await startedScan(other);
+      const real = lateWrite.copyRepoPath;
+      let seen: string[] | undefined;
+      vi.spyOn(lateWrite, 'copyRepoPath').mockImplementation(async (from, to, opts) => {
+        await real(from, to, opts);
+        // The files are there, under the ids of the source.
+        if (!seen) seen = await finish();
+        if (state === 'stopped') throw new Error('stopped');
+      });
+      const copy = storage.copyPage(id, other, '', undefined, true, await scopeFor(id));
+      if (state === 'stopped') await expect(copy).rejects.toThrow('stopped');
+      else await copy.catch(() => undefined);
+      expect(seen).toEqual([]);
+      await expectClosed(other, pages);
+      vi.restoreAllMocks();
+      await storage.scanSpace(other);
+      await expectClosed(other, pages);
+      expect(await holdsIn(other)).toEqual([]);
+    },
+  );
+
+  /** A text whose search vector PostgreSQL refuses at the usual length: distinct addresses, then distinct Thai letters with marks. */
+  function tooLongForTheIndex(): string {
+    const letter = (n: number) => String.fromCharCode(97 + (n % 26));
+    const lines = Array.from({ length: 20_000 }, (_, i) => `${letter(i)}${letter(i / 26)}.${letter(i / 676)}b/${letter(i / 26)}${letter(i)}${letter(i / 676)}\n`).join('');
+    const marks = [0x0e31, 0x0e34, 0x0e35, 0x0e36, 0x0e37, 0x0e38, 0x0e39, 0x0e47, 0x0e48, 0x0e49, 0x0e4a, 0x0e4b, 0x0e4c, 0x0e4e].map((c) => String.fromCharCode(c));
+    let tails = [''];
+    const units: string[] = [];
+    for (let n = 0; n < 3; n++) {
+      tails = tails.flatMap((tail) => marks.map((mark) => tail + mark));
+      for (const tail of tails) for (let c = 0; c < 46; c++) units.push(String.fromCharCode(0x0e01 + c) + tail);
+    }
+    return `# Heavy\n\nTOPSECRET beginning\n\n${lines}${units.join('')}`;
+  }
+
+  it.each(['meets a full scan and stops', 'completes', 'is deleted and restored'] as const)('a restricted page too long for the index is indexed shortened, and closed from the first moment: the copy %s', async (what) => {
+    const space = await makeSpace();
+    const { id } = await storage.createPage({ space, parentPath: '', title: 'Heavy', kind: 'doc' });
+    await storage.writeDocBody(id, tooLongForTheIndex());
+    const { body } = await storage.requireEntry(id);
+    await expect(query(`SELECT to_tsvector('simple', ${parserSafe('unaccent(folio_cjk_split($1))')})`, [storage.capForTsvector(body!)])).rejects.toMatchObject({ code: '54000' });
+    await restrict(id);
+    const other = await makeSpace();
+    let seen: string[] = [];
+    if (what === 'meets a full scan and stops') {
+      const finish = await startedScan(other);
+      const real = propsSidecar.usesSidecar;
+      // The first thing a copy does after its file is written.
+      let stopped = false;
+      vi.spyOn(propsSidecar, 'usesSidecar').mockImplementation((kind) => {
+        if (stopped) return real(kind);
+        stopped = true;
+        throw new Error('stopped');
+      });
+      await expect(storage.copyPage(id, other, '', undefined, true, await scopeFor(id))).rejects.toThrow('stopped');
+      seen = await finish();
+    } else {
+      const watched = watch(other);
+      const copy = await storage.copyPage(id, other, '', undefined, true, await scopeFor(id));
+      if (what === 'is deleted and restored') await service.restoreTrashItem(owner, await trash(copy.id), false);
+      seen = [...watched];
+    }
+    expect(seen).toEqual([]);
+    await expectClosed(other, 1);
+    const rows = await query<{ id: string; start: boolean; whole: boolean; rules: number }>(
+      `SELECT p.id, p.tsv @@ to_tsquery('simple', 'beginning') AS start, btrim(p.plain_text, E' \\n') = btrim(s.plain_text, E' \\n') AS whole,
+              (SELECT count(*)::int FROM page_access a WHERE a.page_id = p.id AND a.owner_id = $3) AS rules
+         FROM pages_index p, pages_index s WHERE p.space_slug = $1 AND p.path = 'heavy.md' AND s.id = $2`,
+      [other, id, owner.id],
+    );
+    expect(rows).toMatchObject([{ start: true, whole: true, rules: 1 }]);
+    await storage.scanSpace(other);
+    expect(await holdsIn(other)).toEqual([]);
+    await expectClosed(other, 1);
+  });
+
+  it('a scan of the copied folder alone finds the files closed too', async () => {
+    const space = await makeSpace();
+    const { root } = await subtree(space);
+    const other = await makeSpace();
+    const real = lateWrite.copyRepoPath;
+    vi.spyOn(lateWrite, 'copyRepoPath').mockImplementation(async (from, to, opts) => {
+      await real(from, to, opts);
+      await storage.scanPaths(other, { files: ['vault.md'], dirs: ['vault'] });
+      throw new Error('stopped');
+    });
+    const seen = watch(other);
+    await expect(storage.copyPage(root.id, other, '', undefined, true, await scopeFor(root.id))).rejects.toThrow('stopped');
+    expect([...seen]).toEqual([]);
+    await expectClosed(other, 3);
+  });
+
+  it('a copy lands where the index still has a page that is gone from the disk: closed', async () => {
+    const space = await makeSpace();
+    const { inner } = await subtree(space);
+    const other = await makeSpace();
+    await doc(other, '', 'Inner');
+    await fs.rm(path.join(storage.getSpaceDir(other), 'inner.md'));
+    await storage.copyPage(inner.id, other, '', undefined, true, await scopeFor(inner.id)).catch(() => undefined);
+    expect(await leaks(other)).toEqual([]);
+    await storage.scanSpace(other);
+    expect(await leaks(other)).toEqual([]);
+  });
+
+  it('a page that is in the index already, open, at a place a stopped copy closed is closed by the next full scan', async () => {
+    const other = await makeSpace();
+    await fs.writeFile(path.join(storage.getSpaceDir(other), 'vault.md'), '# Vault\n\nTOPSECRET\n');
+    await storage.scanSpace(other);
+    expect(await leaks(other)).toEqual(['vault.md']);
+    // As an earlier version left it: the row came before the rule was looked at, and the file has not changed since.
+    await hold(other, 'vault.md', `earlier${count}`);
+    await storage.scanSpace(other);
+    const id = await storage.getEntryIdByExactPath(other, 'vault.md');
+    expect(await query('SELECT owner_id FROM page_access WHERE page_id = $1', [id])).toEqual([{ owner_id: member.id }]);
+    expect(await holdsIn(other)).toEqual([]);
+  });
+
+  it('the rule of a stopped copy is dropped when the page it was given to has been opened', async () => {
+    const other = await makeSpace();
+    const token = `opened${count}`;
+    await hold(other, 'vault.md', token);
+    await fs.writeFile(path.join(storage.getSpaceDir(other), 'vault.md'), '# Vault\n\nTOPSECRET\n');
+    const release = await storage.lockCopy(token);
+    await storage.scanSpace(other).finally(release);
+    await query('DELETE FROM page_access WHERE page_id = $1', [await storage.getEntryIdByExactPath(other, 'vault.md')]);
+    await storage.scanSpace(other);
+    expect(await holdsIn(other)).toEqual([]);
+    expect(await leaks(other)).toEqual(['vault.md']);
+  });
+
+  it('a restriction the owner removed from such a page does not come back while the copy seems to run', async () => {
+    const other = await makeSpace();
+    const token = `lifted${count}`;
+    await hold(other, 'vault.md', token);
+    await fs.writeFile(path.join(storage.getSpaceDir(other), 'vault.md'), '# Vault\n\nTOPSECRET\n');
+    const release = await storage.lockCopy(token);
+    try {
+      await storage.scanSpace(other);
+      const id = (await storage.getEntryIdByExactPath(other, 'vault.md'))!;
+      expect(await query('SELECT 1 FROM page_access WHERE page_id = $1', [id])).toHaveLength(1);
+      await query('DELETE FROM page_access WHERE page_id = $1', [id]);
+      await fs.appendFile(path.join(storage.getSpaceDir(other), 'vault.md'), 'more\n');
+      await storage.scanPaths(other, { files: ['vault.md'] });
+      await storage.scanSpace(other);
+      expect(await query('SELECT 1 FROM page_access WHERE page_id = $1', [id])).toEqual([]);
+      // Another page at that place is not the one that was opened.
+      await fs.writeFile(path.join(storage.getSpaceDir(other), 'vault.md'), `---\nid: next-${other}\n---\n# Next\n\nTOPSECRET\n`);
+      await query('DELETE FROM pages_index WHERE id = $1', [id]);
+      await storage.scanSpace(other);
+      expect(await query('SELECT 1 FROM page_access WHERE page_id = $1', [`next-${other}`])).toHaveLength(1);
+    } finally {
+      await release();
+    }
+    await storage.scanSpace(other);
+    expect(await holdsIn(other)).toEqual([]);
   });
 });
 

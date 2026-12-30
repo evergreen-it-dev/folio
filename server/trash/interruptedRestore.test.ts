@@ -13,13 +13,17 @@ import * as path from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { User } from '../../shared/contracts.js';
+import { registerRepoWriteHook } from '../atomicWrite.js';
 import * as authStore from '../auth/store.js';
 import * as session from '../auth/session.js';
+import { parseClusterConfig, type ClusterMode } from '../cluster/config.js';
+import * as cluster from '../cluster/index.js';
+import { installRepoWriteHook } from '../cluster/lateWrite.js';
 import { PodRegistry } from '../cluster/registry.js';
 import { acquireAllSpaces } from '../cluster/recovery.js';
 import { query, queryOne } from '../db/pool.js';
 import { allowDelete, deleteTestSpace, setUpTestSchema } from '../db/testSchema.js';
-import { requireUnindexedFileAccess } from '../fileAccess.js';
+import { requireUnindexedFileAccess, userMayReadFile } from '../fileAccess.js';
 import * as git from '../git.js';
 import * as gitSync from '../gitSync.js';
 import * as spaceFiles from '../spaceFiles.js';
@@ -318,6 +322,257 @@ describe('an interrupted restore keeps the access rules', { timeout: 30_000 }, (
     expect(await rowOf(item)).toBeDefined();
     expect(await ruleOf(page.id)).toBeDefined();
     expect(await exists(inSpace(space, page.relPath))).toBe(true);
+  });
+
+  /** A restore stopped before anything moved: its rules and its marker are committed, its files are still in the trash. */
+  async function stopBeforeMove(): Promise<{ space: string; page: storage.PageIndexEntry; item: string; file: string }> {
+    const space = await makeSpace();
+    const page = await doc(space, '', 'Not moved yet');
+    await restrict(page.id);
+    const item = await trashPage(page.id);
+    sim.onRename = (from) => (fromTrash(from) ? 'before' : undefined);
+    await restoreAndStop(item);
+    const row = (await rowOf(item)) as { trash_path: string; restoring: unknown };
+    expect(row.restoring).toMatchObject({ rules: [{ pageId: page.id }] });
+    return { space, page, item, file: path.join(trashRoot, row.trash_path) };
+  }
+
+  async function sweepByRetention(item: string): Promise<void> {
+    await query(`UPDATE trash_items SET deleted_at = now() - interval '30 days' WHERE id = $1`, [item]);
+    await query('INSERT INTO trash_settings (id, retention_days) VALUES (1, 7) ON CONFLICT (id) DO UPDATE SET retention_days = 7');
+    try {
+      await service.listTrash(owner, false);
+    } finally {
+      await query('UPDATE trash_settings SET retention_days = NULL WHERE id = 1');
+    }
+  }
+
+  it.each<[string, (item: string, space: string) => Promise<void>]>([
+    ['one by one', (item) => expect(service.purgeTrashItem(owner, item, false)).rejects.toMatchObject({ status: 409 })],
+    ['with "empty the trash"', async (_item, space) => expect(await service.emptyTrash(owner, false, space)).toEqual({ removed: 0 })],
+    ['by the retention period', sweepByRetention],
+  ])('h) an item whose restore stopped before its files moved is not purged %s, and restores afterwards', async (_way, purge) => {
+    const { space, page, item, file } = await stopBeforeMove();
+
+    await purge(item, space);
+
+    expect(await rowOf(item)).toMatchObject({ restoring: { rules: [{ pageId: page.id }] } });
+    expect(await ruleOf(page.id)).toBeDefined();
+    expect(await exists(file)).toBe(true);
+    await service.restoreTrashItem(owner, item, false);
+    expect(await roles(page.id)).toEqual(RESTRICTED);
+  });
+
+  it('h) purging a deleted space leaves a page item whose restore stopped before its files moved', async () => {
+    const { space, item, file } = await stopBeforeMove();
+    const { restoring } = (await rowOf(item)) as { restoring: unknown };
+    const spaceItem = await trashSpace(space);
+    // Not a state a stopped process leaves: the deletion of the space settled the restore. The marker is written directly, to test the guard of purgeDeletedSpaceLeftovers.
+    await query('UPDATE trash_items SET restoring = $2::jsonb WHERE id = $1', [item, JSON.stringify(restoring)]);
+
+    await service.purgeTrashItem(owner, spaceItem, false);
+
+    expect(await rowOf(spaceItem)).toBeUndefined();
+    expect(await rowOf(item)).toBeDefined();
+    expect(await exists(file)).toBe(true);
+  });
+
+  /** A restore of box/plan.md stopped before its children folder moved, whose moved file is lost since. `at` = the four places its content can be. */
+  async function loseMovedFile(before?: (item: string, space: string, plan: storage.PageIndexEntry) => Promise<void>) {
+    const space = await makeSpace();
+    await doc(space, '', 'Box');
+    const plan = await doc(space, 'box', 'Plan');
+    const child = await doc(space, 'box/plan', 'Child');
+    await restrict(plan.id);
+    await restrict(child.id);
+    const item = await trashPage(plan.id);
+    await before?.(item, space, plan);
+    sim.onRename = (from) => (fromTrash(from) ? 'after' : undefined);
+    await restoreAndStop(item);
+    const row = (await rowOf(item)) as { trash_path: string; restoring: { item: string; inserted: string[]; childDir: { from: string; to: string } } };
+    const { childDir, inserted } = row.restoring;
+    const at = {
+      trash: path.join(trashRoot, row.trash_path),
+      moved: path.join(storage.REPOS_DIR, row.restoring.item),
+      childrenInTrash: path.join(trashRoot, childDir.from),
+      childrenMoved: path.join(storage.REPOS_DIR, childDir.to),
+    };
+    await fs.rm(at.moved);
+    return { space, plan, child, item, inserted, at };
+  }
+
+  it('h) an item gone from everywhere is purged with the rules its restore inserted, except that of a page indexed meanwhile', async () => {
+    // Another page holds the id of the plan, so its rule waits under a placeholder.
+    const { space, child, item, inserted, at } = await loseMovedFile((id, slug, plan) => tookId(id, slug, 'copy.md', plan.id));
+    await fs.rm(at.childrenInTrash, { recursive: true });
+    await withId(space, 'live.md', child.id);
+    const placeholder = inserted.find((id) => id.startsWith('restoring-'))!;
+    expect(inserted.sort()).toEqual([child.id, placeholder].sort());
+    expect(await ruleOf(placeholder)).toBeDefined();
+
+    await expect(service.purgeTrashItem(owner, item, false)).resolves.toEqual({ ok: true });
+
+    expect(await rowOf(item)).toBeUndefined();
+    expect(await ruleOf(placeholder)).toBeUndefined();
+    expect(await roles(child.id)).toEqual(RESTRICTED);
+  });
+
+  it('h) purging a deleted space takes a page item gone from everywhere along and frees the slug', async () => {
+    const { space, item, at } = await loseMovedFile();
+    await fs.rm(at.childrenInTrash, { recursive: true });
+    const spaceItem = await trashSpace(space);
+    expect(await rowOf(item)).toMatchObject({ restoring: { version: 1 } });
+
+    await service.purgeTrashItem(owner, spaceItem, false);
+
+    expect(await rowOf(item)).toBeUndefined();
+    expect(await storage.isSpaceSlugTaken(space)).toBe(false);
+  });
+
+  it('h) an item whose moved file is lost and whose children are still in the trash is purged only when asked for by itself', async () => {
+    // Another page holds the id of the plan, so its rule waits under a placeholder only the marker names.
+    const { space, child, item, inserted, at } = await loseMovedFile((id, slug, plan) => tookId(id, slug, 'copy.md', plan.id));
+    expect(inserted).toHaveLength(2);
+    await expect(service.restoreTrashItem(owner, item, false)).rejects.toMatchObject({ status: 404 });
+
+    expect(await service.emptyTrash(owner, false, space)).toEqual({ removed: 0 });
+    await sweepByRetention(item);
+    expect(await rowOf(item)).toBeDefined();
+    expect(await ruleOf(child.id)).toBeDefined();
+    expect(await exists(at.childrenInTrash)).toBe(true);
+
+    await expect(service.purgeTrashItem(owner, item, false)).resolves.toEqual({ ok: true });
+
+    expect(await rowOf(item)).toBeUndefined();
+    expect(await exists(at.childrenInTrash)).toBe(false);
+    for (const id of inserted) expect(await ruleOf(id)).toBeUndefined();
+  });
+
+  it('h) purging a deleted space keeps such an item; purging the item by itself then frees the slug', async () => {
+    const { space, item, inserted, at } = await loseMovedFile();
+    const spaceItem = await trashSpace(space);
+
+    await service.purgeTrashItem(owner, spaceItem, false);
+
+    expect(await rowOf(spaceItem)).toBeUndefined();
+    expect(await rowOf(item)).toBeDefined();
+    expect(await exists(at.childrenInTrash)).toBe(true);
+    expect(await storage.isSpaceSlugTaken(space)).toBe(true);
+
+    await expect(service.purgeTrashItem({ ...owner, isAdmin: true }, item, false)).resolves.toEqual({ ok: true });
+
+    expect(await rowOf(item)).toBeUndefined();
+    expect(await exists(at.childrenInTrash)).toBe(false);
+    for (const id of inserted) expect(await ruleOf(id)).toBeUndefined();
+    expect(await storage.isSpaceSlugTaken(space)).toBe(false);
+  });
+
+  /** `loseMovedFile` with its children still in the trash, then `change`. */
+  const stuckThen = (change: (lost: Awaited<ReturnType<typeof loseMovedFile>>) => Promise<unknown>) => async () => {
+    const lost = await loseMovedFile();
+    await change(lost);
+    expect(await exists(lost.at.childrenInTrash)).toBe(true);
+    return lost;
+  };
+
+  it.each<[string, () => Promise<{ space: string; item: string }>]>([
+    ['its children are in the trash and its main file is back there', stuckThen(({ at }) => fs.writeFile(at.trash, '# Plan\n'))],
+    ['its children are in the trash and its main file is back at the destination', stuckThen(({ at }) => fs.writeFile(at.moved, '# Plan\n'))],
+    ['its children are in the trash and at the destination', stuckThen(({ at }) => fs.mkdir(at.childrenMoved, { recursive: true }))],
+    [
+      'its children are in the trash and its destination cannot be read',
+      stuckThen(async ({ space }) => {
+        await fs.rm(inSpace(space, 'box'), { recursive: true });
+        await fs.symlink('box', inSpace(space, 'box')); // a loop: ELOOP, also for root
+      }),
+    ],
+    [
+      'its children are in the trash and its marker has an unknown version',
+      stuckThen(({ item }) => query(`UPDATE trash_items SET restoring = jsonb_set(restoring, '{version}', '9') WHERE id = $1`, [item])),
+    ],
+    [
+      'its children are at the destination',
+      async () => {
+        const lost = await loseMovedFile();
+        await fs.mkdir(path.dirname(lost.at.childrenMoved), { recursive: true });
+        await fs.rename(lost.at.childrenInTrash, lost.at.childrenMoved);
+        return lost;
+      },
+    ],
+    [
+      'its destination cannot be read',
+      async () => {
+        const lost = await loseMovedFile();
+        await fs.rm(lost.at.childrenInTrash, { recursive: true });
+        await fs.rm(inSpace(lost.space, 'box'), { recursive: true });
+        await fs.symlink('box', inSpace(lost.space, 'box')); // a loop: ELOOP, also for root
+        return lost;
+      },
+    ],
+    [
+      'its marker is unreadable',
+      async () => {
+        const lost = await loseMovedFile();
+        await fs.rm(lost.at.childrenInTrash, { recursive: true });
+        await query(`UPDATE trash_items SET restoring = jsonb_build_object('version', 9, 'space', $2::text) WHERE id = $1`, [lost.item, lost.space]);
+        return lost;
+      },
+    ],
+    [
+      'its marker is JSON null',
+      async () => {
+        const lost = await loseMovedFile();
+        await fs.rm(lost.at.childrenInTrash, { recursive: true });
+        await query(`UPDATE trash_items SET restoring = 'null'::jsonb WHERE id = $1`, [lost.item]);
+        return lost;
+      },
+    ],
+    [
+      'it is a space whose content arrived before the space was registered',
+      async () => {
+        const space = await makeSpace();
+        const item = await trashSpace(space);
+        sim.onRename = (from) => (fromTrash(from) ? 'after' : undefined);
+        await restoreAndStop(item);
+        return { space, item };
+      },
+    ],
+    [
+      'it is a space that is registered again',
+      async () => {
+        const space = await makeSpace();
+        const item = await trashSpace(space);
+        vi.spyOn(storage, 'scanSpace').mockImplementation(() => sim.stop());
+        await restoreAndStop(item);
+        vi.restoreAllMocks();
+        await fs.rm(storage.getRepoDir(space), { recursive: true });
+        return { space, item };
+      },
+    ],
+  ])('h) an item whose restore is not finished is not purged when %s', async (_why, arrange) => {
+    const { space, item } = await arrange();
+
+    await expect(service.purgeTrashItem(owner, item, false)).rejects.toMatchObject({ status: 409 });
+    expect(await service.emptyTrash(owner, false, space)).toEqual({ removed: 0 });
+
+    expect(await rowOf(item)).toBeDefined();
+    await query('UPDATE trash_items SET restoring = NULL WHERE id = $1', [item]);
+  });
+
+  it.each([
+    ['nowhere', false],
+    ['only in the trash, as children', true],
+  ])('h) an item another process is restoring is not purged when its content seems to be %s', async (_where, childrenLeft) => {
+    const { item, at } = await loseMovedFile();
+    if (!childrenLeft) await fs.rm(at.childrenInTrash, { recursive: true });
+
+    await withRestoreLock(
+      item,
+      () => Promise.reject(new Error('lock not taken')),
+      () => expect(service.purgeTrashItem(owner, item, false)).rejects.toMatchObject({ status: 409 }),
+    );
+
+    await expect(service.purgeTrashItem(owner, item, false)).resolves.toEqual({ ok: true });
   });
 
   it('h) deleting a folder around an arrived page finishes the restore first, so the rule goes along', async () => {
@@ -735,5 +990,141 @@ describe('an interrupted restore keeps the access rules', { timeout: 30_000 }, (
         await expect(storage.renamePageSlug(other.id, 'renamed')).resolves.toBeDefined();
       },
     );
+  });
+});
+
+/**
+ * Two protections keep an interrupted restore closed, and each hides the loss of the other from a test that only looks
+ * at the end: the rules committed before the first rename (insertMarkerRules), and the rules every scan takes from the
+ * marker (restoringForScan). Each test here fails when its own protection alone is gone.
+ */
+describe.each<ClusterMode>(['off', 'hot-standby'])('each protection of an interrupted restore on its own (cluster mode %s)', { timeout: 30_000 }, (mode) => {
+  let reader: User;
+  let lease: cluster.HeldLease | null = null;
+
+  /** This process becomes the next leader, in PostgreSQL and in the local runtime. */
+  async function takeLease(): Promise<cluster.HeldLease> {
+    const [row] = await query<{ term: string }>(
+      `UPDATE cluster_instance_lease SET holder_pod_id = 'pod-' || (term + 1), term = term + 1, lease_until = now() + interval '1 hour' WHERE id = 1 RETURNING term`,
+    );
+    lease = { podId: `pod-${row.term}`, term: BigInt(row.term), generation: Number(row.term) };
+    return lease;
+  }
+
+  beforeAll(async () => {
+    reader = await authStore.createUser({ email: `interrupted-reader-${mode}-${Date.now()}@example.com`, name: 'reader', passwordHash: 'x', isAdmin: false });
+    if (mode === 'off') return;
+    cluster.configureCluster(parseClusterConfig({ FOLIO_CLUSTER_MODE: mode, FOLIO_SECRET: 'x'.repeat(32) }));
+    cluster.setClusterRuntime({
+      state: 'active',
+      podId: 'test-pod',
+      isServing: () => lease !== null,
+      getHeldLease: () => lease,
+      fencePod: () => {
+        lease = null;
+      },
+    });
+    installRepoWriteHook();
+    await takeLease();
+  });
+
+  afterAll(() => {
+    registerRepoWriteHook(null);
+    cluster.setClusterRuntime(null);
+    cluster.configureCluster(null);
+  });
+
+  /** What the next process does before it serves: the start in single-instance mode, the acquisition by a new leader in hot standby. */
+  async function recover(space: string): Promise<void> {
+    if (mode === 'off') return start(space);
+    const held = await takeLease();
+    vi.spyOn(storage, 'prepareSpacesRegistry').mockResolvedValue([space]);
+    const registry = new PodRegistry();
+    const abort = new AbortController();
+    try {
+      await acquireAllSpaces({ ...held, signal: abort.signal, isStillAcquiring: () => true }, { registry, sweepIntervalMs: 60_000 });
+    } finally {
+      abort.abort();
+      await registry.drainAll();
+    }
+  }
+
+  const people = () => ({ owner, member, reader });
+
+  async function mayReadFile(space: string, relPath: string): Promise<Record<string, boolean>> {
+    const out: Record<string, boolean> = {};
+    for (const [name, user] of Object.entries(people())) out[name] = await userMayReadFile(user, space)(relPath);
+    return out;
+  }
+
+  /** Every person's role on every page, and whether they get its raw file. */
+  async function decisions(space: string, pages: storage.PageIndexEntry[]): Promise<Record<string, unknown>> {
+    const out: Record<string, unknown> = {};
+    for (const { id, relPath } of pages) {
+      const entry = await storage.getEntry(id);
+      const role: Record<string, string> = {};
+      for (const [name, user] of Object.entries(people())) role[name] = entry ? ((await session.effectivePageRole(user, entry)) ?? 'none') : 'not indexed';
+      out[relPath] = { role, file: await mayReadFile(space, relPath) };
+    }
+    return out;
+  }
+
+  const rulesOf = (pageIds: string[]) =>
+    query(
+      `SELECT a.page_id, a.owner_id, a.space_slug, a.last_path,
+              (SELECT json_agg(json_build_object('user', g.user_id, 'role', g.role)) FROM page_access_grants g WHERE g.page_id = a.page_id) AS grants
+         FROM page_access a WHERE a.page_id = ANY($1::text[]) ORDER BY a.last_path`,
+      [pageIds],
+    );
+
+  /** A restricted page (one reader let in) over an open page and a page restricted further, deleted; its restore stopped right after the first rename. */
+  async function stopAfterFirstRename() {
+    const space = await makeSpace();
+    await authStore.setMembership(space, reader.id, 'editor');
+    const plan = await doc(space, '', 'Plan');
+    const inherits = await doc(space, 'plan', 'Inherits');
+    const narrower = await doc(space, 'plan', 'Narrower');
+    const open = await doc(space, '', 'Open');
+    await restrict(plan.id);
+    await query(`INSERT INTO page_access_grants (page_id, user_id, role) VALUES ($1, $2, 'viewer')`, [plan.id, reader.id]);
+    await restrict(narrower.id);
+    const pages = [plan, inherits, narrower, open];
+    const restricted = [plan.id, narrower.id];
+    const before = { decisions: await decisions(space, pages), rules: await rulesOf(restricted) };
+    expect(before.decisions).toEqual({
+      'plan.md': { role: { owner: 'editor', member: 'none', reader: 'viewer' }, file: { owner: true, member: false, reader: true } },
+      'plan/inherits.md': { role: { owner: 'editor', member: 'none', reader: 'viewer' }, file: { owner: true, member: false, reader: true } },
+      'plan/narrower.md': { role: { owner: 'editor', member: 'none', reader: 'none' }, file: { owner: true, member: false, reader: false } },
+      'open.md': { role: { owner: 'admin', member: 'editor', reader: 'editor' }, file: { owner: true, member: true, reader: true } },
+    });
+    const item = await trashPage(plan.id);
+    expect(await rulesOf(restricted)).toEqual([]);
+    sim.onRename = (from) => (fromTrash(from) ? 'after' : undefined);
+    await restoreAndStop(item);
+    expect(await exists(inSpace(space, plan.relPath))).toBe(true);
+    expect(await storage.getEntry(plan.id)).toBeUndefined();
+    return { space, plan, pages, restricted, before, item };
+  }
+
+  it('the rules are committed before the first rename: no moved file is open while nothing has scanned it', async () => {
+    const { space, plan, pages, restricted, before } = await stopAfterFirstRename();
+
+    expect(await mayReadFile(space, plan.relPath)).toEqual({ owner: true, member: false, reader: true });
+    expect(await rulesOf(restricted)).toEqual(before.rules);
+
+    await recover(space);
+
+    expect(await decisions(space, pages)).toEqual(before.decisions);
+  });
+
+  it('the scan puts the rules of the marker back when page_access has none', async () => {
+    const { space, pages, restricted, before, item } = await stopAfterFirstRename();
+    await query('DELETE FROM page_access WHERE page_id = ANY($1::text[])', [restricted]);
+
+    await recover(space);
+
+    expect(await decisions(space, pages)).toEqual(before.decisions);
+    expect(await rulesOf(restricted)).toEqual(before.rules);
+    expect(await rowOf(item)).toBeUndefined();
   });
 });

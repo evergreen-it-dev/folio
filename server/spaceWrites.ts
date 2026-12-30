@@ -92,7 +92,10 @@ export async function withSpaceWrite<T>(space: string, fn: () => Promise<T>, opt
 // collab owns the nesting count and resumes only after the outermost pause.
 export async function pauseSpaceWrites(space: string): Promise<void> {
   if (!paused.has(space)) paused.set(space, new Set());
-  await Promise.all(active.get(space) ?? []);
+  const self = context.getStore();
+  const mine = self?.space === space ? self.done : undefined;
+  const pending = [...(active.get(space) ?? [])].filter((p) => p !== mine);
+  await Promise.all(pending);
 }
 
 export function resumeSpaceWrites(space: string): void {

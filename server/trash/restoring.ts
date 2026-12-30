@@ -8,7 +8,7 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { isInsideOwnRepo } from '../repoBoundary.js';
-import { query, queryOne, withTransaction } from '../db/pool.js';
+import { query, queryOn, queryOne, withTransaction, type Query } from '../db/pool.js';
 import * as propsSidecar from '../propsSidecar.js';
 import { notifyRepoPathMutation } from '../atomicWrite.js';
 import { renameWithRecords } from '../fileLifecycle.js';
@@ -112,12 +112,45 @@ export async function stateOf(row: RestoringRow): Promise<RestoreState> {
   return (await exists(reposPath(row.restoring.item))) ? 'arrived' : 'gone';
 }
 
-/** Removes the rules this restore inserted, except those of a page that is indexed, and clears the marker, in one transaction. */
+/**
+ * Whether a purge has to leave the item alone: a restore of it is not finished and something of it is, or may be, still
+ * there. Purged is only what is confirmed gone from everywhere it could be; an unreadable marker or disk confirms nothing.
+ * `single`: somebody asked to purge this very item. Children left in the trash do not hold it back then: without its main
+ * file no restore can finish, so the item would stay, and reserve its slug, for good.
+ */
+export async function restoreBlocksPurge(
+  row: Omit<RestoringRow, 'restoring'> & { restoring?: RestoringMarker | null; has_restoring?: boolean },
+  { single = false } = {},
+): Promise<boolean> {
+  if (!row.restoring && !row.has_restoring) return false;
+  try {
+    const { restoring: marker } = checked({ ...row, restoring: row.restoring as RestoringMarker });
+    // The restored space is registered: its item is not for a purge to drop.
+    if (row.kind === 'space' && marker.committed) return true;
+    // Under the lock: content that another process is moving would be seen at neither end.
+    return await withRestoreLock(row.id, () => true, async () => {
+      const owned = [trashPathAbs(row.trash_path), reposPath(marker.item)];
+      if (marker.childDir) owned.push(reposPath(marker.childDir.to));
+      if (marker.childDir && !single) owned.push(trashPathAbs(marker.childDir.from));
+      for (const abs of owned) if (await exists(abs)) return true;
+      return false;
+    });
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.error(`[trash] cannot tell what is left of ${row.trash_path}, not purging it:`, err);
+    return true;
+  }
+}
+
+/** Removes the rules a restore inserted, except those of a page that is indexed. */
+export async function dropInsertedRules(marker: RestoringMarker, run: Query): Promise<void> {
+  await run('DELETE FROM page_access a WHERE a.page_id = ANY($1::text[]) AND NOT EXISTS (SELECT 1 FROM pages_index p WHERE p.id = a.page_id)', [marker.inserted]);
+}
+
+/** Removes the rules this restore inserted and clears the marker, in one transaction. */
 async function forget(row: RestoringRow): Promise<void> {
   await withTransaction(async (client) => {
-    await client.query('DELETE FROM page_access a WHERE a.page_id = ANY($1::text[]) AND NOT EXISTS (SELECT 1 FROM pages_index p WHERE p.id = a.page_id)', [
-      row.restoring.inserted,
-    ]);
+    await dropInsertedRules(row.restoring, queryOn(client));
     await client.query('UPDATE trash_items SET restoring = NULL WHERE id = $1', [row.id]);
   });
 }

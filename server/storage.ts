@@ -30,13 +30,13 @@ import { effectiveNewPageMode } from './newPageMode.js';
 import { parseNewPageMode, type NewPageMode } from '../shared/newPageMode.js';
 import { INDEX_META_VERSION, officeFormat, TEMPLATE_DESCRIPTION_KEY, WRITING_RULES_PATH } from '../shared/contracts.js';
 import { compileScanIgnore } from './scanIgnore.js';
-import { badRequest, conflict, forbidden, HttpError, notFound, spaceSettling } from './errors.js';
+import { badRequest, conflict, forbidden, HttpError, notFound, spaceMergeLeft, spaceSettling } from './errors.js';
 import { redactUrlUserinfo } from '../shared/redactUrl.js';
 import { translitSlug } from './translit.js';
 import { newListenClient, getPool, query, queryOne, withTransaction, type Query } from './db/pool.js';
 import { childPrefixOf } from './access/pageTree.js';
 import { restrictionChain } from './access/roles.js';
-import { childPrefixSql, closedPagesSql, restrictedPlacesSql, restrictionChainSql } from './access/roleSql.js';
+import { childPrefixSql, closedPagesSql, restrictedPlacesSql, restrictionChainSql, rulePrefixSql } from './access/roleSql.js';
 import { visiblePagesSql, type PageViewer } from './accessSql.js';
 import { isSpacePaused, waitForWritableSpace, withSpaceWrite } from './spaceWrites.js';
 import { isAtomicTempName, registerRepoPathMutationObserver, removeOrphanTempFile, writeFileAtomic, writeFileAtomicExclusive } from './atomicWrite.js';
@@ -45,7 +45,7 @@ import { adoptAfterChange, noteOpenPagesGone } from './fileAdoption.js';
 import { filesThatStayHome, noteTrashedOwners, recordCopies, renameWithRecords, snapshotFileRecords, type CopiedFile, type FileRecordSnapshot } from './fileLifecycle.js';
 import { forgetEarlierPage, markRestrictedOwners, pathKey } from './fileOwners.js';
 import { isDocLive, isPurgedRoomOpen } from './collab.js';
-import { onSpaceLocked, withSpaceLock } from './db/redis.js';
+import { gitSpaceLockBusy, onSpaceLocked, withSpaceLock } from './db/redis.js';
 import * as links from './links.js';
 import * as pageIndex from './indexV2/store.js';
 import * as git from './git.js';
@@ -268,6 +268,9 @@ const INDEX_ONLY_ID_RE = /^(?:doc|table|form|board)-[0-9a-f]{24}$/;
 /** The ids of rules that hold a place for a while (a running copy, a restore under another id), never a page's. */
 const TEMPORARY_RULE_RE = /^(?:copying|restoring)-/;
 
+/** Ids derived from a path (pathIdFor, unparseableDocId): no file ever carries the one of its page. */
+const DERIVED_ID_RE = /^(?:(?:doc|table|form|board|pdf|office|canvas|base|artifact)-[0-9a-f]{24}|unparsed-[0-9a-f]{20})$/;
+
 /**
  * The `id` handed to persistDocFrontmatter for a doc of `space`: undefined (the
  * file's own key, if any, is left alone) in a light-footprint space, and for a
@@ -299,6 +302,17 @@ async function pathExists(p: string): Promise<boolean> {
     return true;
   } catch {
     return false;
+  }
+}
+
+/** Whether something is at `p`. Only a missing file or folder is `gone`; any other error (no access, a disk or network fault) tells nothing. */
+async function presence(p: string): Promise<'there' | 'gone' | 'unknown'> {
+  try {
+    await fs.access(p);
+    return 'there';
+  } catch (err) {
+    const { code } = err as NodeJS.ErrnoException;
+    return code === 'ENOENT' || code === 'ENOTDIR' ? 'gone' : 'unknown';
   }
 }
 
@@ -617,6 +631,12 @@ export function withTablePageFields(raw: string, order: number | undefined, icon
   return carryFrontmatterKeys(out, carryFrom, (key) => !reserved.has(key));
 }
 
+/** The `order` and `icon` a table file holds itself. */
+export function tablePageFieldsOf(raw: string): Pick<PageIndexEntry, 'explicitOrder' | 'icon'> {
+  const { order, icon } = matter(raw, {}).data;
+  return { explicitOrder: numericOrder(order), icon: validStringField(icon) };
+}
+
 const FOLIO_ID_RE = /^<!--\s*folio-id:\s*([A-Za-z0-9-]+)\s*-->\s*$/;
 const FOLIO_ORDER_RE = /^<!--\s*folio-order:\s*(-?\d+)\s*-->\s*$/;
 // title/icon values ride base64-encoded (see encode/decodeBoardHeaderValue below), so the
@@ -864,8 +884,8 @@ function withoutNul(entry: PageIndexEntry): PageIndexEntry {
  * this may be.
  */
 async function mayBeRestricted(space: string, relPath: string, id: string | undefined): Promise<boolean> {
-  const rules = await query<{ page_id: string; path: string | null; last_path: string | null; prefix: string | null }>(
-    `SELECT a.page_id, p.path, a.last_path, ${childPrefixSql('p')} AS prefix
+  const rules = await query<{ page_id: string; path: string | null; last_path: string | null; prefix: string | null; page_only: boolean }>(
+    `SELECT a.page_id, a.page_only, p.path, a.last_path, ${rulePrefixSql('a', childPrefixSql('p'))} AS prefix
        FROM page_access a LEFT JOIN pages_index p ON p.id = a.page_id
       WHERE COALESCE(p.space_slug, a.space_slug) = $1 OR a.page_id = $2`,
     [space, id ?? null],
@@ -874,7 +894,7 @@ async function mayBeRestricted(space: string, relPath: string, id: string | unde
     if (rule.page_id === id || rule.path === relPath || rule.last_path === relPath) return true;
     const own = rule.path ?? rule.last_path;
     if (!own) continue;
-    const prefixes = rule.path ? (rule.prefix ? [rule.prefix] : []) : orphanPrefixes(own);
+    const prefixes = rule.path ? (rule.prefix ? [rule.prefix] : []) : rule.page_only ? [] : orphanPrefixes(own);
     if (prefixes.some((prefix) => relPath.startsWith(prefix))) return true;
     if (id === undefined && !(await pathExists(path.join(spaceDir(space), own)))) return true;
   }
@@ -915,7 +935,7 @@ async function childrenMovedWith(entry: PageIndexEntry, before: RuledPlace): Pro
   const abs = (rel: string): string => path.join(spaceDir(entry.space), ...rel.split('/'));
   for (const row of rows) {
     const next = `${to}${row.path.slice(from.length)}`;
-    if (!(await pathExists(abs(next)))) continue;
+    if ((await presence(abs(next))) === 'gone') continue;
     if ((await pathExists(abs(row.path))) && !(await isSameFile(abs(row.path), abs(next)))) continue;
     moved.ids.push(row.id);
     moved.paths.push(next);
@@ -936,7 +956,17 @@ async function moveProposedPages(client: PoolClient, space: string, from: string
   );
 }
 
-async function upsertPagesIndexRow(entry: PageIndexEntry, fileMtime: Date | null, fileSize: number, restoredRule?: PageAccessRule, before?: RuledPlace): Promise<void> {
+/**
+ * The one place that writes a page's index row from its file. A temporary rule at that path (holdCopyRules, a restore) is
+ * read and given to the page in the same statement: the row is never visible without it, whenever the scan began.
+ * `ruled`: the page has its final rules, or gets `restoredRule`, and takes no temporary one.
+ *
+ * The same statement keeps apart the two files that may claim the id of a restricted page. When the page goes to another
+ * place, its old one is noted (page_access_left) unless this is the very file, moved (the time and size it had) or Folio
+ * moved it (`byFolio`): the page's own file may come back, and refusedTwin restricts it then. The page has its rule at
+ * the new place all the same, but does not close other pages already below it.
+ */
+async function upsertPagesIndexRow(entry: PageIndexEntry, fileMtime: Date | null, fileSize: number, restoredRule?: PageAccessRule, before?: RuledPlace, { ruled = restoredRule !== undefined, byFolio = false } = {}): Promise<void> {
   // Round 26: a table's `body` is populated (by indexTableFile/writeTableDoc) with its
   // denormalized "column: value" text, same slot docs use for their markdown — see
   // PageIndexEntry.body's doc comment. Boards still index as unsearchable (null).
@@ -952,12 +982,13 @@ async function upsertPagesIndexRow(entry: PageIndexEntry, fileMtime: Date | null
       : entry.kind === 'table' || entry.kind === 'form' || entry.kind === 'canvas' || entry.kind === 'artifact'
         ? (entry.body ?? '')
         : null;
-  // The row of an id never silently moves to ANOTHER space ($16 false): two
+  // The row of an id never silently moves to ANOTHER space ($16, $17 null): two
   // connected folders whose files carry the same `id:` used to hand the row back
   // and forth on every scan, and a write through it landed in the other space's
-  // file. Moving across spaces is allowed only once the holder's file is gone
-  // (adoptAcrossSpaces below) — a file carried from one space to the other.
-  const sql = `INSERT INTO pages_index (id, space_slug, path, kind, title, sort_order, status, icon, cover, updated_at, plain_text, is_index, file_mtime, file_size, tsv)
+  // file. Moving across spaces is allowed only once the page is gone from the
+  // holder's space (mayTakeId below) — a file carried from one space to the
+  // other — and only from the place that was found empty.
+  const sql = `WITH written AS (INSERT INTO pages_index (id, space_slug, path, kind, title, sort_order, status, icon, cover, updated_at, plain_text, is_index, file_mtime, file_size, tsv)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,
        setweight(to_tsvector('simple', ${parserSafe("unaccent(folio_cjk_split($5))")}), 'A') ||
        setweight(to_tsvector('simple', ${parserSafe("unaccent(folio_cjk_split(coalesce($15, '')))")}), 'B'))
@@ -967,8 +998,48 @@ async function upsertPagesIndexRow(entry: PageIndexEntry, fileMtime: Date | null
        icon = EXCLUDED.icon, cover = EXCLUDED.cover,
        updated_at = EXCLUDED.updated_at, plain_text = EXCLUDED.plain_text, is_index = EXCLUDED.is_index,
        file_mtime = EXCLUDED.file_mtime, file_size = EXCLUDED.file_size, tsv = EXCLUDED.tsv
-     WHERE pages_index.space_slug = EXCLUDED.space_slug OR $16::boolean
-     RETURNING id`;
+     WHERE pages_index.space_slug = EXCLUDED.space_slug OR (pages_index.space_slug = $16 AND pages_index.path = $17)
+     RETURNING id),
+     held AS (
+       SELECT a.page_id, a.owner_id FROM page_access a, written
+        WHERE NOT $18::boolean AND a.space_slug = $2 AND a.last_path = $3 AND a.page_id ~ '^(copying|restoring)-' AND a.given_to IS DISTINCT FROM $1),
+     first AS (SELECT page_id, owner_id FROM held ORDER BY page_id LIMIT 1),
+     rule AS (
+       INSERT INTO page_access (page_id, owner_id, space_slug, last_path) SELECT $1, first.owner_id, $2, $3 FROM first
+       ON CONFLICT (page_id) DO NOTHING RETURNING page_id),
+     grants AS (
+       INSERT INTO page_access_grants (page_id, user_id, group_id, role)
+       SELECT $1, g.user_id, g.group_id, g.role FROM rule, first JOIN page_access_grants g ON g.page_id = first.page_id
+       ON CONFLICT DO NOTHING),
+     given AS (UPDATE page_access a SET given_to = $1 FROM held WHERE a.page_id = held.page_id),
+     -- Where the page was: its index row before this statement, else what its rule remembers of it.
+     was AS (SELECT space_slug, path, file_mtime, file_size FROM pages_index WHERE id = $1),
+     arrived AS (
+       SELECT a.owner_id, a.space_slug, a.last_path, x.mtime, x.size, (x.mtime = $13 AND x.size = $14) IS TRUE AS same
+         FROM written CROSS JOIN page_access a LEFT JOIN was ON true
+        CROSS JOIN LATERAL (SELECT CASE WHEN was.path IS NULL THEN a.file_mtime ELSE was.file_mtime END AS mtime, CASE WHEN was.path IS NULL THEN a.file_size ELSE was.file_size END AS size) x
+        WHERE a.page_id = $1 AND a.space_slug IS NOT NULL AND a.last_path IS NOT NULL AND NOT $18::boolean AND NOT $19::boolean
+          AND ((a.space_slug, a.last_path) IS DISTINCT FROM ($2, $3) OR (was.path IS NULL AND a.file_mtime IS NOT NULL))),
+     noted AS (SELECT t.owner_id, t.last_path, (t.file_mtime = $13 AND t.file_size = $14) IS TRUE AS same FROM page_access_left t, written WHERE t.space_slug = $2 AND t.page_id = $1),
+     -- The page's own file is back.
+     back AS (DELETE FROM page_access_left t USING noted WHERE noted.same AND t.space_slug = $2 AND t.page_id = $1),
+     trace AS (
+       INSERT INTO page_access_left (space_slug, page_id, owner_id, last_path, file_mtime, file_size)
+       SELECT space_slug, $1, owner_id, last_path, mtime, size FROM arrived
+        WHERE (NOT same OR space_slug <> $2) AND NOT (space_slug = $2 AND EXISTS (SELECT 1 FROM noted WHERE noted.same))
+       ON CONFLICT DO NOTHING),
+     peopled AS (SELECT EXISTS (SELECT 1 FROM pages_index c WHERE c.space_slug = $2 AND c.path COLLATE "C" >= $20 AND c.path COLLATE "C" < left($20, -1) || '0') AS below),
+     claimed AS (
+       UPDATE page_access a SET claimed_id = CASE WHEN v.own THEN NULL ELSE $1 END, page_only = NOT v.own AND v.elsewhere AND (SELECT below FROM peopled)
+         FROM (SELECT EXISTS (SELECT 1 FROM noted WHERE noted.same) AS own, (space_slug, last_path) IS DISTINCT FROM ($2, $3) AS elsewhere, same FROM arrived) v
+        WHERE a.page_id = $1 AND (v.own OR NOT v.same)),
+     -- Its rule went away with the space that had taken it over.
+     again AS (
+       INSERT INTO page_access (page_id, owner_id, space_slug, last_path, claimed_id, page_only)
+       SELECT $1, noted.owner_id, $2, $3, CASE WHEN noted.same THEN NULL ELSE $1 END, NOT noted.same AND noted.last_path <> $3 AND (SELECT below FROM peopled)
+         FROM noted WHERE NOT $18::boolean AND NOT EXISTS (SELECT 1 FROM was)
+       ON CONFLICT DO NOTHING)
+     SELECT id FROM written`;
   const params = [
     entry.id,
     entry.space,
@@ -984,17 +1055,23 @@ async function upsertPagesIndexRow(entry: PageIndexEntry, fileMtime: Date | null
     entry.isIndex,
     fileMtime,
     fileSize,
-    plainText === null ? null : capForTsvector(plainText),
-    false,
+    null as string | null, // $15, the text of the vector: withIndexableText
+    null, // $16, $17: the place another space's page is taken from
+    null,
+    ruled,
+    byFolio,
+    childPrefixOf({ path: entry.relPath, kind: entry.kind, isIndex: entry.isIndex }) ?? null,
   ];
-  const upsert = async (exec: (values: unknown[]) => Promise<unknown[]>): Promise<void> => {
-    if ((await exec(params)).length > 0) return;
+  // A text too long for the vector fails the whole statement, the rule included; the shorter try gives both again.
+  const upsert = async (run: (values: unknown[]) => Promise<unknown[]>, client?: PoolClient): Promise<void> => {
+    const exec = (): Promise<unknown[]> => withIndexableText(plainText ?? '', (text) => run(params.map((value, i) => (i === 14 ? text : value))), client);
+    if ((await exec()).length > 0) return;
     // Nothing written: the id belongs to a page of another space.
-    if (!(await adoptAcrossSpaces(entry.id, entry.space, entry.relPath))) {
-      throw new Error(`page id ${entry.id} is already used by a page of another space`);
-    }
-    params[15] = true;
-    await exec(params);
+    const holder = await idHolder(entry.id);
+    const free = await mayTakeId(entry.id, entry.space, entry.relPath);
+    if (holder) [params[15], params[16]] = [holder.space_slug, holder.path];
+    // Its space may have found the page meanwhile: then the row is not where it was, and stays.
+    if (!free || (await exec()).length === 0) throw new Error(`page id ${entry.id} is already used by a page of another space`);
   };
   const moved = before && before.path !== entry.relPath ? await childrenMovedWith(entry, before) : undefined;
   if (!restoredRule && !moved) {
@@ -1005,7 +1082,7 @@ async function upsertPagesIndexRow(entry: PageIndexEntry, fileMtime: Date | null
   // transaction as its index row: the row is not visible to anybody before the
   // rule is, so there is no moment at which a restored private page is open.
   await withTransaction(async (client) => {
-    await upsert(async (values) => (await client.query(sql, values)).rows);
+    await upsert(async (values) => (await client.query(sql, values)).rows, client);
     if (restoredRule) await insertPageAccess(client, entry.id, restoredRule);
     if (moved) {
       await moveProposedPages(client, entry.space, moved.from, moved.to);
@@ -1019,10 +1096,13 @@ async function upsertPagesIndexRow(entry: PageIndexEntry, fileMtime: Date | null
 }
 
 /** Whether a holder's file is on disk, or only set aside by a git sync. */
-async function hasFile(holder: { space_slug: string; path: string }): Promise<boolean> {
+async function holderFile(holder: { space_slug: string; path: string }): Promise<'there' | 'gone' | 'unknown'> {
   const abs = path.join(spaceDir(holder.space_slug), holder.path);
   const repo = repoDir(holder.space_slug);
-  return (await pathExists(abs)) || git.hasHeldFiles(repo, path.relative(repo, abs).split(path.sep).join('/'));
+  const found = await presence(abs);
+  if (found !== 'gone') return found;
+  if ((await presence(path.join(repo, '.git', 'folio-held'))) === 'unknown') return 'unknown';
+  return git.hasHeldFiles(repo, path.relative(repo, abs).split(path.sep).join('/')).then((held) => (held ? 'there' : 'gone'), () => 'unknown');
 }
 
 /**
@@ -1038,7 +1118,7 @@ async function idHolder(id: string): Promise<{ space_slug: string; path: string 
         AND NOT EXISTS (SELECT 1 FROM pages_index h WHERE h.space_slug = a.space_slug AND h.path = a.last_path)`,
     [id],
   );
-  return rule && (await hasFile(rule)) ? rule : undefined;
+  return rule && (await holderFile(rule)) !== 'gone' ? rule : undefined;
 }
 
 /** Trash items that name page `$1`: as the one deleted, or among those that went with it. */
@@ -1079,11 +1159,138 @@ async function mayHaveDerivedId(id: string, space: string, relPath: string, made
   return holder ? holder.space_slug === space && holder.path === relPath : !(await leftByEarlierPage(id, space, made));
 }
 
-/** True when the file at `relPath` may have `id`: nobody holds it, this file does, or the holder's file is gone from disk — the id follows the file that carries it now. */
-async function adoptAcrossSpaces(id: string, space: string, relPath: string): Promise<boolean> {
+/** A file claims an id, and it cannot be told now whether the page that has it is still there. The file stays out of the index until a later scan can. */
+class IdUndecidedError extends Error {
+  constructor(readonly pageId: string) {
+    super(`cannot tell yet whether the page ${pageId} is gone from its place; the file waits for a later scan`);
+  }
+}
+
+/**
+ * True when the file at `relPath`, which carries `id`, may have it: nobody holds it, this file does, or the holder's file
+ * is gone from disk — the id follows the file that carries it now. Out of another space only when the page is nowhere in
+ * it, for its file may have been renamed there and not been scanned yet. Throws IdUndecidedError when that cannot be told.
+ */
+async function mayTakeId(id: string, space: string, relPath: string): Promise<boolean> {
   const holder = await idHolder(id);
   if (!holder) return !(await leftByEarlierPage(id, space, false));
-  return (holder.space_slug === space && holder.path === relPath) || !(await hasFile(holder));
+  if (holder.space_slug === space && holder.path === relPath) return true;
+  const file = await holderFile(holder);
+  if (file === 'there') return false;
+  if (file === 'unknown') throw new IdUndecidedError(id);
+  if (holder.space_slug === space) return true;
+  if (!(await holderCarriesId(id, holder.space_slug))) return false;
+  const look = await lookFor(id, holder.space_slug, space);
+  if (!look) throw new IdUndecidedError(id);
+  return look === 'gone' && !(await leftByEarlierPage(id, space, false));
+}
+
+/** Whether the file of the page `id` of `space` has the id in it; one that never had it cannot have brought it elsewhere, nor be found by it. */
+async function holderCarriesId(id: string, space: string): Promise<boolean> {
+  if (DERIVED_ID_RE.test(id)) return false;
+  if (!isLightFootprintSpace(space)) return true;
+  const row = await queryOne<{ kind: string; file_id: string | null; read: boolean }>(
+    `SELECT kind, frontmatter->>'id' AS file_id, meta_version >= $2 AS read FROM pages_index WHERE id = $1`,
+    [id, INDEX_META_VERSION],
+  );
+  if (!row || row.kind !== 'doc') return true;
+  if (!row.read) throw new IdUndecidedError(id);
+  return row.file_id === id;
+}
+
+/** What a look through the files of a space found: the indexed pages whose file was gone before it began, and the ids in the files the index does not know. */
+interface SpaceLook {
+  at: number;
+  gone: ReadonlySet<string>;
+  carried: ReadonlySet<string>;
+  /** Files whose front matter does not parse, as text. */
+  unparsed: readonly string[];
+}
+
+/** By the space being scanned, then the space looked through: many files carried over at once share one look. */
+const spaceLooks = new Map<string, Map<string, SpaceLook>>();
+const SPACE_LOOK_MAX_AGE_MS = 5_000;
+
+/** Whether the page `id`, whose file is not at its place in `space`, is elsewhere in it; undefined when that cannot be told. `forSpace` is the space whose file claims it. */
+async function lookFor(id: string, space: string, forSpace: string): Promise<'gone' | 'there' | undefined> {
+  const looks = spaceLooks.get(forSpace) ?? new Map<string, SpaceLook>();
+  spaceLooks.set(forSpace, looks);
+  let look = looks.get(space);
+  // A page whose file went away after the look began may have been passed by.
+  if (!look || !look.gone.has(id) || performance.now() - look.at > SPACE_LOOK_MAX_AGE_MS) {
+    look = await lookThrough(space, forSpace);
+    if (!look) return undefined;
+    looks.set(space, look);
+  }
+  if (look.carried.has(id) || look.unparsed.some((text) => text.includes(id))) return 'there';
+  return look.gone.has(id) ? 'gone' : undefined;
+}
+
+/**
+ * Reads, without a lock and without writing, what the index of `space` does not know yet: every page file that is new or
+ * changed, in whatever folder (scan-ignored ones too). Undefined when a part cannot be read, or git is at work there.
+ */
+async function lookThrough(space: string, forSpace: string): Promise<SpaceLook | undefined> {
+  const at = performance.now();
+  const repo = repoDir(space);
+  const root = spaceDir(space);
+  // A merge takes files away before it writes the new ones, and a sync sets restricted ones aside.
+  const settled = async (): Promise<boolean> => {
+    if (isSpacePaused(space) || gitSpaceLockBusy(space)) return false;
+    const { runningGitLock } = await import('./gitLocks.js');
+    // Half of a merge that was cut short may be on disk, whatever the age of its lock (readyToScan).
+    const lock = (await git.mergeMarker(repo))?.file ?? (await runningGitLock(repo));
+    if (lock) {
+      // eslint-disable-next-line no-console
+      console.warn(`[scan] ${forSpace}: a file claims the id of a page of ${space}, where git may be at work (${lock}); it waits for a later scan`);
+      return false;
+    }
+    if (!(await git.hasHeldFiles(repo))) return true;
+    // An old copy that stays aside because its path holds something newer is not in the way.
+    const { untracked, tracked } = await git.pendingHeld(repo);
+    return untracked.length === 0 && tracked.length === 0;
+  };
+  const gone = new Set<string>();
+  const carried = new Set<string>();
+  const unparsed: string[] = [];
+  const known = new Map<string, { file_mtime: string | null; file_size: string | null }>();
+  async function walk(dirAbs: string, dirRel: string): Promise<void> {
+    for (const dirent of await fs.readdir(dirAbs, { withFileTypes: true })) {
+      const abs = path.join(dirAbs, dirent.name);
+      const rel = dirRel ? `${dirRel}/${dirent.name}` : dirent.name;
+      if (dirent.isDirectory()) {
+        if (dirent.name !== '.git') await walk(abs, rel);
+        continue;
+      }
+      const kind = dirent.isFile() ? pageFileKind(dirent.name) : undefined;
+      if (kind !== 'doc' && kind !== 'table' && kind !== 'form' && kind !== 'board') continue;
+      const row = known.get(rel);
+      if (row?.file_mtime) {
+        const stat = await fs.stat(abs);
+        if (new Date(row.file_mtime).getTime() === stat.mtime.getTime() && Number(row.file_size) === stat.size) continue;
+      }
+      const raw = (await readInOwnRepo(abs)).toString('utf8');
+      try {
+        const id = idInFile(kind, raw);
+        if (id) carried.add(id);
+      } catch {
+        unparsed.push(raw);
+      }
+    }
+  }
+  try {
+    if (!(await settled())) return undefined;
+    const rows = await query<{ id: string; path: string; file_mtime: string | null; file_size: string | null }>('SELECT id, path, file_mtime, file_size FROM pages_index WHERE space_slug = $1', [space]);
+    for (const row of rows) {
+      known.set(row.path, row);
+      if ((await presence(path.join(root, row.path))) === 'gone') gone.add(row.id);
+    }
+    await walk(root, '');
+    return (await settled()) ? { at, gone, carried, unparsed } : undefined;
+  } catch (err) {
+    if (isConnectionFailure(err)) throw err;
+    return undefined;
+  }
 }
 
 /**
@@ -1097,14 +1304,37 @@ async function adoptAcrossSpaces(id: string, space: string, relPath: string): Pr
  * Sliced by characters so a multi-byte letter is never cut in half.
  */
 const TSVECTOR_INPUT_BYTE_BUDGET = 600_000;
+/** What is indexed of a text whose vector is still too long: many different short terms (as of Thai letters). */
+const SHORT_TSVECTOR_INPUT_BYTE_BUDGET = 100_000;
 
-export function capForTsvector(text: string): string {
-  if (Buffer.byteLength(text, 'utf8') <= TSVECTOR_INPUT_BYTE_BUDGET) return text;
+/**
+ * Runs `write` with the text that goes into the search vector of `body`: capped, then shorter, then none (the title
+ * alone), for as long as PostgreSQL says the vector is too long (SQLSTATE 54000). Inside a transaction pass its
+ * connection: the failed statement is rolled back to a savepoint, or nothing after it would run.
+ */
+export async function withIndexableText<T>(body: string, write: (text: string) => Promise<T>, client?: PoolClient): Promise<T> {
+  const texts = [() => capForTsvector(body), () => capForTsvector(body, SHORT_TSVECTOR_INPUT_BYTE_BUDGET)];
+  for (const text of texts) {
+    await client?.query('SAVEPOINT folio_tsvector');
+    try {
+      const result = await write(text());
+      await client?.query('RELEASE SAVEPOINT folio_tsvector');
+      return result;
+    } catch (err) {
+      if ((err as { code?: string }).code !== '54000') throw err;
+      await client?.query('ROLLBACK TO SAVEPOINT folio_tsvector');
+    }
+  }
+  return write('');
+}
+
+export function capForTsvector(text: string, budget = TSVECTOR_INPUT_BYTE_BUDGET): string {
+  if (Buffer.byteLength(text, 'utf8') <= budget) return text;
   let bytes = 0;
   let end = 0;
   for (const ch of text) {
     const size = Buffer.byteLength(ch, 'utf8');
-    if (bytes + size > TSVECTOR_INPUT_BYTE_BUDGET) break;
+    if (bytes + size > budget) break;
     bytes += size;
     end += ch.length;
   }
@@ -1288,7 +1518,8 @@ async function unparseableDocId(space: string, relPath: string): Promise<string>
  *  - another page whose file still exists already holds it (a copy, the same id
  *    in another folder or another space). A rename or move — Folio's or a `git
  *    mv` — leaves the old row pointing at a file that is gone, so the id follows
- *    the file exactly as before;
+ *    the file exactly as before (out of another space only once the page is
+ *    nowhere in it, see mayTakeId);
  *  - this path already has a row under a different id (given by an earlier
  *    collision): adopting the file's id now would collide with that row on
  *    (space_slug, path) and the file could never be indexed again.
@@ -1299,7 +1530,9 @@ async function fileIdIsOwn(fileId: string, space: string, relPath: string): Prom
   if (TEMPORARY_RULE_RE.test(fileId)) return false;
   const atPath = await pageIdAt(space, relPath, fileId);
   if (atPath) return atPath === fileId;
-  return adoptAcrossSpaces(fileId, space, relPath);
+  // Derived from a path: the page that has it, or whose rule waits for it, does not carry it in its file.
+  if (DERIVED_ID_RE.test(fileId) && (await queryOne('SELECT 1 FROM pages_index WHERE id = $1 UNION ALL SELECT 1 FROM page_access WHERE page_id = $1', [fileId]))) return false;
+  return mayTakeId(fileId, space, relPath);
 }
 
 /**
@@ -1325,39 +1558,64 @@ async function carriedId(abs: string): Promise<string | undefined> {
   const kind = pageFileKind(path.basename(abs));
   if (kind !== 'doc' && kind !== 'table' && kind !== 'form' && kind !== 'board') return undefined;
   try {
-    const raw = (await readInOwnRepo(abs)).toString('utf8');
-    const id: unknown = kind === 'board' ? splitBoardHeader(raw).id : matter(raw, {}).data.id;
-    return typeof id === 'string' && id ? id : undefined;
+    return idInFile(kind, (await readInOwnRepo(abs)).toString('utf8'));
   } catch {
     return undefined;
   }
 }
 
-/** Before the restricted pages `leaving` lose their index rows: notes the id in the file of each, see pageIdAt. */
-async function noteFileIds(space: string, leaving: Array<{ id: string; path: string }>): Promise<void> {
+/** The id in the text of a page file; throws when its front matter does not parse. */
+function idInFile(kind: 'doc' | 'table' | 'form' | 'board', raw: string): string | undefined {
+  const id: unknown = kind === 'board' ? splitBoardHeader(raw).id : matter(raw, {}).data.id;
+  return typeof id === 'string' && id ? id : undefined;
+}
+
+/** Before the restricted pages `leaving` lose their index rows: notes the id in the file of each, see pageIdAt, and what tells that file from another one, see upsertPagesIndexRow. */
+async function noteFileIds(space: string, leaving: Array<{ id: string; path: string; file_mtime: string | null; file_size: string | null }>): Promise<void> {
   for (const page of leaving) {
     const fileId = await carriedId(path.join(spaceDir(space), page.path));
-    await query('UPDATE page_access SET file_id = $2 WHERE page_id = $1 AND file_id IS DISTINCT FROM $2', [page.id, fileId ?? null]);
+    await query(`UPDATE page_access SET file_id = $2, file_mtime = COALESCE($3::timestamptz, 'epoch'), file_size = COALESCE($4::bigint, 0) WHERE page_id = $1`, [page.id, fileId ?? null, page.file_mtime, page.file_size]);
   }
 }
 
 /**
- * The rule for a page that meets the index for the first time after the update of a space where files could share an id
- * (migration 087): when its file carries the id of a restricted page of the space and was refused it, either of the two
- * files may be the page that was restricted, and until now this one was closed by the id it carries. Later such a file is
- * just a copy, with no rule: whoever can push could close a folder to everybody otherwise.
+ * The rule for a page that meets the index for the first time, when its file carries the id of a restricted page and was
+ * refused it, while it cannot be excluded that this file is the page that was restricted:
+ *  - after the update of a space where files could share an id (`settle`, migration 087): until now this one was closed by
+ *    the id it carries;
+ *  - the restricted page moved in this very scan (`moved`), so the two files arrived together;
+ *  - the restricted page was at another place of this space before that file, or another space, got its id;
+ *  - the restricted page is not at its place now.
+ * Any other such file is just a copy, with no rule: whoever can push could close a folder to everybody otherwise. For the
+ * same reason the rule closes the page only, when other pages were below it already, unless the file is known to be the
+ * page (`stat`) or is at its old place.
  */
-async function refusedTwin(entry: PageIndexEntry): Promise<PageAccessRule | undefined> {
+async function refusedTwin(entry: PageIndexEntry, stat: { mtime: Date; size: number }, settle: boolean, moved: ReadonlySet<string>): Promise<PageAccessRule | undefined> {
   if (!INDEX_ONLY_ID_RE.test(entry.id)) return undefined;
-  const carried = await carriedId(entry.absPath);
-  if (!carried || carried === entry.id) return undefined;
-  const rule = await queryOne<{ owner_id: string }>('SELECT owner_id FROM page_access WHERE page_id = $1 AND space_slug = $2', [carried, entry.space]);
-  if (!rule) return undefined;
-  const grants = await query<{ user_id: string | null; group_id: string | null; role: 'viewer' | 'editor' }>('SELECT user_id, group_id, role FROM page_access_grants WHERE page_id = $1', [carried]);
+  const carried = entry.kind === 'doc' && entry.frontmatter ? entry.frontmatter.id : await carriedId(entry.absPath);
+  if (typeof carried !== 'string' || !carried || carried === entry.id || TEMPORARY_RULE_RE.test(carried)) return undefined;
+  const rule = await queryOne<{ owner_id: string; space_slug: string | null }>('SELECT owner_id, space_slug FROM page_access WHERE page_id = $1', [carried]);
+  const left = await queryOne<{ owner_id: string; last_path: string; file_mtime: Date | null; file_size: string | null }>(
+    'SELECT owner_id, last_path, file_mtime, file_size FROM page_access_left WHERE space_slug = $1 AND page_id = $2',
+    [entry.space, carried],
+  );
+  if (!rule && !left) return undefined;
+  const settling = settle && rule?.space_slug === entry.space;
+  if (!settling && !moved.has(carried) && !left) {
+    const holder = await idHolder(carried);
+    if (holder && (await holderFile(holder)) === 'there') return undefined;
+  }
+  const known = left && (left.last_path === entry.relPath || (left.file_mtime && new Date(left.file_mtime).getTime() === stat.mtime.getTime() && Number(left.file_size) === stat.size));
+  const prefix = childPrefixOf({ path: entry.relPath, kind: entry.kind, isIndex: entry.isIndex });
+  const pageOnly =
+    !settling && !known && !!prefix &&
+    !!(await queryOne(`SELECT 1 FROM pages_index WHERE space_slug = $1 AND path COLLATE "C" >= $2 AND path COLLATE "C" < $3 LIMIT 1`, [entry.space, prefix, `${prefix.slice(0, -1)}0`]));
+  const grants = rule ? await query<{ user_id: string | null; group_id: string | null; role: 'viewer' | 'editor' }>('SELECT user_id, group_id, role FROM page_access_grants WHERE page_id = $1', [carried]) : [];
   // eslint-disable-next-line no-console
   console.warn(`[scan] ${entry.space}/${entry.relPath}: has the id of a restricted page, gets the same restriction`);
   return {
-    ownerId: rule.owner_id,
+    ownerId: (rule ?? left!).owner_id,
+    claimed: { id: carried, pageOnly },
     grants: grants.flatMap((g) => (g.user_id ? [{ userId: g.user_id, role: g.role }] : [])),
     groupGrants: grants.flatMap((g) => (g.group_id ? [{ groupId: g.group_id, role: g.role }] : [])),
   };
@@ -1664,7 +1922,10 @@ async function resolveIndexOnlyId(kind: IndexOnlyKind, space: string, relPath: s
     if (taken.has(candidate.id)) continue;
     // A table, form or board whose id is in its file: that file, moved, brings the id itself.
     if ((kind === 'table' || kind === 'form' || kind === 'board') && !INDEX_ONLY_ID_RE.test(candidate.id)) continue;
-    if (await hasFile({ space_slug: space, path: candidate.path })) continue;
+    const file = await holderFile({ space_slug: space, path: candidate.path });
+    // This may be that file, moved: as a page of its own it would be open.
+    if (file === 'unknown' && (await queryOne('SELECT 1 FROM page_access WHERE page_id = $1', [candidate.id]))) throw new IdUndecidedError(candidate.id);
+    if (file !== 'gone') continue;
     taken.add(candidate.id);
     return candidate.id;
   }
@@ -1931,6 +2192,7 @@ export async function createArtifactPage(space: string, parentPathRaw: string, s
   if (!(await spaceExists(space))) throw notFound('space');
   const parentPath = normalizePageParentDir(parentPathRaw);
   return withSpaceLock(space, async () => {
+    await requireIndexable(space, parentPath);
     await mkdirInRepo(path.join(spaceDir(space), parentPath));
     const relPath = await uniqueRelPath(space, parentPath, stem || 'artifact', ARTIFACT_DIR_SUFFIX);
     const abs = path.join(spaceDir(space), relPath);
@@ -2231,6 +2493,8 @@ function sameJson(a: unknown, b: unknown): boolean {
 export interface ScanScope {
   dirs?: readonly string[];
   files?: readonly string[];
+  /** Pages that have their final rules (a copy's own, restrictCopies): they take no temporary one. */
+  ruled?: ReadonlySet<string>;
 }
 
 /** A scope the scan would not walk the same way a whole-space scan does (a dot folder, an `assets/` folder, an ignored top-level entry, a path that is not tidy). */
@@ -2349,10 +2613,6 @@ async function scanSpaceBody(space: string, scanGen: number, hadOtherActive: boo
       byPath: new Map([...pending.byPath, ...(restoredAccess?.byPath ?? [])]),
     };
   }
-  // A copy that stopped half way, or still runs: the files it left get their rules (see holdCopyRules). A scoped scan
-  // may be the running copy's own, which has given its pages their final rules.
-  const held = await heldCopyRules(space, !scope);
-  if (held.size > 0) restoredAccess = { byId: restoredAccess?.byId ?? new Map(), byPath: new Map([...held, ...(restoredAccess?.byPath ?? [])]) };
   const ruled = new Map(
     (
       await query<{ id: string; path: string; prefix: string | null }>(
@@ -2376,9 +2636,12 @@ async function scanSpaceBody(space: string, scanGen: number, hadOtherActive: boo
   };
   let visited = 0;
   const appliedRules = new Set<PageAccessRule>();
+  /** Restricted pages this scan found at another place. */
+  const movedRuled = new Set<string>();
   const root = spaceDir(space);
   await assertInsideOwnRepo(root); // a pushed commit can turn the content root into a link
   indexOnlyOrphanClaims.delete(space);
+  spaceLooks.delete(space);
   // The space's own ignore list (+ the defaults), read per scan so a PATCH on any instance is honoured by the next one.
   const scanIgnoreRow = await queryOne<{ scan_ignore: string[] | null }>('SELECT scan_ignore FROM spaces WHERE slug = $1', [space]);
   const ignoredAtRoot = compileScanIgnore(scanIgnoreRow?.scan_ignore);
@@ -2565,6 +2828,7 @@ async function scanSpaceBody(space: string, scanGen: number, hadOtherActive: boo
     // file keeps its existing row: it was already added to `stillPresent`
     // above, so the cleanup below won't delete what it failed to refresh.
     let entry: PageIndexEntry | null = null;
+    const claimed = pageIdClaims.get(path.resolve(abs));
     const mark: RewriteMark = { rewritten: false };
     try {
       entry = isTable
@@ -2586,7 +2850,7 @@ async function scanSpaceBody(space: string, scanGen: number, hadOtherActive: boo
         entry = withoutNul(entry);
         // Page access that travelled with a trash item (see RestoredAccess): by id first, then by the path the file landed on.
         const rule = restoredAccess ? (restoredAccess.byId.get(entry.id) ?? restoredAccess.byPath.get(entry.relPath)) : undefined;
-        const give = rule && !appliedRules.has(rule) ? rule : settleTwins && !existing ? await refusedTwin(entry) : undefined;
+        const give = rule && !appliedRules.has(rule) ? rule : !existing ? await refusedTwin(entry, stat, settleTwins, movedRuled) : undefined;
         // Stamping an id rewrote the file: index it with the bytes now on disk (else the next boot reads it again), but keep
         // `updatedAt` from the original mtime - stamping an id is not an edit of the page.
         let indexedStat = stat;
@@ -2594,7 +2858,8 @@ async function scanSpaceBody(space: string, scanGen: number, hadOtherActive: boo
           idsStamped++;
           indexedStat = (await fs.stat(abs).catch(() => null)) ?? stat;
         }
-        await upsertPagesIndexRow(entry, entry.contentUnread ? null : indexedStat.mtime, indexedStat.size, give, ruled.get(entry.id));
+        await upsertPagesIndexRow(entry, entry.contentUnread ? null : indexedStat.mtime, indexedStat.size, give, ruled.get(entry.id), { ruled: give !== undefined || scope?.ruled?.has(entry.id), byFolio: claimed === entry.id });
+        if (ruled.has(entry.id) && ruled.get(entry.id)!.path !== entry.relPath) movedRuled.add(entry.id);
         touched.upsertedPageIds.add(entry.id);
         if (entry.contentUnread) {
           scanIncomplete = true;
@@ -2609,7 +2874,7 @@ async function scanSpaceBody(space: string, scanGen: number, hadOtherActive: boo
       lastFailure = err;
       // eslint-disable-next-line no-console
       console.warn(`[scan] ${space}/${relPath}: skipped, could not index:`, err instanceof Error ? err.message.split('\n')[0] : err);
-      await closeBelow(relPath, entry?.id);
+      await closeBelow(relPath, err instanceof IdUndecidedError ? err.pageId : entry?.id);
       reportProcessed();
       return;
     }
@@ -2672,12 +2937,13 @@ async function scanSpaceBody(space: string, scanGen: number, hadOtherActive: boo
     }
     filesRead++;
     let entry: PageIndexEntry | null = null;
+    const claimed = pageIdClaims.get(path.resolve(abs));
     try {
       entry = await indexArtifactDir(space, relPath, abs, fingerprint);
       if (entry) {
         const rule = restoredAccess ? (restoredAccess.byId.get(entry.id) ?? restoredAccess.byPath.get(entry.relPath)) : undefined;
         const give = rule && !appliedRules.has(rule) ? rule : undefined;
-        await upsertPagesIndexRow(entry, entry.contentUnread ? null : fingerprint.mtime, fingerprint.size, give, ruled.get(entry.id));
+        await upsertPagesIndexRow(entry, entry.contentUnread ? null : fingerprint.mtime, fingerprint.size, give, ruled.get(entry.id), { ruled: give !== undefined || scope?.ruled?.has(entry.id), byFolio: claimed === entry.id });
         touched.upsertedPageIds.add(entry.id);
         if (entry.contentUnread) {
           scanIncomplete = true;
@@ -2690,7 +2956,7 @@ async function scanSpaceBody(space: string, scanGen: number, hadOtherActive: boo
       lastFailure = err;
       // eslint-disable-next-line no-console
       console.warn(`[scan] ${space}/${relPath}: skipped, could not index:`, err instanceof Error ? err.message.split('\n')[0] : err);
-      await closeBelow(relPath, entry?.id);
+      await closeBelow(relPath, err instanceof IdUndecidedError ? err.pageId : entry?.id);
       processedFiles++;
       onProgress?.({ processedFiles, totalFiles });
       return;
@@ -2811,8 +3077,9 @@ async function scanSpaceBody(space: string, scanGen: number, hadOtherActive: boo
 
   if (settleTwins && !scope && failedFiles === 0 && !withheldNew) await query('UPDATE spaces SET id_twins_settled = true WHERE slug = $1', [space]);
 
-  // A full scan has seen the whole space; a scoped one only drops the rules it has just honoured.
-  if (!scope || held.size > 0) await sweepCopyRules(space);
+  // A page the index had already, or whose file did not change, at a place a copy closed.
+  if (!scope) await giveCopyRules(space);
+  await sweepCopyRules(space);
 
   // New files were withheld, so a restricted page that seems gone may only have moved: its rows, and what hangs off
   // them, stay (closed as they are) for a scan that can move them.
@@ -2838,7 +3105,7 @@ async function scanSpaceBody(space: string, scanGen: number, hadOtherActive: boo
       await lateWrite.recordExternalFileGeneration(path.join(root, ...rel.split('/'))).catch(() => undefined);
     }
   }
-  if (!scope) await noteFileIds(space, [...ruled].flatMap(([id, { path: at }]) => (existingByPath.has(at) && !stillPresent.has(at) ? [{ id, path: at }] : [])));
+  if (!scope) await noteFileIds(space, [...ruled].flatMap(([id, { path: at }]) => (existingByPath.has(at) && !stillPresent.has(at) ? [{ id, path: at, file_mtime: existingByPath.get(at)!.file_mtime, file_size: existingByPath.get(at)!.file_size }] : [])));
   if (scope) {
     // nothing to clean up
   } else if (stillPresent.size > 0) {
@@ -3720,11 +3987,14 @@ async function uniqueRelPath(space: string, parentPath: string, stem: string, ex
   let n = 2;
   // `intro.md` and `intro.mdx` are one name to a reader (and to a link): either one occupies the stem.
   const exts = ext === '.md' || ext === '.mdx' ? ['.md', '.mdx'] : [ext];
+  // The merge may have taken the file away, and the row of its page would refuse another one at that path.
+  const left = await git.mergeMarker(repoDir(space));
   for (;;) {
     const taken = await Promise.all(
       exts.map((e) => pathExists(path.join(spaceDir(space), parentPath ? `${parentPath}/${candidate}${e}` : `${candidate}${e}`))),
     );
     const base = parentPath ? `${parentPath}/${candidate}` : candidate;
+    if (left && (await queryOne('SELECT 1 FROM pages_index WHERE space_slug = $1 AND path = ANY($2::text[])', [space, exts.map((e) => `${base}${e}`)]))) taken.push(true);
     const recorded =
       withFiles && (await queryOne('SELECT 1 FROM page_files WHERE space_slug = $1 AND left(path_key, length($2)) = $2 LIMIT 1', [space, pathKey(`${base}/`)]));
     if (!taken.some(Boolean) && !recorded && !(owns && (await folderTaken(space, base, `${base}${ext}`, owns.withChildren)))) return `${base}${ext}`;
@@ -3867,6 +4137,7 @@ async function writeNewPage(body: CreatePageBody, initial?: CreatePageInitial, l
   return withSpaceLock(body.space, async () => {
     await initial?.confirmFolder?.();
     const parentPath = normalizePageParentDir(body.parentPath);
+    await requireIndexable(body.space, parentPath);
     await mkdirParents(path.join(spaceDir(body.space), parentPath));
 
     // OFFLINE CREATION: the client minted the id (its URL and every link to the page
@@ -4051,6 +4322,7 @@ export async function uploadFilePage(space: string, parentPathRaw: string, origi
 
   return withSpaceLock(space, async () => {
     const parentPath = normalizePageParentDir(parentPathRaw);
+    await requireIndexable(space, parentPath);
     await mkdirInRepo(path.join(spaceDir(space), parentPath));
 
     const baseName = originalFilename.slice(0, originalFilename.length - ext.length);
@@ -4157,7 +4429,7 @@ export async function changeFilePageExtension(id: string, newExt: string): Promi
     const stem = relPathStem(entry.relPath, entry.kind);
     const currentExt = path.posix.extname(entry.relPath);
     if (currentExt.toLowerCase() === newExt.toLowerCase()) return { meta: toPageMeta(entry), moved: [] };
-    await requireSettled(entry.space);
+    const left = await mergeIsLeft(entry.space);
 
     const destAbs = path.join(path.dirname(entry.absPath), `${stem}${newExt}`);
     const newRelPath = entry.dirPath ? `${entry.dirPath}/${stem}${newExt}` : `${stem}${newExt}`;
@@ -4166,10 +4438,11 @@ export async function changeFilePageExtension(id: string, newExt: string): Promi
     if (await finishRestoresBefore(entry.space, [entry.absPath, destAbs])) await requireEntry(id);
     // Captured before the rename and the rescan, same reason as renamePageSlug.
     const backlinks = await links.getBacklinks(id);
+    if (left) await prepareMoveOverLeftMerge(entry.space, [[entry.absPath, destAbs]]);
     claimBinaryId(destAbs, id);
     await lateWrite.renameRepoPath(entry.absPath, destAbs);
     await followSidecars(entry.space, [[entry.relPath, newRelPath, false]]);
-    await scanSpace(entry.space);
+    await scanMoved(entry.space, left, [[entry.absPath, destAbs]]);
     return { meta: toPageMeta(await requireEntry(id)), moved: [{ id, oldRelPath: entry.relPath, newRelPath, backlinks }] };
   });
 }
@@ -4755,12 +5028,15 @@ export async function patchEntryContent(entry: PageIndexEntry, newBody: string):
     const frontmatter = entry.kind === 'doc' ? await readFrontmatterData(entry.absPath) : undefined;
     const title = extractH1(newBody) ?? validStringField(frontmatter?.title) ?? titleFallback(entry.relPath, entry.kind);
     const updatedAt = new Date().toISOString();
-    await query(
-      `UPDATE pages_index SET
-         title = $2, updated_at = $3, plain_text = $4,
-         tsv = setweight(to_tsvector('simple', ${parserSafe("unaccent(folio_cjk_split($2))")}), 'A') || setweight(to_tsvector('simple', ${parserSafe("unaccent(folio_cjk_split(coalesce($4, '')))")}), 'B')
-       WHERE id = $1`,
-      [entry.id, title, updatedAt, entry.kind === 'doc' ? docIndexText(newBody) : newBody],
+    const plainText = entry.kind === 'doc' ? docIndexText(newBody) : newBody;
+    await withIndexableText(plainText, (text) =>
+      query(
+        `UPDATE pages_index SET
+           title = $2, updated_at = $3, plain_text = $4,
+           tsv = setweight(to_tsvector('simple', ${parserSafe("unaccent(folio_cjk_split($2))")}), 'A') || setweight(to_tsvector('simple', ${parserSafe("unaccent(folio_cjk_split(coalesce($5, '')))")}), 'B')
+         WHERE id = $1`,
+        [entry.id, title, updatedAt, plainText, text],
+      ),
     );
     entry.body = newBody;
     entry.title = title;
@@ -4983,9 +5259,19 @@ export async function writeDocBodyIfChanged(
 ): Promise<{ meta: PageMeta; written: boolean }> {
   // The entry is read INSIDE the lock: Folio's keys merged below are the row as the last writer of this file left it.
   return withDocFileLock(id, async () => {
-    const entry = entryHint ? await requireEntry(id).catch(() => entryHint) : await requireEntry(id);
+    const entry = await requireEntryOr(id, entryHint);
     return writeLockedDocBody(entry, markdown, overrideIcon, overrideCover, entryHint);
   });
+}
+
+/** requireEntry; `entryHint` (the last save of a closing room) stands in when the database cannot answer. */
+async function requireEntryOr(id: string, entryHint?: PageIndexEntry): Promise<PageIndexEntry> {
+  return entryHint
+    ? requireEntry(id).catch((err) => {
+        if (err instanceof HttpError) throw err;
+        return entryHint;
+      })
+    : requireEntry(id);
 }
 
 /** Folio's front matter keys of a page, as its row has them. */
@@ -5269,8 +5555,8 @@ export async function writeBoardSvg(id: string, svg: string, force = false, befo
 }
 
 /** Room saves are drained separately by collab, including a final save already in flight. */
-export async function writeRoomBoardSvg(id: string, svg: string, ownScene?: string): Promise<PageMeta> {
-  return withDocFileLock(id, async () => writeLockedBoardSvg(await requireEntry(id), svg, false, { ownScene }));
+export async function writeRoomBoardSvg(id: string, svg: string, ownScene?: string, entryHint?: PageIndexEntry): Promise<PageMeta> {
+  return withDocFileLock(id, async () => writeLockedBoardSvg(await requireEntryOr(id, entryHint), svg, false, { ownScene, entryHint }));
 }
 
 /** Tells the scenes of board files apart without reading them. Not the whole file: a rename or a new icon changes its header. */
@@ -5278,11 +5564,11 @@ export function boardSceneHash(payload: string | null): string {
   return createHash('sha256').update(payload ?? '').digest('hex');
 }
 
-async function writeLockedBoardSvg(entry: PageIndexEntry, svg: string, force: boolean, room?: { ownScene?: string }): Promise<PageMeta> {
-  const { id } = entry;
+async function writeLockedBoardSvg(entry: PageIndexEntry, svg: string, force: boolean, room?: { ownScene?: string; entryHint?: PageIndexEntry }): Promise<PageMeta> {
   if (entry.kind !== 'board') throw badRequest('page is not a board');
 
-  const current = await lateWrite.readRepoTextFile(entry.absPath);
+  const remembered = entry === room?.entryHint;
+  const current = await readBoardFile(entry, remembered);
   const currentElements = excalidrawLiveElementCount(current);
   const nextElements = excalidrawLiveElementCount(svg);
   if (
@@ -5303,11 +5589,21 @@ async function writeLockedBoardSvg(entry: PageIndexEntry, svg: string, force: bo
   // — and re-stamp the explicit order/title/icon, none of which excalidraw's
   // own export ever carries: without this, every ordinary board save would
   // silently drop the page's position in the tree and wipe its title/icon.
-  const { id: carried, title, icon } = splitBoardHeader(current);
-  await writeFileAtomic(entry.absPath, withBoardHeader(svg, boardFileId(entry.id, carried), entry.explicitOrder, title, icon));
+  const { id: carried, order, title, icon } = splitBoardHeader(current);
+  // A remembered entry may be older than the last reordering of the page; the file is not.
+  await writeFileAtomic(entry.absPath, withBoardHeader(svg, boardFileId(entry.id, carried), remembered ? order : entry.explicitOrder, title, icon));
+  try {
+    return await indexBoardWrite(entry);
+  } catch (err) {
+    throw new FileWrittenError(err);
+  }
+}
+
+/** writeBoardSvg's index half: a board's row holds nothing of its scene, only the date of its last write. */
+export async function indexBoardWrite(entry: PageIndexEntry): Promise<PageMeta> {
   const updatedAt = new Date().toISOString();
   try {
-    await query('UPDATE pages_index SET updated_at = $2 WHERE id = $1', [id, updatedAt]);
+    await query('UPDATE pages_index SET updated_at = $2 WHERE id = $1', [entry.id, updatedAt]);
   } catch (err) {
     markSpaceNeedsScan(entry.space);
     throw err;
@@ -5338,10 +5634,22 @@ export async function readFreshDocBody(id: string): Promise<string> {
   return matter(raw).content;
 }
 
-export async function readBoardSvg(id: string): Promise<string> {
-  const entry = await requireEntry(id);
+export async function readBoardSvg(id: string, entryHint?: PageIndexEntry): Promise<string> {
+  const entry = await requireEntryOr(id, entryHint);
   if (entry.kind !== 'board') throw badRequest('page is not a board');
-  return lateWrite.readRepoTextFile(entry.absPath);
+  return readBoardFile(entry, entry === entryHint);
+}
+
+/**
+ * `remembered`: the path is from when the room was opened, and the file there may be another page's by now. A board with
+ * its id in the index only (INDEX_ONLY_ID_RE) cannot be told from another one by its file, so it is refused as well.
+ */
+async function readBoardFile(entry: PageIndexEntry, remembered: boolean): Promise<string> {
+  const raw = await lateWrite.readRepoTextFile(entry.absPath);
+  if (remembered && extractBoardId(raw) !== entry.id) {
+    throw conflict('the file at the remembered path is not this board any more; not overwriting it');
+  }
+  return raw;
 }
 
 /**
@@ -5383,12 +5691,17 @@ function parseStoredTable(raw: string): TableDoc {
  * without this step every ordinary table edit would silently drop the page's
  * position in the sidebar or its icon.
  */
-export async function writeTableDoc(id: string, doc: TableDoc): Promise<PageMeta> {
+export async function writeTableDoc(id: string, doc: TableDoc, entryHint?: PageIndexEntry): Promise<PageMeta> {
   return withDocFileLock(id, async () => {
-    const entry = await requireEntry(id);
+    const entry = await requireEntryOr(id, entryHint);
     if (entry.kind !== 'table') throw badRequest('page is not a data table');
     const prev = await lateWrite.readRepoTextFile(entry.absPath);
-    return writeLockedTable(entry, doc, prev);
+    if (entry !== entryHint) return writeLockedTable(entry, doc, prev);
+    // Same check as readBoardFile: the remembered path may be another table's by now, and a table whose id is in the
+    // index only (INDEX_ONLY_ID_RE) cannot be told from another one by its file, so it is refused as well.
+    if (parseStoredTable(prev).meta.id !== entry.id) throw conflict('the file at the remembered path is not this table any more; not overwriting it');
+    // The remembered entry may be older than the last change of the page's order or icon; the file is not.
+    return writeLockedTable({ ...entry, ...tablePageFieldsOf(prev) }, doc, prev, true);
   });
 }
 
@@ -5404,9 +5717,13 @@ export async function modifyClosedTable(id: string, change: (current: TableDoc) 
   });
 }
 
-async function writeLockedTable(entry: PageIndexEntry, doc: TableDoc, raw: string): Promise<PageMeta> {
+async function writeLockedTable(entry: PageIndexEntry, doc: TableDoc, raw: string, remembered = false): Promise<PageMeta> {
   const next = composeTableFile(doc, entry, raw);
-  const noted = await noteGuestLinks(entry, raw, next);
+  const noted = await noteGuestLinks(entry, raw, next).catch((err) => {
+    // The same rule as in writeLockedDocBody: links of a guest that nobody noted do not go to the file.
+    if (!remembered || mayHaveGuest(entry.id)) throw err;
+    return async () => {};
+  });
   await writeFileAtomic(entry.absPath, next);
   try {
     await noted();
@@ -5424,12 +5741,14 @@ export async function indexTableDoc(entry: PageIndexEntry, doc: TableDoc): Promi
   const title = (extractH1(doc.head) ?? titleFallback(entry.relPath, 'table')).replaceAll('\0', '');
   const updatedAt = new Date().toISOString();
   const plainText = tableDocToPlainText(doc).replaceAll('\0', '');
-  await query(
-    `UPDATE pages_index SET
-       title = $2, updated_at = $3, plain_text = $4,
-       tsv = setweight(to_tsvector('simple', ${parserSafe("unaccent(folio_cjk_split($2))")}), 'A') || setweight(to_tsvector('simple', ${parserSafe("unaccent(folio_cjk_split(coalesce($4, '')))")}), 'B')
-     WHERE id = $1`,
-    [id, title, updatedAt, plainText],
+  await withIndexableText(plainText, (text) =>
+    query(
+      `UPDATE pages_index SET
+         title = $2, updated_at = $3, plain_text = $4,
+         tsv = setweight(to_tsvector('simple', ${parserSafe("unaccent(folio_cjk_split($2))")}), 'A') || setweight(to_tsvector('simple', ${parserSafe("unaccent(folio_cjk_split(coalesce($5, '')))")}), 'B')
+       WHERE id = $1`,
+      [id, title, updatedAt, plainText, text],
+    ),
   );
   entry.title = title;
   entry.updatedAt = updatedAt;
@@ -5565,12 +5884,14 @@ async function modifyForm(id: string, change: (current: FormDoc) => FormDoc, bef
     const updatedAt = new Date().toISOString();
     const plainText = formDocToPlainText(next);
     try {
-      await query(
-        `UPDATE pages_index SET
-           title = $2, updated_at = $3, plain_text = $4,
-           tsv = setweight(to_tsvector('simple', ${parserSafe("unaccent(folio_cjk_split($2))")}), 'A') || setweight(to_tsvector('simple', ${parserSafe("unaccent(folio_cjk_split(coalesce($4, '')))")}), 'B')
-         WHERE id = $1`,
-        [id, title, updatedAt, plainText],
+      await withIndexableText(plainText, (text) =>
+        query(
+          `UPDATE pages_index SET
+             title = $2, updated_at = $3, plain_text = $4,
+             tsv = setweight(to_tsvector('simple', ${parserSafe("unaccent(folio_cjk_split($2))")}), 'A') || setweight(to_tsvector('simple', ${parserSafe("unaccent(folio_cjk_split(coalesce($5, '')))")}), 'B')
+           WHERE id = $1`,
+          [id, title, updatedAt, plainText, text],
+        ),
       );
     } catch (err) {
       markSpaceNeedsScan(entry.space);
@@ -5642,6 +5963,7 @@ export async function createFormFromTable(tableId: string): Promise<PageMeta> {
 
   const formParentPath = childFolderOf(tableEntry);
   await requireNoLinkIntoAgent(tableEntry.space, tableEntry.dirPath, formParentPath);
+  await requireIndexable(tableEntry.space, formParentPath);
   await mkdirInRepo(path.join(spaceDir(tableEntry.space), formParentPath));
   const relPath = await uniqueRelPath(tableEntry.space, formParentPath, translitSlug(tableEntry.title), '.form.md');
   const id = await newPageIdAt(tableEntry.space, relPath);
@@ -5655,7 +5977,7 @@ export async function createFormFromTable(tableId: string): Promise<PageMeta> {
     body: '',
   };
   await writeFileAtomic(path.join(spaceDir(tableEntry.space), relPath), serializeFormFile(doc));
-  await scanSpace(tableEntry.space);
+  await scanPathsOrAll(tableEntry.space, { files: [relPath] }, id);
   const entry = await getEntry(id);
   if (!entry) throw new Error('internal: form created but not indexed');
   return toPageMeta(entry);
@@ -5674,8 +5996,107 @@ export async function movePage(id: string, toParentPathRaw: string): Promise<Pag
 
 /** Before an operation moves or copies page files: while a sync's restricted files are not back, the index cannot follow it. */
 export async function requireSettled(space: string): Promise<void> {
-  const { readyToScan } = await import('./gitRestricted.js');
-  if (!(await readyToScan(space))) throw spaceSettling();
+  if (await mergeIsLeft(space)) throw spaceMergeLeft();
+}
+
+/**
+ * The same for an operation that can also be done in a space whose interrupted merge cannot be undone (true): there the
+ * whole space is not scanned, so it has to index its own files (scanMoved, scanPaths) and to check what it touches
+ * (requireNoMergeLeftovers, requireIndexable) before it writes anything.
+ */
+async function mergeIsLeft(space: string): Promise<boolean> {
+  const { readyToScan, settleBeforeWork } = await import('./gitRestricted.js');
+  const merge = await settleBeforeWork(space);
+  if (merge === 'left') return true;
+  if (merge === 'running' || (merge === 'held' && !(await readyToScan(space)))) throw spaceSettling();
+  return false;
+}
+
+/** Before a new page is written into `parentPath`: refused where it could not be indexed afterwards. */
+async function requireIndexable(space: string, parentPath: string): Promise<void> {
+  const { settleBeforeWork } = await import('./gitRestricted.js');
+  const merge = await settleBeforeWork(space);
+  if (merge === 'running') throw spaceSettling();
+  if (merge === 'left') await requireWalkable(space, parentPath ? [parentPath] : []);
+}
+
+/** Only a scan of the whole space indexes such paths (see ScanScopeRefused), and there is none now. */
+async function requireWalkable(space: string, dirs: readonly string[]): Promise<void> {
+  const row = await queryOne<{ scan_ignore: string[] | null }>('SELECT scan_ignore FROM spaces WHERE slug = $1', [space]);
+  if (!scopeIsWalkable({ dirs }, compileScanIgnore(row?.scan_ignore))) throw spaceMergeLeft();
+}
+
+/**
+ * In a space whose interrupted merge cannot be undone: refuses unless everything under `sources` (files and folders) is
+ * Folio's own. That is a file older than the merge, one the index knows with these very bytes (time and size), or one at a
+ * path the merge had nothing to write to. An indexed page whose file is gone was taken away by the merge, or set aside for
+ * it. Returns the files.
+ */
+async function requireNoMergeLeftovers(space: string, sources: readonly string[]): Promise<string[]> {
+  const [root, repo] = [spaceDir(space), repoDir(space)];
+  const relTo = (top: string, abs: string): string => path.relative(top, abs).split(path.sep).join('/');
+  const since = (await git.mergeMarker(repo))?.writtenAt ?? 0;
+  let mayBeTheirs: ((repoPath: string) => boolean) | undefined;
+  const files: string[] = [];
+  const visit = async (abs: string, known: ReadonlyMap<string, { mtime: Date; size: string }>): Promise<void> => {
+    const st = await fs.lstat(abs);
+    if (st.isDirectory()) {
+      for (const name of await fs.readdir(abs)) await visit(path.join(abs, name), known);
+      return;
+    }
+    const row = known.get(relTo(root, abs));
+    if (st.mtimeMs >= since && !(row && new Date(row.mtime).getTime() === st.mtime.getTime() && Number(row.size) === st.size)) {
+      mayBeTheirs ??= await git.mayBeWrittenByMerge(repo, (await getSpaceInfo(space))?.git?.branch ?? 'main');
+      if (mayBeTheirs(relTo(repo, abs))) throw spaceMergeLeft();
+    }
+    files.push(abs);
+  };
+  for (const source of sources) {
+    const at = relTo(root, source);
+    const pages = await query<{ path: string; mtime: Date | null; size: string }>(
+      'SELECT path, file_mtime AS mtime, file_size AS size FROM pages_index WHERE space_slug = $1 AND (path = $2 OR starts_with(path, $3))',
+      [space, at, `${at}/`],
+    );
+    for (const page of pages) if (!(await pathExists(path.join(root, ...page.path.split('/'))))) throw spaceMergeLeft();
+    const listed = await query<{ path: string; mtime: Date; size: string }>('SELECT path, mtime, size FROM space_files WHERE space_slug = $1 AND starts_with(path, $2)', [space, `${at}/`]);
+    const known = new Map([...listed, ...pages].flatMap((row) => (row.mtime ? [[row.path, { mtime: row.mtime, size: row.size }] as const] : [])));
+    const sidecars = [...(await propsSidecar.sidecarsUnder(root, at, await isDirectory(source))).keys()].map((page) => path.join(root, ...propsSidecar.sidecarRelPath(page).split('/')));
+    for (const abs of [source, ...sidecars]) {
+      await visit(abs, known).catch((err: NodeJS.ErrnoException) => {
+        throw err.code === 'ENOENT' || err.code === 'ENOTDIR' ? spaceMergeLeft() : err;
+      });
+    }
+  }
+  return files;
+}
+
+/**
+ * Before pages move in such a space. `moves`: [from, to] of what is renamed. The new places must be free in the index as
+ * well, because the page of a file the merge took away is still there.
+ */
+async function prepareMoveOverLeftMerge(space: string, moves: ReadonlyArray<readonly [from: string, to: string]>): Promise<void> {
+  const root = spaceDir(space);
+  const rel = (abs: string): string => path.relative(root, abs).split(path.sep).join('/');
+  await requireWalkable(space, moves.map(([, to]) => rel(to)));
+  const files = await requireNoMergeLeftovers(space, moves.map(([from]) => from));
+  for (const [from, to] of moves) {
+    if (rel(from).toLowerCase() === rel(to).toLowerCase()) continue;
+    if (await queryOne('SELECT 1 FROM pages_index WHERE space_slug = $1 AND (path = $2 OR starts_with(path, $3)) LIMIT 1', [space, rel(to), `${rel(to)}/`])) throw conflict('a page already exists at the destination');
+  }
+  await git.noteMovedAway(repoDir(space), files.map((abs) => path.relative(repoDir(space), abs).split(path.sep).join('/')));
+}
+
+/** After pages moved: the whole space, or, while an interrupted merge is left in it, only what moved. The ids ride on their claims, so the rows follow. */
+async function scanMoved(space: string, left: boolean, moves: ReadonlyArray<readonly [from: string, to: string]>): Promise<void> {
+  if (!left) return void (await scanSpace(space));
+  const rel = (abs: string): string => path.relative(spaceDir(space), abs).split(path.sep).join('/');
+  const scope = { files: [] as string[], dirs: [] as string[] };
+  for (const [from, to] of moves) {
+    const isDir = (await isDirectory(to)) && !isArtifactDirName(path.basename(to));
+    (isDir ? scope.dirs : scope.files).push(rel(to));
+    if (isDir) await query('DELETE FROM space_files WHERE space_slug = $1 AND starts_with(path, $2)', [space, `${rel(from)}/`]);
+  }
+  await scanPaths(space, scope);
 }
 
 /**
@@ -5745,7 +6166,7 @@ export async function movePageTracked(id: string, toParentPathRaw: string): Prom
     // A move never changes a page's space; if the id somehow lives elsewhere now, it is not the page this request was about.
     if (entry.space !== stale.space) throw notFound('page');
     await requireFolderStaysClosed(entry);
-    await requireSettled(entry.space);
+    const left = await mergeIsLeft(entry.space);
     const toParentPath = normalizePageParentDir(toParentPathRaw);
     const space = entry.space;
     const srcAbs = entry.isIndex ? path.dirname(entry.absPath) : entry.absPath;
@@ -5807,6 +6228,8 @@ export async function movePageTracked(id: string, toParentPathRaw: string): Prom
     }
     const assetLinkSources = movedDir ? await links.getAssetLinkSources(space, movedDir.from) : [];
 
+    const moves: Array<readonly [string, string]> = [[srcAbs, destAbs], ...(childDirSrcAbs && childDirDestAbs ? [[childDirSrcAbs, childDirDestAbs] as const] : [])];
+    if (left) await prepareMoveOverLeftMerge(space, moves);
     await mkdirParents(destDirAbs);
     // The index row can outlive the file (a delete or move that has not been rescanned yet): a conflict, not a server fault.
     await renameWithRecords(srcAbs, destAbs).catch((err: NodeJS.ErrnoException) => {
@@ -5832,7 +6255,7 @@ export async function movePageTracked(id: string, toParentPathRaw: string): Prom
       [toRel(srcAbs), toRel(destAbs), entry.isIndex],
       ...(childDirSrcAbs && childDirDestAbs ? [[toRel(childDirSrcAbs), toRel(childDirDestAbs), true] as [string, string, boolean]] : []),
     ]);
-    await scanSpace(space);
+    await scanMoved(space, left, moves);
     // Closed by the move: a commit not pushed yet may hold the page at its old path.
     if (await queryOne(`SELECT 1 FROM (${closedPagesSql({ space: '$1' })}) c WHERE c.id = $2`, [space, id])) await git.squashNextPush(getRepoDir(space));
     // A move under a restriction closes what only those pages show (fileAdoption.ts).
@@ -6068,8 +6491,10 @@ async function copyFilter(source: PageIndexEntry, srcDirAbs: string, sourceEntri
 /**
  * A copy writes files first and learns their ids on the way. Before the first byte, every place a restricted source
  * page (by its own rule or an inherited one) is going to gets a temporary rule, owned by the copier, by path. A copy
- * that completes replaces them with restrictCopies' rules and removes them; after one that stopped, the next scan gives
- * each file it finds there its own rule (heldCopyRules), so no half of a copy is ever open.
+ * that completes replaces them with restrictCopies' rules and removes them. Any other scan that meets one of the files,
+ * during the copy or after it stopped, gives it a rule of its own in the statement that writes its index row
+ * (upsertPagesIndexRow), so no half of a copy is ever open. A rule is given to a page once (`given_to`): what its owner
+ * then decides stays.
  *
  * A rule's id is `copying-<copy>-<n>`. While the copy runs it holds a PostgreSQL session lock named after `<copy>`
  * (lockCopy): every pod sees it, and it goes away with its holder. A rule nobody holds is a stopped copy's.
@@ -6144,22 +6569,26 @@ async function holdCopyRules(
 }
 
 /**
- * By content-relative path, the temporary rules a stopped copy left in `space`; with `running` those of every copy. The
- * lock does not say that a copy will finish: a frozen pod keeps its session, and the lock, after another has taken over.
+ * Gives the pages of `space` that are at a place a copy closed, and have not had it, the rule of that place. Those of a
+ * running copy count too. The lock does not say that a copy will finish: a frozen pod keeps its session, and the lock,
+ * after another has taken over.
  */
-async function heldCopyRules(space: string, running: boolean): Promise<Map<string, PageAccessRule>> {
-  const rows = running
-    ? await query<{ owner_id: string; last_path: string }>(
-        'SELECT owner_id, last_path FROM page_access WHERE space_slug = $1 AND starts_with(page_id, $2) AND last_path IS NOT NULL',
-        [space, COPY_RULE],
-      )
-    : await deadCopyRules(space);
-  return new Map(rows.map((row) => [row.last_path, { ownerId: row.owner_id, grants: [] }]));
+async function giveCopyRules(space: string): Promise<void> {
+  await query(
+    `WITH held AS (
+       SELECT a.page_id AS rule, a.owner_id, p.id, p.path FROM page_access a JOIN pages_index p ON p.space_slug = a.space_slug AND p.path = a.last_path
+        WHERE a.space_slug = $1 AND starts_with(a.page_id, $2) AND a.given_to IS DISTINCT FROM p.id),
+     rule AS (
+       INSERT INTO page_access (page_id, owner_id, space_slug, last_path) SELECT DISTINCT ON (id) id, owner_id, $1, path FROM held ORDER BY id, rule
+       ON CONFLICT (page_id) DO NOTHING)
+     UPDATE page_access a SET given_to = held.id FROM held WHERE a.page_id = held.rule`,
+    [space, COPY_RULE],
+  );
 }
 
 /**
  * Drops a stopped copy's rules that are done with: no file is at the path (so a page made there later is not the
- * copier's), or its page is indexed and carries a rule under its own id.
+ * copier's), or its page is indexed and carries a rule under its own id, or has had this one.
  */
 async function sweepCopyRules(space: string): Promise<void> {
   const dead = await deadCopyRules(space);
@@ -6180,6 +6609,7 @@ async function sweepCopyRules(space: string): Promise<void> {
     `DELETE FROM page_access a
       WHERE a.page_id = ANY($1::text[])
         AND (a.page_id = ANY($2::text[])
+             OR EXISTS (SELECT 1 FROM pages_index p WHERE p.space_slug = $3 AND p.path = a.last_path AND p.id = a.given_to)
              OR EXISTS (SELECT 1 FROM pages_index p JOIN page_access b ON b.page_id = p.id WHERE p.space_slug = $3 AND p.path = a.last_path))`,
     [dead.map((row) => row.page_id), gone, space],
   );
@@ -6241,6 +6671,9 @@ async function restrictCopies(
     [sourceIds, copyIds, actorId, toSpace, root.sourceId],
   );
 }
+
+/** The copies restrictCopies has dealt with, for the copy's own scan: a page closed by the one above needs no rule of its own. */
+const ruledCopies = (copied: CopiedSubtree['copied'], scope: CopyScope | undefined): ReadonlySet<string> | undefined => (scope ? new Set(copied.map((c) => c.copyId)) : undefined);
 
 interface CopiedSubtree {
   /** The fresh id of the file named by `rootFileAbsInSrc`, or '' when none was. */
@@ -6376,10 +6809,15 @@ async function copyPageInternal(
 
   const releases: Array<() => Promise<void>> = [];
   return withSpaceLock(toSpace, async () => {
-    await requireSettled(first.space);
-    if (toSpace !== first.space) await requireSettled(toSpace);
+    const left = await mergeIsLeft(first.space);
+    if (toSpace === first.space ? left : await mergeIsLeft(toSpace)) await requireIndexable(toSpace, normalizePageParentDir(toParentPathRaw));
     // Read here: the lock may have waited out a merge, and the access rules of the copy follow what is copied.
     const source = await requireEntry(id);
+    if (left) {
+      const below = path.join(path.dirname(source.absPath), relPathStem(source.relPath, source.kind));
+      const whole = source.isIndex && includeChildren;
+      await requireNoMergeLeftovers(source.space, whole ? [path.dirname(source.absPath)] : [source.absPath, ...(includeChildren && !source.isIndex && below !== source.absPath && (await isDirectory(below)) ? [below] : [])]);
+    }
     const sourceEntries = scope ? await listEntryMetadata(source.space) : [];
     // In another space the old owner means nothing: a file of a restricted or purged owner that does not travel with
     // its owner stays behind.
@@ -6420,7 +6858,7 @@ async function copyPageInternal(
       filesCopied.push(...(await filesInCopy(source.space, srcDirAbs, toSpace, destDirAbs)));
       await pairCopiedForms(source.space, toSpace, copied, scope);
       if (scope) await restrictCopies(sourceEntries, copied, scope.actorId, toSpace, { sourceId: source.id, copyId: copiedId, path: inCopy(source.absPath) });
-      await scanPathsOrAll(toSpace, { dirs: [uniqueDirRel] }, copiedId);
+      await scanPathsOrAll(toSpace, { dirs: [uniqueDirRel], ruled: ruledCopies(copied, scope) }, copiedId);
       await dropRules(holds?.ids ?? []);
       await recordCopiedFiles(source.space, toSpace, copied, filesCopied, scope);
       return { meta: toPageMeta(await requireEntry(copiedId)), copiedIds: copied.map((c) => c.copyId) };
@@ -6527,7 +6965,7 @@ async function copyPageInternal(
 
     await pairCopiedForms(source.space, toSpace, copied, scope);
     if (scope) await restrictCopies(sourceEntries, copied, scope.actorId, toSpace, { sourceId: source.id, copyId: copiedId, path: relPath });
-    await scanPathsOrAll(toSpace, { files: [relPath], dirs: copiedChildDirRel ? [copiedChildDirRel] : [] }, copiedId);
+    await scanPathsOrAll(toSpace, { files: [relPath], dirs: copiedChildDirRel ? [copiedChildDirRel] : [], ruled: ruledCopies(copied, scope) }, copiedId);
     await dropRules(holds);
     await recordCopiedFiles(source.space, toSpace, copied, filesCopied, scope);
     return { meta: toPageMeta(await requireEntry(copiedId)), copiedIds: copied.map((c) => c.copyId) };
@@ -6773,7 +7211,7 @@ export async function renamePageSlug(id: string, rawSlug: string): Promise<SlugR
     if (entry.space !== stale.space) throw notFound('page');
     if (entry.isIndex && entry.dirPath === '') throw badRequest('cannot change the slug of the space root');
     await requireFolderStaysClosed(entry);
-    await requireSettled(entry.space);
+    const left = await mergeIsLeft(entry.space);
     const space = entry.space;
     let srcAbs: string;
     let destAbs: string;
@@ -6867,6 +7305,8 @@ export async function renamePageSlug(id: string, rawSlug: string): Promise<SlugR
     backlinksById.set(id, await links.getBacklinks(id));
     for (const desc of descendantsBefore) backlinksById.set(desc.id, await links.getBacklinks(desc.id));
 
+    const moves: Array<readonly [string, string]> = [[srcAbs, destAbs], ...(childDirSrcAbs && childDirDestAbs ? [[childDirSrcAbs, childDirDestAbs] as const] : [])];
+    if (left) await prepareMoveOverLeftMerge(space, moves);
     await mkdirInRepo(path.dirname(destAbs));
     await renameWithRecords(srcAbs, destAbs).catch((err: NodeJS.ErrnoException) => {
       if (err.code === 'ENOENT') throw conflict('the page was moved or deleted meanwhile, reload and try again');
@@ -6895,7 +7335,7 @@ export async function renamePageSlug(id: string, rawSlug: string): Promise<SlugR
         ...(childDirSrcAbs && childDirDestAbs ? [[rel(childDirSrcAbs), rel(childDirDestAbs), true] as [string, string, boolean]] : []),
       ]);
     }
-    await scanSpace(space);
+    await scanMoved(space, left, moves);
 
     const moved: SlugRenameMove[] = [{ id, oldRelPath, newRelPath, backlinks: backlinksById.get(id) ?? [] }];
     if (oldDirForDescendants !== undefined && newDirForDescendants !== undefined) {
@@ -6923,6 +7363,8 @@ export interface PageAccessRule {
   grants: Array<{ userId: string; role: 'viewer' | 'editor' }>;
   /** Grants to groups (migration 053); absent in records made before it. */
   groupGrants?: Array<{ groupId: string; role: 'viewer' | 'editor' }>;
+  /** The page has the rule because its file carries the id `id` of a restricted page; `pageOnly`: its folder is not closed (migration 092). */
+  claimed?: { id: string; pageOnly: boolean };
 }
 
 /**
@@ -7052,11 +7494,13 @@ export interface RestoredAccess {
  * `at` places the rule of a page that is not indexed yet (else the database takes both from the index). True = a row was inserted.
  */
 export async function insertPageAccess(client: PoolClient, pageId: string, rule: PageAccessRule, at?: { space: string; path: string }): Promise<boolean> {
-  const inserted = await client.query('INSERT INTO page_access (page_id, owner_id, space_slug, last_path) VALUES ($1, $2, $3, $4) ON CONFLICT (page_id) DO NOTHING', [
+  const inserted = await client.query('INSERT INTO page_access (page_id, owner_id, space_slug, last_path, claimed_id, page_only) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (page_id) DO NOTHING', [
     pageId,
     rule.ownerId,
     at?.space ?? null,
     at?.path ?? null,
+    rule.claimed?.id ?? null,
+    rule.claimed?.pageOnly ?? false,
   ]);
   if (!inserted.rowCount) return false;
   for (const grant of rule.grants) {
@@ -7127,10 +7571,12 @@ async function snapshotPageAccess(space: string, scope: { all: boolean; pageId?:
     path: string;
     indexed: boolean;
     owner_id: string;
+    claimed_id: string | null;
+    page_only: boolean;
     grants: Array<{ userId: string; role: 'viewer' | 'editor' }>;
     group_grants: Array<{ groupId: string; role: 'viewer' | 'editor' }>;
   }>(
-    `SELECT a.page_id AS id, COALESCE(p.path, a.last_path) AS path, p.id IS NOT NULL AS indexed, a.owner_id,
+    `SELECT a.claimed_id, a.page_only, a.page_id AS id, COALESCE(p.path, a.last_path) AS path, p.id IS NOT NULL AS indexed, a.owner_id,
             COALESCE((SELECT json_agg(json_build_object('userId', g.user_id, 'role', g.role) ORDER BY g.user_id)
                         FROM page_access_grants g WHERE g.page_id = a.page_id AND g.user_id IS NOT NULL), '[]'::json) AS grants,
             COALESCE((SELECT json_agg(json_build_object('groupId', g.group_id, 'role', g.role) ORDER BY g.group_id)
@@ -7154,6 +7600,7 @@ async function snapshotPageAccess(space: string, scope: { all: boolean; pageId?:
     ownerId: row.owner_id,
     grants: row.grants,
     ...(row.group_grants.length > 0 ? { groupGrants: row.group_grants } : {}),
+    ...(row.claimed_id ? { claimed: { id: row.claimed_id, pageOnly: row.page_only } } : {}),
   }));
   if (!scope.all && scope.pageId) {
     // What the deleted page inherits from restricted ancestors that are not deleted with it (stage 7).

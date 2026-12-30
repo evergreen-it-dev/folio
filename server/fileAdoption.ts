@@ -4,7 +4,7 @@
  * page open to the space shows it. From then on removing links changes nothing.
  */
 import path from 'node:path';
-import { childPrefixSql, closedPagesSql } from './access/roleSql.js';
+import { childPrefixSql, closedPagesSql, rulePrefixSql } from './access/roleSql.js';
 import { query, queryOne } from './db/pool.js';
 import { linkTargetsOf, pageReferences } from './fileAccess.js';
 import { currentDigest, pathKey } from './fileOwners.js';
@@ -89,7 +89,7 @@ export async function adoptFiles(space: string, options: AdoptOptions = {}): Pro
   if (wanted && wanted.length === 0) return 0;
 
   const rules = await query<{ page_id: string; indexed: boolean; last_path: string | null; prefix: string | null; age: Date }>(
-    `SELECT a.page_id, p.id IS NOT NULL AS indexed, a.last_path, ${childPrefixSql('p')} AS prefix, a.created_at AS age
+    `SELECT a.page_id, p.id IS NOT NULL AS indexed, a.last_path, ${rulePrefixSql('a', childPrefixSql('p'))} AS prefix, a.created_at AS age
        FROM page_access a LEFT JOIN pages_index p ON p.id = a.page_id
       WHERE a.space_slug = $1`,
     [space],

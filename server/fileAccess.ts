@@ -72,7 +72,7 @@ import { adoptLater } from './fileAdoption.js';
 import * as fileOwners from './fileOwners.js';
 import { countedLinks, guestLinksOf, guestWriting, WRITTEN_BY_GUEST, type GuestLinks } from './guestLinks.js';
 import { query } from './db/pool.js';
-import { childPrefixSql } from './access/roleSql.js';
+import { childPrefixSql, rulePrefixSql } from './access/roleSql.js';
 import { HttpError, notFound } from './errors.js';
 import { resolveShareScope, type ShareScope } from './export/shareScope.js';
 import { artifactBundleOf, isArtifactManifest } from './artifact/manifest.js';
@@ -535,12 +535,12 @@ export function isPageFile(relPath: string): boolean {
  * Light-footprint pages keep their id in the index only. Paths are compared without regard to case.
  */
 export async function unindexedRestrictedIds(space: string, relPath: string): Promise<string[] | undefined> {
-  const rules = await query<{ page_id: string; indexed: boolean; last_path: string | null; prefix: string | null }>(
-    `SELECT a.page_id, p.id IS NOT NULL AS indexed,
+  const rules = await query<{ page_id: string; indexed: boolean; last_path: string | null; prefix: string | null; page_only: boolean }>(
+    `SELECT a.page_id, a.page_only, p.id IS NOT NULL AS indexed,
             -- A leftover rule whose path another page holds now says nothing about that place.
             CASE WHEN p.id IS NULL AND EXISTS (SELECT 1 FROM pages_index h WHERE h.space_slug = a.space_slug AND h.path = a.last_path)
                  THEN NULL ELSE a.last_path END AS last_path,
-            ${childPrefixSql('p')} AS prefix
+            ${rulePrefixSql('a', childPrefixSql('p'))} AS prefix
        FROM page_access a LEFT JOIN pages_index p ON p.id = a.page_id
       WHERE a.space_slug = $1`,
     [space],
@@ -551,7 +551,7 @@ export async function unindexedRestrictedIds(space: string, relPath: string): Pr
   const ids = new Set<string>();
   for (const rule of rules) {
     const own = rule.indexed ? undefined : rule.last_path;
-    if (rule.indexed ? pageFile && rule.prefix !== null && below(rule.prefix) : !!own && (rel === own.toLowerCase() || below(`${own}/`) || storage.orphanPrefixes(own).some(below))) {
+    if (rule.indexed ? pageFile && rule.prefix !== null && below(rule.prefix) : !!own && (rel === own.toLowerCase() || below(`${own}/`) || (!rule.page_only && storage.orphanPrefixes(own).some(below)))) {
       ids.add(rule.page_id);
     }
   }

@@ -443,6 +443,8 @@ async function main(): Promise<void> {
 
   // Before anything syncs or commits: lock files a killed git left on the volume (server/gitLocks.ts).
   await releaseStaleLocksAtBoot(spacesToIndex);
+  // What the last process saved while the database was down, before a sync or a request can change those files.
+  await collab.settleRoomSpool();
   await startPeriodicFetchForAllSpaces();
 
   instanceNewPageMode(); // reads FOLIO_NEW_PAGE_MODE now so a bad value is warned about at boot

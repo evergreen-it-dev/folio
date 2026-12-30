@@ -2,10 +2,20 @@
 
 Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.4.21] - 2026-12-30
+
+It fixes two problems with restricted pages that we found ourselves, so please update. Search finds Thai words, an interrupted Git merge recovers by itself, and edits made while the database is down are kept.
+
+Migrations 091 and 092 run on start. 091 rebuilds the search index of the pages that contain Thai text, about 17 seconds for 6,000 large Thai pages on a laptop. It does nothing for other pages.
+
+### Security
+
+- **A copy of a restricted page is closed from its first moment.** While somebody copied restricted pages, a scan of the space that ran at the same time could list the new copies without their restriction. Members of the space who may not open the original could then read the copies until the copying ended, or, if it stopped halfway, until the next full scan. A copy now gets its restriction in the same step in which it enters the index. All versions up to 0.4.20 are affected.
+- **Another space can no longer take over a restricted page.** If the file of a restricted page had been renamed or removed on the disk and its space had not been scanned yet, a file with the same `id` in another space took the page over, with its restriction. When the page's own file turned up again, everyone in its space could read it. A page now changes its space only when its file is not found in the old one, and if it is not clear which of two files is the restricted page, both are restricted. Versions from 0.3.0 to 0.4.20 are affected.
 
 ### Added
 
+- **Search finds Thai words inside unspaced text** (contributed by [@VocanicZ](https://github.com/VocanicZ), #129). Thai is written without spaces between words, so a word was found only when a whole run started with it. It is now found wherever it stands, tone marks included, also far down a long page. Migration 091 rebuilds the search index of the pages that contain Thai.
 - **Change a saved Git token once, for all your spaces.** "Git access" in the user menu could only add and delete a token. A token can now be changed there, and Folio then offers to replace it in the spaces you administer on that host. It checks the new token with the repository of each space and keeps the current one where the check fails.
 
 ### Changed
@@ -15,7 +25,12 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 ### Fixed
 
 - **A space that is thousands of files behind its repository catches up.** The merge downloaded the changed files itself, with saving paused, was stopped after a minute and started over at every sync. The files are now downloaded before the merge, in parts that are kept, while people go on editing pages.
-- **A merge that was cut off is not pushed as if somebody had made its changes.** The files it had already written stayed in the clone, and the next sync committed them. Such a space now stops syncing and says so; "Take the version from Git" in the space menu repairs it and keeps a backup branch.
+- **A Git sync that was interrupted in the middle of a merge recovers by itself** (#134, by [@babs](https://github.com/babs)). When the server or `git merge` was killed, ran out of time or out of disk before the merge was finished, the files it had already written stayed in the clone, and the next sync committed and pushed them as if somebody had made those changes. Now the next start, sync or hot-standby takeover takes back only the files that merge wrote and keeps every edit made since. If Folio cannot tell what the merge wrote, the space stops syncing and says so; "Take the version from Git" in the space menu then repairs it and keeps a backup branch.
+- **Purging the trash no longer deletes an item whose restore is unfinished** (#131, by [@babs](https://github.com/babs)). A restore that was interrupted keeps its item while any of its content, the folder of its subpages included, is still in the trash or at its destination, or while Folio cannot tell. "Empty trash" and the retention period leave such an item alone. An item whose main file is lost, with only the subpages left in the trash, can still be purged by itself. Purging a kept item says, in every interface language, to restore it first.
+- **A space operation and a Git operation on one space no longer wait for each other until they fail** (#132, by [@babs](https://github.com/babs)). With Redis on a single instance, the two locks share a key, so one taken inside the other waited for itself and answered `503`.
+- **The last edits of a table or a whiteboard reach its file when the database is down** (#130, by [@babs](https://github.com/babs)). When the last person left, or the server shut down, while PostgreSQL refused connections, only documents were written to their file; a restart lost the last edits of a table or a whiteboard. They are now written too, on a single instance (`FOLIO_CLUSTER_MODE=off`), and search finds them once the database is back. A page in which a guest may be writing, and a table or a whiteboard whose file holds no id, still wait in memory for the database.
+- **Text typed while the database was down is no longer doubled after a restart.** When the server stopped during the outage and a browser tab with the page stayed open, the tab brought its last edits a second time: a document or a table then held them twice. The editing state of such a save is now kept in the data volume (`data/room-spool`) until the database has it.
+- A page whose text PostgreSQL cannot index is no longer reopened again and again to retry it, nor reported as lost at shutdown.
 
 ## [0.4.20] - 2026-12-29
 

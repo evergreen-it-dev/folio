@@ -219,3 +219,18 @@ describe('a page that is still saving (503 page_saving)', () => {
     expect(apiErrorText(en, new ApiError(503, message))).toBe('The page is still saving. Try again in a moment.');
   });
 });
+
+describe('a purge of an item with an unfinished restore (409)', () => {
+  const message = 'a restore of this item is not finished: restore it first';
+
+  it('is named by a rule and says what to do in every language', () => {
+    expect(matchApiErrorRule(message)?.key).toBe('errors.trashRestoreUnfinished');
+    for (const lang of UI_LANGUAGES) {
+      const text = apiErrorText(translator(lang), new ApiError(409, message));
+      expect(text, lang).not.toBe(message);
+      expect(text, lang).not.toBe(translator(lang)('errors.status.conflict', { detail: message }));
+      expect(text.startsWith('errors.'), lang).toBe(false);
+    }
+    expect(apiErrorText(en, new ApiError(409, message))).toBe('Restoring this item is not finished. Restore it first.');
+  });
+});

@@ -55,6 +55,7 @@ export function accessEntriesOf(row: Pick<TrashRow, 'payload'>): TrashAccessEntr
       ownerId: item.ownerId,
       grants,
       ...(groupGrants.length ? { groupGrants } : {}),
+      ...(typeof item.claimed?.id === 'string' ? { claimed: { id: item.claimed.id, pageOnly: item.claimed.pageOnly === true } } : {}),
       ...(inheritedFrom.length ? { inheritedFrom } : {}),
     });
   }
@@ -156,7 +157,7 @@ export async function resolveRestoredAccess(
       grants.push({ userId: grant.userId, role: grant.role });
     }
     const groupGrants = (entry.groupGrants ?? []).filter((grant) => groupsInSpace.has(grant.groupId));
-    const rule: PageAccessRule = { ownerId, grants, ...(groupGrants.length ? { groupGrants } : {}) };
+    const rule: PageAccessRule = { ownerId, grants, ...(groupGrants.length ? { groupGrants } : {}), ...(entry.claimed ? { claimed: entry.claimed } : {}) };
     byId.set(entry.pageId, rule);
     const newPath = mapPath(entry.relPath);
     if (newPath !== undefined) byPath.set(newPath, rule);
@@ -181,7 +182,7 @@ async function withInheritance(entries: TrashAccessEntry[], space: string, mapPa
   const live = new Map(
     (
       await run<{ id: string; path: string; kind: string; is_index: boolean }>(
-        `SELECT p.id, p.path, p.kind, p.is_index FROM page_access a JOIN pages_index p ON p.id = a.page_id WHERE p.space_slug = $1 AND p.id = ANY($2::text[])`,
+        `SELECT p.id, p.path, p.kind, p.is_index FROM page_access a JOIN pages_index p ON p.id = a.page_id WHERE p.space_slug = $1 AND p.id = ANY($2::text[]) AND NOT a.page_only`,
         [space, ancestorIds],
       )
     ).map((row) => [row.id, row]),
@@ -197,7 +198,7 @@ async function withInheritance(entries: TrashAccessEntry[], space: string, mapPa
     if (covered) continue;
     const index = own.findIndex((candidate) => candidate.pageId === entry.pageId);
     if (index === -1) {
-      own.push({ pageId: entry.pageId, relPath: entry.relPath, ownerId: entry.ownerId, grants: entry.grants, ...(entry.groupGrants ? { groupGrants: entry.groupGrants } : {}) });
+      own.push({ pageId: entry.pageId, relPath: entry.relPath, ownerId: entry.ownerId, grants: entry.grants, ...(entry.groupGrants ? { groupGrants: entry.groupGrants } : {}), ...(entry.claimed ? { claimed: entry.claimed } : {}) });
     } else {
       const base = own[index];
       // The page's own rule first: its owner stays the owner when every level lets them in.
@@ -236,7 +237,7 @@ async function dropLeftovers(row: TrashRow, run: Query): Promise<void> {
      UNION SELECT page_id FROM artifact_state WHERE page_id = ANY($1::text[])`,
     [ids],
   );
-  const left = new Set([...kept.map((page) => page.id), ...ids.filter(collab.isDocLive)]);
+  const left = new Set([...kept.map((page) => page.id), ...ids.filter((id) => collab.isDocLive(id) || collab.hasKeptState(id))]);
   if (left.size === 0) return;
   // Not of a page that is live again, or that another item can still bring back.
   const gone = (await run<{ id: string }>(

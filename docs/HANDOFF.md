@@ -4,7 +4,7 @@ The current state of Folio, for whoever picks the work up next — a person or
 an agent. It describes what exists now. It is rewritten with every public
 update rather than appended to, so there is no history to dig through.
 
-Version: **0.4.20**.
+Version: **0.4.21**.
 
 ## What Folio is
 
@@ -30,6 +30,7 @@ The Codex plugin bundles folio-wiki and folio-artifacts. Edit the canonical skil
 | Git repositories (`data/repos/<space>/`) | All page content | It is the source |
 | PostgreSQL | Accounts, access rights, sessions, tokens, the search index, page order for file pages, collaborative-editing snapshots (and with them whiteboard reactions), backups of live text the server replaced, trash records, notifications, the publishing settings of public sites, shared AI keys (encrypted), assistant conversations and analytics, the per-reader state of artifacts (`artifact_state`) | The index — yes, by scanning the files. The rest — no |
 | Redis | The sign-in rate limit, locks, presence | Transient by design |
+| Room states of a database outage (`data/room-spool`) | The collaborative-editing state of a page whose last save reached its file but not PostgreSQL, until it is stored there | Not needed for the content: the file has it |
 | Asset store (local disk or S3) | Uploaded images and attachments, addressed by content hash | No |
 
 Some limits are only in the memory of the server process, not in Redis: the
@@ -324,8 +325,46 @@ it are dropped until it reloads.
   resumes it, a direct edit answers 503 `page_saving` with `Retry-After` (the
   web client does not retry it), and `settleRoomsForSync` fails the sync (status
   error, retried later). Shutdown waits for closing rooms and retries kept
-  states once (10 s). A room's last save writes its file from the entry cached
-  at open when the page lookup fails. Boards obey the pause like pages. The pool
+  states once (10 s). A room's last save (document, table or board) writes its
+  file from the entry cached at open (`roomEntries`) when the page lookup fails;
+  order and icon of a table, and the order of a board, then come from the file.
+  In `hot-standby` a guarded write still needs PostgreSQL (`page_inflight_writes`),
+  so while the database stays down the last save is not written and its state is
+  kept only until the pod fences itself (`TTL - margin`, 8.5 s by default), when
+  it is dropped. The file also waits for the database when a guest may be writing
+  in the document or table (`mayHaveGuest`), and for a table or board whose id is
+  in the index only (its file cannot prove whose it is).
+  A last save that wrote the file but could not store the snapshot puts the
+  state on disk too (`server/roomSpool.ts`, `data/room-spool`, one file per page,
+  0600, named by a hash of the page id). Without it the next process would open
+  the older snapshot plus the file, re-create what was typed as new operations,
+  and a tab that comes back with its own operations would double it. An entry
+  holds the hash of the file it was saved with and the room's number. The next
+  open takes it as a kept state (`resumeSpooled`) only when the file still has
+  that hash, the entry's own content gives that hash too (a board: the same
+  elements) and the row's `room_epoch` is not higher; otherwise it is deleted and
+  the file wins. So an entry never changes a page: a file edited by hand or by git,
+  a page restored with another text or a late write of another process cannot
+  bring anything back. It is deleted once the snapshot is stored, when the page is
+  purged (`notePurged`) or is not in the index, when it is damaged, and after 30
+  days; at most 64 MB each and 512 MB together. `settleRoomSpool` goes through
+  the entries at start, before the first sync and request, and daily; one over
+  4 MB waits for the opening of its page, because loading it blocks the event
+  loop (0.23 s per MB on a laptop) and a new leader could lose its lease. An
+  entry taken three times without reaching the database is given up (`.tries`
+  beside it counts, also when the try ended the process). A room that was only
+  read (`hasUnstoredChanges`) writes no entry. A state whose file was not written stays in memory only. If the file is changed before
+  the entry is used and a tab from before the restart returns, the text of the
+  outage can still be doubled. In `hot-standby` only the holder of the lease
+  touches the directory. On a shared volume the next leader takes the entries
+  over; when only `data/repos` is shared they wait for the pod that wrote them.
+  A kept state whose file was written without its index update carries
+  `indexBehind`, and the room that resumes it redoes the update. An update that
+  fails again stays owed: the open room retries it, and its close keeps the
+  state again; for a document or a table the pending hash also stays in the row,
+  which outlives a restart. An update PostgreSQL refuses for its content
+  (`isTransientDbError` in `lateWrite.ts`: classes 22, 23, 42 and 54, such as a
+  text over the 1 MB of a tsvector) is logged and not owed. Boards obey the pause like pages. The pool
   has a statement timeout (60 s, `DB_STATEMENT_TIMEOUT_MS`, 0 turns it off); the
   migration runner lifts it for its own connection, and deleting a space raises
   it for its one cascading statement. Taking the version from Git
@@ -364,7 +403,10 @@ it are dropped until it reloads.
   yjs 13.6.x, pinned by a sentinel test in `persistOrderReview.test.ts`; check it
   on a yjs upgrade. A sync commits local edits before it fetches, so a failed
   fetch leaves them in the history. A room's last save by the entry remembered
-  from its last successful save verifies the file's front matter id first.
+  from its last successful save verifies the file's id first (front matter, or the
+  `folio-id` comment of a board): tables and boards whose id is in the index only
+  are refused, while documents without an id in their file (light-footprint spaces
+  or index-only ids) are written unchecked.
   An open room a sync merge could not be applied to (a failing `git show`) is held
   back (`markRoomUnmerged`): its text goes to `page_text_backups`, its saves
   store the snapshot only, never the file or the marker, until the merge is
@@ -373,7 +415,7 @@ it are dropped until it reloads.
   A room never runs two saves at once
   (`createDebouncedWriter`). A kept state whose page is gone goes to
   `page_text_backups` with a log line; a board whose save is refused drops its
-  kept state (logged). Kept states, the registry of rooms and the bounded waits
+  kept state (logged). Kept states (but for those on disk), the registry of rooms and the bounded waits
   are per process: with several replicas (#39) two processes can hold different
   states of one page, which this layer does not reconcile. Boards keep their own path and store no hash. Files
   are written atomically (temporary file, then rename; `server/atomicWrite.ts`,
@@ -549,6 +591,117 @@ conflict leaves the markers in the text and marks the space until they are
 gone. "Take the version from Git" resets a space to the remote branch after
 saving the current state into a backup branch.
 
+A merge can be killed halfway. Git writes the files first, then the index, then
+`MERGE_HEAD` or the commit, so the files of the remote look like new local
+pages. `mergeFetchedRemote` therefore writes
+`.git/folio-merge-in-progress.json` (HEAD, the merged commit, branch, time, the
+Folio that runs it, the conflict ledger as it was; fsync, then rename) before
+git starts. It goes when
+the merge is done: after `commitConflictState` for a conflict, after the undo
+for a failure. While it is there, no scan reads the space, and `commitAll` and
+`commitPaths` refuse. `git.settleInterruptedMerge` decides by HEAD:
+
+| HEAD | What happens |
+|---|---|
+| the merged commit, or a merge commit of the two | the merge was completed and stays |
+| as before, and it contains the merged commit | nothing to undo |
+| as before, no `MERGE_HEAD`, no file missing or newer than the marker | git refused the merge, or died before it wrote: the marker goes |
+| as before otherwise, with or without `MERGE_HEAD` | undone |
+| anything else, or `MERGE_HEAD` names another commit | a warning and no undo: the marker goes, and the next sync commits what is there |
+
+The undo goes path by path over what `git merge-tree` says the merge writes. It
+takes back only files written since the marker with the merge's bytes, so later
+edits and ignored files stay. A non-empty file that holds just the beginning of
+its merged version was cut off by the kill or shortened by somebody: it is moved
+to `.git/folio-quarantine` before the old version comes back (or, for a file the
+merge added, nothing does), and so is one too large to compare (256 MiB). An
+empty one is taken back without a copy. Never put `reset --hard` or `clean`
+there. The conflict ledger (`.git/folio-conflicts.json`) goes back to what the
+marker holds, so records of the undone merge do not block later pushes; a
+completed merge keeps its records.
+
+The remote chooses the names, so one path that cannot be read or put back must
+never fail the undo: a push would block the space for good. Only `ENOENT` and
+`ENOTDIR` mean "no file". Names are kept as bytes (latin1 strings), because they
+need not be UTF-8. A path longer than `PATH_MAX` from the root, which git still
+reaches relative to the clone, is undone by git itself (`undoThroughGit`). A
+batch git fails on is halved down to the paths it cannot handle
+(`eachBatch`); those stay as they are and are listed in the log, and the next
+merge finds the same change on both sides or records a conflict. A full disk or
+a time limit is not about a path and fails the attempt. On a volume that ignores
+case, a tracked file that an added namesake replaced comes back too. A path that
+does not fit under `.git/folio-merge-undo/` is sorted out by its length and
+written straight to its place, because halving costs a process per path.
+
+Submodules (mode 160000): the empty folder of a new one is removed, that of one
+that went is made again, and a file that made way for one is restored. While a
+file of HEAD that the merge took away is still missing (somebody's file is in
+its place, say), the answer is `left`, never `undone`: the next commit would
+record a deletion.
+
+When `merge-tree` fails, what the merge wrote cannot be told. The undo then
+returns `left`: marker, files and held files stay, and the space is neither
+scanned nor committed until a later sync can undo it, or somebody uses "Take the
+version from Git". An attempt that fails for another reason counts as `left`
+too, also at a hot-standby takeover: one space never stops the others, only a
+lost lease or an abort does. Never compare with the
+tree of the remote instead: merged and conflicted files would pass for local
+edits. Git 2.39 is the oldest
+with `merge-tree --stdin`.
+
+Files in `.git/folio-held` go back next, and the marker is removed last, so a
+recovery that is killed starts over. An unreadable marker undoes nothing;
+only a merge that `MERGE_HEAD` shows is aborted.
+`gitLocks.recoverInterruptedMerge` runs this under `collab.withSpaceSavesPaused`
+(without `resumeClosed`, so in-flight writes drain before comparison, new saves
+wait until replacement finishes, and a room closing meanwhile stores only its
+snapshot instead of overwriting a rolled-back file) at start-up, before every
+sync and before a scan. It waits for a git that outlived its Folio, and moves
+the locks of the dead one aside at once. Hot standby does it at acquisition.
+Git commands that only read (`isReader`) do not count, so that somebody who
+reads the history does not hold it up. After an attempt that failed, scans,
+deletes and background syncs wait a minute before the next one, because each one
+stops the saves of the space; a start and "Sync now" do not wait. Every git
+process of the undo has the time limit of the merge. A start and a takeover give
+the undo of one space 60 s and that of all spaces together 120 s
+(`recoveryBudget`), a scan 60 s; what is not done by then is `left`, and a later
+sync, which has no such limit, goes on from there.
+
+People go on working in a `left` space. The whole space is not scanned, but a
+scan of named paths is: it is asked only for files Folio has just written.
+Creating, uploading, moving, renaming and copying check first
+(`requireIndexable`, `requireNoMergeLeftovers` in `server/storage.ts`) and then
+index just their own files (`scanMoved`). A file counts as Folio's when it is
+older than the marker, when the index knows its time and size, or when the merge
+had nothing to write at its path (`git.mayBeWrittenByMerge`; with the marker of
+an older version the remote branch stands for the merged commit). Anything else,
+deletions, restores from the trash and paths only a whole scan indexes (`.agent`)
+are refused before a write with 409 `space_merge_left`. Old places of moved pages
+are noted in `.git/folio-merge-moved`, or an undo that works after all would put
+the files back there next to the moved ones. `commitNow` returns false in such a
+space: the change is committed once the merge is settled.
+
+In `off` mode without Redis nothing keeps a second Folio (a rolling update) from
+finding the marker of a merge that still runs in the first one, whose processes
+it cannot see. The marker names the host: one of another host is left alone
+until it is 15 minutes old. Two containers with the same host name are not told
+apart.
+
+"Take the version from Git" works in every state, except while a git may still
+be running. Held files go back before the snapshot, because what only a
+restricted page shows is known from its text; a copy whose path has a newer
+version goes to quarantine. The snapshot for the backup branch is made with
+`commit-tree`, not on the branch of the space, so that a reset that fails or is
+killed leaves nothing to push. The marker goes once the files are the remote's.
+
+Builds of `main` between 0.4.20 and this change had a marker of their own,
+`.git/folio-merge-started`, and stopped the space instead of undoing. Such a
+marker is dropped when nothing is uncommitted or nothing has changed since it
+was written; otherwise the space is `left`. The same file, with a note in it, is
+written next to ours: such a build, installed again after a kill, then stops the
+space until the version is taken from Git. 0.4.20 and older know neither marker:
+let the space sync once before a downgrade to them.
+
 Running git: `spawnGit` (`server/cluster/gitExec.ts`) starts every git process
 of the server (timeout, output limit, `AbortSignal`, errors without
 credentials, the list shutdown waits for). `gitExecGuard.test.ts` fails on a
@@ -711,7 +864,8 @@ over on a crash, a `SIGTERM` or a rolling upgrade. Code: `server/cluster/`.
   startup steps that touch `data/` (Codex run root, git tokens, space registry,
   JSON import, trash backfill), reconciliation of the in-flight writes of
   earlier terms, then per space: stale `.git` locks moved to
-  `<gitDir>/folio-stale-locks/`, an interrupted merge aborted,
+  `<gitDir>/folio-stale-locks/`, an interrupted merge undone or finished
+  (see Git synchronization; without a marker, `MERGE_HEAD` is aborted),
   `.git/folio-held` put back (`git.recoverHeld`), then the scan.
 - **Version gate.** Each pod registers its migration count, highest migration
   and code version in `cluster_pods`. A live newer pod makes older ones step
@@ -915,8 +1069,24 @@ without their access rules.
   `emptyTrash`, the retention purge) removes every path the row owns
   (`ownedTrashPaths`: the main path and a leaf page's same-named children
   directory, the directory first), then deletes the row; a failed removal is
-  logged and the row stays. The self-heal in `requireTrashContent` drops a row
-  only when every owned path is confirmed gone (`ENOENT`).
+  logged and the row stays. A purge leaves an item with an unfinished restore
+  (`trash_items.restoring`) alone while its main path or its children directory
+  is still in the trash or at the destination, while another process holds its
+  restore lock, when it is a space whose restore already registered it again,
+  and when the marker or the disk cannot be read (`restoreBlocksPurge`).
+  Such an item is purged only once it is confirmed gone from all of these
+  places, together with the access rules its restore had inserted for pages
+  that are not indexed. One exception: `purgeTrashItem`, which purges a single
+  item on request, also takes an item whose main file is at neither end and
+  whose children directory is only in the trash. No restore can finish it, so
+  it would keep its slug reserved for good. `emptyTrash`, the retention purge
+  and the cleanup after a purged space keep refusing it.
+  A marker with an unknown version blocks purge and restore of the item and
+  every scan of the space it names, so creating or deleting pages there and
+  deleting the space fail too; only a downgrade or a manual edit of the row
+  can leave one.
+  The self-heal in `requireTrashContent` drops a row only when every owned path
+  is confirmed gone (`ENOENT`).
 - Locks: a restore or a purge takes `withSpaceLock` on the row's space once
   and re-reads the row under it; `emptyTrash` and the retention purge lock row
   by row, so a long purge never outlives the lock's 10 s TTL.
@@ -949,7 +1119,22 @@ without their access rules.
   merge brought, so it answers `503` at once. Whatever runs under `withSpaceLock` reads its index entry inside
   the lock: the wait may have spanned a merge that moved the file.
   `withGitSpaceLock` keeps its own
-  queue, so a merge can drain a writer that holds the mutex.
+  queue, so a merge can drain a writer that holds the mutex. Both use the same
+  Redis key, and only that key is reentrant (`heldAdvisoryLocks`,
+  `server/db/redis.ts`): a git lock taken below a space lock of the same space,
+  or the reverse, borrows the key its async chain holds, after asking Redis
+  whether the token is still there. A lock that is gone or cannot be confirmed
+  in time is `lost` for good: new nested work gets `503`, while the timer goes
+  on renewing the key for the work already running. The call that took the lock
+  sets `closing` when it ends and never waits for nested work it did not await;
+  the last holder (`releaseHolder`) stops the renewals and deletes the key.
+  After `closing` nothing borrows: later work of that chain takes a lock of its
+  own, and gets `503` after `waitMs` if the key is still held. The wait for the
+  release is bounded to 1 s, or less with a shorter positive `waitMs` or TTL; a
+  release Redis has not answered may still run later; otherwise the key ends
+  with its TTL. `readyToScan`
+  (`server/gitRestricted.ts`) takes the git lock only when `pendingHeld` lists a
+  file.
 - Backfill: a `<stamp>/<space>` directory that any row covers is skipped
   whole; a leaf file next to a directory of its stem is one item; a directory
   holding `.git` is a space; links are never followed. A page whose own space was
@@ -1184,6 +1369,19 @@ PostgreSQL, not in Git.
   or page gets "not found", identical to a missing one. `toolAccess.test.ts`
   pins every read tool against a private space, a page hidden by page access
   and `.agent`.
+- **Search in scripts without spaces.** `folio_cjk_split` (migrations 070 and 091,
+  called by every writer of `pages_index.tsv` and by `server/search.ts`) makes one
+  lexeme of a CJK character, or of a Thai letter with its marks, and a query word is
+  a phrase of them. PostgreSQL keeps at most 256 positions of a lexeme. Thai has so
+  few letters that a phrase is lost a few thousand characters into a page, so a
+  strict Thai term is narrowed by the index and then matched as a regular expression
+  against the title and the text (`thaiPattern`). CJK terms, and Thai in the
+  relaxed search and the section hints, still rely on the phrase. The letter ranges
+  in the SQL and in `server/search.ts` must stay the same (`searchThai.test.ts`).
+  A vector over PostgreSQL's size limit is indexed shortened (`withIndexableText`,
+  used by every writer). Snippets are made by a query of their own over part of
+  the page, under a time limit, with a plain excerpt when it fails; ranking and
+  snippets read a bounded part of a long query.
 - **Agent search** (`relax` and `sections` in `server/search.ts`) is on for MCP and
   the built-in assistant (public sites included) only; REST, the quick switcher and
   the public search box stay strict. Words come from `Intl.Segmenter`, never from a
@@ -1377,7 +1575,8 @@ PostgreSQL, not in Git.
   after. A file such a room writes is known to `ydoc_state` by one of the two
   hashes, except the final save of a closing room or a shutdown whose snapshot
   step failed (the room state is then kept in memory with the hashes of the
-  file, and never dropped silently), and a table whose canonical form does not
+  file, and in `data/room-spool` when the file was written, and never dropped
+  silently), and a table whose canonical form does not
   parse back (no hash: the file wins by key).
 - While files of a space are rewritten from outside (a reset to remote, the
   merge of a sync) no room save writes a file of that space, a closing room
@@ -1438,6 +1637,32 @@ PostgreSQL, not in Git.
   guard.
 - A token never has more rights than its owner. Administrative and access
   operations are cookie-only.
+- An index row and the restriction of its page become visible together. Only
+  `upsertPagesIndexRow` inserts into `pages_index`, and the same statement reads
+  the temporary rules (`copying-...`, `restoring-...` in `page_access`) at that
+  path and gives them to the page: never decide from rules read when a scan
+  began. `page_access.given_to` (migration 092) records the page a rule was
+  given to, so a restriction its owner removes does not come back.
+- A page id, with its restriction, comments and history, leaves a space only
+  when the page is nowhere in that space (`mayTakeId`): its file may have been
+  renamed on disk and not been scanned yet. Only a missing file (`ENOENT`,
+  `ENOTDIR`) counts as gone. Any other error, or git at work in that space (a
+  file a sync has set aside, an `index.lock` younger than `STALE_LOCK_AGE_MS`),
+  means "cannot tell": the file that claims the id stays out of the index until a
+  later scan, and the log says why.
+- When two files claim the id of a restricted page and it cannot be told which
+  one is the page, both are restricted. A file is known to be the page only when
+  Folio moved it or its time and size are those the page had. Otherwise the old
+  place is noted in `page_access_left` (migration 092), which outlives the rule
+  and the space that took the page over, and a file with that id that comes back
+  is restricted (`refusedTwin`). The note goes when the page's own file is back,
+  or when the page is opened to the space on purpose.
+- A restriction a page has only because of the id in its file
+  (`page_access.claimed_id`) never closes pages that were in its folder before
+  (`page_only`). Its owner and an administrator of the instance (audited) can
+  lift it; an administrator of the space cannot, for the page may be the very one
+  that was restricted. Every query that derives the folder of a rule goes through
+  `rulePrefixSql`.
 - Every non-safe route on the protected scope is either resolved to a space
   by the review-mode guard or listed in `REVIEW_EXEMPT_ROUTES` with its
   reason. The server refuses to start otherwise.
@@ -1742,6 +1967,8 @@ Each of these was a real defect. They are here so that nobody pays twice.
 
 **Hot standby (#39 stage 2)**
 
+- A leader that is fenced but alive does not stop a `git merge` it is running
+  (5 minutes at most): files it writes after the new leader's recovery are not undone.
 - Trash restores (`server/trash/service.ts`) still move files with raw
   renames, pending Stage 1 item 8: a restored file is adopted by the next scan
   rather than fenced by the lease.
@@ -1755,6 +1982,13 @@ Each of these was a real defect. They are here so that nobody pays twice.
   match the recorded generation hash. If the accepted bytes are unavailable,
   the guarded read fails with 503 and the repair stays pending. Restore the
   matching bytes from backup before retrying.
+
+**Page restrictions**
+
+- The child pages of a restricted section are closed through the section's page.
+  While the section's own file is away and another file has its id, the
+  restriction follows that id, and child pages left at the old place are not
+  closed by it.
 
 **Product**
 

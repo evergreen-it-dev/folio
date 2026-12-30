@@ -247,6 +247,7 @@
     "revisionNotFound": "That version is no longer in the history.",
     "assetNotFound": "File not found.",
     "trashItemNotFound": "That item is no longer in the trash.",
+    "trashRestoreUnfinished": "Restoring this item is not finished. Restore it first.",
     "inviteInvalid": "This invite is no longer valid — exhausted, revoked, or expired.",
     "lastSpaceAdmin": "That's the last admin of this space — appoint another one first.",
     "lastInstanceAdmin": "That's the last active Folio administrator — appoint another one first.",
@@ -270,6 +271,7 @@
     "unavailable": "The server is temporarily unavailable (it may be updating). Try again in a minute.",
     "pageSaving": "The page is still saving. Try again in a moment.",
     "spaceSettling": "The space is still recovering from a git sync. Try again in a moment.",
+    "spaceMergeLeft": "An interrupted git merge left this space unfinished, so this cannot be done now. Ask a space administrator to choose “Take the version from git” in the space menu.",
     "tabOutOfDate": "This tab is out of date. Reload the page and try again.",
     "status": {
       "badRequest": "The server rejected the request: {{detail}}",
@@ -867,7 +869,7 @@
     "resetToRemote": {
       "menuLabel": "Take the version from git",
       "confirmTitle": "Take the version from git?",
-      "confirmBody": "Local changes not yet in git will be replaced by the git version. A backup of the current state is kept on the server.",
+      "confirmBody": "Local changes not yet in git will be replaced by the git version. A backup of the current state is kept on the server. Files Git ignores and nested repositories are not in the backup.",
       "confirmButton": "Take the version from git",
       "success": "Took the version from git — files changed: {{count}}",
       "failed": "Could not take the version from git"

@@ -278,7 +278,13 @@ async function writeAccess(actor: User, entry: PageIndexEntry, visibility: 'spac
     grants.filter((grant): grant is Extract<PageAccessGrant, { groupId: string }> => 'groupId' in grant).map((grant) => [grant.groupId, grant.role]),
   );
   if (visibility === 'space') {
-    await query('DELETE FROM page_access WHERE page_id = $1', [entry.id]);
+    // Opened as the page it is: nothing that has its id is restricted for it any more. A rule given for a claimed id says
+    // nothing about the page the id belongs to, nor does one of somebody else than the owner of the page that left.
+    await query(
+      `WITH opened AS (DELETE FROM page_access WHERE page_id = $1 RETURNING page_id, owner_id, claimed_id)
+       DELETE FROM page_access_left t USING opened WHERE t.page_id = opened.page_id AND t.owner_id = opened.owner_id AND opened.claimed_id IS NULL`,
+      [entry.id],
+    );
     groupGrants.clear();
   } else {
     const candidates = new Set((await candidateMembers(entry.space)).map((member) => member.userId));
@@ -290,7 +296,7 @@ async function writeAccess(actor: User, entry: PageIndexEntry, visibility: 'spac
       const ownerId = current.rows[0]?.owner_id ?? actor.id;
       await client.query(
         `INSERT INTO page_access (page_id, owner_id) VALUES ($1, $2)
-         ON CONFLICT (page_id) DO UPDATE SET updated_at = now()`,
+         ON CONFLICT (page_id) DO UPDATE SET updated_at = now(), claimed_id = NULL, page_only = false`,
         [entry.id, ownerId],
       );
       await client.query('DELETE FROM page_access_grants WHERE page_id = $1', [entry.id]);
@@ -341,6 +347,15 @@ async function auditGroupGrantChanges(
 // target, so the space's access log shows who opened what. Neither is a bypass
 // of resolvePageRole: access still comes from a membership and grant rows.
 // ---------------------------------------------------------------------------
+
+/**
+ * Whether the page has its own restriction because of the id in its file (migration 092). An administrator of the instance
+ * may lift that one without passing it: its owner may have nothing to do with the page. Nobody else may, not even an
+ * administrator of the space: the page may as well be the very one that was restricted.
+ */
+export async function restrictedByClaim(entry: PageIndexEntry): Promise<boolean> {
+  return !!(await queryOne('SELECT 1 FROM page_access WHERE page_id = $1 AND claimed_id IS NOT NULL', [entry.id]));
+}
 
 /**
  * An instance admin gives THEMSELVES access to a page restricted to named people (there is deliberately no admin

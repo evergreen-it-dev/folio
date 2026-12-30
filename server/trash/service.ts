@@ -72,9 +72,13 @@ export interface TrashRow {
   children_count: number;
   /** kind='space': the full snapshot; any other kind: the page access rules the item carries (see ./access.ts); null when it carries none. */
   payload: (TrashPagePayload & Partial<TrashSpaceSnapshot>) | null;
-  /** A restore in progress (./restoring.ts). */
+  /** A restore in progress (./restoring.ts); when it holds back a purge: restoreBlocksPurge. */
   restoring?: RestoringMarker | null;
+  /** Whether the column is SQL non-NULL (distinguishes `'null'::jsonb` from NULL, which node-pg both parse as `null`). */
+  has_restoring?: boolean;
 }
+
+const SELECT_TRASH = 'SELECT *, restoring IS NOT NULL AS has_restoring FROM trash_items';
 
 interface TrashRowJoined extends TrashRow {
   deleted_by_name: string | null;
@@ -123,7 +127,7 @@ function rowVisible(row: TrashRow, user: User, scope: TrashScope, viaToken: bool
 
 async function requireVisibleRow(actor: User, id: string, viaToken: boolean): Promise<TrashRow> {
   if (!UUID_RE.test(id)) throw notFound('trash item');
-  const row = await queryOne<TrashRow>('SELECT * FROM trash_items WHERE id = $1', [id]);
+  const row = await queryOne<TrashRow>(`${SELECT_TRASH} WHERE id = $1`, [id]);
   if (!row) throw notFound('trash item');
   const scope = await trashScopeFor(actor, viaToken);
   if (!rowVisible(row, actor, scope, viaToken)) {
@@ -202,7 +206,7 @@ async function removeTrashFiles(row: TrashRow): Promise<void> {
 
 /** The row as it is now: re-read under the space lock, since deletePage/deleteSpace insert it before moving the files. */
 function rereadRow(id: string): Promise<TrashRow | undefined> {
-  return queryOne<TrashRow>('SELECT * FROM trash_items WHERE id = $1', [id]);
+  return queryOne<TrashRow>(`${SELECT_TRASH} WHERE id = $1`, [id]);
 }
 
 /** The last step of a purge: the row goes, and with it, in one transaction, what is kept under the ids it holds. `sealFiles`: purgeFiles did not run. Returns the rows deleted. */
@@ -210,7 +214,10 @@ async function deletePurgedRow(row: TrashRow, sealFiles = false): Promise<number
   return withTransaction(async (client) => {
     if (sealFiles) await sealFilesOfItem(row.id, queryOn(client));
     const deleted = (await client.query('DELETE FROM trash_items WHERE id = $1', [row.id])).rowCount ?? 0;
-    if (deleted) await dropRulesOfPurgedItem(row, queryOn(client));
+    if (deleted) {
+      if (row.restoring) await restoring.dropInsertedRules(row.restoring, queryOn(client));
+      await dropRulesOfPurgedItem(row, queryOn(client));
+    }
     return deleted;
   });
 }
@@ -228,13 +235,13 @@ async function purgeDeletedSpaceLeftovers(spaceRow: TrashRow): Promise<number> {
     [spaceRow.space_slug],
   );
   if (held?.held) return 0;
-  const leftovers = await query<TrashRow>('SELECT * FROM trash_items WHERE space_slug = $1 AND kind <> \'space\' AND deleted_at <= $2', [
+  const leftovers = await query<TrashRow>(`${SELECT_TRASH} WHERE space_slug = $1 AND kind <> 'space' AND deleted_at <= $2`, [
     spaceRow.space_slug,
     spaceRow.deleted_at,
   ]);
   let removed = 0;
   for (const row of leftovers) {
-    if (await restoreHasArrived(row)) continue;
+    if (await restoring.restoreBlocksPurge(row)) continue;
     try {
       await removeTrashFiles(row);
     } catch (err) {
@@ -261,7 +268,7 @@ async function purgeRows(rows: TrashRow[], label: string): Promise<number> {
     removed += await withSpaceLock(stale.space_slug, async () => {
       const row = await rereadRow(stale.id);
       if (!row) return 0;
-      if (await restoreHasArrived(row)) return 0;
+      if (await restoring.restoreBlocksPurge(row)) return 0;
       try {
         await removeTrashFiles(row);
       } catch (err) {
@@ -276,12 +283,6 @@ async function purgeRows(rows: TrashRow[], label: string): Promise<number> {
     });
   }
   return removed;
-}
-
-/** An unfinished restore whose content is at its destination: the item's files, rules and row must all stay. */
-async function restoreHasArrived(row: TrashRow): Promise<boolean> {
-  if (!row.restoring) return false;
-  return (await restoring.stateOf({ ...row, restoring: row.restoring })) === 'arrived';
 }
 
 // ---------------------------------------------------------------------------
@@ -421,7 +422,7 @@ async function requireTrashContent(row: TrashRow): Promise<{ main: string; sibli
     // Every owned path confirmed gone (hand-cleaned trash dir, older purge
     // crash): a row pointing at nothing only misleads; drop it. A sibling
     // still on disk keeps the row, so a purge can still remove it.
-    if (!sibling && !row.restoring) {
+    if (!sibling && !row.restoring && !row.has_restoring) {
       await forgetPurgedSpaceToken(row);
       await deletePurgedRow(row, true);
       await cleanupEmptyTrashDirs(path.dirname(owned.main));
@@ -979,7 +980,7 @@ export async function purgeTrashItem(actor: User, id: string, viaToken: boolean)
   await withSpaceLock(visible.space_slug, async () => {
     const row = await rereadRow(visible.id);
     if (!row) throw notFound('trash item');
-    if (await restoreHasArrived(row)) throw conflict('a restore of this item is not finished: restore it first');
+    if (await restoring.restoreBlocksPurge(row, { single: true })) throw conflict('a restore of this item is not finished: restore it first');
     await removeTrashFiles(row);
     await forgetPurgedSpaceToken(row);
     await purgeFiles(row);

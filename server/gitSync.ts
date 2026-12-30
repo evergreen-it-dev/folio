@@ -28,8 +28,8 @@ import type { PageIndexEntry } from './storage.js';
 import * as fileAccess from './fileAccess.js';
 import * as git from './git.js';
 import * as gitRestricted from './gitRestricted.js';
-import { releaseStaleLocks } from './gitLocks.js';
-import { GitError, type GitIdentity } from './git.js';
+import { recoverInterruptedMerge, releaseStaleLocks } from './gitLocks.js';
+import type { GitIdentity } from './git.js';
 import { ensureAskpassScript, hasSpaceToken } from './gitCredentials.js';
 import { canAdministerSpace, effectivePageRole, effectiveRole, requireMayDelete, roleAtLeast } from './auth/session.js';
 import { HttpError, badRequest, forbidden, notFound } from './errors.js';
@@ -121,16 +121,35 @@ export async function flushAllPendingSyncs(opts: { commitOnly?: boolean; deadlin
     await withGitSpaceLock(space, async () => {
       const dir = storageMod.getRepoDir(space);
       await recoverRepo(space, dir);
-      await git.requireNoCutOffMerge(dir);
       await commitVerified(space, dir, 'folio:update', authorFor(space));
     }).catch((err) => console.error(`[git-sync] handover commit failed for "${space}":`, err));
   }
 }
 
-/** Under the space's git lock, before anything commits: abandoned locks, then restricted files a sync left set aside. */
-async function recoverRepo(space: string, dir: string): Promise<void> {
+/** Under the space's git lock, before anything commits: an interrupted merge, abandoned locks, then restricted files a sync left set aside. */
+async function recoverRepo(space: string, dir: string, opts: { force?: boolean } = {}): Promise<void> {
+  if ((await recoverInterruptedMerge(space, dir, opts)) === 'left') throw new Error(MERGE_LEFT_MESSAGE);
   await releaseStaleLocks(space, dir);
   await gitRestricted.settleLeftovers(space, dir);
+}
+
+const MERGE_LEFT_MESSAGE = 'an interrupted merge left files behind that could not be taken back, so this space is not synced; "Take the version from Git" repairs it and keeps a backup branch';
+
+/** recoverRepo for "Take the version from Git", which is the way out when an interrupted merge cannot be undone: only one that may still be running stops it. */
+async function recoverRepoForReset(space: string, dir: string, branch: string): Promise<void> {
+  const merge = await recoverInterruptedMerge(space, dir, { force: true });
+  await releaseStaleLocks(space, dir);
+  if (merge === 'left') {
+    assertLease();
+    await git.dropMergeState(dir);
+  }
+  await gitRestricted.settleLeftoversForReset(space, dir, branch);
+}
+
+/** What a member reads as the error of a space: without the place of its repository on the server. */
+function errorText(err: unknown, dir: string): string {
+  const message = err instanceof Error ? err.message : String(err);
+  return message.split(`${dir}${path.sep}`).join('').split(dir).join('.');
 }
 
 /** git.commitAll with the cluster late-write guard (lateWrite.commitAllVerified); plain commitAll in single-instance mode. */
@@ -232,8 +251,7 @@ export async function performSync(space: string, requestedBy?: GitIdentity): Pro
 
     await setSpaceStatus(space, { status: 'syncing' }, actor);
     try {
-      await recoverRepo(space, dir);
-      await git.requireNoCutOffMerge(dir);
+      await recoverRepo(space, dir, { force: requestedBy !== undefined });
       const remote = await git.hasRemote(dir);
       const askpass = remote && (await hasSpaceToken(space)) ? await ensureAskpassScript() : undefined;
       // Open rooms first: whatever they still hold unwritten goes into this
@@ -375,7 +393,7 @@ export async function performSync(space: string, requestedBy?: GitIdentity): Pro
     } catch (err) {
       collab.endHoldWindow(space); // a sync that failed midway applies nothing more: the held rooms may retry
       if (cluster.isClusterMode() && !cluster.getHeldLease()) return { status: 'error', ahead: 0, behind: 0, lastError: 'this instance lost the cluster lease' };
-      const message = err instanceof GitError ? err.message : err instanceof Error ? err.message : String(err);
+      const message = errorText(err, dir);
       await setSpaceStatus(space, { status: 'error', lastSyncAt: true, lastError: message }, actor);
       return { status: 'error', ahead: 0, behind: 0, lastError: message };
     }
@@ -472,12 +490,15 @@ async function reconcileMergedRooms(
  * in this app (move/rename/delete/PUT all just commit-eventually too) —
  * this only changes WHEN and with WHAT MESSAGE the local commit happens,
  * not the push cadence. Returns whether a commit was actually made (false
- * if there was nothing to commit).
+ * if there was nothing to commit, or nothing may be committed because of an interrupted merge).
  */
 export async function commitNow(space: string, message: string, author: GitIdentity): Promise<boolean> {
   return withGitSpaceLock(space, async () => {
-    await recoverRepo(space, storageMod.getRepoDir(space));
-    return commitVerified(space, storageMod.getRepoDir(space), message, author);
+    const dir = storageMod.getRepoDir(space);
+    // The change is on disk already, and is committed with the rest once the merge is settled.
+    if ((await recoverInterruptedMerge(space, dir)) === 'left') return false;
+    await recoverRepo(space, dir);
+    return commitVerified(space, dir, message, author);
   });
 }
 
@@ -534,7 +555,7 @@ export async function resetSpaceToRemote(space: string, requestedBy?: GitIdentit
 
     await setSpaceStatus(space, { status: 'syncing' }, actor);
     try {
-      await recoverRepo(space, dir);
+      await recoverRepoForReset(space, dir, branch);
       const askpass = (await hasSpaceToken(space)) ? await ensureAskpassScript() : undefined;
       // Land every pending editor write on disk FIRST: it then goes into the
       // backup branch instead of being written over the reset file afterwards.
@@ -545,6 +566,8 @@ export async function resetSpaceToRemote(space: string, requestedBy?: GitIdentit
         storageMod.markSpaceNeedsScan(space);
         const reset = await git.resetToRemote(dir, branch, askpass, space);
         const kept = await settleRestrictedCollisions(space, dir, reset.collisions);
+        // The files are the remote's, the restricted ones are back: whatever a merge had left is gone.
+        await git.clearMergeMarker(dir);
         await lateWrite.recordExternalPaths(space, reset.changed.filter((p) => !kept.has(p)));
         const affectedPageIds: string[] = [];
         for (const repoRelPath of reset.changed) {
@@ -564,7 +587,7 @@ export async function resetSpaceToRemote(space: string, requestedBy?: GitIdentit
       await setSpaceStatus(space, { status: 'clean', lastSyncAt: true, lastError: null }, actor);
       return { status: 'clean', ahead: ab.ahead, behind: ab.behind, lastError: null, backupRef, changedCount: changed.length };
     } catch (err) {
-      const message = err instanceof GitError ? err.message : err instanceof Error ? err.message : String(err);
+      const message = errorText(err, dir);
       await setSpaceStatus(space, { status: 'error', lastSyncAt: true, lastError: message }, actor);
       return { status: 'error', ahead: 0, behind: 0, lastError: message, backupRef: null, changedCount: 0 };
     }

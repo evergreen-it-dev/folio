@@ -70,7 +70,8 @@ import { trackConnection } from './liveConnections.js';
 import { serveShownRoom } from './shownRoom.js';
 import * as cluster from './cluster/index.js';
 import { frameNestsTooDeep, nestsTooDeep, withoutDeepTypes } from './updateDepth.js';
-import { readRepoTextFile } from './cluster/lateWrite.js';
+import { isTransientDbError, readRepoTextFile } from './cluster/lateWrite.js';
+import { dropSpool, isSpooled, readSpool, spooledPages, spoolSettled, writeSpool } from './roomSpool.js';
 
 interface PersistenceHooks {
   bindState: (docName: string, doc: Y.Doc) => Promise<void> | void;
@@ -420,7 +421,7 @@ async function closingRoomSaved(docName: string): Promise<boolean> {
  * to the newer room now; only its snapshot write, already in flight, can still land, and the new room rewrites it at once.
  */
 const supersededRooms = new WeakSet<Y.Doc>();
-/** The page entry each doc room was opened with: what its last save writes by when the database cannot be asked. */
+/** The page entry each room was opened with, or last saved by: what its last save writes by when the database cannot be asked. */
 const roomEntries = new WeakMap<Y.Doc, storage.PageIndexEntry>();
 /**
  * Open rooms a sync merge could not be applied to (a failing `git show`, say), by page, with the base the merge is applied
@@ -571,14 +572,15 @@ function superseded(docName: string, ydoc: Y.Doc): boolean {
 }
 
 /** A board save that refuses to write will refuse again: a kept state is not retried for ever (the refusal is logged above). */
-function dropRefusedKeptState(docName: string): void {
-  if (!unstoredStates.delete(docName)) return;
+function dropRefusedKeptState(docName: string, ydoc: Y.Doc): void {
+  if (superseded(docName, ydoc)) return;
+  if (!forgetKeptState(docName)) return;
   // eslint-disable-next-line no-console
   console.error(`[collab] board ${docName}: the kept room state is dropped, its save is refused`);
 }
 
 /**
- * The entry an open doc room's last save falls back on follows its page: after a rename or a move the file is elsewhere,
+ * The entry an open room's last save falls back on follows its page: after a rename or a move the file is elsewhere,
  * and a room that does not save again before it closes (with the database down) would otherwise write by the old path.
  * Never throws.
  */
@@ -588,7 +590,7 @@ async function refreshRoomEntries(ids: readonly string[]): Promise<void> {
     if (!room || !roomEntries.has(room)) continue;
     try {
       const entry = await storage.getEntry(id);
-      if (entry?.kind === 'doc') roomEntries.set(room, entry);
+      if (entry) roomEntries.set(room, entry);
     } catch {
       // The database is out of reach: the next successful save refreshes it.
     }
@@ -617,17 +619,20 @@ export function closedDuringPause(space: string): Map<string, Y.Doc> {
  * The state a room opening on `docName` resumes: a state kept by a failed last save, or, for a page whose room closed
  * during a pause, that room's own state (taken out of `closed`: the merge reaches the new room by the ordinary reconcile,
  * which forks from the base the old room left, so the new room must descend from it). `fromClosed`: the file is whatever
- * the merge makes of it, and is not read as an outside edit that replaces the text.
+ * the merge makes of it, and is not read as an outside edit that replaces the text. An index update a kept state still
+ * owes passes to the opening room `ydoc`, whose next save redoes it.
  */
-function takeKeptState(docName: string, space: string): { kept: KeptState | undefined; fromClosed: boolean } {
+function takeKeptState(docName: string, space: string, ydoc: Y.Doc): { kept: KeptState | undefined; fromClosed: boolean } {
   const pause = pausedSpaces.get(space);
   const closed = pause?.closed.get(docName);
   if (pause && closed) {
     pause.closed.delete(docName);
     const known = roomFileHashes.get(closed);
-    return { kept: { state: yEngineFor(closed).encodeStateAsUpdate(closed), fileHashes: known ? [known] : [] }, fromClosed: true };
+    return { kept: { state: yEngineFor(closed).encodeStateAsUpdate(closed), fileHashes: known ? [known] : [], indexBehind: false, durable: false }, fromClosed: true };
   }
-  return { kept: unstoredStates.get(docName), fromClosed: false };
+  const kept = unstoredStates.get(docName);
+  if (kept?.indexBehind) indexBehind.add(ydoc);
+  return { kept, fromClosed: false };
 }
 
 /** The last save of rooms that closed during a pause, once it is over, for a state a merge has brought up to the merged files. A page opened again meanwhile has its own room. */
@@ -763,7 +768,7 @@ function keepIfFinalSave(docName: string, ydoc: Y.Doc): void {
   keepState(docName, ydoc);
 }
 
-/** A room state kept in memory because a closing save could not store it. */
+/** A room state kept in memory because a closing save could not store it, or still owes its index update (`indexBehind`). */
 interface KeptState {
   state: Uint8Array;
   /**
@@ -772,17 +777,24 @@ interface KeptState {
    * from outside, and wins on the next open.
    */
   fileHashes: string[];
+  /** The file was written but its index update failed (indexBehind): the room that resumes this state owes it. */
+  indexBehind: boolean;
+  /** The state outlives the process: ydoc_state has it (only the index update is owed), or data/room-spool does. */
+  durable: boolean;
 }
 
 /**
  * Room state a closing save could not store (its snapshot step failed, or the
- * page could not even be looked up), by page: the next open resumes it, so the
+ * page could not even be looked up), or whose index update is still owed
+ * (`indexBehind`), by page: the next open resumes it, so the
  * last typing is not lost and a client reconnecting with that history does not
  * merge a second copy of the text; retryKeptStates saves it when the database
- * is back. In memory only: lost on a restart, when the file then wins on open.
- * Never dropped silently: it leaves only once a snapshot was stored, the page
- * is gone, or an outside edit of the file won over it (the text then goes to
- * the backup).
+ * is back. In memory: lost on a restart or a cluster fence, when the file
+ * then wins on open, except for a state whose file was written, which is on
+ * disk as well (spoolState). Never dropped silently: it leaves only once a snapshot was
+ * stored (an index update still owed then passes to the open room, whose close
+ * keeps the state again), the page is gone, or an outside edit of the file won
+ * over it (the text then goes to the backup).
  */
 const unstoredStates = new Map<string, KeptState>();
 
@@ -793,14 +805,191 @@ const roomFileHashes = new WeakMap<Y.Doc, string>();
  * Keeps `ydoc`'s state for the page, replacing an older kept one: any room opened while a state is kept was seeded
  * from it (bindState), so the newer room is a superset of it. The hashes of both are kept.
  */
-function keepState(docName: string, ydoc: Y.Doc, ...fileHashes: (string | null | undefined)[]): void {
+function keepState(docName: string, ydoc: Y.Doc, ...fileHashes: (string | null | undefined)[]): KeptState {
   const known = roomFileHashes.get(ydoc);
   const previous = unstoredStates.get(docName)?.fileHashes ?? [];
-  unstoredStates.set(docName, {
+  const kept: KeptState = {
     state: yEngineFor(ydoc).encodeStateAsUpdate(ydoc),
     fileHashes: [...new Set([...previous, known, ...fileHashes].filter((h): h is string => typeof h === 'string'))],
-  });
+    indexBehind: indexBehind.has(ydoc),
+    durable: false,
+  };
+  unstoredStates.set(docName, kept);
   scheduleKeptRetry();
+  return kept;
+}
+
+/** Per room: how often it changed since it is watched, and the count that ydoc_state has. */
+const roomChanges = new WeakMap<Y.Doc, { now: number; stored: number }>();
+
+function changesOf(ydoc: Y.Doc): { now: number; stored: number } {
+  let changes = roomChanges.get(ydoc);
+  if (!changes) {
+    const counted = (changes = { now: 0, stored: -1 });
+    roomChanges.set(ydoc, counted);
+    ydoc.on('update', () => {
+      counted.now += 1;
+    });
+  }
+  return changes;
+}
+
+/** The room holds just what the row's snapshot says: called right after that snapshot was loaded into it. */
+function noteLoadedSnapshot(ydoc: Y.Doc): void {
+  const changes = changesOf(ydoc);
+  changes.stored = changes.now;
+}
+
+/** Whether the room holds anything ydoc_state is not known to have. */
+function hasUnstoredChanges(ydoc: Y.Doc): boolean {
+  const changes = roomChanges.get(ydoc);
+  return !changes || changes.stored !== changes.now;
+}
+
+/** Pages whose state this process wrote to data/room-spool or took from it. */
+const spooledIds = new Set<string>();
+
+/** The state of the page is stored, or not wanted any more: it leaves memory and the disk. */
+function forgetKeptState(docName: string): boolean {
+  if (spooledIds.delete(docName)) void dropSpool(docName);
+  return unstoredStates.delete(docName);
+}
+
+/**
+ * keepState for a last save that wrote the file (`fileHash`) and could not store the snapshot: the state goes to
+ * data/room-spool too, so that the next process resumes it and a tab that is still open does not bring the same text a
+ * second time. Only ever for a file that holds the state's text, so that an entry never has page text the file has not:
+ * `written` by this save, or found the same.
+ */
+async function spoolState(docName: string, ydoc: Y.Doc, fileHash: string, written: boolean): Promise<void> {
+  const kept = keepState(docName, ydoc, fileHash);
+  if (!written && !hasUnstoredChanges(ydoc)) {
+    // A room that was only read: ydoc_state has all of it.
+    kept.durable = true;
+    return;
+  }
+  const epoch = roomEpochs.get(ydoc);
+  if (epoch === undefined) return; // no room, a scratch doc
+  spooledIds.add(docName);
+  const onDisk = await writeSpool({ pageId: docName, fileHash, epoch, indexBehind: kept.indexBehind, state: kept.state });
+  // A state stored meanwhile is gone from here, and its entry is deleted right after this write (forgetKeptState).
+  if (onDisk && unstoredStates.get(docName) === kept) kept.durable = true;
+}
+
+/**
+ * Takes the state an earlier process left on disk (spoolState) into memory, where the open finds it like one this process
+ * kept (takeKeptState). Only when it still belongs to the page: no newer room has stored its state (`room_epoch`), and the
+ * file holds the text the state was saved with, which the state itself has to confirm. Anything else is dropped, and the
+ * file wins as it does without an entry: changed by git or by hand, restored from the trash with another text, or another
+ * page's by now. An entry whose file cannot be read stays for the next open.
+ */
+async function resumeSpooled(entry: storage.PageIndexEntry): Promise<void> {
+  const { id } = entry;
+  if (unstoredStates.has(id)) return;
+  const spooled = await readSpool(id);
+  if (!spooled) return;
+  const row = await queryOne<{ room_epoch: string }>('SELECT room_epoch::text AS room_epoch FROM ydoc_state WHERE page_id = $1', [id]);
+  let usable = !row || Number(row.room_epoch) <= spooled.epoch;
+  if (usable) {
+    let raw: string;
+    try {
+      raw = await readRepoTextFile(entry.absPath);
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error(`[collab] could not read the file of ${id}; its room state kept on disk is not used now:`, err);
+      return;
+    }
+    usable = holdsFile(entry, spooled.state, spooled.fileHash, raw);
+  }
+  if (unstoredStates.has(id)) return;
+  if (!usable) {
+    // eslint-disable-next-line no-console
+    console.warn(`[collab] the room state of ${id} kept on disk is out of date; dropping it, the page opens from the database and its file`);
+    await dropSpool(id);
+    return;
+  }
+  spooledIds.add(id);
+  unstoredStates.set(id, { state: spooled.state, fileHashes: [spooled.fileHash], indexBehind: spooled.indexBehind, durable: true });
+}
+
+/** Whether the page's file `raw` still is `fileHash`, and the room `state` says what it says. */
+function holdsFile(entry: storage.PageIndexEntry, state: Uint8Array, fileHash: string, raw: string): boolean {
+  const scratch = new Y.Doc();
+  try {
+    yEngineFor(scratch).applyUpdate(scratch, loadableState(entry.id, state));
+    if (isTableEntry(entry)) {
+      if (!isTableYDocSeeded(scratch)) return false;
+      repairTable(scratch);
+      return tableHash(raw) === fileHash && roomTableHash(scratch) === fileHash;
+    }
+    if (isBoardEntry(entry)) return storage.boardSceneHash(extractScenePayload(raw)) === fileHash && boardSceneHasFileContent(boardSceneFromYDoc(scratch), raw);
+    return entry.kind === 'doc' && docHash(storage.splitLeadingFrontmatter(raw).body) === fileHash && docHash(scratch.getText('content').toString()) === fileHash;
+  } catch (err) {
+    // Not the error itself: it may quote the text.
+    // eslint-disable-next-line no-console
+    console.error(`[collab] the room state of ${entry.id} kept on disk cannot be loaded (${err instanceof Error ? err.name : 'unknown error'})`);
+    return false;
+  } finally {
+    scratch.destroy();
+  }
+}
+
+/**
+ * A larger entry waits for somebody to open its page. Measured on a laptop, a state typed key by key blocks the event loop
+ * for about 0.23 s per MB; a server four times slower needs 3.7 s for 4 MB, and a new leader has 5.5 s to spare between two
+ * renewals of its lease.
+ */
+const SETTLE_MAX_BYTES = 4 * 1024 * 1024;
+let settleMaxBytes = SETTLE_MAX_BYTES;
+/** Tests only. */
+export function setSettleMaxBytesForTests(bytes = SETTLE_MAX_BYTES): void {
+  settleMaxBytes = bytes;
+}
+
+/**
+ * Stores what earlier processes left in data/room-spool, page by page, the way a connection would open them, and drops
+ * what belongs to no page any more. Before the first sync with git and the first request, so that few files can change
+ * before their state is back; then daily. Entries over SETTLE_MAX_BYTES are left to the opening of their page. Never throws. After `budgetMs` it goes on by itself.
+ */
+export async function settleRoomSpool(budgetMs = 10_000): Promise<void> {
+  const work = (async () => {
+    for (const { pageId: id, size } of await spooledPages()) {
+      // The lease renewal, the probes and other people's requests get their turn between two entries.
+      await new Promise((resolve) => setImmediate(resolve));
+      if (docs.has(id) || closingRooms.has(id) || unstoredStates.has(id)) continue;
+      try {
+        const entry = await storage.getEntry(id);
+        if (!entry) {
+          await dropSpool(id);
+          continue;
+        }
+        if (size > settleMaxBytes) continue;
+        await resumeSpooled(entry);
+        if (!unstoredStates.has(id)) continue;
+        await ensureDocSeeded(id);
+        const ydoc = docs.get(id);
+        if (ydoc) await closeIdleRoom(id, ydoc);
+      } catch (err) {
+        // eslint-disable-next-line no-console
+        console.error(`[collab] could not store the room state of ${id} kept on disk:`, err);
+        if (unstoredStates.has(id)) scheduleKeptRetry();
+      }
+    }
+    await spoolSettled();
+  })().catch((err: unknown) => {
+    // eslint-disable-next-line no-console
+    console.error('[collab] could not go through the room states kept on disk:', err);
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([work, new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, budgetMs);
+  })]);
+  clearTimeout(timer);
+}
+
+/** Whether a room state of the page is kept in memory or on disk. */
+export function hasKeptState(id: string): boolean {
+  return unstoredStates.has(id) || isSpooled(id);
 }
 
 const KEPT_RETRY_BASE_MS = 5_000;
@@ -857,7 +1046,7 @@ async function runKeptRetry(opts: { once?: boolean }): Promise<void> {
         // A page deleted or trashed meanwhile has nothing to be saved to: the text goes to the backup, where it can be found.
         if (!(await storage.getEntry(id))) {
           await backupGoneKeptState(id);
-          unstoredStates.delete(id);
+          forgetKeptState(id);
           continue;
         }
         await ensureDocSeeded(id);
@@ -872,8 +1061,12 @@ async function runKeptRetry(opts: { once?: boolean }): Promise<void> {
     keptRetryRunning = false;
     if (unstoredStates.size === 0) keptRound = 0;
     else if (opts.once) {
+      const lost = [...unstoredStates.values()].filter((kept) => !kept.durable).length;
+      const durable = unstoredStates.size - lost;
       // eslint-disable-next-line no-console
-      console.error(`[collab] ${unstoredStates.size} kept room state(s) could not be saved before shutdown and are lost with the process`);
+      if (lost > 0) console.error(`[collab] ${lost} kept room state(s) could not be saved before shutdown and are lost with the process`);
+      // eslint-disable-next-line no-console
+      if (durable > 0) console.warn(`[collab] ${durable} kept room state(s) wait on disk or in the database for the next start`);
     } else if (keptRound >= KEPT_RETRY_ATTEMPTS) {
       // eslint-disable-next-line no-console
       console.error(`[collab] giving up saving ${unstoredStates.size} kept room state(s) after ${keptRound} rounds; they stay in memory for the next open`);
@@ -941,11 +1134,11 @@ export async function persistDoc(docName: string, ydoc: Y.Doc): Promise<boolean>
   try {
     current = await storage.getEntry(docName);
     // What a last save falls back on: the page as the index knows it now (a title edit renames the file).
-    if (current?.kind === 'doc') roomEntries.set(ydoc, current);
+    if (current) roomEntries.set(ydoc, current);
   } catch (err) {
     if (superseded(docName, ydoc)) return true;
     const opened = roomEntries.get(ydoc);
-    if (opened?.kind === 'doc' && (shuttingDown || closingDocs.has(ydoc))) {
+    if (opened && (shuttingDown || closingDocs.has(ydoc))) {
       // The room is going away for good: write its file from the entry it was opened with, whatever the database says.
       // eslint-disable-next-line no-console
       console.error(`[collab] could not look up page ${docName} for its last save; writing it with the entry the room was opened with:`, err);
@@ -969,7 +1162,7 @@ export async function persistDoc(docName: string, ydoc: Y.Doc): Promise<boolean>
         },
       );
       if (superseded(docName, ydoc)) return true;
-      if (stored) unstoredStates.delete(docName);
+      if (stored) forgetKeptState(docName);
       else keepState(docName, ydoc);
       return false;
     }
@@ -977,7 +1170,7 @@ export async function persistDoc(docName: string, ydoc: Y.Doc): Promise<boolean>
   if (!current) {
     // Page deleted; nothing to persist to. A kept state's text is not dropped silently, though.
     await backupGoneKeptState(docName, ydoc);
-    unstoredStates.delete(docName);
+    forgetKeptState(docName);
     return true;
   }
   // An open room a sync merge could not be applied to must not write its pre-merge state over the merged file.
@@ -1003,7 +1196,7 @@ export async function persistDoc(docName: string, ydoc: Y.Doc): Promise<boolean>
   // this branch is the ORIGINAL doc-kind path, unchanged.
   if (isTableEntry(current)) {
     try {
-      return await persistTableDoc(docName, ydoc, current);
+      return await persistTableDoc(docName, ydoc, current, entryHint);
     } catch (err) {
       // eslint-disable-next-line no-console
       console.error(`[collab] failed to persist table ${docName}:`, err);
@@ -1013,18 +1206,29 @@ export async function persistDoc(docName: string, ydoc: Y.Doc): Promise<boolean>
   }
   if (isBoardEntry(current)) {
     try {
-      await persistBoardDoc(docName, ydoc, current);
+      await persistBoardDoc(docName, ydoc, current, entryHint);
     } catch (err) {
       // eslint-disable-next-line no-console
       console.error(`[collab] failed to persist board ${docName}:`, err);
       // The file is behind, the drawing must not be lost with the room: the next open resumes the snapshot.
       if (superseded(docName, ydoc) || !isBoardYDocSeeded(docName)) return true;
       try {
-        await storeSnapshot(docName, ydoc);
+        if (!(await storeSnapshot(docName, ydoc))) return yieldToNewerRoom(docName, ydoc);
+        if (superseded(docName, ydoc)) return true;
+        // A state kept by an earlier close is older than this one: the next open must not resume it.
+        if (!indexBehind.has(ydoc)) forgetKeptState(docName);
+        else {
+          // The index update is owed: by the retry of kept states when the room is gone, else by its writer.
+          if (shuttingDown || closingDocs.has(ydoc)) keepState(docName, ydoc).durable = true;
+          else forgetKeptState(docName);
+          return false;
+        }
       } catch (snapErr) {
         // eslint-disable-next-line no-console
         console.error(`[collab] ALSO failed to store the snapshot of board ${docName}:`, snapErr);
-        keepIfFinalSave(docName, ydoc);
+        const onFile = boardsOnFile.get(ydoc);
+        if (onFile && (shuttingDown || closingDocs.has(ydoc)) && !superseded(docName, ydoc)) await spoolState(docName, ydoc, onFile.hash, onFile.written);
+        else keepIfFinalSave(docName, ydoc);
         return false;
       }
     }
@@ -1119,7 +1323,7 @@ async function persistInOrder(docName: string, ydoc: Y.Doc, steps: PersistSteps)
       if (!(await storeSnapshot(docName, ydoc, { marker: unmarked }))) return yieldToNewerRoom(docName, ydoc);
       if (superseded(docName, ydoc)) return true;
       unmarkedWrites.delete(ydoc);
-      unstoredStates.delete(docName);
+      forgetKeptState(docName);
       return true;
     } catch (err) {
       if (superseded(docName, ydoc)) return true;
@@ -1136,7 +1340,7 @@ async function persistInOrder(docName: string, ydoc: Y.Doc, steps: PersistSteps)
     // Superseded while it ran: the hashes and the kept state belong to the newer room now.
     if (superseded(docName, ydoc)) return true;
     unmarkedWrites.delete(ydoc);
-    unstoredStates.delete(docName);
+    forgetKeptState(docName);
   } catch (err) {
     if (superseded(docName, ydoc)) return true;
     snapshotStored = false;
@@ -1171,19 +1375,22 @@ async function persistInOrder(docName: string, ydoc: Y.Doc, steps: PersistSteps)
     gitSync.noteActivity(steps.space); // starts/resets the ~90s quiet-period auto-commit
     steps.onWritten?.();
   }
-  if (!snapshotStored) {
-    keepState(docName, ydoc, pending);
-    return false;
-  }
+  if (markErr && !owesIndex(markErr, docName)) markErr = undefined;
   if (markErr) indexBehind.add(ydoc);
   else if (written) indexBehind.delete(ydoc);
-  else if (indexBehind.has(ydoc)) {
+  if (!snapshotStored) {
+    if (pending === null) keepState(docName, ydoc);
+    else await spoolState(docName, ydoc, pending, written);
+    return false;
+  }
+  if (!markErr && indexBehind.has(ydoc)) {
     // The file already holds this content but its index update failed last time; a retry would otherwise never redo it.
     try {
       await steps.reindex();
       indexBehind.delete(ydoc);
     } catch (err) {
-      markErr = err;
+      if (owesIndex(err, docName)) markErr = err;
+      else indexBehind.delete(ydoc);
     }
   }
   if (pending !== null) markErr ??= await markFileWritten(docName, pending, roomEpochs.get(ydoc) ?? Number.MAX_SAFE_INTEGER).then(() => undefined, (err: unknown) => err);
@@ -1191,6 +1398,8 @@ async function persistInOrder(docName: string, ydoc: Y.Doc, steps: PersistSteps)
   if (markErr) {
     // The file holds `pending` but the marker does not: the next snapshot step promotes it.
     if (pending !== null) unmarkedWrites.set(ydoc, pending);
+    // The room is gone: the retry of kept states redoes the index, with nobody opening the page.
+    if (lastChance && indexBehind.has(ydoc)) keepState(docName, ydoc, pending).durable = true;
     // eslint-disable-next-line no-console
     console.error(`[collab] wrote ${label} ${docName} but could not record it; retrying:`, markErr);
     return false;
@@ -1263,6 +1472,18 @@ const unmarkedWrites = new WeakMap<Y.Doc, string>();
 
 /** Rooms whose file was written but whose index update failed (storage.FileWrittenError): the next save redoes it. */
 const indexBehind = new WeakSet<Y.Doc>();
+
+/**
+ * Whether an index update that failed after the file was written is worth another try. One that PostgreSQL refuses for what
+ * is in it (a text over the 1 MB of a tsvector, say) would fail every time: it is logged once per save and not owed.
+ */
+function owesIndex(err: unknown, docName: string): boolean {
+  const cause = err instanceof storage.FileWrittenError ? err.cause : err;
+  if (isTransientDbError(cause)) return true;
+  // eslint-disable-next-line no-console
+  console.error(`[collab] PostgreSQL refuses the index update of ${docName}; the page is saved, and search keeps its older text:`, cause);
+  return false;
+}
 
 /** Rooms in their final save (writeState); with `shuttingDown`, the saves that are never retried. */
 const closingDocs = new WeakSet<Y.Doc>();
@@ -1363,9 +1584,13 @@ export async function storeSnapshot(pageId: string, ydoc: Y.Doc, hashes?: Snapsh
   // Encoding via the WRONG copy's encodeStateAsUpdate silently produces bytes
   // inconsistent with the doc's actual internal structure.
   const state = yEngineFor(ydoc).encodeStateAsUpdate(ydoc);
+  const changes = changesOf(ydoc);
+  const encoded = changes.now;
   // A doc that is no room (a scratch doc of a reset, a test) writes as the newest.
   const epoch = roomEpochs.get(ydoc) ?? (await nextRoomEpoch());
-  return upsertSnapshotRow(pageId, state, hashes, epoch);
+  const applied = await upsertSnapshotRow(pageId, state, hashes, epoch);
+  if (applied) changes.stored = Math.max(changes.stored, encoded);
+  return applied;
 }
 
 /**
@@ -2603,14 +2828,14 @@ function tableWriteRefusal(docName: string, ydoc: Y.Doc, doc: TableDoc | undefin
 // A line of a file, as git writes them: with the `m` flag a U+2028 in a cell would start one too.
 const GIT_CONFLICT_MARKER_RE = /(?:^|\n)(?:<<<<<<<|>>>>>>>) /;
 
-/** Table-kind branch of persistDoc: structured Y.Doc -> TableDoc -> storage.writeTableDoc. `false`: retry. */
-async function persistTableDoc(docName: string, ydoc: Y.Doc, entry: TableEntry): Promise<boolean> {
+/** Table-kind branch of persistDoc: structured Y.Doc -> TableDoc -> storage.writeTableDoc. `false`: retry. `entryHint`: see persistDoc. */
+async function persistTableDoc(docName: string, ydoc: Y.Doc, entry: TableEntry, entryHint?: storage.PageIndexEntry): Promise<boolean> {
   if (superseded(docName, ydoc)) return true;
   const { raw, doc: file } = await readTableFileState(entry);
   if (raw !== undefined && GIT_CONFLICT_MARKER_RE.test(raw)) {
     // eslint-disable-next-line no-console
     console.error(`[collab] refusing to persist table ${docName}: its file has unresolved git conflict markers.`);
-    return true;
+    return entryHint ? storeSnapshotOnly(docName, ydoc) : true;
   }
   if (raw !== undefined && !file) {
     // A stored snapshot may carry the seeded flag, which the seatbelt trusts: a file that no longer parses waits for a fix instead.
@@ -2646,7 +2871,8 @@ async function persistTableDoc(docName: string, ydoc: Y.Doc, entry: TableEntry):
         (materializeError ? ` (${String(materializeError)})` : '') +
         ' Refusing the write rather than replacing real data with a doc that cannot be trusted.',
     );
-    return materializeError ? storeSnapshotOnly(docName, ydoc) : true;
+    // By a remembered path the refusal may be about another page's file: the room's own state still counts.
+    return materializeError || entryHint ? storeSnapshotOnly(docName, ydoc) : true;
   }
   // A file that does not parse back would stop every later save, and the table would not open.
   const pending = tableHash(serialized);
@@ -2667,7 +2893,7 @@ async function persistTableDoc(docName: string, ydoc: Y.Doc, entry: TableEntry):
   // the auto-commit timer. The snapshot still gets stored — the CRDT moved
   // even when its serialization didn't.
   // Compared as the whole file would be written (order/icon and the page's own properties included, storage.composeTableFile).
-  const fresh = (await storage.getEntry(docName)) ?? entry;
+  const fresh = entryHint ? storage.tablePageFieldsOf(raw ?? '') : ((await storage.getEntry(docName)) ?? entry);
   const changed = raw === undefined || storage.withTablePageFields(serialized, fresh.explicitOrder, fresh.icon, raw) !== raw;
 
   return persistInOrder(docName, ydoc, {
@@ -2676,7 +2902,7 @@ async function persistTableDoc(docName: string, ydoc: Y.Doc, entry: TableEntry):
     pending,
     writeFile: async () => {
       if (!changed) return false;
-      await storage.writeTableDoc(docName, table);
+      await storage.writeTableDoc(docName, table, entryHint);
       return true;
     },
     reindex: async () => storage.indexTableDoc(await storage.requireEntry(docName), table),
@@ -2692,11 +2918,14 @@ async function persistTableDoc(docName: string, ydoc: Y.Doc, entry: TableEntry):
 async function storeSnapshotOnly(docName: string, ydoc: Y.Doc): Promise<boolean> {
   if (!isTableYDocSeeded(ydoc)) return true;
   try {
-    await storeSnapshot(docName, ydoc, { marker: unmarkedWrites.get(ydoc) });
+    if (!(await storeSnapshot(docName, ydoc, { marker: unmarkedWrites.get(ydoc) }))) return yieldToNewerRoom(docName, ydoc);
+    // Superseded while it ran: the kept state belongs to the newer room now.
+    if (superseded(docName, ydoc)) return true;
     unmarkedWrites.delete(ydoc);
-    unstoredStates.delete(docName);
+    forgetKeptState(docName);
     return true;
   } catch (err) {
+    if (superseded(docName, ydoc)) return true;
     // eslint-disable-next-line no-console
     console.error(`[collab] failed to store the snapshot of table ${docName}, whose file it cannot write:`, err);
     if (shuttingDown || closingDocs.has(ydoc)) keepState(docName, ydoc);
@@ -2751,7 +2980,7 @@ export async function readTableForService(id: string): Promise<TableDoc> {
  * that cannot be done now (the database is out of reach) is a retryable 503: the direct change would lose the newer state.
  */
 export async function recoverClosedTable(id: string): Promise<(() => Promise<void>) | undefined> {
-  const file = unstoredStates.has(id) ? undefined : await storage.readFreshTableDoc(id);
+  const file = hasKeptState(id) ? undefined : await storage.readFreshTableDoc(id);
   try {
     if (file && !(await newerTableState(id, file))) return undefined;
     await ensureDocSeeded(id);
@@ -2780,12 +3009,13 @@ function roomTableHash(ydoc: Y.Doc): string | undefined {
  * file wins, by key. Returns true when the stored state is newer than the file.
  */
 async function bindTableState(docName: string, ydoc: Y.Doc, entry: TableEntry): Promise<boolean> {
-  const { kept, fromClosed } = takeKeptState(docName, entry.space);
+  const { kept, fromClosed } = takeKeptState(docName, entry.space, ydoc);
   // A load error fails the open, as for documents: seeding from the file would overwrite a newer stored state.
   const row = kept ? undefined : await loadSnapshotRow(docName);
   const snapshot = loadableState(docName, kept?.state ?? row?.snapshot);
   // yEngineFor, not the plain ESM `Y` import — see its doc comment up top.
   if (snapshot) yEngineFor(ydoc).applyUpdate(ydoc, snapshot);
+  if (snapshot && snapshot === row?.snapshot) noteLoadedSnapshot(ydoc);
   dropPendingUpdates(ydoc);
   repairTable(ydoc);
 
@@ -2810,7 +3040,8 @@ async function bindTableState(docName: string, ydoc: Y.Doc, entry: TableEntry): 
   const own = !kept && isTableYDocSeeded(ydoc);
   const ownKept = !!kept && (fromClosed || kept.fileHashes.includes(fileHash)) && isTableYDocSeeded(ydoc);
   const ownMarker = own && fileHash === row?.fileBodySha256;
-  const ownPending = own && !ownMarker && fileHash === row?.pendingFileSha256;
+  // Also when the marker matches: a pending hash still in the row means that write's index update is owed.
+  const ownPending = own && fileHash === row?.pendingFileSha256;
   if (ownPending) await promoteOpenedPending(docName, ydoc, fileHash, () => storage.indexTableDoc(entry, parsed));
   if (ownMarker || ownPending || ownKept) {
     if (roomTableHash(ydoc) === fileHash) {
@@ -2818,10 +3049,17 @@ async function bindTableState(docName: string, ydoc: Y.Doc, entry: TableEntry): 
       // Valid keys are never rewritten here: an open tab's Undo still points at them.
       const writes = planRankPreparation(tableRoots(ydoc).rows, []);
       if (writes.length > 0) ydoc.transact(() => applyRankWrites(writes), TABLE_SEED_ORIGIN);
+      // The writer's save redoes the index update that is owed, and stores the state.
+      if (indexBehind.has(ydoc)) {
+        unmarkedWrites.set(ydoc, fileHash);
+        return true;
+      }
       // A kept state the file already holds is stored now, so it leaves memory.
       if (ownKept || writes.length > 0) await adoptOpenedFile(docName, ydoc, fileHash);
       return false;
     }
+    // The row may not know this file as the room's own, as in bindStateInner.
+    if (ownKept && !fromClosed) unmarkedWrites.set(ydoc, fileHash);
     // eslint-disable-next-line no-console
     console.warn(`[collab] table ${docName}: stored room state is newer than its file; keeping it and rewriting the file`);
     return true;
@@ -2844,15 +3082,23 @@ async function bindTableState(docName: string, ydoc: Y.Doc, entry: TableEntry): 
 /**
  * The room's own write whose marker step never ran: promoted on open; on failure the writer's first snapshot step promotes it.
  * The save may have been cut by its index update (storage.FileWrittenError), and the room that wrote it is gone, so the
- * index is redone from the file now; on failure the new room's next save redoes it.
+ * index is redone from the file now; on failure the new room's next save redoes it, and the pending hash stays in the row
+ * so that the next open does if this room never saves.
  */
 async function promoteOpenedPending(docName: string, ydoc: Y.Doc, fileHash: string, reindex: () => Promise<unknown>): Promise<void> {
   roomFileHashes.set(ydoc, fileHash);
-  await reindex().catch((err) => {
+  try {
+    await reindex();
+  } catch (err) {
     // eslint-disable-next-line no-console
     console.error(`[collab] failed to redo the index of ${docName} on open:`, err);
-    indexBehind.add(ydoc);
-  });
+    if (owesIndex(err, docName)) {
+      indexBehind.add(ydoc);
+      // The next snapshot step replaces the pending hash: without this file as the marker, it would read as an outside edit.
+      unmarkedWrites.set(ydoc, fileHash);
+      return;
+    }
+  }
   await markFileWritten(docName, fileHash, roomEpochs.get(ydoc) ?? Number.MAX_SAFE_INTEGER).catch((err) => {
     // eslint-disable-next-line no-console
     console.error(`[collab] failed to promote the pending file hash of ${docName} on open:`, err);
@@ -2864,7 +3110,7 @@ async function promoteOpenedPending(docName: string, ydoc: Y.Doc, fileHash: stri
 async function adoptOpenedFile(docName: string, ydoc: Y.Doc, fileHash: string): Promise<void> {
   roomFileHashes.set(ydoc, fileHash);
   await storeSnapshot(docName, ydoc, { marker: fileHash, pending: null }).then(
-    () => unstoredStates.delete(docName),
+    () => forgetKeptState(docName),
     (err) => {
       // eslint-disable-next-line no-console
       console.error(`[collab] failed to store the snapshot of ${docName} on open:`, err);
@@ -3575,7 +3821,7 @@ function boardSceneFromYDoc(ydoc: Y.Doc): ExcalidrawScene {
 /** Board-kind branch of bindState: restore the snapshot, seed a blank room from the file, or reconcile a resumed one against it (file wins, by version). */
 async function bindBoardState(docName: string, ydoc: Y.Doc, entry: BoardEntry): Promise<boolean> {
   // A state kept by a closing save that could not store it (persistDoc, page not found) is newer than the stored one.
-  const { kept } = takeKeptState(docName, entry.space);
+  const { kept } = takeKeptState(docName, entry.space, ydoc);
   const row = kept ? undefined : await loadSnapshotRow(docName).catch((err) => {
     // eslint-disable-next-line no-console
     console.error(`[collab] failed to load snapshot for board ${docName}:`, err);
@@ -3584,6 +3830,7 @@ async function bindBoardState(docName: string, ydoc: Y.Doc, entry: BoardEntry): 
   const snapshot = loadableState(docName, kept?.state ?? row?.snapshot);
   // yEngineFor, not the plain ESM `Y` import — see its doc comment up top.
   if (snapshot) yEngineFor(ydoc).applyUpdate(ydoc, snapshot);
+  if (snapshot && snapshot === row?.snapshot) noteLoadedSnapshot(ydoc);
   // A snapshot carries the updates that waited in its room too (dropPendingUpdates).
   dropPendingUpdates(ydoc);
   dropBoardJunk(ydoc);
@@ -3633,14 +3880,12 @@ async function bindBoardState(docName: string, ydoc: Y.Doc, entry: BoardEntry): 
   return !!kept;
 }
 
-/** Number of live (non-tombstoned) elements in the board file currently on disk, or null when unreadable/no payload — mirrors storage.ts's own excalidrawLiveElementCount, used only by persistBoardDoc's seatbelt below. */
-async function boardLiveElementCountOnDisk(docName: string): Promise<number | null> {
+/** Number of live (non-tombstoned) elements in a board file, or null when unreadable/no payload — mirrors storage.ts's own excalidrawLiveElementCount, used only by persistBoardDoc's seatbelt below. */
+function boardLiveElementCount(svg: string): number | null {
   try {
-    const svg = await storage.readBoardSvg(docName);
     const payload = extractScenePayload(svg);
     if (!payload) return null;
-    const scene = decodeScenePayload(payload);
-    return scene.elements.filter((e) => !e.isDeleted).length;
+    return decodeScenePayload(payload).elements.filter((e) => !e.isDeleted).length;
   } catch {
     return null;
   }
@@ -3684,11 +3929,12 @@ function boardSceneHasFileContent(scene: ExcalidrawScene, svg: string): boolean 
   return deepEquals({ viewBackgroundColor: '#ffffff', ...Object.fromEntries(boardAppStateEntries(file.appState)) }, scene.appState);
 }
 
+/** Boards whose last save left the file holding what the room holds, with its hash: only then may the state be spooled. */
+const boardsOnFile = new WeakMap<Y.Doc, { hash: string; written: boolean }>();
+
 /**
- * Board-kind branch of persistDoc: collect the scene from the room (including
- * tombstones, in z-order: boardOrder.ts) -> renderSceneSvg -> storage.writeBoardSvg
- * (its blank-overwrite guard stays fully active — never `force`) ->
- * storeSnapshot -> gitSync.noteActivity.
+ * Board-kind branch of persistDoc: persists the room's scene (including tombstones,
+ * in z-order: boardOrder.ts) with the blank-overwrite guard active (never `force`).
  *
  * Round-8 seatbelt, board-shaped: exactly the doc branch's OWN rule (refuse
  * only when the write would SHRINK on-disk content AND this process never
@@ -3699,8 +3945,12 @@ function boardSceneHasFileContent(scene: ExcalidrawScene, svg: string): boolean 
  * write that would LOSE live elements from an unconfirmed room is refused —
  * the exact signature of the cold-doc race (an edit landing before bindState
  * could restore the real content).
+ *
+ * `entryHint` (see persistDoc): a file there that is another page's now, or has conflict markers, is an error and not a
+ * refusal, so the caller keeps the room state.
  */
-async function persistBoardDoc(docName: string, ydoc: Y.Doc, entry: BoardEntry): Promise<void> {
+async function persistBoardDoc(docName: string, ydoc: Y.Doc, entry: BoardEntry, entryHint?: storage.PageIndexEntry): Promise<void> {
+  boardsOnFile.delete(ydoc);
   if (superseded(docName, ydoc)) return;
   // The same rule as for documents and tables (persistInOrder): while a reset or a sync merge rewrites the files of the
   // space, an open room waits and a closing room stores only its snapshot. Otherwise its old scene lands on the new
@@ -3717,7 +3967,7 @@ async function persistBoardDoc(docName: string, ydoc: Y.Doc, entry: BoardEntry):
         yieldToNewerRoom(docName, ydoc);
         return;
       }
-      if (!superseded(docName, ydoc)) unstoredStates.delete(docName);
+      if (!superseded(docName, ydoc)) forgetKeptState(docName);
     } catch (err) {
       if (superseded(docName, ydoc)) return;
       // eslint-disable-next-line no-console
@@ -3726,10 +3976,12 @@ async function persistBoardDoc(docName: string, ydoc: Y.Doc, entry: BoardEntry):
     }
     return;
   }
+  const onDisk = await storage.readBoardSvg(docName, entryHint).catch(() => '');
+  if (superseded(docName, ydoc)) return;
   const scene = boardSceneFromYDoc(ydoc);
   const newLiveCount = scene.elements.filter((e) => !e.isDeleted).length;
   if (!isBoardYDocSeeded(docName)) {
-    const onDiskLiveCount = await boardLiveElementCountOnDisk(docName);
+    const onDiskLiveCount = boardLiveElementCount(onDisk);
     if (onDiskLiveCount !== null && newLiveCount < onDiskLiveCount) {
       // eslint-disable-next-line no-console
       console.error(
@@ -3738,15 +3990,15 @@ async function persistBoardDoc(docName: string, ydoc: Y.Doc, entry: BoardEntry):
           'persisted state. This is the exact signature of the cold-doc race (an edit landing before bindState could ' +
           'restore the real content) — refusing the write to avoid clobbering real data.',
       );
-      dropRefusedKeptState(docName);
+      dropRefusedKeptState(docName, ydoc);
       return;
     }
   }
-  const onDisk = await storage.readBoardSvg(docName).catch(() => '');
   if (GIT_CONFLICT_MARKER_RE.test(onDisk)) {
     // eslint-disable-next-line no-console
     console.error(`[collab] refusing to persist board ${docName}: its file has unresolved git conflict markers.`);
-    dropRefusedKeptState(docName);
+    if (entryHint) throw new Error(`board ${docName} has unresolved git conflict markers`);
+    dropRefusedKeptState(docName, ydoc);
     return;
   }
   if (boardSceneHasFileContent(scene, onDisk)) {
@@ -3758,32 +4010,51 @@ async function persistBoardDoc(docName: string, ydoc: Y.Doc, entry: BoardEntry):
     if (superseded(docName, ydoc)) return;
     const marker = storage.boardSceneHash(extractScenePayload(onDisk));
     roomFileHashes.set(ydoc, marker);
+    boardsOnFile.set(ydoc, { hash: marker, written: false });
+    if (indexBehind.has(ydoc)) {
+      await storage.indexBoardWrite(entry);
+      indexBehind.delete(ydoc);
+    }
     if (!(await storeSnapshot(docName, ydoc, { marker }))) {
       yieldToNewerRoom(docName, ydoc);
       return;
     }
-    unstoredStates.delete(docName);
+    if (superseded(docName, ydoc)) return;
+    forgetKeptState(docName);
     return;
   }
   if (superseded(docName, ydoc)) return;
   const svg = renderSceneSvg(scene);
+  const marker = storage.boardSceneHash(extractScenePayload(svg));
+  // Before the snapshot step: if that fails, the retry finds the file already written and would not report it.
+  const fileWritten = () => {
+    roomFileHashes.set(ydoc, marker);
+    boardsOnFile.set(ydoc, { hash: marker, written: true });
+    gitSync.noteActivity(entry.space);
+  };
   try {
-    await storage.writeRoomBoardSvg(docName, svg, roomFileHashes.get(ydoc));
+    await storage.writeRoomBoardSvg(docName, svg, roomFileHashes.get(ydoc), entryHint);
   } catch (err) {
-    if (!(err instanceof HttpError)) throw err; // not a refusal: the disk failed, and persistDoc stores the snapshot
+    if (err instanceof storage.FileWrittenError) {
+      fileWritten();
+      if (owesIndex(err, docName)) indexBehind.add(ydoc);
+    }
+    // Not a refusal: the disk or the database failed, a transient 5xx (e.g. 503 pageSaving), or the remembered path is another page's. persistDoc stores the snapshot.
+    if (!(err instanceof HttpError) || err.status >= 500 || (entryHint && err.status === 409)) throw err;
     // eslint-disable-next-line no-console
     console.error(`[collab] board ${docName} write refused:`, err instanceof Error ? err.message : err);
-    dropRefusedKeptState(docName);
+    dropRefusedKeptState(docName, ydoc);
     return;
   }
-  const marker = storage.boardSceneHash(extractScenePayload(svg));
-  roomFileHashes.set(ydoc, marker);
+  fileWritten();
+  indexBehind.delete(ydoc);
   if (!(await storeSnapshot(docName, ydoc, { marker }))) {
     yieldToNewerRoom(docName, ydoc);
     return;
   }
-  unstoredStates.delete(docName);
-  gitSync.noteActivity(entry.space);
+  // Superseded while it ran: the kept state belongs to the newer room now.
+  if (superseded(docName, ydoc)) return;
+  forgetKeptState(docName);
 }
 
 /**
@@ -3944,6 +4215,11 @@ async function bindStateInner(docName: string, ydoc: Y.Doc): Promise<void> {
     checkNotFenced();
     await rememberGuest(docName);
     checkNotFenced();
+    if (entry) {
+      roomEntries.set(ydoc, entry);
+      await resumeSpooled(entry);
+      checkNotFenced();
+    }
     const ytext = ydoc.getText('content');
     let snapshotAheadOfFile = false;
 
@@ -3958,8 +4234,7 @@ async function bindStateInner(docName: string, ydoc: Y.Doc): Promise<void> {
       snapshotAheadOfFile = await bindBoardState(docName, ydoc, entry);
       checkNotFenced();
     } else if (entry && entry.kind === 'doc') {
-      roomEntries.set(ydoc, entry);
-      const { kept, fromClosed } = takeKeptState(docName, entry.space);
+      const { kept, fromClosed } = takeKeptState(docName, entry.space, ydoc);
       // A load error fails the open (ensureDocSeeded drops the room): seeding from the file would overwrite a newer stored state.
       const row = kept ? undefined : await loadSnapshotRow(docName);
       checkNotFenced();
@@ -3970,6 +4245,7 @@ async function bindStateInner(docName: string, ydoc: Y.Doc): Promise<void> {
         // Applying via the WRONG copy silently corrupts the doc (length bookkeeping
         // updates, but toString() reads back empty or duplicated).
         yEngineFor(ydoc).applyUpdate(ydoc, snapshot);
+        if (snapshot === row?.snapshot) noteLoadedSnapshot(ydoc);
         dropPendingUpdates(ydoc);
         const hadCarriageReturns = ytext.toString().includes('\r');
         stripCarriageReturns(ytext);
@@ -4002,17 +4278,24 @@ async function bindStateInner(docName: string, ydoc: Y.Doc): Promise<void> {
           // equal to its text is adopted below, without a replace.
           const ownKept = !!kept && (fromClosed || kept.fileHashes.includes(fileHash));
           const ownMarker = !kept && fileHash === row?.fileBodySha256;
-          const ownPending = !kept && !ownMarker && fileHash === row?.pendingFileSha256;
+          // Also when the marker matches: a pending hash still in the row means that write's index update is owed.
+          const ownPending = !kept && fileHash === row?.pendingFileSha256;
           if (ownPending) await promoteOpenedPending(docName, ydoc, fileHash, () => storage.patchEntryContent(entry, fileBody));
-          if (ownKept && !fileMoved) {
+          if (ownKept && !fileMoved && !indexBehind.has(ydoc)) {
             // The file already holds the kept text: store it now, so the state leaves memory.
             await adoptOpenedFile(docName, ydoc, fileHash);
           } else if (ownMarker || ownPending || ownKept) {
+            // The row may not know this file as the room's own: the next snapshot step records it, or a save cut after
+            // that step leaves a file that reads as an outside edit. Not after a pause: that file may be the merge's.
+            if (ownKept && !fromClosed) unmarkedWrites.set(ydoc, fileHash);
             if (fileMoved) {
               // The snapshot is newer than the file (the file still holds exactly what
               // this room last wrote): keep it, and write it out as soon as the writer exists.
               // eslint-disable-next-line no-console
               console.warn(`[collab] ${docName}: stored room state is newer than its file; keeping it and rewriting the file`);
+              snapshotAheadOfFile = true;
+            } else if (indexBehind.has(ydoc)) {
+              // The writer's save redoes the index update that is owed.
               snapshotAheadOfFile = true;
             }
           } else {
@@ -4157,7 +4440,10 @@ let pruningTimer: ReturnType<typeof setInterval> | undefined;
 export function startBackupPruning(): void {
   if (pruningTimer) return;
   void pruneTextBackups();
-  pruningTimer = setInterval(() => void pruneTextBackups(), 24 * 60 * 60 * 1000).unref();
+  pruningTimer = setInterval(() => {
+    void pruneTextBackups();
+    void settleRoomSpool();
+  }, 24 * 60 * 60 * 1000).unref();
 }
 
 /** Idempotent. */
@@ -4246,6 +4532,8 @@ function clearRoomMaps(): void {
   seededDocs.clear();
   seedingPromises.clear();
   unstoredStates.clear();
+  // Only what this process knows of them: the entries on disk are for the next one, or for the next leader.
+  spooledIds.clear();
   unmergedRooms.clear();
   closingRooms.clear();
   closingRoomDocs.clear();
@@ -4518,12 +4806,15 @@ export function isDocLive(id: string): boolean {
 const purgedRooms = new WeakSet<Y.Doc>();
 
 /**
- * The page is deleted for good. Its open room is left alone: a client that is closed connects again by itself, and would
- * bring its text to whatever page has the id by then.
+ * The page is deleted for good, and with it a room state a failed last save kept in memory or on disk. Its open room is
+ * left alone: a client that is closed connects again by itself, and would bring its text to whatever page has the id by then.
  */
 export function notePurged(id: string): void {
   const room = docs.get(id);
   if (room) purgedRooms.add(room);
+  unstoredStates.delete(id);
+  spooledIds.delete(id);
+  void dropSpool(id);
 }
 
 /** Whether somebody still has the page open that was deleted for good under this id. */
@@ -4886,6 +5177,7 @@ export async function settleForShutdown(timeoutMs: number): Promise<void> {
     // A run of the timer may be going on: wait for it, then try what it left once more.
     if (keptRetryRunning && keptRetryRun) await keptRetryRun.catch(() => undefined);
     if (unstoredStates.size > 0) await retryKeptStates({ once: true });
+    await spoolSettled();
   })().catch(() => undefined);
   await Promise.race([work, timedOut]);
   clearTimeout(timer);

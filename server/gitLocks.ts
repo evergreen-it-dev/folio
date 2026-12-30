@@ -10,15 +10,17 @@
  *    When that cannot be told, the lock stays;
  *  - no rebase, cherry-pick, revert or bisect is in progress (Folio starts none, so a person is working there);
  *  - in hot standby, this pod holds the lease.
+ * The locks of a merge that Folio's marker shows to be interrupted go at once (recoverInterruptedMerge).
  * Anything left alone is logged.
  */
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
 import * as cluster from './cluster/index.js';
 import { runGit } from './cluster/gitExec.js';
-import { withGitSpaceLock } from './db/redis.js';
+import { isRedisReady, withGitSpaceLock } from './db/redis.js';
 import * as git from './git.js';
 import * as gitRestricted from './gitRestricted.js';
 import { REPOS_DIR } from './reposDir.js';
@@ -117,14 +119,36 @@ function alive(pid: number): boolean {
   }
 }
 
+/** Git commands that change neither the work tree, the index nor a ref, and hold no lock (`status` and `diff` may refresh the index). */
+const READERS = new Set(['blame', 'cat-file', 'describe', 'diff-tree', 'for-each-ref', 'grep', 'log', 'ls-files', 'ls-remote', 'ls-tree', 'merge-base', 'merge-tree', 'name-rev', 'rev-list', 'rev-parse', 'shortlog', 'show', 'show-ref']);
+/** What a reader starts in a partial clone to get a missing object: they write objects only. */
+const OBJECT_FETCHERS = new Set(['fetch-pack', 'index-pack', 'remote-http', 'remote-https', 'remote-ssh', 'unpack-objects']);
+/** Options before the command that take their value from the next argument. */
+const WITH_VALUE = new Set(['-c', '-C', '--git-dir', '--work-tree', '--namespace', '--config-env']);
+
+/** Whether a git with these arguments (the program first) only reads the repository. In doubt, no. */
+export function isReader(argv: readonly string[]): boolean {
+  const program = path.basename(argv[0] ?? '');
+  let i = 1;
+  let command = program.startsWith('git-') ? program.slice(4) : undefined;
+  if (program === 'git') {
+    while (argv[i]?.startsWith('-')) i += WITH_VALUE.has(argv[i]!) ? 2 : 1;
+    command = argv[i];
+  }
+  if (command === undefined) return false;
+  if (command === 'fetch') return argv.includes('--no-write-fetch-head') && argv.includes('--stdin');
+  return READERS.has(command) || OBJECT_FETCHERS.has(command);
+}
+
 /** The variables that point git at a repository from anywhere. */
 const GIT_PATH_ENV = /^GIT_(DIR|WORK_TREE|COMMON_DIR|INDEX_FILE)=/;
 
 /**
  * Is a git process visible to us working inside one of `dirs`, by its working folder or by a path it was given
  * (`--git-dir`, `GIT_DIR`; relative to that folder)? `/proc` on Linux, `ps` and `lsof` elsewhere (no environment there).
+ * `ignore` leaves out a process by its arguments.
  */
-async function gitProcessIn(dirs: readonly string[]): Promise<Found> {
+async function gitProcessIn(dirs: readonly string[], ignore: (argv: readonly string[]) => boolean = () => false): Promise<Found> {
   const roots = await Promise.all(dirs.map(real));
   const inside = (p: string) => roots.some((r) => p === r || p.startsWith(`${r}${path.sep}`));
   const pointsInside = async (cwd: string, values: readonly string[]) => {
@@ -142,9 +166,11 @@ async function gitProcessIn(dirs: readonly string[]): Promise<Found> {
         const comm = await fs.readFile(`/proc/${pid}/comm`, 'utf8').catch(() => '');
         if (!isGitCommand(comm)) continue;
         try {
+          const command = (await fs.readFile(`/proc/${pid}/cmdline`, 'utf8')).split('\0');
+          if (ignore(command)) continue;
           const cwd = await fs.readlink(`/proc/${pid}/cwd`);
           if (inside(cwd)) return 'running';
-          const argv = (await fs.readFile(`/proc/${pid}/cmdline`, 'utf8')).split('\0').slice(1);
+          const argv = command.slice(1);
           const env = (await fs.readFile(`/proc/${pid}/environ`, 'utf8')).split('\0').filter((v) => GIT_PATH_ENV.test(v));
           if (await pointsInside(cwd, [...argv, ...env])) return 'running';
         } catch (err) {
@@ -161,12 +187,13 @@ async function gitProcessIn(dirs: readonly string[]): Promise<Found> {
           (r) => r.stdout.split('\n').find((l) => l.startsWith('n'))?.slice(1),
           () => undefined,
         );
-        if (cwd === undefined) unknown ||= alive(Number(m[1]));
-        else if (inside(cwd)) return 'running';
-        else {
-          const command = await execFileAsync('ps', ['-o', 'command=', '-p', m[1]]).then((r) => r.stdout.trim(), () => '');
-          if (await pointsInside(cwd, command.split(/\s+/).slice(1))) return 'running';
+        if (cwd === undefined) {
+          unknown ||= alive(Number(m[1]));
+          continue;
         }
+        const command = (await execFileAsync('ps', ['-o', 'command=', '-p', m[1]]).then((r) => r.stdout.trim(), () => '')).split(/\s+/);
+        if (ignore(command)) continue;
+        if (inside(cwd) || (await pointsInside(cwd, command.slice(1)))) return 'running';
       }
     }
   } catch {
@@ -177,7 +204,7 @@ async function gitProcessIn(dirs: readonly string[]): Promise<Found> {
 
 /** "Now" by the clock that stamped the lock files. */
 async function volumeNow(gitDir: string): Promise<number> {
-  const probe = path.join(gitDir, `folio-clock.${process.pid}`);
+  const probe = path.join(gitDir, `folio-clock.${process.pid}.${randomUUID().slice(0, 8)}`);
   await fs.writeFile(probe, '.');
   try {
     return (await fs.stat(probe)).mtimeMs;
@@ -192,6 +219,9 @@ const ageText = (ms: number): string => {
 };
 
 const present = (p: string): Promise<boolean> => fs.lstat(p).then(() => true, () => false);
+
+/** Not searched for locks; `worktrees` and `modules` hold those of other work trees. */
+const OTHER_LOCKS = ['objects', 'folio-stale-locks', 'folio-held', 'folio-quarantine', 'worktrees', 'modules', 'lfs'];
 
 const mayWrite = (): boolean => !cluster.isClusterMode() || cluster.getHeldLease() !== null;
 
@@ -209,12 +239,10 @@ export async function releaseStaleLocks(space: string, dir: string = path.join(R
     const gitDir = dirs.own;
     // eslint-disable-next-line no-console
     const warn = (text: string) => console.warn(`[git-locks] ${space}: ${text}`);
-    // `worktrees` and `modules` hold the locks of other work trees.
-    const skip = ['objects', 'folio-stale-locks', 'folio-held', 'folio-quarantine', 'worktrees', 'modules', 'lfs'];
     if (dirs.shared) {
-      for (const lock of await lockFilesUnder(dirs.shared, skip)) warn(`${lock} is in a git dir shared with another repository, left alone`);
+      for (const lock of await lockFilesUnder(dirs.shared, OTHER_LOCKS)) warn(`${lock} is in a git dir shared with another repository, left alone`);
     }
-    const locks = await lockFilesUnder(gitDir, skip);
+    const locks = await lockFilesUnder(gitDir, OTHER_LOCKS);
     if (locks.length === 0) return moved;
     const now = await volumeNow(gitDir);
     const old: { lock: string; rel: string; age: number; mtime: number }[] = [];
@@ -254,6 +282,20 @@ export async function releaseStaleLocks(space: string, dir: string = path.join(R
   return moved;
 }
 
+/** The `index.lock` of the repository at `dir` that a running git may own (see STALE_LOCK_AGE_MS), as a path; undefined when there is none, or it is abandoned. */
+export async function runningGitLock(dir: string): Promise<string | undefined> {
+  const gitDir = path.join(dir, '.git');
+  const lock = path.join(gitDir, 'index.lock');
+  let mtimeMs: number;
+  try {
+    ({ mtimeMs } = await fs.lstat(lock));
+  } catch (err) {
+    return ['ENOENT', 'ENOTDIR'].includes((err as NodeJS.ErrnoException).code ?? '') ? undefined : lock;
+  }
+  const now = await volumeNow(gitDir).catch(() => undefined);
+  return now !== undefined && now - mtimeMs >= STALE_LOCK_AGE_MS ? undefined : lock;
+}
+
 /** What else a killed git (or a killed merge of Folio's) can leave. Throws when the repository cannot be read. */
 async function settleInterrupted(space: string, dir: string, gitDir: string, warn: (text: string) => void): Promise<void> {
   // Restricted pages set aside for a merge that never finished go back first (as in cluster recovery).
@@ -270,10 +312,133 @@ async function settleInterrupted(space: string, dir: string, gitDir: string, war
   warn('committed an interrupted merge with its conflicts, to be resolved like any other');
 }
 
+/** A git that may be the merge still works there, or another Folio may run one: nothing can be settled, nor reset, until that has ended. */
+export class MergeStillRunning extends Error {
+  constructor() {
+    super('a merge was interrupted and a git process may still be working in this repository; it is settled once that has ended');
+  }
+}
+
+/** How long a recovery waits for a git that is just ending. */
+const RUNNING_WAIT_MS = 3_000;
+/** After a recovery that did not succeed, scans and background syncs do not repeat it for this long: each attempt stops the saves of the space. */
+export const RECOVERY_PAUSE_MS = 60_000;
+
+/** The last unsuccessful recovery of a repository, by the marker it was about. */
+const failedRecoveries = new Map<string, { writtenAt: number; at: number; running: boolean }>();
+
+/**
+ * Finishes or undoes a merge of Folio's that was cut short (git.settleInterruptedMerge), puts back what was set aside for
+ * it, and only then drops its marker. While that cannot be done nothing may be committed, scanned or put back: it returns
+ * `left` (the cause is in the log), or throws MergeStillRunning.
+ * The caller holds the space's git lock, so no other merge of Folio's runs; a git that outlived its Folio may.
+ * `signal`: when it aborts, the merge is `left` for a later attempt, which goes on from there.
+ * `force`: somebody asked for it, or it is the first attempt; others keep RECOVERY_PAUSE_MS between them.
+ */
+export async function recoverInterruptedMerge(space: string, dir: string, { force = false, signal }: { force?: boolean; signal?: AbortSignal } = {}): Promise<git.InterruptedMerge> {
+  const marker = await git.mergeMarker(dir);
+  if (!marker) {
+    failedRecoveries.delete(dir);
+    return 'none';
+  }
+  const check = () => {
+    if (!mayWrite()) throw new Error('this instance does not hold the cluster lease');
+  };
+  check();
+  const last = failedRecoveries.get(dir);
+  const soon = !force && last?.writtenAt === marker.writtenAt && performance.now() - last.at < RECOVERY_PAUSE_MS;
+  if (soon && !last.running) return 'left';
+  const failed = (running: boolean) => void failedRecoveries.set(dir, { writtenAt: marker.writtenAt, at: performance.now(), running });
+
+  const gitDir = path.dirname(marker.file);
+  if (await mergeMayRun(dir, gitDir, marker, soon ? 0 : RUNNING_WAIT_MS)) {
+    failed(true);
+    throw new MergeStillRunning();
+  }
+  const collab = await import('./collab.js');
+  try {
+    // Without resumeClosed: a room that closes during recovery stores only its snapshot (like resetSpaceToRemote),
+    // so it cannot write unfinished merge text back over a rolled-back file; on reopen bindState takes the recovered file.
+    const merge = await collab.withSpaceSavesPaused(space, async () => {
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      for (const lock of await lockFilesUnder(gitDir, OTHER_LOCKS)) {
+        check();
+        if (!(await quarantineLock(gitDir, lock, stamp))) continue;
+        // eslint-disable-next-line no-console
+        console.warn(`[git-locks] ${space}: removed ${path.relative(gitDir, lock)}, left by an interrupted merge (kept in folio-stale-locks)`);
+      }
+      const settled = await git.settleInterruptedMerge(dir, check, signal);
+      if (settled === 'left') return settled;
+      check();
+      await gitRestricted.settleLeftovers(space, dir);
+      check();
+      await git.clearMergeMarker(dir);
+      return settled;
+    });
+    if (merge === 'left') failed(false);
+    else failedRecoveries.delete(dir);
+    return merge;
+  } catch (err) {
+    check();
+    // eslint-disable-next-line no-console
+    console.error(`[git-locks] ${space}: an interrupted merge could not be settled:`, err);
+    failed(false);
+    return 'left';
+  }
+}
+
+/**
+ * Whether the merge of `marker` may still be running. A git of this host is seen. One in another container is not: then
+ * the marker names another host, and only its age tells, unless the lock in Redis (or the lease) proves that the other
+ * Folio is not at work.
+ */
+async function mergeMayRun(dir: string, gitDir: string, marker: { file: string; writtenAt: number }, waitMs: number): Promise<boolean> {
+  // No git Folio starts runs longer than the age of a stale lock.
+  const young = async () => (await volumeNow(gitDir)) - marker.writtenAt < STALE_LOCK_AGE_MS;
+  if (!cluster.isClusterMode() && !isRedisReady()) {
+    const owner = await git.mergeOwner(marker.file);
+    if (owner && owner.host !== git.THIS_FOLIO.host && (await young())) return true;
+  }
+  const deadline = performance.now() + waitMs;
+  for (;;) {
+    const running = await gitProcessIn([dir, gitDir], isReader);
+    if (running === 'none') return false;
+    // One that cannot be told may be a process of somebody else that is just ending: asked again, too.
+    if (performance.now() >= deadline) return running === 'running' || (await young());
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+}
+
+/** How long the undo of one space, and of all of them, may hold up a start or a takeover. */
+const RECOVERY_BUDGET_MS = 60_000;
+const RECOVERY_TOTAL_MS = 120_000;
+let recoveryBudgetMs = RECOVERY_BUDGET_MS;
+
+export function __setRecoveryBudgetForTests(ms: number = RECOVERY_BUDGET_MS): void {
+  recoveryBudgetMs = ms;
+}
+
+/** For the recovery a scan starts: somebody waits for it. A background sync has no such limit. */
+export const recoveryLimit = (): AbortSignal => AbortSignal.timeout(recoveryBudgetMs);
+
+/** A takeover left the merge of this repository unsettled (cluster/recovery.ts): its scans need not try at once again. */
+export async function noteRecoveryFailed(dir: string): Promise<void> {
+  const marker = await git.mergeMarker(dir);
+  if (marker) failedRecoveries.set(dir, { writtenAt: marker.writtenAt, at: performance.now(), running: false });
+}
+
+/** Hands out the time for each space in turn; what is not done by then goes on in the background (a scan, a sync). */
+export function recoveryBudget(): () => AbortSignal {
+  const started = performance.now();
+  return () => AbortSignal.timeout(Math.max(1, Math.min(recoveryBudgetMs, Math.round(RECOVERY_TOTAL_MS - (performance.now() - started)))));
+}
+
 /** Start-up pass over every space, before this process runs git in any of them. Hot standby does this at acquisition (cluster/recovery.ts). */
 export async function releaseStaleLocksAtBoot(slugs: readonly string[]): Promise<void> {
+  const budget = recoveryBudget();
   for (const slug of slugs) {
     await withGitSpaceLock(slug, async () => {
+      if ((await recoverInterruptedMerge(slug, path.join(REPOS_DIR, slug), { force: true, signal: budget() })) === 'left') return;
       await releaseStaleLocks(slug);
       // Before the boot scan: it must not read a pushed file as the restricted page it collided with.
       await gitRestricted.settleLeftovers(slug, path.join(REPOS_DIR, slug));

@@ -255,6 +255,7 @@
     "revisionNotFound": "Esa versión ya no está en el historial.",
     "assetNotFound": "Archivo no encontrado.",
     "trashItemNotFound": "Ese elemento ya no está en la papelera.",
+    "trashRestoreUnfinished": "La restauración de este elemento no ha terminado. Restáuralo primero.",
     "inviteInvalid": "Esta invitación ya no es válida: se agotó, se revocó o caducó.",
     "lastSpaceAdmin": "Es el último administrador de este espacio: nombra primero a otro.",
     "lastInstanceAdmin": "Es el último administrador activo de Folio: nombra primero a otro.",
@@ -278,6 +279,7 @@
     "unavailable": "El servidor no está disponible temporalmente (puede que se esté actualizando). Inténtalo de nuevo en un minuto.",
     "pageSaving": "La página aún se está guardando. Inténtalo de nuevo en un momento.",
     "spaceSettling": "El espacio aún se está recuperando de una sincronización git. Inténtelo de nuevo en un momento.",
+    "spaceMergeLeft": "Una combinación de Git interrumpida dejó este espacio sin terminar, así que ahora no es posible hacer esto. Pida a un administrador del espacio que elija «Tomar la versión de Git» en el menú del espacio.",
     "tabOutOfDate": "Esta pestaña está desactualizada. Recarga la página e inténtalo de nuevo.",
     "status": {
       "badRequest": "El servidor rechazó la solicitud: {{detail}}",
@@ -877,7 +879,7 @@
     "resetToRemote": {
       "menuLabel": "Tomar la versión de Git",
       "confirmTitle": "¿Tomar la versión de Git?",
-      "confirmBody": "Los cambios locales que aún no están en Git se reemplazarán por la versión de Git. Se conserva una copia de seguridad del estado actual en el servidor.",
+      "confirmBody": "Los cambios locales que aún no están en Git se reemplazarán por la versión de Git. Se conserva una copia de seguridad del estado actual en el servidor. Los archivos que Git ignora y los repositorios anidados no están en la copia de seguridad.",
       "confirmButton": "Tomar la versión de Git",
       "success": "Se tomó la versión de Git; archivos modificados: {{count}}",
       "failed": "No se pudo tomar la versión de Git"

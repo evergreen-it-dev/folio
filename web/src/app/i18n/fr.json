@@ -255,6 +255,7 @@
     "revisionNotFound": "Cette version ne figure plus dans l’historique.",
     "assetNotFound": "Fichier introuvable.",
     "trashItemNotFound": "Cet élément n’est plus dans la corbeille.",
+    "trashRestoreUnfinished": "La restauration de cet élément n’est pas terminée. Restaurez-le d’abord.",
     "inviteInvalid": "Cette invitation n’est plus valide — épuisée, révoquée ou expirée.",
     "lastSpaceAdmin": "C’est le dernier administrateur de cet espace — nommez-en d’abord un autre.",
     "lastInstanceAdmin": "C’est le dernier administrateur Folio actif — nommez-en d’abord un autre.",
@@ -278,6 +279,7 @@
     "unavailable": "Le serveur est temporairement indisponible (une mise à jour est peut-être en cours). Réessayez dans une minute.",
     "pageSaving": "La page est encore en cours d'enregistrement. Réessayez dans un instant.",
     "spaceSettling": "L'espace se remet encore d'une synchronisation git. Réessayez dans un instant.",
+    "spaceMergeLeft": "Une fusion Git interrompue a laissé cet espace inachevé : cette action est impossible pour le moment. Demandez à un administrateur de l’espace de choisir « Prendre la version de Git » dans le menu de l’espace.",
     "tabOutOfDate": "Cet onglet n’est plus à jour. Rechargez la page et réessayez.",
     "status": {
       "badRequest": "Le serveur a rejeté la requête : {{detail}}",
@@ -877,7 +879,7 @@
     "resetToRemote": {
       "menuLabel": "Prendre la version de Git",
       "confirmTitle": "Prendre la version de Git ?",
-      "confirmBody": "Les modifications locales qui ne sont pas encore dans Git seront remplacées par la version de Git. Une sauvegarde de l’état actuel est conservée sur le serveur.",
+      "confirmBody": "Les modifications locales qui ne sont pas encore dans Git seront remplacées par la version de Git. Une sauvegarde de l’état actuel est conservée sur le serveur. Les fichiers ignorés par Git et les dépôts imbriqués ne sont pas dans la sauvegarde.",
       "confirmButton": "Prendre la version de Git",
       "success": "Version de Git reprise — fichiers modifiés : {{count}}",
       "failed": "Impossible de prendre la version de Git"

@@ -206,10 +206,11 @@ interface PendingCommit {
 const pendingCommits: PendingCommit[] = [];
 let retryTimer: NodeJS.Timeout | undefined;
 
-function isTransientDbError(err: unknown): boolean {
+export function isTransientDbError(err: unknown): boolean {
   const code = (err as { code?: string } | null)?.code;
-  // Class 22/23 (data, integrity) would fail again; anything else (connection, timeout) may pass on a retry.
-  return !(typeof code === 'string' && (code.startsWith('22') || code.startsWith('23') || code.startsWith('42')));
+  // Class 22/23 (data, integrity), 42 (the statement) and 54 (a limit of PostgreSQL, such as 1 MB for a tsvector) would
+  // fail again; anything else (connection, timeout) may pass on a retry.
+  return !(typeof code === 'string' && /^(?:22|23|42|54)/.test(code));
 }
 
 function scheduleRetry(): void {

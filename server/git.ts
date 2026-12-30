@@ -7,7 +7,9 @@
  * withSpaceLock) by the caller (server/storage.ts / server/gitSync.ts).
  */
 import { randomUUID } from 'node:crypto';
-import { appendFile, lstat, mkdir, readdir, stat, readFile, writeFile, rm } from 'node:fs/promises';
+import type { Stats } from 'node:fs';
+import { appendFile, lstat, mkdir, open, readdir, readlink, rename, rmdir, stat, readFile, unlink, writeFile, rm } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import path from 'node:path';
 
 /**
@@ -21,7 +23,8 @@ export const ATOMIC_TEMP_PATHSPEC = ':(exclude,glob)**/.*.tmp';
 // commit with nothing in it.
 import type { PageHistoryEntry } from '../shared/contracts.js';
 import { hasUrlUserinfo, redactUrlUserinfo } from '../shared/redactUrl.js';
-import { GIT_TIMEOUT_MS, spawnGit, type GitExecFailure } from './cluster/gitExec.js';
+import { GIT_MAX_BUFFER_BYTES, GIT_TIMEOUT_MS, runGitBytes, spawnGit, type GitExecFailure } from './cluster/gitExec.js';
+import * as cluster from './cluster/index.js';
 import { badRequest } from './errors.js';
 import { ensureAskpassScript, spaceTokenEnv } from './gitCredentials.js';
 import { checkGitRemote } from './gitRemoteAddress.js';
@@ -232,7 +235,12 @@ async function nestedRepositories(dir: string, opts: StageOptions = {}): Promise
     if (listed.endsWith('/')) nested.add(listed.slice(0, -1));
     for (let folder = path.posix.dirname(listed); folder !== '.' && !seen.has(folder); folder = path.posix.dirname(folder)) {
       seen.add(folder);
-      if (await entryExists(path.join(dir, folder, '.git'))) nested.add(folder);
+      // Too long a path to look at from the root is git's to add; it must not stop the commits of the space.
+      const isNested = await entryExists(path.join(dir, folder, '.git')).catch((err: NodeJS.ErrnoException) => {
+        if (err.code === 'ENAMETOOLONG') return false;
+        throw err;
+      });
+      if (isNested) nested.add(folder);
     }
   }
   const unreported = [...nested].filter((folder) => !reportedNested.has(path.join(dir, folder)));
@@ -269,6 +277,7 @@ async function stageAll(dir: string, opts: StageOptions = {}) {
 
 /** Stages everything and commits if there are changes. Returns whether a commit was made. Committer is always Folio's fixed identity; `author` (a real person, or Folio itself for system commits) is passed via --author, never written to config. */
 export async function commitAll(dir: string, message: string, author: GitIdentity, opts: StageOptions = {}): Promise<boolean> {
+  await assertNoInterruptedMerge(dir);
   await stageAll(dir, opts);
   return commitStaged(dir, message, author, opts);
 }
@@ -308,6 +317,7 @@ async function commitStaged(dir: string, message: string, author: GitIdentity, o
  * caller holds the space's lock. Returns whether a commit was made.
  */
 export async function commitPaths(dir: string, relPaths: readonly string[], message: string, author: GitIdentity): Promise<boolean> {
+  await assertNoInterruptedMerge(dir);
   const restricted = await restrictedFor(dir);
   const nested = await nestedRepositories(dir);
   const literal = (p: string): string => `:(literal)${p}`;
@@ -817,10 +827,28 @@ export async function mergeFetchedRemote(
     : [];
   const held = await holdRestricted(dir, restricted, incoming);
   try {
+    await writeMergeMarker(dir, branch);
     const merged = await mergeOnce(dir, branch, env, restricted);
-    return { conflict: merged.conflict, collisions: await restoreHeld(dir, held) };
+    // The next leader may have put the held files back and edited them: from here on they are only ours with the lease.
+    assertOwnsRepo();
+    const collisions = await restoreHeld(dir, held, assertOwnsRepo);
+    assertOwnsRepo();
+    // A conflicted merge is finished by commitConflictState, which removes the marker then.
+    if (!merged.conflict) await clearMergeMarker(dir);
+    return { conflict: merged.conflict, collisions };
   } catch (err) {
-    await restoreHeld(dir, held).catch(() => []);
+    // A git that was killed or ran out of disk leaves part of the merge behind, and its locks.
+    if (ownsRepo()) {
+      const space = spaceSlug ?? path.basename(path.resolve(dir));
+      const { recoverInterruptedMerge } = await import('./gitLocks.js');
+      const { settleLeftovers } = await import('./gitRestricted.js');
+      const later = (cause: Error) => {
+        // eslint-disable-next-line no-console
+        console.error(`[git] ${space}: a failed merge is not settled yet, the next sync tries again: ${cause.message}`);
+      };
+      // The held files only once the merge is settled; also without a marker, writing it may be what failed.
+      await recoverInterruptedMerge(space, dir, { force: true }).then((merge) => (merge !== 'left' && ownsRepo() ? settleLeftovers(space, dir) : undefined)).catch(later);
+    }
     throw err;
   }
 }
@@ -828,39 +856,14 @@ export async function mergeFetchedRemote(
 /** Tens of thousands of files take a slow disk longer than GIT_TIMEOUT_MS to write; a merge cut off starts from nothing. */
 const MERGE_TIMEOUT_MS = 300_000;
 let mergeTimeoutMs = MERGE_TIMEOUT_MS;
+/** For each git process that takes a merge back: it goes through as many files as the merge. */
+const UNDO_TIMEOUT_MS = MERGE_TIMEOUT_MS;
 
 export function __setMergeTimeoutForTests(ms: number = MERGE_TIMEOUT_MS): void {
   mergeTimeoutMs = ms;
 }
 
-/** Stands from the start of a merge until its files are accounted for; holds the state before it. */
-async function mergeMarker(dir: string): Promise<string> {
-  const { stdout } = await execGit(dir, ['rev-parse', '--git-path', 'folio-merge-started']);
-  return path.resolve(dir, stdout.trim());
-}
-
-/** The commit and everything on the disk that differs from it. */
-async function stateOf(dir: string): Promise<string> {
-  return `${await headSha(dir)}\n${(await execGit(dir, ['status', '--porcelain', '-z', '--untracked-files=all'])).stdout}`;
-}
-
-/**
- * A merge that was cut off (the timeout, a restart, a full disk) leaves a part of the remote's files on the disk without
- * a word in the index. Committed as edits made here and pushed, they would undo or repeat other people's work. They
- * cannot be told from a real edit for certain, so nothing is deleted: the space does not sync until somebody takes the
- * version from Git, which keeps what is here in a backup branch.
- */
-export async function requireNoCutOffMerge(dir: string): Promise<void> {
-  const marker = await mergeMarker(dir);
-  const before = await readFile(marker, 'utf8').catch(() => null);
-  if (before === null) return;
-  if (before === (await stateOf(dir))) return rm(marker, { force: true });
-  throw new GitError(['merge'], 'an earlier merge was cut off and left files behind, so this space is not synced; "Take the version from Git" repairs it and keeps a backup branch');
-}
-
 async function mergeOnce(dir: string, branch: string, env: NodeJS.ProcessEnv, restricted: RestrictedSet | null): Promise<{ conflict: boolean }> {
-  const marker = await mergeMarker(dir);
-  await writeFile(marker, await stateOf(dir));
   try {
     // `git merge` is already "merge, never rebase" — --no-rebase is a `git pull` disambiguator
     // (DEV-PLAN's "git pull --no-rebase (merge)"), not a valid `git merge` flag at all.
@@ -887,10 +890,10 @@ async function mergeOnce(dir: string, branch: string, env: NodeJS.ProcessEnv, re
       env,
       mergeTimeoutMs,
     );
-    await rm(marker, { force: true });
     return { conflict: false };
   } catch (err) {
     if (!(err instanceof GitError)) throw err;
+    assertOwnsRepo();
     // A failed `git merge` is NOT necessarily a conflict. It also fails, with a
     // perfectly clean tree and nothing merged, on "refusing to merge unrelated
     // histories", on "not something we can merge", on local changes it would
@@ -902,8 +905,9 @@ async function mergeOnce(dir: string, branch: string, env: NodeJS.ProcessEnv, re
     // else is re-thrown with git's own words so the status says what happened.
     const { stdout } = await execGit(dir, ['diff', '--name-only', '-z', '--diff-filter=U']).catch(() => ({ stdout: '' }));
     const unmerged = stdout.split('\0').filter(Boolean);
-    if (unmerged.length > 0) {
-      await rm(marker, { force: true });
+    // Unmerged paths without a whole MERGE_HEAD: git was killed between the two, and a commit would not record the remote as merged.
+    const mergeHead = await readMergeHead(dir);
+    if (unmerged.length > 0 && mergeHead !== null && COMMIT_ID.test(mergeHead)) {
       // The remote changed a file that is a restricted page here (not in this clone's tree any more): it stays deleted in
       // the merge, whatever the remote did to it, and the local file is not touched.
       const mine = restricted ? unmerged.filter((p) => isRestrictedPath(restricted, p)) : [];
@@ -916,10 +920,7 @@ async function mergeOnce(dir: string, branch: string, env: NodeJS.ProcessEnv, re
       }
       return { conflict: true };
     }
-    await execGit(dir, ['merge', '--abort'], env).catch(() => {});
-    // Git refused before it wrote anything: the marker goes, and its own words are the error. Otherwise it stays.
-    await requireNoCutOffMerge(dir);
-    throw err;
+    throw err; // mergeFetchedRemote undoes whatever git left
   }
 }
 
@@ -927,6 +928,646 @@ async function mergeOnce(dir: string, branch: string, env: NodeJS.ProcessEnv, re
 export async function commitConflictState(dir: string): Promise<void> {
   await stageAll(dir);
   await execGit(dir, ['-c', `user.name=${FOLIO_COMMITTER.name}`, '-c', `user.email=${FOLIO_COMMITTER.email}`, 'commit', '-m', 'merge with conflicts']);
+  if (ownsRepo()) await clearMergeMarker(dir);
+}
+
+// ---------------------------------------------------------------------------
+// A merge cut short (SIGKILL, a full disk)
+// ---------------------------------------------------------------------------
+// `git merge` writes the files first, then the index, then MERGE_HEAD or the commit. Killed in between, it leaves files
+// of the remote that look like new local pages: committed as such, they conflict with the remote's own at the next merge.
+// The marker, written before git starts, tells the two apart.
+
+/** Which Folio wrote a marker. Containers repeat process ids, so another one is told by the name of its host. */
+export interface MergeOwner {
+  host: string;
+  pid: number;
+  /** One per start of Folio. */
+  instance: string;
+}
+
+interface MergeMarker {
+  initialHead: string;
+  target: string;
+  branch: string;
+  createdAt: string;
+  /** Absent in a marker of an older version. */
+  owner?: MergeOwner;
+  /** The conflict ledger before the merge; absent in a marker of an older version. */
+  conflictsBefore?: ConflictRecord[];
+}
+
+/**
+ * finished: git had completed it (or had nothing to do). foreign: not ours to touch, somebody moved HEAD or the marker is
+ * unreadable. left: what it wrote cannot be told, so the marker and the held files stay and nothing is committed until
+ * somebody takes the version from Git (gitSync.resetSpaceToRemote) or a later recovery can tell.
+ */
+export type InterruptedMerge = 'none' | 'finished' | 'undone' | 'foreign' | 'left';
+
+const MERGE_MARKER = 'folio-merge-in-progress.json';
+/**
+ * The marker of the versions before that one, which held the state before the merge and stopped the space whenever the
+ * state after it was another. A clone may still carry it. It is also written along with ours, with a text no state is
+ * equal to: a server downgraded to such a version in the middle of a merge then stops the space instead of pushing half of it.
+ */
+const OLD_MERGE_MARKER = 'folio-merge-started';
+const OLD_MARKER_NOTE = `see ${MERGE_MARKER}\n`;
+const UNDO_STAGING = 'folio-merge-undo';
+/** Paths Folio itself moved pages away from since the merge was cut off (noteMovedAway), as one JSON string per line. */
+const MOVED_AWAY = 'folio-merge-moved';
+const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+export const THIS_FOLIO: MergeOwner = { host: hostname(), pid: process.pid, instance: randomUUID() };
+
+const ownsRepo = (): boolean => !cluster.isClusterMode() || cluster.getHeldLease() !== null;
+function assertOwnsRepo(): void {
+  if (!ownsRepo()) throw new Error('this instance lost the cluster lease during a merge');
+}
+
+/** Before anything is staged: half of a merge on disk must not become a commit of local edits. */
+async function assertNoInterruptedMerge(dir: string): Promise<void> {
+  if (await mergeMarker(dir)) throw new Error('an interrupted merge is not settled yet; nothing is committed until the next sync has done that');
+}
+
+async function gitFile(dir: string, name: string): Promise<string> {
+  const { stdout } = await execGit(dir, ['rev-parse', '--git-path', name]);
+  return path.resolve(dir, stdout.trim());
+}
+
+async function syncFolder(folder: string): Promise<void> {
+  const handle = await open(folder, 'r');
+  await handle.sync().finally(() => handle.close());
+}
+
+async function writeMergeMarker(dir: string, branch: string): Promise<void> {
+  const commit = async (rev: string) => (await execGit(dir, ['rev-parse', '--verify', `${rev}^{commit}`])).stdout.trim();
+  const marker: MergeMarker = {
+    initialHead: await commit('HEAD'),
+    target: await commit(`refs/remotes/origin/${branch}`),
+    branch,
+    createdAt: new Date().toISOString(),
+    owner: THIS_FOLIO,
+    conflictsBefore: await readConflictLedger(dir),
+  };
+  const file = await gitFile(dir, MERGE_MARKER);
+  const tmp = `${file}.tmp`;
+  const handle = await open(tmp, 'w');
+  await handle.writeFile(JSON.stringify(marker)).then(() => handle.sync()).finally(() => handle.close());
+  await rename(tmp, file);
+  // Second here and first in clearMergeMarker, so that this one never stands alone.
+  await writeFile(path.join(path.dirname(file), OLD_MERGE_MARKER), OLD_MARKER_NOTE);
+  await syncFolder(path.dirname(file));
+}
+
+export async function clearMergeMarker(dir: string): Promise<void> {
+  const file = await gitFile(dir, MERGE_MARKER);
+  await rm(path.join(path.dirname(file), OLD_MERGE_MARKER), { force: true });
+  await rm(file, { force: true });
+  await rm(path.join(path.dirname(file), MOVED_AWAY), { force: true });
+}
+
+/**
+ * Before pages are moved in a space whose merge is not settled: without the note, an undo would take the files for ones the
+ * merge had removed, and put them back next to their moved copies. Repository paths.
+ */
+export async function noteMovedAway(dir: string, repoPaths: readonly string[]): Promise<void> {
+  await appendFile(await gitFile(dir, MOVED_AWAY), repoPaths.map((p) => `${JSON.stringify(p)}\n`).join(''));
+}
+
+/**
+ * Whether the merge that is not settled may have written at a repository path: the remote changed it, or it is a file new
+ * on this side, while the remote changed one that this side does not have any more (git then writes to the new name).
+ * Everything, when the two commits cannot be compared.
+ */
+export async function mayBeWrittenByMerge(dir: string, branch: string): Promise<(repoPath: string) => boolean> {
+  try {
+    const found = await mergeMarker(dir);
+    const marker = found && parseMergeMarker(await readFile(found.file, 'utf8'));
+    const target = marker?.target ?? `refs/remotes/origin/${branch}`;
+    const base = (await execGit(dir, ['merge-base', 'HEAD', target])).stdout.trim();
+    const changed = async (to: string, filter: string) => new Set((await gitLatin1(dir, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', `--diff-filter=${filter}`, base, to])).split('\0'));
+    const theirs = await changed(target, 'ACDMT');
+    const [added, gone] = [await changed('HEAD', 'A'), await changed('HEAD', 'D')];
+    const renamed = [...gone].some((rel) => rel && theirs.has(rel));
+    return (repoPath) => theirs.has(latin1(repoPath)) || (renamed && added.has(latin1(repoPath)));
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.warn(`[git] ${path.basename(path.resolve(dir))}: cannot tell which files an interrupted merge may have written:`, err);
+    return () => true;
+  }
+}
+
+async function movedAway(dir: string): Promise<Set<string>> {
+  const text = await readFile(await gitFile(dir, MOVED_AWAY), 'utf8').catch((err: NodeJS.ErrnoException) => {
+    if (err.code === 'ENOENT') return '';
+    throw err;
+  });
+  return new Set(text.split('\n').flatMap((line) => {
+    try {
+      return [latin1(JSON.parse(line) as string)];
+    } catch {
+      return []; // empty, or cut short by a kill before anything was moved
+    }
+  }));
+}
+
+/** The marker of a merge that never finished and when it was written, by the volume's clock. Cheap without one, for every scan. */
+export async function mergeMarker(dir: string): Promise<{ file: string; writtenAt: number } | null> {
+  if (!(await entryExists(path.join(dir, '.git')))) return null;
+  const file = (await lstat(path.join(dir, '.git'))).isDirectory() ? path.join(dir, '.git', MERGE_MARKER) : await gitFile(dir, MERGE_MARKER);
+  for (const found of [file, path.join(path.dirname(file), OLD_MERGE_MARKER)]) {
+    const st = await lstatOrNull(found);
+    if (st) return { file: found, writtenAt: st.mtimeMs };
+  }
+  return null;
+}
+
+/** Whose merge the marker at `file` speaks of; null: it does not say. */
+export async function mergeOwner(file: string): Promise<MergeOwner | null> {
+  const owner = parseMergeMarker(await readFile(file, 'utf8'))?.owner;
+  return owner && typeof owner.host === 'string' && typeof owner.instance === 'string' ? owner : null;
+}
+
+function parseMergeMarker(text: string): MergeMarker | null {
+  try {
+    const m = JSON.parse(text) as MergeMarker | null;
+    return m && COMMIT_ID.test(m.initialHead) && COMMIT_ID.test(m.target) && typeof m.branch === 'string' ? m : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a marker of an older version stands for files its merge may have left: something is not committed, and not what was there before. */
+async function oldMarkerHolds(dir: string, gitDir: string, signal?: AbortSignal): Promise<boolean> {
+  const before = await readFile(path.join(gitDir, OLD_MERGE_MARKER), 'utf8').catch((err: NodeJS.ErrnoException) => {
+    if (err.code === 'ENOENT') return null;
+    throw err;
+  });
+  if (before === null || before === OLD_MARKER_NOTE) return false;
+  const { stdout: status } = await execGit(dir, ['status', '--porcelain', '-z', '--untracked-files=all'], undefined, UNDO_TIMEOUT_MS, signal);
+  return status !== '' && before !== `${await headSha(dir)}\n${status}`;
+}
+
+/** The commit being merged; null: no merge waits for its commit. */
+export async function readMergeHead(dir: string): Promise<string | null> {
+  return readFile(await gitFile(dir, 'MERGE_HEAD'), 'utf8').then(
+    (text) => text.trim(),
+    (err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT') return null;
+      throw err;
+    },
+  );
+}
+
+/** Aborts a merge of which nothing but MERGE_HEAD is known. */
+export async function abortMerge(dir: string, signal?: AbortSignal): Promise<void> {
+  await execGit(dir, ['merge', '--abort'], undefined, UNDO_TIMEOUT_MS, signal).catch(() => execGit(dir, ['reset', '--merge'], undefined, UNDO_TIMEOUT_MS, signal));
+}
+
+/** Drops the index of an unfinished merge and MERGE_HEAD with what belongs to it. No file of the working tree is touched. */
+export async function dropMergeState(dir: string, signal?: AbortSignal): Promise<void> {
+  await execGit(dir, ['reset', '-q'], undefined, UNDO_TIMEOUT_MS, signal);
+}
+
+/**
+ * Settles the merge the marker speaks of: a completed one stays, one cut short is undone. The caller made sure no git is
+ * running here and moved stale locks aside. Unless the answer is `left`, it puts the held files back afterwards and only
+ * then removes the marker, so a recovery that is killed itself starts over.
+ */
+export async function settleInterruptedMerge(dir: string, mayGoOn?: () => void, signal?: AbortSignal): Promise<InterruptedMerge> {
+  const check = () => {
+    mayGoOn?.();
+    signal?.throwIfAborted();
+  };
+  const found = await mergeMarker(dir);
+  if (!found) return 'none';
+  // eslint-disable-next-line no-console
+  const warn = (text: string) => console.warn(`[git] ${path.basename(path.resolve(dir))}: ${text}`);
+  if (await oldMarkerHolds(dir, path.dirname(found.file), signal)) {
+    warn('a merge was cut off under an older version of Folio, and its files cannot be told from local edits: nothing is undone or committed until the version is taken from Git');
+    return 'left';
+  }
+  if (path.basename(found.file) === OLD_MERGE_MARKER) {
+    check?.();
+    await clearMergeMarker(dir);
+    return 'none';
+  }
+  const marker = parseMergeMarker(await readFile(found.file, 'utf8'));
+  const mergeHead = await readMergeHead(dir);
+  if (!marker) {
+    warn(`the marker of an interrupted merge is unreadable, ${mergeHead === null ? 'nothing is undone' : 'the merge in progress is aborted'}`);
+    if (mergeHead === null) return 'foreign';
+    check?.();
+    await abortMerge(dir, signal);
+    return 'undone';
+  }
+  const { initialHead, target } = marker;
+  const run = (args: string[]) => execGit(dir, args, undefined, UNDO_TIMEOUT_MS, signal);
+  const [head, ...parents] = (await run(['rev-list', '--parents', '-1', 'HEAD'])).stdout.trim().split(' ');
+  // A kill can leave MERGE_HEAD half written.
+  const ours = mergeHead === null || target.startsWith(mergeHead);
+  const completed = head === target || (parents.length === 2 && parents[0] === initialHead && parents[1] === target);
+  if (!ours || !(completed || head === initialHead)) {
+    warn(`a merge was interrupted at ${initialHead}, but HEAD is ${head}${ours ? '' : ` and ${mergeHead} is being merged`}: nothing is undone, check the repository`);
+    return 'foreign';
+  }
+  if (completed || (await run(['merge-base', '--is-ancestor', target, 'HEAD']).then(() => true, () => false))) {
+    check?.();
+    // Killed after the commit, before git cleaned up behind itself. No file is touched.
+    if (mergeHead !== null) await dropMergeState(dir, signal);
+    return 'finished';
+  }
+  signal?.throwIfAborted();
+  // Git works out the whole merge before it writes a file: one it refused (a name no file system holds, unrelated
+  // histories, a text a partial clone could not fetch) needs no undo.
+  if (mergeHead === null && (await nothingWritten(dir, found.writtenAt, signal))) {
+    check?.();
+    // An undo that was stopped at its end may have left these.
+    await dropMergeState(dir, signal);
+    await rm(await gitFile(dir, UNDO_STAGING), { recursive: true, force: true });
+    return 'undone';
+  }
+  const result = await mergeResultTree(dir, marker, mergeHead, signal);
+  if (result === null) {
+    warn(`a merge of ${target} was interrupted and what it wrote cannot be told (git merge-tree failed: a damaged repository, or a git older than 2.39?): nothing is undone or committed until a later sync can, or the version is taken from Git`);
+    return 'left';
+  }
+  const { restored, removed, kept, lost } = await undoPartialMerge(dir, marker, result, found.writtenAt, check, signal);
+  // A merge git refused (unrelated histories, say) left nothing to undo.
+  if (mergeHead !== null || restored + removed + kept.length > 0) warn(`undid a merge that was interrupted: ${restored} file(s) restored, ${removed} removed${kept.length ? `, left as somebody changed them since, or as they cannot be read or replaced: ${JSON.stringify(kept)}` : ''}`);
+  if (lost.length === 0) return 'undone';
+  // The next commit would record them as deleted.
+  warn(`${lost.length} file(s) that merge took away could not be put back, as something else is in their place or they cannot be written: nothing is committed until a later sync can, or the version is taken from Git: ${JSON.stringify(lost.slice(0, 20))}`);
+  return 'left';
+}
+
+/**
+ * The tree the interrupted merge was writing, conflict markers included (they name both sides, so the names are the same);
+ * the commit it started from when git refuses such a merge; null when that cannot be told.
+ */
+async function mergeResultTree(dir: string, marker: MergeMarker, mergeHead: string | null, signal?: AbortSignal): Promise<string | null> {
+  const timeoutMs = UNDO_TIMEOUT_MS;
+  // Git refuses unrelated histories before it writes anything. Exit code 1: no common commit; any other is a failure.
+  if (mergeHead === null && (await spawnGit({ cwd: dir, args: ['merge-base', 'HEAD', marker.target], timeoutMs, signal }).then(() => false, (err: GitExecFailure) => err.code === 1))) return marker.initialHead;
+  const ref = `refs/remotes/origin/${marker.branch}`;
+  const theirs = await execGit(dir, ['rev-parse', ref], undefined, undefined, signal).then((r) => (r.stdout.trim() === marker.target ? ref : marker.target), () => marker.target);
+  // `--stdin` exits 0 on conflicts too, and answers `<clean?> NUL <tree> NUL ...`.
+  const out = await spawnGit({ cwd: dir, args: ['merge-tree', '--write-tree', '--no-messages', '--stdin'], input: `HEAD ${theirs}\n`, timeoutMs, signal }).then((r) => r.stdout, () => '');
+  signal?.throwIfAborted();
+  const tree = out.split('\0')[1] ?? '';
+  // Never the remote's own tree instead: merged and conflicted files differ from it and would pass for local edits.
+  return COMMIT_ID.test(tree) ? tree : null;
+}
+
+/** Whether no file is missing, and none that differs from HEAD is newer than the marker. */
+async function nothingWritten(dir: string, since: number, signal?: AbortSignal): Promise<boolean> {
+  for (const args of [['diff', '--name-only', '--no-renames', '-z', 'HEAD'], ['ls-files', '--others', '-z']]) {
+    const listed = (await gitLatin1(dir, args, signal)).split('\0').filter(Boolean);
+    const older = await inParallel(listed, async (rel) => {
+      const st = await lookAt(dir, rel);
+      return st !== null && st !== UNREACHABLE && st.mtimeMs < since;
+    });
+    if (older.includes(false)) return false;
+  }
+  return true;
+}
+
+/** With the byte that ends the path. */
+const PATH_MAX = process.platform === 'linux' ? 4096 : 1024;
+/** How many files the undo looks at, removes or moves at a time. */
+const UNDO_PARALLEL = 16;
+/** How many paths one git process of the undo gets. */
+const UNDO_BATCH = 1_000;
+
+async function inParallel<T, R>(items: readonly T[], fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  let failed = false;
+  const work = async () => {
+    while (next < items.length && !failed) {
+      const i = next++;
+      out[i] = await fn(items[i]!).catch((err) => {
+        failed = true;
+        throw err;
+      });
+    }
+  };
+  // Nothing goes on working behind the back of a caller that has already failed.
+  const ended = await Promise.allSettled(Array.from({ length: Math.min(UNDO_PARALLEL, items.length) }, work));
+  for (const e of ended) if (e.status === 'rejected') throw e.reason;
+  return out;
+}
+
+// The undo keeps the names of files as the bytes git prints, one character each (latin1): a name need not be UTF-8.
+const latin1 = (text: string): string => Buffer.from(text).toString('latin1');
+const readable = (rel: string): string => Buffer.from(rel, 'latin1').toString();
+const onDisk = (dir: string, rel: string): Buffer => Buffer.from(path.join(latin1(path.resolve(dir)), rel), 'latin1');
+
+async function gitLatin1(dir: string, args: string[], signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted();
+  return (await spawnGit({ cwd: dir, args, encoding: 'buffer', maxBuffer: GIT_MAX_BUFFER_BYTES, timeoutMs: UNDO_TIMEOUT_MS, signal })).stdout.toString('latin1');
+}
+
+/** Null: no such file. Any other failure is not taken for that. */
+async function lstatOrNull(p: string | Buffer): Promise<Stats | null> {
+  return lstat(p).catch((err: NodeJS.ErrnoException) => {
+    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return null;
+    throw err;
+  });
+}
+
+/** A path only git can reach, relative to the repository (longer than PATH_MAX from the root), or nobody can. */
+const UNREACHABLE = 'unreachable';
+/** What stands in the way of a path for good; any other failure (a full disk, a volume that went away) may pass. */
+const STUCK = new Set(['ENAMETOOLONG', 'EACCES', 'EPERM', 'ELOOP', 'EILSEQ', 'EINVAL', 'ENOTDIR', 'EISDIR', 'EEXIST', 'ENOTEMPTY']);
+const STUCK_IN_GIT = /name too long|Permission denied|Operation not permitted|symbolic link|Illegal byte sequence|Invalid argument|Not a directory|Is a directory|File exists|Directory not empty/i;
+const isStuck = (err: unknown): boolean => STUCK.has((err as NodeJS.ErrnoException).code ?? '');
+
+/** The file at `rel`; null when there is none, or a file or a link stands where one of its folders was. */
+async function lookAt(dir: string, rel: string): Promise<Stats | null | typeof UNREACHABLE> {
+  if (await blockedAbove(dir, rel, (p) => onDisk(dir, p))) return null;
+  return lstatOrNull(onDisk(dir, rel)).catch((err) => {
+    if (isStuck(err)) return UNREACHABLE;
+    throw err;
+  });
+}
+
+/**
+ * Runs git over `paths` in batches. A batch git fails on is halved until the paths it cannot handle stand alone; those
+ * are returned. A failure that is not about a path (a full disk, the time limit) is thrown; `aboutPath` tells by what git said.
+ */
+async function eachBatch(paths: readonly string[], run: (batch: string[]) => Promise<void>, signal?: AbortSignal, aboutPath = STUCK_IN_GIT): Promise<Set<string>> {
+  const stuck = new Set<string>();
+  const go = async (batch: string[]): Promise<void> => {
+    try {
+      signal?.throwIfAborted();
+      await run(batch);
+    } catch (err) {
+      signal?.throwIfAborted();
+      const { code, stderr = '' } = err as GitExecFailure;
+      // Some versions of git cut a message at 4 KiB: a path that long takes the reason, which comes last, with it.
+      if (typeof code !== 'number' || !(aboutPath.test(stderr) || stderr.length >= 4_000)) throw err;
+      if (batch.length === 1) return void stuck.add(batch[0]!);
+      const half = batch.length >> 1;
+      await go(batch.slice(0, half));
+      await go(batch.slice(half));
+    }
+  };
+  for (let i = 0; i < paths.length; i += UNDO_BATCH) await go(paths.slice(i, i + UNDO_BATCH));
+  return stuck;
+}
+
+/** Like hashFiles, for names in latin1; a file git cannot read has no hash. */
+async function hashReadable(dir: string, paths: readonly string[], signal?: AbortSignal): Promise<Map<string, string>> {
+  const hashes = new Map<string, string>();
+  await eachBatch(paths.filter((p) => !/[\r\n]/.test(p)), async (batch) => {
+    const input = Buffer.from(batch.map((p) => `${p.startsWith('"') ? './' : ''}${p}\n`).join(''), 'latin1');
+    const out = (await spawnGit({ cwd: dir, args: ['hash-object', '--stdin-paths'], input, timeoutMs: UNDO_TIMEOUT_MS, signal })).stdout.split('\n');
+    batch.forEach((p, i) => hashes.set(p, out[i]!));
+  }, signal, /(?:)/); // whatever it says: without a hash the file counts as somebody's
+  return hashes;
+}
+
+/** Whether git itself would write at `rel`: a tree of the remote can name anything, and git refuses it only later than we read it. */
+function insideWorkTree(rel: string): boolean {
+  return !rel.split('/').some((part) => ['', '.', '..', '.git'].includes(part.toLowerCase()));
+}
+
+interface TouchedFile {
+  /** In latin1, like every path here. */
+  rel: string;
+  added: boolean;
+  before: string;
+  after: string;
+  /** Of `after`. */
+  mode: string;
+  st: Stats | null | typeof UNREACHABLE;
+}
+
+/**
+ * Takes back what the merge wrote, path by path: only a file written since the marker with the bytes of the merge is
+ * removed or replaced. One with just their beginning was cut off by the kill, or shortened by somebody: a copy goes to
+ * `.git/folio-quarantine` first, as does one too large to compare. Everything else on disk belongs to somebody: no
+ * `reset --hard`, no `clean`. HEAD is still the commit the merge started from.
+ *
+ * The remote chooses the names, so one path that cannot be read or put back does not stop the others. Whatever the merge
+ * did to it then stays: the next merge finds the same change on both sides, or records a conflict. `lost`: files of HEAD
+ * that are still missing, which must not be committed as deletions.
+ */
+async function undoPartialMerge(dir: string, marker: MergeMarker, result: string, since: number, check: () => void, signal?: AbortSignal): Promise<{ restored: number; removed: number; kept: string[]; lost: string[] }> {
+  const fields = (await gitLatin1(dir, ['diff-tree', '-r', '-z', '--no-abbrev', '--no-renames', marker.initialHead, result], signal)).split('\0');
+  const changes: Omit<TouchedFile, 'st'>[] = [];
+  // Submodules: the merge makes an empty folder for a new one and removes that of one that goes. Folio checks none out.
+  const newLinks: string[] = [];
+  const oldLinks: string[] = [];
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const [oldMode, newMode, before, after, status] = fields[i]!.slice(1).split(' ');
+    const rel = fields[i + 1]!;
+    const [wasLink, isLink] = [oldMode === '160000', newMode === '160000'];
+    if (!insideWorkTree(rel) || (wasLink && isLink)) continue;
+    if (wasLink) oldLinks.push(rel);
+    if (isLink) newLinks.push(rel);
+    // A file that made way for a submodule is gone for the merge; one in the place of a submodule is new.
+    if (isLink ? status !== 'A' : !wasLink || status !== 'D') changes.push({ rel, added: wasLink || status === 'A', before: before!, after: isLink ? '0'.repeat(after!.length) : after!, mode: newMode! });
+  }
+  const removeFolders = async (folders: string[]): Promise<void> => {
+    for (const folder of folders) {
+      if (!(await rmdir(onDisk(dir, folder)).then(() => true, () => false))) break; // not empty
+    }
+  };
+  for (const rel of newLinks) {
+    check();
+    if (!(await blockedAbove(dir, rel, (p) => onDisk(dir, p)))) await removeFolders([rel, ...foldersOf(rel).reverse()]);
+  }
+  const touched: TouchedFile[] = await inParallel(changes, async (c) => {
+    signal?.throwIfAborted();
+    return { ...c, st: await lookAt(dir, c.rel) };
+  });
+  const unreachable = touched.filter((t) => t.st === UNREACHABLE);
+  // A merge git refused touched nothing, and its paths can be the whole repository: older files are not even read.
+  const recent = new Map(touched.flatMap((t) => (t.st && t.st !== UNREACHABLE && t.st.mtimeMs >= since ? [[t, t.st] as const] : [])));
+  const hashes = await hashReadable(dir, [...recent].filter(([, st]) => st.isFile()).map(([t]) => t.rel), signal);
+  const writtenByMerge = async (t: TouchedFile): Promise<'whole' | 'cut' | null> => {
+    const st = recent.get(t);
+    if (!st || /^0+$/.test(t.after)) return null;
+    const isFile = st.isFile();
+    if (isFile && hashes.get(t.rel) === t.after) return 'whole';
+    // Put back by a recovery that was stopped: it may well be the beginning of the merged version.
+    if (isFile && hashes.get(t.rel) === t.before) return null;
+    if (!isFile && !st.isSymbolicLink()) return null;
+    if (isFile && st.size === 0) return 'whole'; // nothing to keep a copy of
+    if (isFile && st.size > GIT_MAX_BUFFER_BYTES) return 'cut'; // too large to compare
+    const file = onDisk(dir, t.rel);
+    const current = await (isFile ? readFile(file) : readlink(file, 'buffer')).catch((err) => {
+      if (isStuck(err)) return null;
+      throw err;
+    });
+    if (!current) return null;
+    const args = isFile ? ['cat-file', '--filters', `--path=${readable(t.rel)}`, t.after] : ['cat-file', 'blob', t.after];
+    const merged = await runGitBytes(dir, args, signal, UNDO_TIMEOUT_MS).catch(() => null);
+    signal?.throwIfAborted();
+    // Too large to compare. One that is not even here (a partial clone) was never written: the file is somebody's edit.
+    if (!merged) return (await execGit(dir, ['cat-file', '-e', t.after], undefined, undefined, signal).then(() => true, () => false)) ? 'cut' : null;
+    if (!merged.subarray(0, current.length).equals(current)) return null;
+    return current.length === merged.length ? 'whole' : 'cut';
+  };
+
+  const restore = new Set<string>();
+  const remove: string[] = [];
+  const kept = new Set<string>();
+  // One after the other: almost every file is told by its hash, and the others are read whole.
+  const moved = await movedAway(dir);
+  for (const t of touched) {
+    signal?.throwIfAborted();
+    if (t.st === UNREACHABLE || (!t.st && moved.has(t.rel))) continue;
+    const written = await writtenByMerge(t);
+    if (written === 'cut') {
+      check();
+      const copy = await moveToQuarantine(dir, onDisk(dir, t.rel), readable(t.rel)).catch((err) => {
+        if (isStuck(err)) return null;
+        throw err;
+      });
+      if (copy === null) {
+        kept.add(t.rel);
+        continue;
+      }
+      // eslint-disable-next-line no-console
+      console.warn(`[git] ${path.basename(path.resolve(dir))}: "${readable(t.rel)}" is, or may be, only the beginning of its merged version, as a killed merge or a later edit leaves it; that copy is kept in ${copy}`);
+    }
+    if (written && t.added) remove.push(t.rel);
+    else if (written || (!t.added && (!t.st || t.st.isDirectory()))) restore.add(t.rel);
+    else if (recent.has(t) && hashes.get(t.rel) !== t.before) kept.add(t.rel);
+  }
+
+  const removed = (await inParallel(remove, async (rel) => {
+    check();
+    try {
+      await unlink(onDisk(dir, rel));
+    } catch (err) {
+      const { code } = err as NodeJS.ErrnoException;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        if (!isStuck(err)) throw err;
+        kept.add(rel);
+        return null;
+      }
+    }
+    await removeFolders(foldersOf(rel).reverse());
+    return rel;
+  })).filter((rel) => rel !== null);
+  // Without its folder a submodule counts as deleted.
+  for (const rel of oldLinks) if (!(await blockedAbove(dir, rel, (p) => onDisk(dir, p)))) await mkdir(onDisk(dir, rel), { recursive: true }).catch(() => undefined);
+
+  check();
+  // Its conflicts may be recorded already, and go with it: the next merge records its own.
+  if (Array.isArray(marker.conflictsBefore)) await writeConflictLedger(dir, marker.conflictsBefore);
+  check();
+  await dropMergeState(dir, signal);
+  for (const rel of await namesakesGone(dir, removed, signal)) if (!moved.has(rel)) restore.add(rel);
+
+  // How a file is written depends on the `.gitattributes` there: the old ones first.
+  const isAttributes = (rel: string) => path.posix.basename(rel) === '.gitattributes';
+  const back = { restored: [] as string[], stuck: [] as string[] };
+  for (const part of [[...restore].filter(isAttributes), [...restore].filter((rel) => !isAttributes(rel))]) {
+    const done = await putBackFromIndex(dir, part, check, signal);
+    back.restored.push(...done.restored);
+    back.stuck.push(...done.stuck);
+  }
+  if (unreachable.length > 0) {
+    check();
+    for (const rel of await undoThroughGit(dir, unreachable, signal)) kept.add(rel);
+  }
+  for (const rel of back.stuck) kept.add(rel);
+  for (const rel of back.restored) kept.delete(rel);
+  const inTheWay = await inParallel(touched, async (t) => {
+    if (t.added || moved.has(t.rel) || t.st === UNREACHABLE) return null;
+    const now = await lookAt(dir, t.rel);
+    return !now || (now !== UNREACHABLE && now.isDirectory()) ? t.rel : null;
+  });
+  const goneNow = unreachable.length > 0 ? new Set((await gitLatin1(dir, ['ls-files', '-d', '-z'], signal)).split('\0')) : new Set<string>();
+  const lost = [...inTheWay.filter((rel) => rel !== null), ...unreachable.filter((t) => !t.added && goneNow.has(t.rel)).map((t) => t.rel)];
+  return { restored: back.restored.length, removed: removed.length, kept: [...kept].map(readable), lost: lost.map(readable) };
+}
+
+/** On a volume that does not tell upper case from lower, a file the merge added took the place of a tracked one, which went with it. */
+async function namesakesGone(dir: string, removed: readonly string[], signal?: AbortSignal): Promise<string[]> {
+  if (removed.length === 0) return [];
+  const ignoreCase = await execGit(dir, ['config', '--type=bool', '--get', 'core.ignorecase'], undefined, undefined, signal).then((r) => r.stdout.trim() === 'true', () => false);
+  if (!ignoreCase) return [];
+  const fold = (rel: string) => readable(rel).normalize('NFC').toLowerCase();
+  const names = new Set(removed.map(fold));
+  return (await gitLatin1(dir, ['ls-files', '-d', '-z'], signal)).split('\0').filter((rel) => rel && names.has(fold(rel)));
+}
+
+/** Files of the index, over whatever the merge left at their paths. `stuck`: those that cannot be put back. */
+async function putBackFromIndex(dir: string, paths: readonly string[], check?: () => void, signal?: AbortSignal): Promise<{ restored: string[]; stuck: string[] }> {
+  // Written aside and moved into place: a kill in here must not leave half a page that looks like somebody's edit.
+  const staging = await gitFile(dir, UNDO_STAGING);
+  await rm(staging, { recursive: true, force: true });
+  if (paths.length === 0) return { restored: [], stuck: [] };
+  const checkout = (extra: string[]) => async (batch: string[]) => {
+    await spawnGit({ cwd: dir, args: ['checkout-index', '-f', '-z', '--stdin', ...extra], input: Buffer.from(batch.map((p) => `${p}\0`).join(''), 'latin1'), timeoutMs: UNDO_TIMEOUT_MS, signal });
+  };
+  // The path under the staging folder is the longer one: a file that does not fit there git writes straight to its place.
+  // Sorted out by length, because a batch that fails is halved down to single paths, a process for each.
+  const room = PATH_MAX - Buffer.byteLength(staging) - 2;
+  const notStaged = await eachBatch(paths.filter((rel) => rel.length <= room), checkout([`--prefix=${staging}/`]), signal);
+  const stuck: string[] = [];
+  const direct: string[] = [];
+  const restored: string[] = [];
+  await inParallel(paths, async (rel) => {
+    check?.();
+    const there = await lookAt(dir, rel);
+    if ((await blockedAbove(dir, rel, (p) => onDisk(dir, p))) || there === UNREACHABLE || there?.isDirectory()) return void stuck.push(rel);
+    if (rel.length > room || notStaged.has(rel)) return void direct.push(rel);
+    const target = onDisk(dir, rel);
+    try {
+      await mkdir(onDisk(dir, path.posix.dirname(rel)), { recursive: true });
+      await rename(onDisk(staging, rel), target);
+      restored.push(rel);
+    } catch (err) {
+      if (!isStuck(err)) throw err;
+      stuck.push(rel);
+    }
+  });
+  check?.();
+  const failed = await eachBatch(direct, checkout([]), signal);
+  for (const rel of direct) (failed.has(rel) ? stuck : restored).push(rel);
+  await rm(staging, { recursive: true, force: true });
+  return { restored, stuck };
+}
+
+/**
+ * The same for paths only git reaches: a file with the merge's bytes is removed or replaced, one that is gone comes back.
+ * The index is that of HEAD. Returns what stays as it is.
+ */
+async function undoThroughGit(dir: string, files: readonly TouchedFile[], signal?: AbortSignal): Promise<string[]> {
+  const feed = (args: string[]) => async (lines: string[]) => {
+    await spawnGit({ cwd: dir, args, input: Buffer.from(lines.map((l) => `${l}\0`).join(''), 'latin1'), timeoutMs: UNDO_TIMEOUT_MS, signal });
+  };
+  const listed = async (which: '-d' | '--others') => new Set((await gitLatin1(dir, ['ls-files', which, '-z'], signal)).split('\0'));
+  const names = (some: readonly TouchedFile[]) => some.map((t) => t.rel);
+  const failed = new Set<string>();
+
+  // The added ones first, as one of them may stand where a file has to come back.
+  const others = await listed('--others');
+  const added = files.filter((t) => t.added && others.has(t.rel));
+  const addedHashes = await hashReadable(dir, names(added), signal);
+  const remove = added.filter((t) => addedHashes.get(t.rel) === t.after);
+  if (remove.length > 0) {
+    // `git rm` takes only what the index knows, and takes it out of there again.
+    await feed(['update-index', '-z', '--index-info'])(remove.map((t) => `${t.mode} ${t.after}\t${t.rel}`));
+    for (const rel of await eachBatch(names(remove), feed(['--literal-pathspecs', 'rm', '-q', '-f', '--pathspec-from-file=-', '--pathspec-file-nul']), signal)) failed.add(rel);
+    await dropMergeState(dir, signal);
+  }
+
+  const gone = await listed('-d');
+  const before = files.filter((t) => !t.added);
+  const hashes = await hashReadable(dir, names(before.filter((t) => !gone.has(t.rel))), signal);
+  const restore = before.filter((t) => gone.has(t.rel) || (t.before !== t.after && hashes.get(t.rel) === t.after));
+  for (const rel of await eachBatch(names(restore), feed(['checkout-index', '-f', '-z', '--stdin']), signal)) failed.add(rel);
+
+  const settled = new Set([...remove, ...restore]);
+  const kept = [...added, ...before].filter((t) => !settled.has(t) && (t.added || hashes.get(t.rel) !== t.before));
+  return [...failed, ...names(kept)];
 }
 
 /** `git rev-parse HEAD`. */
@@ -1231,34 +1872,33 @@ export async function resetToRemote(
   await execGit(dir, ['fetch', '--no-tags', 'origin', branchRefspec(branch)], env);
 
   const { set: restricted } = await stageAll(dir);
+  const { stdout: headOut } = await execGit(dir, ['rev-parse', 'HEAD']);
+  let snapshot = headOut.trim();
   const { stdout: statusOut } = await execGit(dir, ['status', '--porcelain', '--untracked-files=no']);
   if (statusOut.trim()) {
-    await execGit(dir, [
-      '-c',
-      `user.name=${FOLIO_COMMITTER.name}`,
-      '-c',
-      `user.email=${FOLIO_COMMITTER.email}`,
-      'commit',
-      '-m',
-      'folio: snapshot before reset-to-remote',
-    ]);
+    // Not on the branch of the space: what is on disk may be half of a merge, and a reset that fails or is killed from
+    // here on must not leave it there to be pushed.
+    const { stdout: tree } = await execGit(dir, ['write-tree']);
+    const identity = { GIT_AUTHOR_NAME: FOLIO_COMMITTER.name, GIT_AUTHOR_EMAIL: FOLIO_COMMITTER.email, GIT_COMMITTER_NAME: FOLIO_COMMITTER.name, GIT_COMMITTER_EMAIL: FOLIO_COMMITTER.email };
+    snapshot = (await execGit(dir, ['commit-tree', tree.trim(), '-p', snapshot, '-m', 'folio: snapshot before reset-to-remote'], identity)).stdout.trim();
   }
 
-  const { stdout: headOut } = await execGit(dir, ['rev-parse', 'HEAD']);
   const { stdout: remoteOut } = await execGit(dir, ['rev-parse', `refs/remotes/origin/${branch}`]);
   let backupRef: string | null = null;
   let collisions: string[] = [];
-  if (headOut.trim() !== remoteOut.trim()) {
+  if (snapshot !== remoteOut.trim()) {
     const now = new Date();
     const pad = (n: number) => String(n).padStart(2, '0');
     const stamp =
       `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}-` +
       `${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}`;
     backupRef = `folio-backup/${stamp}`;
-    await execGit(dir, ['branch', backupRef, 'HEAD']);
+    // Taken already by an attempt that failed within the same second.
+    if (await execGit(dir, ['rev-parse', '--verify', '-q', `refs/heads/${backupRef}`]).then(() => true, () => false)) backupRef += `-${randomUUID().slice(0, 8)}`;
+    await execGit(dir, ['branch', backupRef, snapshot]);
   }
 
-  const changed = await filesChangedBetween(dir, 'HEAD', `refs/remotes/origin/${branch}`);
+  const changed = await filesChangedBetween(dir, snapshot, `refs/remotes/origin/${branch}`);
 
   // Restricted files live only here: git would overwrite them where the remote has a file of that path, and they are not the remote's to take away.
   const held = await holdRestricted(dir, restricted, changed);
@@ -1272,7 +1912,6 @@ export async function resetToRemote(
     collisions = await restoreHeld(dir, held);
   }
   await writeConflictLedger(dir, []);
-  await rm(await mergeMarker(dir), { force: true });
 
   return { backupRef, changed, collisions };
 }
@@ -1616,10 +2255,10 @@ async function heldRootOf(dir: string): Promise<string> {
 }
 
 /** Whether a directory above `repoRel` is a file or a symlink: nothing is read or written through it. */
-async function blockedAbove(dir: string, repoRel: string): Promise<boolean> {
+async function blockedAbove(dir: string, repoRel: string, at: (rel: string) => string | Buffer = (rel) => path.join(dir, rel)): Promise<boolean> {
   const parts = repoRel.split('/');
   for (let i = 1; i < parts.length; i += 1) {
-    const st = await lstat(path.join(dir, ...parts.slice(0, i))).catch(() => null);
+    const st = await lstat(at(parts.slice(0, i).join('/'))).catch(() => null);
     if (!st) return false;
     if (!st.isDirectory()) return true;
   }
@@ -1868,7 +2507,8 @@ async function gitHasBytes(dir: string, repoRel: string): Promise<boolean> {
   );
 }
 
-async function listHeld(dir: string): Promise<string[]> {
+/** Every file under `.git/folio-held`, by its repository path. */
+export async function listHeld(dir: string): Promise<string[]> {
   const { readdir } = await import('node:fs/promises');
   const heldRoot = await heldRootOf(dir);
   const held: string[] = [];
@@ -1892,19 +2532,39 @@ async function listHeld(dir: string): Promise<string[]> {
  * working tree. Nothing there is served, committed, pushed or ever overwritten. Returns the path inside `dir`.
  */
 export async function quarantineFile(dir: string, file: string, repoRel: string, pushed: object = {}): Promise<string> {
-  const { mkdir, rename } = await import('node:fs/promises');
-  const { stdout } = await execGit(dir, ['rev-parse', '--git-path', 'folio-quarantine']);
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const target = path.join(path.resolve(dir, stdout.trim()), `${stamp}-${randomUUID().slice(0, 8)}`, repoRel);
-  await mkdir(path.dirname(target), { recursive: true });
-  await rename(file, target);
-  const kept = path.relative(dir, target).split(path.sep).join('/');
+  const kept = await moveToQuarantine(dir, file, repoRel);
   const { recordAudit } = await import('./audit.js');
   const space = path.basename(path.resolve(dir));
   recordAudit(null, 'git.restricted_quarantined', space, { path: repoRel, quarantine: kept, ...pushed });
   // eslint-disable-next-line no-console
   console.warn(`[git] ${space}: a restricted copy of "${repoRel}" was not put back, it is kept in ${kept}`);
   return kept;
+}
+
+async function moveToQuarantine(dir: string, file: string | Buffer, repoRel: string): Promise<string> {
+  const { stdout } = await execGit(dir, ['rev-parse', '--git-path', 'folio-quarantine']);
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const folder = path.join(path.resolve(dir, stdout.trim()), `${stamp}-${randomUUID().slice(0, 8)}`);
+  let target = path.join(folder, repoRel);
+  await mkdir(path.dirname(target), { recursive: true })
+    .then(() => rename(file, target))
+    .catch(async (err: NodeJS.ErrnoException) => {
+      if (err.code !== 'ENAMETOOLONG') throw err;
+      // The path in here is longer than the one the file had.
+      target = path.join(folder, 'file-with-a-long-path');
+      await mkdir(folder, { recursive: true });
+      await rename(file, target);
+    });
+  return path.relative(dir, target).split(path.sep).join('/');
+}
+
+/** Whether the file at `repoRel` is the one `rev` has there, or the beginning of it: what a merge writes, cut off or not. */
+export async function beginsLike(dir: string, rev: string, repoRel: string): Promise<boolean> {
+  const [current, theirs] = await Promise.all([
+    readFile(path.join(dir, repoRel)).catch(() => null),
+    runGitBytes(dir, ['cat-file', '--filters', `${rev}:${repoRel}`]).catch(() => null),
+  ]);
+  return current !== null && theirs !== null && theirs.subarray(0, current.length).equals(current);
 }
 
 /** Before a set-aside file replaces the one at `repoRel`: bytes git does not have would be lost, so they are quarantined. */

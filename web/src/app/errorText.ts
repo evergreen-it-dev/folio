@@ -57,6 +57,7 @@ const RULES: { test: RegExp; key: string; values?: (m: RegExpMatchArray) => Reco
   // A 503 with Retry-After from a page still saving (server/errors.ts pageSaving).
   { test: /^the page is still being saved\b/i, key: 'errors.pageSaving' },
   { test: /^the space is still recovering from a git sync\b/i, key: 'errors.spaceSettling' },
+  { test: /^an interrupted git merge left this space unfinished\b/i, key: 'errors.spaceMergeLeft' },
   { test: /^this tab is out of date\b/i, key: 'errors.tabOutOfDate' },
 
   // --- roles / scopes -----------------------------------------------------
@@ -78,6 +79,8 @@ const RULES: { test: RegExp; key: string; values?: (m: RegExpMatchArray) => Reco
   { test: /^revision not found$/i, key: 'errors.revisionNotFound' },
   { test: /^asset not found$/i, key: 'errors.assetNotFound' },
   { test: /^trash item(?: content)? not found$/i, key: 'errors.trashItemNotFound' },
+  // A purge of an item whose restore was interrupted (server/trash/service.ts).
+  { test: /^a restore of this item is not finished\b/i, key: 'errors.trashRestoreUnfinished' },
   { test: /^this invite is no longer valid/i, key: 'errors.inviteInvalid' },
   {
     test: /^the table paired with this form was not found \(looked for "(.+)"\)$/i,

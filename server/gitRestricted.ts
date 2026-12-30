@@ -18,7 +18,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { query } from './db/pool.js';
-import { childPrefixSql, closedPagesSql } from './access/roleSql.js';
+import { childPrefixSql, closedPagesSql, rulePrefixSql } from './access/roleSql.js';
 import { SIDECAR_DIR, sidecarRelPath } from './propsSidecar.js';
 import { adoptAfterChange } from './fileAdoption.js';
 import { filesOfHiddenPagesOnly, isPageFile } from './fileAccess.js';
@@ -53,8 +53,8 @@ export interface RestrictedPlan {
 export async function restrictedPlanFor(space: string): Promise<RestrictedPlan> {
   const set: RestrictedSet = { files: new Set(), prefixes: [] };
   const ruledPages = new Map<string, string>();
-  const rules = await query<{ page_id: string; path: string | null; last_path: string | null; prefix: string | null; indexed: boolean }>(
-    `SELECT a.page_id, p.path, a.last_path, ${childPrefixSql('p')} AS prefix, (p.id IS NOT NULL) AS indexed
+  const rules = await query<{ page_id: string; path: string | null; last_path: string | null; prefix: string | null; indexed: boolean; page_only: boolean }>(
+    `SELECT a.page_id, p.path, a.last_path, a.page_only, ${rulePrefixSql('a', childPrefixSql('p'))} AS prefix, (p.id IS NOT NULL) AS indexed
        FROM page_access a LEFT JOIN pages_index p ON p.id = a.page_id
       WHERE a.space_slug = $1`,
     [space],
@@ -77,7 +77,7 @@ export async function restrictedPlanFor(space: string): Promise<RestrictedPlan> 
     addFile(sidecarRelPath(pagePath));
     addPrefix(pagePath); // an artifact bundle is a folder
     addPrefix(`${SIDECAR_DIR}/${pagePath}`);
-    const prefixes = rule.indexed ? (rule.prefix ? [rule.prefix] : []) : storage.orphanPrefixes(pagePath);
+    const prefixes = rule.indexed ? (rule.prefix ? [rule.prefix] : []) : rule.page_only ? [] : storage.orphanPrefixes(pagePath);
     for (const prefix of prefixes) {
       addPrefix(prefix);
       addPrefix(`${SIDECAR_DIR}/${prefix}`);
@@ -189,19 +189,37 @@ export async function settleLeftovers(space: string, dir: string): Promise<void>
 }
 
 /**
+ * Before a reset to the remote: nothing may stay set aside, or the reset refuses, and what a restricted page alone shows
+ * is known only with its file in place. A copy whose path holds bytes git has never seen (git.pendingHeld) goes back over
+ * the beginning of the remote's file, which a cut-off merge left there; anything else at its path is a newer version, and
+ * the older copy goes to `.git/folio-quarantine`. The caller holds the space's git lock.
+ */
+export async function settleLeftoversForReset(space: string, dir: string, branch: string): Promise<void> {
+  await settleLeftovers(space, dir);
+  const heldRoot = await git.heldRootFor(dir);
+  for (const rel of await git.listHeld(dir)) {
+    if (await git.beginsLike(dir, `refs/remotes/origin/${branch}`, rel)) await git.restoreHeld(dir, [rel]);
+    else await git.quarantineFile(dir, path.join(heldRoot, rel), rel);
+  }
+}
+
+/**
  * Asked by every space scan. A file still set aside means the tree shows something else in a restricted file's place
  * (or nothing): an index built from that would drop the page's row and with it what closes its attachments. So the scan
- * settles first (when no git operation of this space is running) and, if files remain, leaves the index as it is.
- * A scan of named paths only goes ahead when it touches none of them.
+ * settles first (when no git operation of this space is running) and, if files remain, leaves the index as it is. The
+ * same goes for a merge that was cut short (gitLocks.recoverInterruptedMerge).
+ * A scan of named paths only goes ahead when it touches none of them. In a space whose merge cannot be undone (`left`) it
+ * does as well: such a scan is asked for files Folio itself has just written, which are no leftovers of a merge.
  */
 export async function readyToScan(space: string, scope?: { dirs?: readonly string[]; files?: readonly string[] }): Promise<boolean> {
   const dir = storage.getRepoDir(space);
-  if (!(await git.hasHeldFiles(dir))) return true;
-  if (!gitSpaceLockBusy(space)) {
-    await withGitSpaceLock(space, () => settleLeftovers(space, dir)).catch((err) => {
-      // eslint-disable-next-line no-console
-      console.error(`[scan] ${space}: could not settle the restricted files set aside by a sync:`, err);
-    });
+  const merge = await settleBeforeWork(space);
+  if (merge === 'none') return true;
+  // Half of a merge is on disk: its files would be taken for new pages and get ids.
+  if (merge === 'running' || (merge === 'left' && !scope)) {
+    // eslint-disable-next-line no-console
+    console.warn(`[scan] ${space}: skipped, the index stays as it was: an interrupted merge is not settled yet`);
+    return false;
   }
   const { untracked, tracked } = await git.pendingHeld(dir);
   const rootPath = storage.getRootPath(space);
@@ -211,4 +229,31 @@ export async function readyToScan(space: string, scope?: { dirs?: readonly strin
   // eslint-disable-next-line no-console
   console.warn(`[scan] ${space}: skipped, the index stays as it was: ${pending.length} restricted file(s) are still set aside in .git/folio-held`);
   return false;
+}
+
+/**
+ * Settles what a sync left behind, when no git operation of the space is running. `none`: nothing of the kind is there.
+ * `held`: there was, or there still are files set aside. `left`: an interrupted merge that cannot be undone, for which
+ * somebody has to take the version from Git. `running`: one that may still be at work, or was not looked at.
+ */
+export async function settleBeforeWork(space: string): Promise<'none' | 'held' | 'left' | 'running'> {
+  const dir = storage.getRepoDir(space);
+  if (!(await git.mergeMarker(dir))) {
+    if (!(await git.hasHeldFiles(dir))) return 'none';
+    // Only copies whose place has a newer version: nothing to settle, so nobody waits for the lock.
+    const { untracked, tracked } = await git.pendingHeld(dir);
+    if (untracked.length + tracked.length === 0) return 'held';
+  }
+  const { recoverInterruptedMerge, recoveryLimit } = await import('./gitLocks.js');
+  let left = false;
+  if (!gitSpaceLockBusy(space)) {
+    await withGitSpaceLock(space, async () => {
+      left = (await recoverInterruptedMerge(space, dir, { signal: recoveryLimit() })) === 'left';
+      if (!left) await settleLeftovers(space, dir);
+    }).catch((err) => {
+      // eslint-disable-next-line no-console
+      console.error(`[scan] ${space}: could not settle what a sync left behind:`, err);
+    });
+  }
+  return left ? 'left' : (await git.mergeMarker(dir)) ? 'running' : 'held';
 }

@@ -23,6 +23,8 @@ export function useResetSpaceToRemote(space: string) {
   return useMutation({
     mutationFn: () => api.resetSpaceToRemote(space),
     onSuccess: (result) => {
+      // A reset that failed is an answer as well: the space carries the reason.
+      if (result.git.status === 'error') return showToast([t('git.resetToRemote.failed'), result.git.lastError].filter(Boolean).join(': '));
       showToast(t('git.resetToRemote.success', { count: result.changedCount }), 'info');
     },
     onSettled: () => {

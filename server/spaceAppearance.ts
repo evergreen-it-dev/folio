@@ -723,6 +723,8 @@ async function applyPlan(space: string, plan: Plan, extraAbs: Map<string, string
 async function commitTouched(space: string, paths: string[], message: string, actor: GitIdentity): Promise<void> {
   const repoDir = storage.getRepoDir(space);
   if (!(await git.isGitRepo(repoDir))) return;
+  // Written already: committed with the rest once the interrupted merge is settled.
+  if (await git.mergeMarker(repoDir)) return gitSync.noteActivity(space);
   const committed = await git.commitPaths(repoDir, paths, message, actor);
   // The commit is local; the next sync (debounced, like every edit) pushes it.
   if (committed) gitSync.noteActivity(space);

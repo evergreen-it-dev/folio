@@ -34,6 +34,12 @@ export const spaceSettling = () => {
   err.retryAfter = 5;
   return err;
 };
+/**
+ * An interrupted merge left files that cannot be told from pages of people (git.settleInterruptedMerge: `left`), and the
+ * operation would touch one of them, or needs the whole space read. Waiting does not help, so no Retry-After.
+ */
+export const spaceMergeLeft = () =>
+  new HttpError(409, 'an interrupted git merge left this space unfinished, so this cannot be done now; a space administrator can repair it with "Take the version from Git" in the space menu', 'space_merge_left');
 export const notFound = (what: string) => new HttpError(404, `${what} not found`);
 export const badRequest = (message: string) => new HttpError(400, message);
 export const conflict = (message: string) => new HttpError(409, message);

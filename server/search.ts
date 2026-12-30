@@ -101,26 +101,91 @@ export interface SearchWindow {
 const escapeLike = (s: string): string => s.replace(/[\\%_]/g, '\\$&');
 
 /**
- * Japanese, Korean and Chinese (migration 070): the 'simple' parser makes one token of an unspaced run, so such text
- * is indexed one character per lexeme (folio_cjk_split) and a query word that has such a character is searched as a
- * phrase of its characters (検索 = 検 followed by 索) and, in a title, as a plain substring. Same ranges as the SQL.
+ * Text written without spaces between words: Japanese, Korean, Chinese (migration 070) and Thai (091). The 'simple'
+ * parser makes one token of an unspaced run, so such text is indexed one unit per lexeme (folio_cjk_split): a CJK
+ * character, or a Thai letter with the marks above and below it. A query word that has such a unit is searched as a
+ * phrase of its units (検索 = 検 followed by 索) and, in a title, as a substring. Thai terms are matched against the
+ * text itself instead (thaiTest below). Same ranges as the SQL.
  */
-const CJK_CHAR = /[\u1100-\u11FF\u3040-\u30FF\u3130-\u318F\u31F0-\u31FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF66-\uFF9F]/;
+const CJK_CHAR = /[\u0E01-\u0E2E\u0E30\u0E32\u0E33\u0E40-\u0E45\u1100-\u11FF\u3040-\u30FF\u3130-\u318F\u31F0-\u31FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF66-\uFF9F]/;
 export const hasCjk = (s: string): boolean => CJK_CHAR.test(s);
+
+const THAI_LETTER = /[\u0E01-\u0E2E\u0E30\u0E32\u0E33\u0E40-\u0E45]/;
+/** In order: spaces, MAIYAMOK, a consonant with its marks and SARA AM, any other letter with its marks, anything else. */
+const THAI_UNITS = /\s+|\u0E46|[\u0E01-\u0E2E][\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]*\u0E33|[\u0E01-\u0E2E\u0E30\u0E32\u0E33\u0E40-\u0E45][\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]*|[\s\S]/gu;
+
+/**
+ * The regular expression (PostgreSQL, matched with ~*) that finds a Thai term as written in a title or a text. The
+ * index alone cannot: it keeps at most 256 positions of a lexeme, and a letter of Thai is that frequent after a few
+ * thousand characters, so a phrase further down a page would not be found. It accepts the two spellings
+ * folio_cjk_split makes one, zero-width spaces between letters, and a space before MAIYAMOK; it does not end on a
+ * letter that carries one more mark than typed.
+ */
+function thaiPattern(term: string): string {
+  const units = term
+    .replace(/\u200B/g, '')
+    .replace(/([\u0E48-\u0E4B])([\u0E38-\u0E3A])/g, '$2$1')
+    .replace(/([\u0E48-\u0E4B]?)\u0E4D([\u0E48-\u0E4B]?)\u0E32/g, '$1$2\u0E33')
+    .match(THAI_UNITS) ?? [];
+  const source = units.map((unit) => {
+    if (/^\s/.test(unit)) return '\\s*';
+    if (unit === '\u0E46') return '\\s*\u0E46';
+    if (unit.length > 1 && unit.endsWith('\u0E33')) {
+      const marks = unit.slice(1, -1);
+      return `${unit[0]}(?:${marks}\u0E33|${marks}\u0E4D\u0E32|\u0E4D${marks}\u0E32)`;
+    }
+    if (!/^[\p{L}\p{M}\p{N}]/u.test(unit)) return `\\${unit}`;
+    return unit.replace(/([\u0E38-\u0E3A])([\u0E48-\u0E4B])/g, '(?:$1$2|$2$1)');
+  });
+  return `${source.join('\u200B*')}(?![\u0E31\u0E34-\u0E3A\u0E47-\u0E4C\u0E4E]|\u0E4D(?![\u0E48-\u0E4B]?\u0E32))`;
+}
+/** One lexeme of a term: a CJK character or a Thai letter with its marks, or a word of other letters and digits. */
+const UNIT = new RegExp(`${CJK_CHAR.source}\\p{M}*|(?:(?!${CJK_CHAR.source})[\\p{L}\\p{N}])(?:(?!${CJK_CHAR.source})[\\p{L}\\p{M}\\p{N}])*`, 'gu');
+const unitsOf = (text: string): number => text.match(UNIT)?.length ?? 0;
+/** `text` up to the end of its unit number `limit`. */
+function cutUnits(text: string, limit: number): string {
+  let seen = 0;
+  for (const match of text.matchAll(UNIT)) if (++seen === limit) return text.slice(0, match.index + match[0].length);
+  return text;
+}
+/**
+ * Ranking and snippets do not read all of a long query: their cost grows faster than the number of units, matching
+ * reads every one. CJK and Thai terms of up to RANKED_UNITS units together, as a few words are, rank whole; a longer
+ * query is ranked by its first LONG_RANKED_UNITS.
+ */
+const RANKED_UNITS = 24;
+const LONG_RANKED_UNITS = 12;
+const SNIPPET_UNITS_PER_TERM = 8;
+/** The terms in order, each cut to `perTerm` units, the CJK and Thai ones to `budget` units together ('' once spent). */
+function boundedTerms(terms: string[], budget: number, perTerm = Infinity): string[] {
+  let left = budget;
+  return terms.map((term) => {
+    if (!hasCjk(term)) return perTerm < Infinity ? cutUnits(term, perTerm) : term;
+    if (left <= 0) return '';
+    const cut = cutUnits(term, Math.min(perTerm, left));
+    left -= unitsOf(cut);
+    return cut;
+  });
+}
+
+/** What of the CJK and Thai terms of a query ranks it ('' for one that does not); the other terms are '' and rank whole. */
+export function rankedTerms(texts: string[]): string[] {
+  const long = texts.reduce((n, text) => n + unitsOf(text), 0) > RANKED_UNITS;
+  return boundedTerms(texts, long ? LONG_RANKED_UNITS : RANKED_UNITS);
+}
+
 /** The separator folio_cjk_split inserts (thin space); removed again from a snippet. */
 const CJK_SEPARATOR = /\u2009/g;
 
 const HEADLINE_OPTIONS = `'MaxWords=30, MinWords=10, ShortWord=3, HighlightAll=false'`;
-// A CJK character is a word of its own: more of them make a readable line, and none is "short".
+// A CJK character or a Thai letter is a word of its own: more of them make a readable line, and none is "short".
 const HEADLINE_OPTIONS_CJK = `'MaxWords=80, MinWords=40, ShortWord=0, HighlightAll=false'`;
 
 interface BuiltSearch {
   /** AND-ed conditions on `p` (everything but the ACL and the space). */
   conditions: string[];
-  /** The ts_headline query: the positive (words + phrases) tsquery, or an empty one. */
-  headlineQuery: string;
-  headlineOptions: string;
-  orderBy: string;
+  /** Adds its parameters to those of the query that orders by it. */
+  orderBy: (params: unknown[]) => string;
 }
 
 /** `lower(...)` comparison helpers for `prop:` — `k` and `v` are `$n::text` placeholders. */
@@ -148,34 +213,58 @@ function propCondition(prop: { key: string; value?: string }, params: unknown[])
 function buildSearch(ast: SearchQueryAst, params: unknown[], publicReader: boolean): BuiltSearch {
   const conditions: string[] = [];
 
-  // Words with a CJK character are phrases of characters and a substring of the title; the others keep the plain logic.
+  // Words with a CJK or Thai letter are phrases of units and a substring of the title; the others keep the plain logic.
   const cjkWords = ast.words.filter(hasCjk);
   const plainWords = ast.words.filter((w) => !hasCjk(w));
   const wordsParam = plainWords.length > 0 ? sqlParam(params, plainWords.join(' ')) : null;
-  const cjkPhrase = (text: string): string => `phraseto_tsquery('simple', ${parserSafe(`unaccent(folio_cjk_split(${sqlParam(params, text)}))`)})`;
-  const wordParts = [
-    ...(wordsParam ? [`plainto_tsquery('simple', ${parserSafe(`unaccent(${wordsParam})`)})`] : []),
-    ...cjkWords.map(cjkPhrase),
-  ];
-  const tsWords = wordParts.length > 0 ? wordParts.join(' && ') : null;
-  const tsPhrases = ast.phrases.length > 0 ? ast.phrases.map((ph) => (hasCjk(ph) ? cjkPhrase(ph) : `phraseto_tsquery('simple', ${parserSafe(`unaccent(${sqlParam(params, ph)})`)})`)).join(' && ') : null;
-  const positive = tsWords && tsPhrases ? `(${tsWords} && ${tsPhrases})` : tsWords ? (wordParts.length > 1 ? `(${tsWords})` : tsWords) : tsPhrases ? `(${tsPhrases})` : null;
+  const split = (param: string): string => parserSafe(`unaccent(folio_cjk_split(${param}))`);
+  // A Thai term: its units narrow the pages down through the index, the pattern then reads title and text.
+  const thaiTest = (param: string, pattern: string): string =>
+    `(p.tsv @@ plainto_tsquery('simple', ${split(param)}) AND (p.title ~* ${pattern} OR coalesce(p.plain_text, '') ~* ${pattern}))`;
+  /** `tsq` ranks and marks a term; `thai` is the condition that replaces it for a Thai one. */
+  type Term = { tsq: string; thai?: string; pattern?: string; text?: string };
+  const unitTerm = (text: string): Term => {
+    const param = sqlParam(params, text);
+    const tsq = `phraseto_tsquery('simple', ${split(param)})`;
+    if (!THAI_LETTER.test(text)) return { tsq, text };
+    const pattern = sqlParam(params, thaiPattern(text));
+    return { tsq, text, thai: thaiTest(param, pattern), pattern };
+  };
+  const cjkTerms = cjkWords.map(unitTerm);
+  const wordTerms: Term[] = [...(wordsParam ? [{ tsq: `plainto_tsquery('simple', ${parserSafe(`unaccent(${wordsParam})`)})` }] : []), ...cjkTerms];
+  const phraseTerms: Term[] = ast.phrases.map((ph) => (hasCjk(ph) ? unitTerm(ph) : { tsq: `phraseto_tsquery('simple', ${parserSafe(`unaccent(${sqlParam(params, ph)})`)})` }));
+  const tsWords = wordTerms.length > 0 ? wordTerms.map((t) => t.tsq).join(' && ') : null;
+  const tsPhrases = phraseTerms.length > 0 ? phraseTerms.map((t) => t.tsq).join(' && ') : null;
+  const positive = tsWords && tsPhrases ? `(${tsWords} && ${tsPhrases})` : tsWords ? (wordTerms.length > 1 ? `(${tsWords})` : tsWords) : tsPhrases ? `(${tsPhrases})` : null;
 
-  // The title net: trigram similarity for the plain words (the typo net), a substring for each CJK word.
+  const matches = (terms: Term[]): string => {
+    const indexed = terms.filter((t) => !t.thai).map((t) => t.tsq);
+    return [...(indexed.length > 0 ? [`p.tsv @@ (${indexed.join(' && ')})`] : []), ...terms.flatMap((t) => t.thai ?? [])].join(' AND ');
+  };
+
+  // The title net: trigram similarity for the plain words (the typo net), a substring for each CJK or Thai word.
   const titleNet =
     ast.words.length > 0
-      ? [...(wordsParam ? [`p.title % ${wordsParam}`] : []), ...cjkWords.map((w) => `p.title ILIKE ${sqlParam(params, `%${escapeLike(w)}%`)}`)].join(' AND ')
+      ? [
+          ...(wordsParam ? [`p.title % ${wordsParam}`] : []),
+          ...cjkWords.map((w, i) => (cjkTerms[i].pattern ? `p.title ~* ${cjkTerms[i].pattern}` : `p.title ILIKE ${sqlParam(params, `%${escapeLike(w)}%`)}`)),
+        ].join(' AND ')
       : null;
 
   if (positive) {
-    if (titleNet && !tsPhrases) conditions.push(`(p.tsv @@ ${positive} OR (${titleNet}))`);
-    else if (titleNet && tsPhrases) conditions.push(`(p.tsv @@ ${positive} OR ((${titleNet}) AND p.tsv @@ (${tsPhrases})))`);
-    else conditions.push(`p.tsv @@ ${positive}`);
+    const all = matches([...wordTerms, ...phraseTerms]);
+    if (titleNet && !tsPhrases) conditions.push(`((${all}) OR (${titleNet}))`);
+    else if (titleNet) conditions.push(`((${all}) OR ((${titleNet}) AND ${matches(phraseTerms)}))`);
+    else conditions.push(all);
   }
 
   if (ast.excluded.length > 0) {
-    const excluded = ast.excluded.map((e) => `${/\s/.test(e) || hasCjk(e) ? 'phraseto_tsquery' : 'plainto_tsquery'}('simple', ${parserSafe(`unaccent(folio_cjk_split(${sqlParam(params, e)}))`)})`);
-    conditions.push(`NOT coalesce(p.tsv @@ (${excluded.join(' || ')}), false)`);
+    const thai = ast.excluded.filter((e) => THAI_LETTER.test(e));
+    const indexed = ast.excluded
+      .filter((e) => !THAI_LETTER.test(e))
+      .map((e) => `${/\s/.test(e) || hasCjk(e) ? 'phraseto_tsquery' : 'plainto_tsquery'}('simple', ${split(sqlParam(params, e))})`);
+    if (indexed.length > 0) conditions.push(`NOT coalesce(p.tsv @@ (${indexed.join(' || ')}), false)`);
+    for (const e of thai) conditions.push(`NOT coalesce(${thaiTest(sqlParam(params, e), sqlParam(params, thaiPattern(e)))}, false)`);
   }
 
   for (const tag of ast.tags) {
@@ -200,13 +289,101 @@ function buildSearch(ast: SearchQueryAst, params: unknown[], publicReader: boole
   if (ast.pathPrefixes.length > 0) conditions.push(`p.path LIKE ANY(${sqlParam(params, ast.pathPrefixes.map((prefix) => `${escapeLike(prefix)}%`))}::text[])`);
   if (!publicReader) for (const prop of ast.props) conditions.push(propCondition(prop, params));
 
-  const rank = [positive ? `ts_rank_cd(p.tsv, ${positive})` : null, wordsParam ? `similarity(p.title, ${wordsParam})` : null].filter(Boolean).join(' + ');
-  return {
-    conditions,
-    headlineQuery: positive ?? `''::tsquery`,
-    headlineOptions: [...ast.words, ...ast.phrases].some(hasCjk) ? HEADLINE_OPTIONS_CJK : HEADLINE_OPTIONS,
-    orderBy: positive ? `ORDER BY (${rank}) DESC, p.title, p.id` : 'ORDER BY p.updated_at DESC, p.title, p.id',
+  const orderBy = (own: unknown[]): string => {
+    if (!positive) return 'ORDER BY p.updated_at DESC, p.title, p.id';
+    const terms = [...wordTerms, ...phraseTerms];
+    const cut = rankedTerms(terms.map((t) => t.text ?? ''));
+    const ranked = terms.flatMap((t, i) => {
+      if (t.text === undefined || cut[i] === t.text) return [t.tsq];
+      return cut[i] ? [`phraseto_tsquery('simple', ${split(sqlParam(own, cut[i]))})`] : [];
+    });
+    const rank = [`ts_rank_cd(p.tsv, (${ranked.join(' && ')}))`, wordsParam ? `similarity(p.title, ${wordsParam})` : null].filter(Boolean).join(' + ');
+    return `ORDER BY (${rank}) DESC, p.title, p.id`;
   };
+  return { conditions, orderBy };
+}
+
+/** The tsquery that marks a snippet, from the words and phrases cut to a few units. */
+function headlineQuery(ast: SearchQueryAst, params: unknown[]): string {
+  const plain = ast.words.filter((w) => !hasCjk(w));
+  const terms = boundedTerms([...ast.words.filter(hasCjk), ...ast.phrases], RANKED_UNITS, SNIPPET_UNITS_PER_TERM).filter(Boolean);
+  const parts = [
+    ...(plain.length > 0 ? [`plainto_tsquery('simple', ${parserSafe(`unaccent(${sqlParam(params, plain.join(' '))})`)})`] : []),
+    ...terms.map((t) => `phraseto_tsquery('simple', ${parserSafe(`unaccent(folio_cjk_split(${sqlParam(params, t)}))`)})`),
+  ];
+  return parts.length > 0 ? `(${parts.join(' && ')})` : `''::tsquery`;
+}
+
+/** Characters of a text that ts_headline reads: split CJK and Thai text is far dearer than the rest. */
+const SNIPPET_CHARS_SPLIT = 4_000;
+const SNIPPET_CHARS = 32_000;
+/** Longest the snippets of one answer may take. Past it, or on an error, they are plain excerpts. */
+export const SNIPPET_TIMEOUT_MS = 3_000;
+
+/**
+ * The part of the text `t` to make a snippet of: around the first of the two needles that is in it, else its start
+ * (`fallback` characters). `n1` and `n2` are lowercased SQL strings, empty when there is none.
+ */
+function excerptOf(t: string, n1: string, n2: string, size: number, fallback: number): string {
+  return `(SELECT CASE WHEN length(x.t) <= ${size} THEN x.t WHEN x.at > 0 THEN substr(x.t, greatest(1, x.at - ${size / 8}), ${size}) ELSE left(x.t, ${fallback}) END
+    FROM (SELECT v.t, coalesce(nullif(strpos(lower(v.t), nullif(${n1}, '')), 0), nullif(strpos(lower(v.t), nullif(${n2}, '')), 0), 0) AS at FROM (SELECT ${t} AS t) v) x)`;
+}
+
+/** Runs a snippet query under its own time limit; `undefined` when it fails for any reason the database gives. */
+async function tryHeadlines<T extends object>(sql: string, params: unknown[]): Promise<T[] | undefined> {
+  try {
+    return await withTransaction(async (client) => {
+      await client.query(
+        `SELECT set_config('statement_timeout', least($1::int, coalesce(nullif((SELECT setting::int FROM pg_settings WHERE name = 'statement_timeout'), 0), $1::int))::text, true)`,
+        [SNIPPET_TIMEOUT_MS],
+      );
+      return (await client.query(sql, params)).rows as T[];
+    });
+  } catch (err) {
+    if (typeof (err as { code?: unknown }).code !== 'string') throw err;
+    return undefined;
+  }
+}
+
+/** The lexemes of a tsquery as text, joined: what a matched term of the relaxed search looks like in a page. */
+const needleOf = (term: string): string => [...term.matchAll(/'((?:[^']|'')*)'/g)].map((m) => m[1].replaceAll("''", "'")).join('');
+/** A tsquery's text (terms joined by ` | `), each phrase cut to a few lexemes. */
+const cutQuery = (terms: string[]): string => terms.map((t) => t.split(' <-> ').slice(0, SNIPPET_UNITS_PER_TERM).join(' <-> ')).join(' | ');
+
+/** Sets the snippet of each row, strict or relaxed. A query of their own, so that no snippet can fail a search. */
+async function addSnippets(rows: SearchRow[], ast: SearchQueryAst, access: SearchAccess): Promise<void> {
+  const dense = [...ast.words, ...ast.phrases].some(hasCjk);
+  const strict = [...ast.phrases, ...ast.words].map((w) => w.toLowerCase());
+  // The rarest of a relaxed row's matched terms first.
+  const needles = rows.map((r) => (r.matched ? Object.entries(r.matched).sort((a, b) => Number(b[1]) - Number(a[1])).map(([term]) => needleOf(term)) : strict));
+  const params: unknown[] = [
+    rows.map((r) => r.id),
+    rows.map((r) => (r.matched ? cutQuery(Object.keys(r.matched)) : null)),
+    needles.map((n) => n[0] ?? ''),
+    needles.map((n) => n[1] ?? ''),
+  ];
+  const size = dense ? SNIPPET_CHARS_SPLIT : SNIPPET_CHARS;
+  const text = "coalesce(NULLIF(p.plain_text, ''), p.title)";
+  const from = (own: unknown[]): string => `FROM unnest($1::text[], $2::text[], $3::text[], $4::text[]) AS h(id, terms, n1, n2)
+       JOIN pages_index p ON p.id = h.id WHERE ${access(own)}`;
+  const own = [...params];
+  const query$ = headlineQuery(ast, own);
+  const options = dense ? HEADLINE_OPTIONS_CJK : HEADLINE_OPTIONS;
+  let found = await tryHeadlines<{ id: string; snippet: string }>(
+    `SELECT p.id, ts_headline('simple', ${parserSafe(`folio_cjk_split(${excerptOf(text, 'h.n1', 'h.n2', size, dense ? SNIPPET_CHARS_SPLIT : SECTION_TEXT_CHARS)})`)},
+              coalesce(h.terms::tsquery, ${query$}), ${options}) AS snippet
+       ${from(own)}`,
+    own,
+  );
+  if (!found) {
+    const plain = [...params];
+    found = await query<{ id: string; snippet: string }>(
+      `SELECT p.id, ${excerptOf(text, 'h.n1', 'h.n2', 200, 200)} || left(coalesce(h.terms, ''), 0) AS snippet ${from(plain)}`,
+      plain,
+    );
+  }
+  const byId = new Map(found.map((f) => [f.id, f.snippet]));
+  for (const row of rows) row.snippet = byId.get(row.id) ?? '';
 }
 
 // Relaxed search costs a probe per word, so it is bounded more tightly than the shared parser: an
@@ -219,6 +396,7 @@ function searchInput(q: string, window: SearchWindow): { ast: SearchQueryAst; wi
   if (q.includes('\0')) return { ast: emptySearchQuery(), window };
   const text = [...ast.words, ...ast.phrases, ...ast.excluded].join(' ');
   const parts = text.match(/[\p{L}\p{N}]+/gu) ?? [];
+  // Marks are not \p{L}: a Thai run falls apart at them and counts about one unit per letter.
   const units = parts.reduce((n, part) => n + (hasCjk(part) ? part.length : 1), 0);
   return { ast, window: q.length > SEARCH_QUERY_MAX_CHARS || units > 96 ? { ...window, relax: false } : window };
 }
@@ -242,6 +420,7 @@ function distinctWords(words: string[]): string[] {
 
 // Only letters get prefix and spelling variants. Never parse caller text as tsquery syntax.
 function relaxedTerms(words: string[], params: unknown[]): string {
+  // A Thai word stays a phrase of the index here: agent supplements can miss one far down a long page.
   return words.map((word) => {
     // The index splits Hangul syllables into individual lexemes. Shorten the adjacent
     // run instead of applying a prefix operator to its last character.
@@ -366,10 +545,7 @@ async function relaxedSearch(ast: SearchQueryAst, window: { limit: number; offse
           FROM weighted WHERE id <> ALL(${skip}::text[]) GROUP BY id
          ORDER BY score DESC, id LIMIT ${limit} OFFSET ${offset}
       )
-      SELECT p.id, p.space_slug AS space, p.path, p.title, p.kind, ranked.matched,
-             ts_headline('simple', ${parserSafe("folio_cjk_split(coalesce(NULLIF(p.plain_text, ''), p.title))")},
-                         (SELECT string_agg(term, ' | ')::tsquery FROM jsonb_object_keys(ranked.matched) term),
-                         ${ast.words.some(hasCjk) ? HEADLINE_OPTIONS_CJK : built.headlineOptions}) AS snippet
+      SELECT p.id, p.space_slug AS space, p.path, p.title, p.kind, ranked.matched
         FROM ranked JOIN pages_index p ON p.id = ranked.id ORDER BY ranked.score DESC, ranked.id`;
   return withinRelaxedBudget(sql, params);
 }
@@ -463,16 +639,20 @@ async function addMatchingSections(rows: SearchRow[], ast: SearchQueryAst, acces
   const ids = docs.map((r) => r.id);
   const params: unknown[] = [ids, matched, [...ast.words, ...ast.phrases], ast.phrases, await indexedHeadingLines(ids, access)];
   // Generate a new snippet only for the winning passage, keeping the page snippet for large sections.
-  const headlineOptions = [...ast.words, ...ast.phrases].some(hasCjk) ? HEADLINE_OPTIONS_CJK : HEADLINE_OPTIONS;
-  const found = await query<Section & { id: string; snippet: string | null }>(
+  const dense = [...ast.words, ...ast.phrases].some(hasCjk);
+  const size = dense ? SNIPPET_CHARS_SPLIT : SNIPPET_CHARS;
+  const needles = [...ast.phrases, ...ast.words].slice(0, 2).map((w) => sqlParam(params, w.toLowerCase()));
+  // Every needle's parameter is used below; a query has at least one.
+  const [n1, n2 = n1] = needles.map((n) => `${n}::text`);
+  const found = await query<Section & { id: string; passage: string | null; terms: string | null }>(
     `WITH docs AS MATERIALIZED (
        SELECT p.id, string_to_array(left(p.plain_text, ${SECTION_TEXT_CHARS}), E'\\n') AS lines, $2::jsonb -> p.id AS matched, $5::jsonb -> p.id AS moved
          FROM pages_index p
         WHERE p.id = ANY($1::text[]) AND ${access(params)}
      )
      SELECT d.id, best.text, best.slug, best.line,
-            CASE WHEN best.place = 1 AND length(best.passage) <= 32768
-                 THEN ts_headline('simple', ${parserSafe('folio_cjk_split(best.passage)')}, best.terms, ${headlineOptions}) END AS snippet
+            CASE WHEN best.place = 1 AND length(best.passage) <= 32768 THEN ${excerptOf('best.passage', n1, n2, size, size)} END AS passage,
+            CASE WHEN best.place = 1 THEN best.terms::text END AS terms
        FROM docs d CROSS JOIN LATERAL (
          WITH terms AS MATERIALIZED (
            SELECT key::tsquery AS term, value::float AS rarity FROM jsonb_each_text(d.matched)
@@ -504,11 +684,18 @@ async function addMatchingSections(rows: SearchRow[], ast: SearchQueryAst, acces
       ORDER BY d.id, best.place`,
     params,
   );
-  for (const { id, snippet, ...heading } of found) {
-    const doc = docs.find((row) => row.id === id)!;
-    if (snippet) doc.snippet = snippet;
-    (doc.sections ??= []).push(heading);
-  }
+  const winners = found.filter((f) => f.passage);
+  const marked = winners.length
+    ? await tryHeadlines<{ snippet: string }>(
+        `SELECT ts_headline('simple', ${parserSafe('folio_cjk_split(h.passage)')}, h.terms::tsquery, ${dense ? HEADLINE_OPTIONS_CJK : HEADLINE_OPTIONS}) AS snippet
+           FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS h(passage, terms, n) ORDER BY h.n`,
+        [winners.map((f) => f.passage), winners.map((f) => cutQuery(f.terms!.split(' | ')))],
+      )
+    : [];
+  winners.forEach((f, i) => {
+    if (marked?.[i]) docs.find((row) => row.id === f.id)!.snippet = marked[i].snippet;
+  });
+  for (const { id, passage: _passage, terms: _terms, ...heading } of found) (docs.find((row) => row.id === id)!.sections ??= []).push(heading);
 }
 
 // ts_headline's default StartSel/StopSel are <b>/</b> (its options string doesn't
@@ -523,11 +710,10 @@ async function runSearch(ast: SearchQueryAst, window: SearchWindow, publicReader
   const pageParams = [...params];
   const where = [...built.conditions, visible].join('\n        AND ');
   const rows = await query<SearchRow>(
-    `SELECT p.id, p.space_slug AS space, p.path, p.title, p.kind,
-            ts_headline('simple', ${parserSafe("folio_cjk_split(coalesce(NULLIF(p.plain_text, ''), p.title))")}, ${built.headlineQuery}, ${built.headlineOptions}) AS snippet
+    `SELECT p.id, p.space_slug AS space, p.path, p.title, p.kind
        FROM pages_index p
       WHERE ${where}
-      ${built.orderBy}
+      ${built.orderBy(pageParams)}
       LIMIT ${sqlParam(pageParams, limit)} OFFSET ${sqlParam(pageParams, offset)}`,
     pageParams,
   );
@@ -556,7 +742,13 @@ async function runSearch(ast: SearchQueryAst, window: SearchWindow, publicReader
       GROUP BY page_id`,
     [rows.map((r) => r.id)],
   );
-  if (window.sections) await addMatchingSections(rows, ast, access);
+  await addSnippets(rows, ast, access);
+  // Section hints are a supplement: a passage the database cannot read leaves the hits without them.
+  if (window.sections) {
+    await addMatchingSections(rows, ast, access).catch((err: { code?: string }) => {
+      if (err.code !== '54000' && err.code !== 'XX000') throw err;
+    });
+  }
   const tagsById = new Map(tagRows.map((r) => [r.page_id, r.tags]));
   return rows.map((r) => ({
     id: r.id,

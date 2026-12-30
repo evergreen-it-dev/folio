@@ -119,3 +119,28 @@ it('serializes Git operations even without Redis and releases the next after fai
   expect(events.filter((e) => e !== 'other')).toEqual(['first', 'failed', 'second']);
   expect(events.indexOf('other')).toBeLessThan(events.indexOf('failed'));
 });
+
+it('pauses and drains other active writes when called from inside withSpaceWrite without deadlocking', async () => {
+  const events: string[] = [];
+  let releaseSibling!: () => void;
+  const siblingGate = new Promise<void>((resolve) => { releaseSibling = resolve; });
+  let pauseStarted!: () => void;
+  const onPauseStarted = new Promise<void>((resolve) => { pauseStarted = resolve; });
+  const sibling = withSpaceWrite('nested-pause', async () => {
+    events.push('sibling-start');
+    await siblingGate;
+    events.push('sibling-end');
+  });
+  const caller = withSpaceWrite('nested-pause', async () => {
+    const pausing = withSpaceSavesPaused('nested-pause', async () => {
+      events.push('paused-body');
+    });
+    pauseStarted();
+    await pausing;
+  });
+  await onPauseStarted;
+  await expect(withSpaceWrite('nested-pause', async () => events.push('blocked'), { waitMs: 20 })).rejects.toMatchObject({ status: 503 });
+  releaseSibling();
+  await Promise.all([sibling, caller]);
+  expect(events).toEqual(['sibling-start', 'sibling-end', 'paused-body']);
+});
