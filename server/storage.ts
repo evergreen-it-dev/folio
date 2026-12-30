@@ -3995,6 +3995,7 @@ async function uniqueRelPath(space: string, parentPath: string, stem: string, ex
     );
     const base = parentPath ? `${parentPath}/${candidate}` : candidate;
     if (left && (await queryOne('SELECT 1 FROM pages_index WHERE space_slug = $1 AND path = ANY($2::text[])', [space, exts.map((e) => `${base}${e}`)]))) taken.push(true);
+    if (await copyRuleHolds(space, exts.map((e) => `${base}${e}`), owns ? [base] : [])) taken.push(true);
     const recorded =
       withFiles && (await queryOne('SELECT 1 FROM page_files WHERE space_slug = $1 AND left(path_key, length($2)) = $2 LIMIT 1', [space, pathKey(`${base}/`)]));
     if (!taken.some(Boolean) && !recorded && !(owns && (await folderTaken(space, base, `${base}${ext}`, owns.withChildren)))) return `${base}${ext}`;
@@ -4276,9 +4277,11 @@ async function writeNewPage(body: CreatePageBody, initial?: CreatePageInitial, l
     } else {
       const docExt = await defaultDocExt(body.space, parentPath);
       if (initial?.exactName && fileStem) {
-        for (const e of ['.md', '.mdx']) {
-          if (await pathExists(path.join(spaceDir(body.space), parentPath ? `${parentPath}/${fileStem}${e}` : `${fileStem}${e}`))) throw conflict('a page with this file name already exists');
+        const names = ['.md', '.mdx'].map((e) => (parentPath ? `${parentPath}/${fileStem}${e}` : `${fileStem}${e}`));
+        for (const name of names) {
+          if (await pathExists(path.join(spaceDir(body.space), name))) throw conflict('a page with this file name already exists');
         }
+        if (await copyRuleHolds(body.space, names)) throw conflict(COPY_IN_PROGRESS);
       }
       relPath = await uniqueRelPath(body.space, parentPath, fileStem ?? translitSlug(title), docExt);
       const abs = path.join(spaceDir(body.space), relPath);
@@ -4434,6 +4437,7 @@ export async function changeFilePageExtension(id: string, newExt: string): Promi
     const destAbs = path.join(path.dirname(entry.absPath), `${stem}${newExt}`);
     const newRelPath = entry.dirPath ? `${entry.dirPath}/${stem}${newExt}` : `${stem}${newExt}`;
     if (await pathExists(destAbs)) throw conflict(`a page already exists at ${newRelPath}`);
+    if (await copyRuleHolds(entry.space, [newRelPath])) throw conflict(COPY_IN_PROGRESS);
 
     if (await finishRestoresBefore(entry.space, [entry.absPath, destAbs])) await requireEntry(id);
     // Captured before the rename and the rescan, same reason as renamePageSlug.
@@ -5957,30 +5961,34 @@ async function requireNoLinkIntoAgent(space: string, parent: string, dir: string
  * convention, see that branch's own comment for the general shape).
  */
 export async function createFormFromTable(tableId: string): Promise<PageMeta> {
-  const tableEntry = await requireEntry(tableId);
-  if (tableEntry.kind !== 'table') throw badRequest('page is not a data table');
-  const table = await readFreshTableDoc(tableId);
+  const { space } = await requireEntry(tableId);
+  return withSpaceLock(space, async () => {
+    const tableEntry = await requireEntry(tableId);
+    if (tableEntry.space !== space) throw notFound('page');
+    if (tableEntry.kind !== 'table') throw badRequest('page is not a data table');
+    const table = await readFreshTableDoc(tableId);
 
-  const formParentPath = childFolderOf(tableEntry);
-  await requireNoLinkIntoAgent(tableEntry.space, tableEntry.dirPath, formParentPath);
-  await requireIndexable(tableEntry.space, formParentPath);
-  await mkdirInRepo(path.join(spaceDir(tableEntry.space), formParentPath));
-  const relPath = await uniqueRelPath(tableEntry.space, formParentPath, translitSlug(tableEntry.title), '.form.md');
-  const id = await newPageIdAt(tableEntry.space, relPath);
-  const doc: FormDoc = {
-    meta: { id, version: 1 },
-    table: tableEntry.relPath,
-    tableId,
-    title: tableEntry.title,
-    public: false,
-    fields: deriveFieldsFromColumns(table.columns),
-    body: '',
-  };
-  await writeFileAtomic(path.join(spaceDir(tableEntry.space), relPath), serializeFormFile(doc));
-  await scanPathsOrAll(tableEntry.space, { files: [relPath] }, id);
-  const entry = await getEntry(id);
-  if (!entry) throw new Error('internal: form created but not indexed');
-  return toPageMeta(entry);
+    const formParentPath = childFolderOf(tableEntry);
+    await requireNoLinkIntoAgent(space, tableEntry.dirPath, formParentPath);
+    await requireIndexable(space, formParentPath);
+    await mkdirInRepo(path.join(spaceDir(space), formParentPath));
+    const relPath = await uniqueRelPath(space, formParentPath, translitSlug(tableEntry.title), '.form.md');
+    const id = await newPageIdAt(space, relPath);
+    const doc: FormDoc = {
+      meta: { id, version: 1 },
+      table: tableEntry.relPath,
+      tableId,
+      title: tableEntry.title,
+      public: false,
+      fields: deriveFieldsFromColumns(table.columns),
+      body: '',
+    };
+    await writeFileAtomic(path.join(spaceDir(space), relPath), serializeFormFile(doc));
+    await scanPathsOrAll(space, { files: [relPath] }, id);
+    const entry = await getEntry(id);
+    if (!entry) throw new Error('internal: form created but not indexed');
+    return toPageMeta(entry);
+  });
 }
 
 /** What a move produced — the rename result plus the directories that moved wholesale (for rebasing links into non-page files inside them) and the pages holding asset links into them. */
@@ -6217,6 +6225,7 @@ export async function movePageTracked(id: string, toParentPathRaw: string): Prom
     // leaf page's children directory) and every page linking to any of them
     // BEFORE the rename/rescan — same ordering reason as renamePageSlug.
     const movedDir = entry.isIndex ? { from: entry.dirPath, to: toRel(destAbs) } : childDirSrcAbs && childDirDestAbs ? { from: toRel(childDirSrcAbs), to: toRel(childDirDestAbs) } : undefined;
+    if (await copyRuleHolds(space, [newPrimaryRelPath], movedDir ? [movedDir.from, movedDir.to] : [])) throw conflict(COPY_IN_PROGRESS);
     const descendantsBefore = movedDir
       ? (await listEntryMetadata(space)).filter((e) => e.id !== id && (e.dirPath === movedDir.from || e.dirPath.startsWith(`${movedDir.from}/`)))
       : [];
@@ -6616,6 +6625,23 @@ async function sweepCopyRules(space: string): Promise<void> {
 }
 // Before anything is created under a lock, so that a new file never meets the rule of a file that was not written.
 onSpaceLocked(sweepCopyRules);
+
+const COPY_IN_PROGRESS = 'a copy is in progress at this location';
+
+/**
+ * Whether a copy may still write to one of `paths` or into one of the folders `dirs`: no page of Folio's own goes there, or
+ * the copy's file would pass for that page, and no such folder moves away, or its rule would go along (moveWaitingRules) and
+ * leave the copy's file open. Ask under the space lock, which has swept the rules of copies that are over: a frozen pod
+ * keeps its own.
+ */
+async function copyRuleHolds(space: string, paths: string[], dirs: string[] = []): Promise<boolean> {
+  return !!(await queryOne(
+    `SELECT 1 FROM page_access
+      WHERE space_slug = $1 AND starts_with(page_id, $2)
+        AND (last_path = ANY($3::text[]) OR EXISTS (SELECT 1 FROM unnest($4::text[]) AS d(prefix) WHERE starts_with(last_path, d.prefix))) LIMIT 1`,
+    [space, COPY_RULE, paths, dirs.map((dir) => `${dir}/`)],
+  ));
+}
 
 /** Closes the new page `pageId` at `path` to everybody but `actorId`, if `sourceId`, which its content is from, is under a restriction that does not cover that place too. */
 async function carryRestrictions(sourceId: string, pageId: string, actorId: string, toSpace: string, relPath: string): Promise<void> {
@@ -7291,6 +7317,8 @@ export async function renamePageSlug(id: string, rawSlug: string): Promise<SlugR
       throw conflict(free ? `a file named "${path.basename(destAbs)}" already exists in this folder` : 'a page already exists with this slug at this location');
     }
     if (((entry.isIndex && !sameFile) || childDirDestAbs) && (await landsOnTakenFolder(entry, newRelPath))) throw conflict('a page already exists with this slug at this location');
+    const dirs = [oldDirForDescendants, newDirForDescendants].filter((dir) => dir !== undefined);
+    if (await copyRuleHolds(space, [newRelPath], dirs)) throw conflict(COPY_IN_PROGRESS);
 
     // Snapshot every page nested under the directory BEFORE renaming it, so we know
     // every id+oldRelPath that's about to move once fs.rename relocates the whole subtree.

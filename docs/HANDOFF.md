@@ -1643,6 +1643,19 @@ PostgreSQL, not in Git.
   path and gives them to the page: never decide from rules read when a scan
   began. `page_access.given_to` (migration 092) records the page a rule was
   given to, so a restriction its owner removes does not come back.
+- A path with a `copying-...` rule is taken (`copyRuleHolds`), even with no file
+  there: a frozen pod may still write its copy to it. Under the space lock,
+  `uniqueRelPath` gives a new page or a copy the next free name. A move, a rename,
+  a change of extension and a create with `exactName` answer 409. A move and a
+  rename also answer 409 when such a rule waits under the folder that would move:
+  `moveWaitingRules` would take the rule along, and the file the copy still writes
+  at the old path would be open. The path is free again when the copy ends, or
+  when its lock is released and `sweepCopyRules` can confirm no file is there (no
+  unsettled Git sync holding files aside). A trash restore, a Git sync and a
+  Confluence import do not ask: an open page they put at such a path gets the
+  restriction of the copy whenever its id differs from the rule's current
+  `given_to`.
+- `createFormFromTable` runs under the space lock, like every other create.
 - A page id, with its restriction, comments and history, leaves a space only
   when the page is nowhere in that space (`mayTakeId`): its file may have been
   renamed on disk and not been scanned yet. Only a missing file (`ENOENT`,
