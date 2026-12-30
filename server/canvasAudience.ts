@@ -3,6 +3,7 @@
  * reads the board reads them. A picture is embedded only if every reader of the board could read it anyway.
  */
 import { readRepoTextFile } from './cluster/spaceFs.js';
+import { unlessRefused } from './cluster/spaceContext.js';
 import { closedPagesSql } from './access/roleSql.js';
 import * as roles from './access/roles.js';
 import { findUserById } from './auth/store.js';
@@ -22,7 +23,7 @@ async function namedByRestricted(space: string): Promise<Set<string>> {
   if (closed.size === 0) return named;
   for (const entry of await storage.listEntryMetadata(space)) {
     if (!closed.has(entry.id)) continue;
-    const text = await readRepoTextFile(entry.absPath).catch(() => '');
+    const text = await readRepoTextFile(entry.absPath).catch(unlessRefused(''));
     for (const file of await sourceReferences(text, entry.relPath, space)) named.add(file);
   }
   return named;

@@ -5,6 +5,7 @@
  */
 import * as path from 'node:path';
 import * as spaceFs from './spaceFs.js';
+import { rethrowRefusal, unlessRefused } from './spaceContext.js';
 import { getPool } from '../db/pool.js';
 import { REPOS_DIR } from '../reposDir.js';
 import * as git from '../git.js';
@@ -85,6 +86,7 @@ export async function recoverSpaceGit(slug: string, ctx?: AcquireContext, limit?
     console.warn(`[cluster] ${slug}: quarantined ${locks.length} stale git lock(s) under ${path.join(gitDir, 'folio-stale-locks')}`);
   }
   const left = (err: unknown): 'left' => {
+    rethrowRefusal(err);
     check();
     ctx?.signal.throwIfAborted();
     // eslint-disable-next-line no-console
@@ -124,11 +126,11 @@ export async function recoverSpaceGit(slug: string, ctx?: AcquireContext, limit?
 }
 
 async function removeEmptyDirs(dir: string, check: () => void): Promise<void> {
-  const entries = await spaceFs.readdir(dir, { withFileTypes: true }).catch(() => null);
+  const entries = await spaceFs.readdir(dir, { withFileTypes: true }).catch(unlessRefused(null));
   if (!entries) return;
   for (const e of entries) if (e.isDirectory()) await removeEmptyDirs(path.join(dir, e.name), check);
   check();
-  await spaceFs.rmdir(dir).catch(() => undefined); // fails while not empty: exactly what we want
+  await spaceFs.rmdir(dir).catch(unlessRefused(undefined)); // fails while not empty: exactly what we want
 }
 
 export interface AcquireOptions {

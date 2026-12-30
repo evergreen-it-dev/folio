@@ -28,6 +28,7 @@ import { randomUUID } from 'node:crypto';
 import type { Stats } from 'node:fs';
 import * as path from 'node:path';
 import * as spaceFs from '../cluster/spaceFs.js';
+import { rethrowRefusal } from '../cluster/spaceContext.js';
 import { mkdirInRepo } from '../cluster/spaceFs.js';
 import { spaceTx } from '../cluster/spaceTx.js';
 import type { PageKind, TrashItemInfo, TrashKind, TrashListResponse, TrashRestoreResponse, User } from '../../shared/contracts.js';
@@ -89,7 +90,8 @@ async function pathExists(p: string): Promise<boolean> {
   try {
     await spaceFs.access(p);
     return true;
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     return false;
   }
 }
@@ -691,7 +693,8 @@ async function readFolioName(repoDirAbs: string, slug: string, rootPath: string,
     const file = await storage.resolveFolioMetaPath(repoDirAbs, slug, rootPath, lightFootprint);
     const parsed = JSON.parse(await spaceFs.readFile(file, 'utf8')) as { name?: unknown };
     return typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim() : undefined;
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     return undefined;
   }
 }

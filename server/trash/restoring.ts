@@ -7,6 +7,7 @@
  */
 import * as path from 'node:path';
 import * as spaceFs from '../cluster/spaceFs.js';
+import { rethrowRefusal } from '../cluster/spaceContext.js';
 import { isInsideOwnRepo } from '../repoBoundary.js';
 import { query, queryOn, queryOne, withTransaction, type Query } from '../db/pool.js';
 import * as propsSidecar from '../propsSidecar.js';
@@ -190,6 +191,7 @@ async function takeBack(row: RestoringRow): Promise<SettleOutcome> {
       notifyRepoPathMutation(repoItem);
     }
   } catch (err) {
+    rethrowRefusal(err);
     // eslint-disable-next-line no-console
     console.error(`[trash] could not move ${row.restoring.item} back to the trash:`, err);
     return 'conflict';

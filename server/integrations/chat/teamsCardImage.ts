@@ -5,6 +5,7 @@ import type { User } from '../../../shared/contracts.js';
 import { effectivePageRole } from '../../auth/session.js';
 import { findUserById } from '../../auth/store.js';
 import { loadEnv } from '../../env.js';
+import { rethrowRefusal, unlessRefused } from '../../cluster/spaceContext.js';
 import { readRepositoryCover } from '../../fileAccess.js';
 import { renderLinkPreviewImage } from '../../linkPreviewImage.js';
 import { issuerFor } from '../../oauth/routes.js';
@@ -37,7 +38,7 @@ async function cardImage(page: PageIndexEntry, viewer: User, base: string): Prom
       if (url.origin !== origin || /^\/a\/[a-f0-9]{64}\/[^/]+$/i.test(url.pathname)) return url.href;
     }
     const reference = url?.origin === origin && url.pathname.startsWith('/files/') ? url.pathname : cover;
-    repositoryCover = await readRepositoryCover(page, viewer, reference, 2 * 1024 * 1024).catch(() => undefined);
+    repositoryCover = await readRepositoryCover(page, viewer, reference, 2 * 1024 * 1024).catch(unlessRefused(undefined));
   }
   return renderLinkPreviewImage(page, 'card', repositoryCover);
 }
@@ -68,7 +69,8 @@ export function registerTeamsCardImageRoute(app: FastifyInstance): void {
       const image = await cardImage(page, viewer, issuerFor(request));
       if (!Buffer.isBuffer(image) || imageHash(image) !== payload.sha) return reply.code(404).send();
       return reply.type('image/png').header('Cache-Control', 'private, max-age=300').send(image);
-    } catch {
+    } catch (err) {
+      rethrowRefusal(err);
       return reply.code(404).send();
     }
   });

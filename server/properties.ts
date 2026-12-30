@@ -74,6 +74,7 @@
  */
 import { createHash } from 'node:crypto';
 import * as spaceFs from './cluster/spaceFs.js';
+import { rethrowRefusal, unlessRefused } from './cluster/spaceContext.js';
 import { readRepoTextFile } from './cluster/spaceFs.js';
 import { spaceQuery } from './cluster/spaceTx.js';
 import { VERIFICATION_KEYS } from '../shared/verification.js';
@@ -327,7 +328,7 @@ interface PropertiesSource {
 
 async function readSource(entry: PageIndexEntry): Promise<PropertiesSource> {
   const store = propertiesStoreOf(entry.kind);
-  if (store === 'frontmatter' || store === 'embedded') return { raw: await readRepoTextFile(entry.absPath).catch(() => undefined) };
+  if (store === 'frontmatter' || store === 'embedded') return { raw: await readRepoTextFile(entry.absPath).catch(unlessRefused(undefined)) };
   if (store === 'sidecar') return { sidecar: await readSidecarText(storage.getSpaceDir(entry.space), entry.relPath) };
   if (store === 'manifest') return { manifest: await readManifestText(entry.absPath) };
   return {};
@@ -660,20 +661,21 @@ async function stampOf(entry: PageIndexEntry): Promise<PageStamp | null> {
   if (!row) return null;
   let mtime: Date | null = null;
   if (propertiesStoreOf(entry.kind) === 'frontmatter' || propertiesStoreOf(entry.kind) === 'embedded') {
-    mtime = await spaceFs.stat(entry.absPath).then((st) => st.mtime, () => null);
+    mtime = await spaceFs.stat(entry.absPath).then((st) => st.mtime, unlessRefused(null));
   }
   return { updatedAt: new Date(row.updated_at).toISOString(), mtime };
 }
 
 /**
- * Puts updated_at - and the file's mtime, which the next scan turns into updated_at again - back. A failure only
- * costs the "verified" badge a flip to "changed", so it is logged and never thrown.
+ * Puts updated_at - and the file's mtime, which the next scan turns into updated_at again - back. An ordinary failure
+ * only costs the "verified" badge a flip to "changed", so it is logged; SpaceOwnershipLostError propagates.
  */
 async function restoreStamp(entry: PageIndexEntry, stamp: PageStamp): Promise<void> {
   try {
     await spaceQuery(entry.space, 'UPDATE pages_index SET updated_at = $2 WHERE id = $1', [entry.id, stamp.updatedAt]);
     if (stamp.mtime) await spaceFs.utimes(entry.absPath, stamp.mtime, stamp.mtime);
   } catch (err) {
+    rethrowRefusal(err);
     // eslint-disable-next-line no-console
     console.error(`[properties] could not restore updated_at of ${entry.id}:`, err);
   }

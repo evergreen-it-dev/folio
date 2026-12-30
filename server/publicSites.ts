@@ -23,6 +23,7 @@ import {
   type SpacePublicSettings,
   type SpaceVisibility,
 } from '../shared/contracts.js';
+import { unlessRefused } from './cluster/spaceContext.js';
 import { restrictionChainSql } from './access/roleSql.js';
 import { isAgentPath } from './agentPath.js';
 import { query, queryOne } from './db/pool.js';
@@ -322,11 +323,11 @@ export async function publicHomePageId(slug: string): Promise<string | null> {
 export async function buildPublicSiteInfo(record: PublicSpace, mode: PublicSiteInfo['mode'], originFallback: string): Promise<PublicSiteInfo> {
   const homePageId = await publicHomePageId(record.slug);
   // Appearance lives in the repository (.folio/); a broken file never breaks the site.
-  const site = await readSiteSettings(record.slug).catch(() => ({}) as Awaited<ReturnType<typeof readSiteSettings>>);
-  const css = await readSiteCss(record.slug).catch(() => null);
+  const site = await readSiteSettings(record.slug).catch(unlessRefused({} as Awaited<ReturnType<typeof readSiteSettings>>));
+  const css = await readSiteCss(record.slug).catch(unlessRefused(null));
   const assetUrl = async (name: string | undefined): Promise<string | null> => {
     if (!name) return null;
-    const stat = await statSiteAsset(record.slug, name).catch(() => null);
+    const stat = await statSiteAsset(record.slug, name).catch(unlessRefused(null));
     return stat ? siteAssetUrl(record.slug, name, stat.version) : null;
   };
   return {

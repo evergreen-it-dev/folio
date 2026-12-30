@@ -1,10 +1,11 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { unwrapFileWrittenError } from './cluster/spaceContext.js';
+import { SpaceOwnershipLostError, unwrapFileWrittenError } from './cluster/spaceContext.js';
 import { HttpError, httpErrorReply } from './errors.js';
 
 /** The answer to anything a route throws. */
 export function sendError(thrown: unknown, request: FastifyRequest, reply: FastifyReply): void {
   const err = unwrapFileWrittenError(thrown);
+  if (err instanceof SpaceOwnershipLostError) request.log.warn({ space: err.space, detail: err.detail }, err.message);
   if (err instanceof HttpError) {
     const { headers, body } = httpErrorReply(err);
     reply.headers(headers).status(err.status).send(body);

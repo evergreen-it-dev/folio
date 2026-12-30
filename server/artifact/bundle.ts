@@ -11,6 +11,7 @@ import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import JSZip from 'jszip';
 import * as spaceFs from '../cluster/spaceFs.js';
+import { rethrowRefusal } from '../cluster/spaceContext.js';
 import { mkdirInRepo, readRepoBytes, readRepoTextFile, repairIfStaleLateWrite, replaceRepoDir, writeFileAtomic } from '../cluster/spaceFs.js';
 import { ARTIFACT_LIMITS, type ArtifactManifest } from '../../shared/contracts.js';
 import { ARTIFACT_MANIFEST_FILE, htmlVisibleText, parseArtifactManifest, type ParsedArtifactManifest } from './manifest.js';
@@ -33,7 +34,8 @@ export async function removeOrphanTempBundle(abs: string, minAgeMs = 10 * 60 * 1
     const st = await spaceFs.lstat(abs);
     if (!st.isDirectory() || Date.now() - st.mtimeMs < minAgeMs) return;
     await spaceFs.rm(abs, { recursive: true, force: true });
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     /* gone already */
   }
 }
@@ -71,6 +73,7 @@ export async function listBundleFiles(dirAbs: string, limit = ARTIFACT_LIMITS.ma
     try {
       st = await spaceFs.lstat(abs);
     } catch (err) {
+      rethrowRefusal(err);
       if (!isMissingFsErr(err)) onReadError?.();
       return;
     }
@@ -79,6 +82,7 @@ export async function listBundleFiles(dirAbs: string, limit = ARTIFACT_LIMITS.ma
     try {
       dirents = await spaceFs.readdir(abs, { withFileTypes: true });
     } catch (err) {
+      rethrowRefusal(err);
       if (!isMissingFsErr(err)) onReadError?.();
       return;
     }
@@ -97,6 +101,7 @@ export async function listBundleFiles(dirAbs: string, limit = ARTIFACT_LIMITS.ma
           const fst = await spaceFs.lstat(childAbs);
           if (fst.isFile()) files.push({ path: childRel, size: fst.size, mtimeMs: fst.mtimeMs });
         } catch (err) {
+          rethrowRefusal(err);
           if (!isMissingFsErr(err)) onReadError?.();
         }
       }
@@ -185,6 +190,7 @@ export async function resolveBundleFile(dirAbs: string, rel: string, onReadError
     const st = await spaceFs.lstat(real);
     return st.isFile() ? real : null;
   } catch (err) {
+    rethrowRefusal(err);
     const code = (err as NodeJS.ErrnoException | null)?.code;
     if (typeof code === 'string' && !isInvalidEntryFsErr(err)) onReadError?.();
     return null;
@@ -203,6 +209,7 @@ export async function bundleSearchText(dirAbs: string, info: Pick<BundleInfo, 'm
       try {
         st = await spaceFs.stat(abs);
       } catch (err) {
+        rethrowRefusal(err);
         const code = (err as NodeJS.ErrnoException | null)?.code;
         if (typeof code === 'string' && !isInvalidEntryFsErr(err)) onReadError?.();
         st = null;
@@ -211,6 +218,7 @@ export async function bundleSearchText(dirAbs: string, info: Pick<BundleInfo, 'm
         try {
           parts.push(htmlVisibleText(await readRepoTextFile(abs)));
         } catch (err) {
+          rethrowRefusal(err);
           const code = (err as NodeJS.ErrnoException | null)?.code;
           if (typeof code === 'string' && !isInvalidEntryFsErr(err)) onReadError?.();
         }

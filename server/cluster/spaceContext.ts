@@ -10,16 +10,34 @@ import { fileURLToPath } from 'node:url';
 import { FileWrittenError, HttpError } from '../errors.js';
 import { REPOS_DIR } from '../reposDir.js';
 
-/** This process may not write to `space` (any more). The client asks again and reaches the one that may. */
+/**
+ * This process may not write to `space` (any more). The client asks again and reaches the one that may. The message is
+ * sent to a client that may not know the space: its name goes only into `space` and `detail`, for the server's log.
+ */
 export class SpaceOwnershipLostError extends HttpError {
   readonly space: string;
+  readonly detail?: string;
 
-  constructor(space: string, message = `space "${space}" is moving to another server; try again`) {
-    super(503, message, 'space_ownership_lost');
+  constructor(space: string, detail?: string) {
+    super(503, 'space is moving to another server, try again', 'space_ownership_lost');
     this.name = 'SpaceOwnershipLostError';
     this.space = space;
+    this.detail = detail;
     this.retryAfter = 2;
   }
+}
+
+/** First in a `catch` that takes a failure for "no such file": a space refusal (`SpaceOwnershipLostError`) says nothing about the files. */
+export function rethrowRefusal(err: unknown): void {
+  if (err instanceof SpaceOwnershipLostError) throw err;
+}
+
+/** For `.catch(...)`: `value` for any failure except a space refusal (`SpaceOwnershipLostError`). */
+export function unlessRefused<T>(value: T): (err: unknown) => T {
+  return (err) => {
+    rethrowRefusal(err);
+    return value;
+  };
 }
 
 /** `none`: work that belongs to no space. `creating`: the space has no owner yet. */
@@ -41,7 +59,7 @@ export function assertSpaceContextAllowed(space: string): void {
   const ctx = contextAls.getStore();
   if (!ctx || ctx.kind === 'none' || ctx.space !== space) {
     const where = !ctx ? 'outside a space context' : ctx.kind === 'none' ? 'in a context without a space' : `in the context of space "${ctx.space}"`;
-    throw new SpaceOwnershipLostError(space, `space "${space}" was used ${where}`);
+    throw new SpaceOwnershipLostError(space, `used ${where}`);
   }
 }
 

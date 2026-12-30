@@ -4,6 +4,7 @@
  */
 import path from 'node:path';
 import * as spaceFs from './cluster/spaceFs.js';
+import { unlessRefused } from './cluster/spaceContext.js';
 import type { User } from '../shared/contracts.js';
 import { query, queryOne } from './db/pool.js';
 import { spaceQuery } from './cluster/spaceTx.js';
@@ -35,7 +36,7 @@ function placeOf(abs: string): { space: string; path: string } | undefined {
 
 /** Whether both paths name one entry of one folder, as two spellings do on a volume that ignores letter case. A link and what it leads to are two: a rename moves only the link. */
 async function isSameEntry(a: string, b: string): Promise<boolean> {
-  const [left, right] = await Promise.all([a, b].map((abs) => spaceFs.lstat(abs).catch(() => null)));
+  const [left, right] = await Promise.all([a, b].map((abs) => spaceFs.lstat(abs).catch(unlessRefused(null))));
   return !!left && !!right && left.ino === right.ino && left.dev === right.dev;
 }
 

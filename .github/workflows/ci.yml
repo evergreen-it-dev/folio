@@ -59,7 +59,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --no-audit --no-fund
-      - run: npx vitest run server/cluster/ server/gitLocks.test.ts --maxWorkers=2 --testTimeout=30000
+      - run: npx vitest run server/cluster/ server/gitLocks.test.ts server/gitMerge.test.ts server/upsertPagesIndexRow.test.ts server/errorHandler.test.ts --maxWorkers=2 --testTimeout=30000
 
   # Two Folio containers, one shared volume, PostgreSQL and a network cut between them (deploy/cluster-test).
   cluster-compose:

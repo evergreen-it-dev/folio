@@ -9,6 +9,7 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import * as spaceFs from './cluster/spaceFs.js';
+import { unlessRefused } from './cluster/spaceContext.js';
 import { spaceQuery } from './cluster/spaceTx.js';
 import type { User } from '../shared/contracts.js';
 import * as session from './auth/session.js';
@@ -62,7 +63,7 @@ export const LIVE_GRANT = '(g.trash_id IS NULL OR NOT EXISTS (SELECT 1 FROM tras
  */
 export async function currentDigest(space: string, relPath: string): Promise<{ sha256: string; size: number } | undefined> {
   const abs = path.join(storage.getSpaceDir(space), relPath);
-  const stat = await spaceFs.lstat(abs).catch(() => null);
+  const stat = await spaceFs.lstat(abs).catch(unlessRefused(null));
   if (!stat?.isFile()) return undefined;
   const row = await queryOne<{ size: string; mtime: Date; sha256: string | null }>('SELECT size, mtime, sha256 FROM space_files WHERE space_slug = $1 AND path = $2', [space, relPath]);
   const listed = !!row && Number(row.size) === stat.size && new Date(row.mtime).getTime() === stat.mtime.getTime();
@@ -436,7 +437,7 @@ export async function filesForGit(space: string): Promise<{ hold: Set<string>; r
     await Promise.all(
       unhashed.slice(i, i + HASH_AT_ONCE).map(async (file) => {
         const abs = path.join(root, file.path);
-        const stat = await spaceFs.lstat(abs).catch(() => null);
+        const stat = await spaceFs.lstat(abs).catch(unlessRefused(null));
         if (!stat?.isFile()) return;
         file.sha256 = digestOf(await spaceFs.readFile(abs));
         if (stat.size === Number(file.size) && stat.mtime.getTime() === new Date(file.mtime).getTime()) computed.push({ ...file, sha256: file.sha256 });

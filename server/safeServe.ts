@@ -36,6 +36,7 @@
  */
 import type { FileHandle } from 'node:fs/promises';
 import * as spaceFs from './cluster/spaceFs.js';
+import { rethrowRefusal } from './cluster/spaceContext.js';
 
 /** Opening an SVG directly: no script, no network, opaque origin. Images in `<img>` are unaffected. */
 export const SANDBOX_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox";
@@ -242,7 +243,8 @@ export async function serveHeadersForPath(absPath: string, filename: string): Pr
   let handle: FileHandle;
   try {
     handle = await spaceFs.open(absPath, 'r');
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     return null;
   }
   try {

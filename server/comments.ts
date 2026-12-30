@@ -9,6 +9,7 @@
  * ask the same questions the same way.
  */
 import type { User } from '../shared/contracts.js';
+import { rethrowRefusal } from './cluster/spaceContext.js';
 import { COMMENT_LABEL_MAX, type CommentAuthor, type CommentTarget, type CommentThread, type CommentThreadStatus, type PageComment } from '../shared/comments.js';
 import { query, queryOne, withTransaction } from './db/pool.js';
 import * as session from './auth/session.js';
@@ -306,7 +307,8 @@ export async function readBoardScene(pageId: string): Promise<ExcalidrawScene | 
   try {
     const payload = extractScenePayload(await storage.readBoardSvg(pageId));
     return payload ? decodeScenePayload(payload) : undefined;
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     return undefined;
   }
 }
@@ -354,7 +356,8 @@ export async function tableCellTarget(pageId: string, rowId: string, columnId: s
     const { rows, columns } = await tableService.getTableSnapshot(pageId);
     const label = cellLabel(rows, columns, rowId, columnId);
     return label === undefined ? undefined : { kind: 'table_cell', rowId, columnId, label };
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     return undefined;
   }
 }
@@ -364,7 +367,8 @@ export async function liveTableIds(pageId: string): Promise<{ rows: Set<string>;
   try {
     const { rows, columns } = await tableService.getTableSnapshot(pageId);
     return { rows: new Set(rows.map((r) => r.id)), columns: new Set(columns.map((c) => c.id)) };
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     return undefined;
   }
 }

@@ -1,4 +1,5 @@
 import * as path from 'node:path';
+import { rethrowRefusal } from './cluster/spaceContext.js';
 import * as spaceFs from './cluster/spaceFs.js';
 import type { PageAccessGrant, PageAccessGrantRole, PageAccessGroup, PageAccessInfo, SpaceRole, User } from '../shared/contracts.js';
 import type { PageIndexEntry } from './storage.js';
@@ -76,7 +77,10 @@ export async function waitingRestrictionsIn(space: string, dir: string): Promise
   const there = (rel: string): Promise<boolean> =>
     spaceFs.lstat(path.join(root, rel)).then(
       () => true,
-      (err: NodeJS.ErrnoException) => err.code !== 'ENOENT' && err.code !== 'ENOTDIR',
+      (err: NodeJS.ErrnoException) => {
+        rethrowRefusal(err);
+        return err.code !== 'ENOENT' && err.code !== 'ENOTDIR';
+      },
     );
   const ids: string[] = [];
   for (const row of rows) if ((row.path.startsWith(`${dir}/`) && (await there(row.path))) || (row.prefix && (await there(row.prefix)))) ids.push(row.page_id);

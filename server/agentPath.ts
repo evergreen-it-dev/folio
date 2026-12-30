@@ -16,6 +16,7 @@
 
 import * as path from 'node:path';
 import { realpath } from './cluster/spaceFs.js';
+import { unlessRefused } from './cluster/spaceContext.js';
 import { AGENT_FOLDER } from '../shared/contracts.js';
 
 export { AGENT_FOLDER };
@@ -27,10 +28,10 @@ export function isAgentPath(relPath: string): boolean {
 
 /** Does `dir`, or the nearest folder above it that exists, lead through a symbolic link into the space's `.agent`? */
 export async function linksIntoAgentFolder(root: string, dir: string): Promise<boolean> {
-  const agent = await realpath(path.join(root, AGENT_FOLDER)).catch(() => undefined);
+  const agent = await realpath(path.join(root, AGENT_FOLDER)).catch(unlessRefused(undefined));
   if (!agent) return false;
   for (let at = dir; at !== '' && at !== '.'; at = path.posix.dirname(at)) {
-    const real = await realpath(path.join(root, at)).catch(() => undefined);
+    const real = await realpath(path.join(root, at)).catch(unlessRefused(undefined));
     if (real) return real === agent || real.startsWith(agent + path.sep);
   }
   return false;

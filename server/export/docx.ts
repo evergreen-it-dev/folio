@@ -1,5 +1,6 @@
 /** The DOCX of a page: docxDocument.ts builds it in the export thread, the pictures it asks for are read here. */
 import { normalizeFilePath, readFileForExport, type MayReadFile } from '../fileAccess.js';
+import { rethrowRefusal } from '../cluster/spaceContext.js';
 import type { PageIndexEntry } from '../storage.js';
 import type { LoadedImage } from './docxDocument.js';
 import { runExport } from './exportThread.js';
@@ -60,7 +61,8 @@ async function loadImage(ctx: ImageContext, url: string, maxBytes: number): Prom
       }
     }
     // Anything else (AVIF, TIFF, ...) stays null: the caller prints a visible placeholder rather than dropping it.
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     result = null;
   }
 

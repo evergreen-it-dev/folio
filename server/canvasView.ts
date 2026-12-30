@@ -21,6 +21,7 @@
  * Group background images are resolved the same way.
  */
 import type { CanvasDocument, CanvasFileTarget, CanvasNode, CanvasPayload, PageKind } from '../shared/contracts.js';
+import { unlessRefused } from './cluster/spaceContext.js';
 import { CANVAS_EXCERPT_MAX_CHARS } from '../shared/contracts.js';
 import { canvasFileMedia, parseJsonCanvas } from '../shared/canvas/index.js';
 import { query } from './db/pool.js';
@@ -124,7 +125,7 @@ export async function resolveCanvasFiles(
       if (page.kind === 'doc' && excerptsLeft > 0) {
         excerptsLeft--;
         const entry = await storage.getEntry(page.id);
-        if (entry) Object.assign(out, await excerptOf(entry, subpath).catch(() => ({})));
+        if (entry) Object.assign(out, await excerptOf(entry, subpath).catch(unlessRefused({})));
       }
       return out;
     }

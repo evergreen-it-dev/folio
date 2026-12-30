@@ -1,4 +1,5 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
@@ -165,6 +166,54 @@ describe('spawnGit', () => {
     expect(await failure(spawnGit({ cwd: path.join(dir, 'missing'), args: ['status'] }))).toMatchObject({ code: 'ENOENT' });
     expect(await failure(spawnGit({ cwd: dir, args: ['log', 'a\0b'] }))).toMatchObject({ code: 'ERR_INVALID_ARG_VALUE' });
   });
+
+  it.each(['EMFILE', 'ENFILE'])('fails one call when the process is out of file descriptors (%s), and goes on', async (code) => {
+    const uncaught: unknown[] = [];
+    const note = (err: unknown) => uncaught.push(err);
+    process.on('uncaughtException', note);
+    try {
+      const args = ['fetch', 'https://me:pw-in-url@git.example/x'];
+      for (const call of [() => spawnGit({ cwd: dir, args, timeoutMs: 20 }), () => spawnGit({ cwd: dir, args, encoding: 'buffer', timeoutMs: 20, input: 'x', signal: new AbortController().signal })]) {
+        // What Node does then: a child without pipes and without a pid, and on the next tick `error`, then `close`.
+        vi.mocked(spawn).mockImplementationOnce(() => {
+          const child = new EventEmitter();
+          process.nextTick(() => {
+            child.emit('error', Object.assign(new Error(`spawn git ${code}`), { code, syscall: 'spawn git', spawnargs: args }));
+            child.emit('close', code === 'EMFILE' ? -24 : -23, null);
+          });
+          return child as ChildProcess;
+        });
+        const err = await failure(call());
+        expect(err).toMatchObject({ code, killed: false, stderr: '', message: `spawn git ${code}` });
+        expect(JSON.stringify([err, err.stack])).not.toContain('pw-in-url');
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100)); // past the timeout of both
+      expect(uncaught).toEqual([]);
+      const started = performance.now();
+      await git.finishRunningGit(3_000); // neither is waited for
+      expect(performance.now() - started).toBeLessThan(1_000);
+    } finally {
+      process.off('uncaughtException', note);
+    }
+  });
+
+  it.runIf(process.platform === 'linux')('kills at shutdown only what has not ended after SIGTERM', async () => {
+    const leader = () => vi.mocked(spawn).mock.results.at(-1)!.value.pid as number;
+    const obeys = await startedTree(CHILD);
+    const obeysPid = leader();
+    const stubborn = await startedTree('trap "" TERM; sleep 60 & echo $! > PIDS; wait; wait');
+    const stubbornPid = leader();
+    const kill = vi.spyOn(process, 'kill');
+    try {
+      await git.finishRunningGit(0);
+      const sent = (signal: string) => kill.mock.calls.filter((call) => call[1] === signal).map(([pid]) => pid);
+      expect(sent('SIGTERM')).toEqual([-obeysPid, -stubbornPid]);
+      expect(sent('SIGKILL')).toEqual([-stubbornPid]);
+    } finally {
+      kill.mockRestore();
+    }
+    await Promise.all([obeys.ended, stubborn.ended]);
+  }, 15_000);
 
   it('names the space of the repository it runs in', async () => {
     requireSpaceContext(true);

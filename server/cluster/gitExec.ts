@@ -122,7 +122,8 @@ export async function finishRunningGit(waitMs: number): Promise<void> {
   const stopped = [...runningGit.keys()];
   for (const child of stopped) signalGroup(child, 'SIGTERM');
   await exited(1_000);
-  for (const child of stopped) signalGroup(child, 'SIGKILL');
+  // The number of a group that has ended may belong to another process by now.
+  for (const child of stopped) if (runningGit.has(child)) signalGroup(child, 'SIGKILL');
 }
 
 const abortError = (signal: AbortSignal | undefined): Error =>
@@ -156,6 +157,7 @@ export function spawnGit(options: SpawnGitOptions & { encoding?: 'utf8' | 'buffe
     /** Why git was stopped from here; undefined when it ended by itself. */
     let stopped: Error | undefined;
     let settled = false;
+    let timer: NodeJS.Timeout | undefined;
 
     const settle = (code: number | null, signal: NodeJS.Signals | null, startError?: Error): void => {
       if (settled) return;
@@ -174,14 +176,15 @@ export function spawnGit(options: SpawnGitOptions & { encoding?: 'utf8' | 'buffe
       failure.message = withoutCredentials(failure.message, token);
       if (failure.stack) failure.stack = withoutCredentials(failure.stack, token);
       failure.cmd = withoutCredentials(cmd, token);
+      delete (failure as { spawnargs?: unknown }).spawnargs; // Node's copy of the arguments, `cmd` has them
       failure.stderr = stderr;
       reject(failure);
     };
     /** A helper that outlives git may hold the pipes open: they are closed here, or `close` would wait for it. */
     const end = (): void => {
       stopGroup(child);
-      child.stdout.destroy();
-      child.stderr.destroy();
+      child.stdout?.destroy();
+      child.stderr?.destroy();
     };
     const stop = (why: Error): void => {
       if (settled || stopped) return;
@@ -197,7 +200,10 @@ export function spawnGit(options: SpawnGitOptions & { encoding?: 'utf8' | 'buffe
       stop(abortError(options.signal));
       settle(null, null);
     };
-    const timer = setTimeout(() => {
+    child.once('error', (err) => settle(null, null, err));
+    // Out of file descriptors (EMFILE, ENFILE), Node returns a child without pipes; its `error` event follows and says why.
+    if (!child.stdout || !child.stderr || !child.stdin) return;
+    timer = setTimeout(() => {
       // Git has succeeded and only a helper it left behind is still there: that is no failure of the call.
       if (child.exitCode === 0) end();
       else stop(new Error(`Command failed: git ${options.args.join(' ')}\n${Buffer.concat(out.stderr).toString('utf8')}`));
@@ -206,7 +212,6 @@ export function spawnGit(options: SpawnGitOptions & { encoding?: 'utf8' | 'buffe
     child.stdout.on('data', collect('stdout'));
     child.stderr.on('data', collect('stderr'));
     if (options.onStderrChunk) child.stderr.on('data', (chunk: Buffer) => options.onStderrChunk!(chunk.toString('utf8')));
-    child.once('error', (err) => settle(null, null, err));
     child.once('close', (code, signal) => settle(code, signal));
     options.signal?.addEventListener('abort', onAbort, { once: true });
     // A git that exits before it read everything reports why itself; the broken pipe on this side adds nothing.

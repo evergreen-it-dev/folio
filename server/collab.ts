@@ -27,6 +27,7 @@ import * as decoding from 'lib0/decoding';
 import * as encoding from 'lib0/encoding';
 import * as syncProtocol from 'y-protocols/sync';
 import { readRepoTextFile } from './cluster/spaceFs.js';
+import { assertSpaceContextAllowed, rethrowRefusal, unlessRefused } from './cluster/spaceContext.js';
 import { spaceQuery } from './cluster/spaceTx.js';
 import * as storage from './storage.js';
 import * as session from './auth/session.js';
@@ -528,6 +529,7 @@ export async function reapplyUnmerged(docName: string, ydoc: Y.Doc): Promise<boo
     unmergedRooms.delete(docName);
     return true;
   } catch (err) {
+    rethrowRefusal(err);
     // eslint-disable-next-line no-console
     console.error(`[collab] could not apply the merge to the open page ${docName} yet:`, err);
     return false;
@@ -893,6 +895,7 @@ async function spoolState(docName: string, ydoc: Y.Doc, fileHash: string, writte
 async function resumeSpooled(entry: storage.PageIndexEntry): Promise<void> {
   const { id } = entry;
   if (unstoredStates.has(id)) return;
+  assertSpaceContextAllowed(entry.space);
   const spooled = await readSpool(id);
   if (!spooled) return;
   const row = await queryOne<{ room_epoch: string }>('SELECT room_epoch::text AS room_epoch FROM ydoc_state WHERE page_id = $1', [id]);
@@ -902,6 +905,7 @@ async function resumeSpooled(entry: storage.PageIndexEntry): Promise<void> {
     try {
       raw = await readRepoTextFile(entry.absPath);
     } catch (err) {
+      rethrowRefusal(err);
       // eslint-disable-next-line no-console
       console.error(`[collab] could not read the file of ${id}; its room state kept on disk is not used now:`, err);
       return;
@@ -1249,7 +1253,7 @@ export async function persistDoc(docName: string, ydoc: Y.Doc): Promise<boolean>
     const newBody = ydoc.getText('content').toString();
     if (!isRoomSeeded(docName, ydoc)) {
       // Line endings aside: a room never holds "\r", the file of a CRLF (or mixed) page keeps them.
-      const onDisk = normalizeEol(await storage.readFreshDocBody(docName).catch(() => ''));
+      const onDisk = normalizeEol(await storage.readFreshDocBody(docName).catch(unlessRefused('')));
       if (newBody.length < onDisk.length) {
         // eslint-disable-next-line no-console
         console.error(
@@ -2755,6 +2759,7 @@ async function readTableFileState(entry: TableEntry): Promise<{ raw?: string; do
   try {
     raw = await readRepoTextFile(entry.absPath);
   } catch (err) {
+    rethrowRefusal(err);
     return { error: `unreadable file (${String(err)})` };
   }
   const parsed = parseTableFile(raw);
@@ -3900,7 +3905,8 @@ function boardLiveElementCount(svg: string): number | null {
     const payload = extractScenePayload(svg);
     if (!payload) return null;
     return decodeScenePayload(payload).elements.filter((e) => !e.isDeleted).length;
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     return null;
   }
 }
@@ -3990,7 +3996,7 @@ async function persistBoardDoc(docName: string, ydoc: Y.Doc, entry: BoardEntry, 
     }
     return;
   }
-  const onDisk = await storage.readBoardSvg(docName, entryHint).catch(() => '');
+  const onDisk = await storage.readBoardSvg(docName, entryHint).catch(unlessRefused(''));
   if (superseded(docName, ydoc)) return;
   const scene = boardSceneFromYDoc(ydoc);
   const newLiveCount = scene.elements.filter((e) => !e.isDeleted).length;

@@ -41,6 +41,7 @@ import { isSpacePaused, waitForWritableSpace, withSpaceWrite } from './spaceWrit
 import { isAtomicTempName, registerRepoPathMutationObserver } from './atomicWrite.js';
 import * as lateWrite from './cluster/lateWrite.js';
 import * as spaceFs from './cluster/spaceFs.js';
+import { rethrowRefusal, SpaceOwnershipLostError, unlessRefused } from './cluster/spaceContext.js';
 import { mkdirInRepo, readInOwnRepo, removeOrphanTempFile, writeFileAtomic, writeFileAtomicExclusive } from './cluster/spaceFs.js';
 import { spaceQuery, spaceTx } from './cluster/spaceTx.js';
 import { adoptAfterChange, noteOpenPagesGone } from './fileAdoption.js';
@@ -302,7 +303,8 @@ async function pathExists(p: string): Promise<boolean> {
   try {
     await spaceFs.access(p);
     return true;
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     return false;
   }
 }
@@ -313,6 +315,7 @@ async function presence(p: string): Promise<'there' | 'gone' | 'unknown'> {
     await spaceFs.access(p);
     return 'there';
   } catch (err) {
+    rethrowRefusal(err);
     const { code } = err as NodeJS.ErrnoException;
     return code === 'ENOENT' || code === 'ENOTDIR' ? 'gone' : 'unknown';
   }
@@ -1106,7 +1109,7 @@ async function holderFile(holder: { space_slug: string; path: string }): Promise
   const found = await presence(abs);
   if (found !== 'gone') return found;
   if ((await presence(path.join(repo, '.git', 'folio-held'))) === 'unknown') return 'unknown';
-  return git.hasHeldFiles(repo, path.relative(repo, abs).split(path.sep).join('/')).then((held) => (held ? 'there' : 'gone'), () => 'unknown');
+  return git.hasHeldFiles(repo, path.relative(repo, abs).split(path.sep).join('/')).then((held) => (held ? 'there' : 'gone'), unlessRefused('unknown'));
 }
 
 /**
@@ -1176,17 +1179,22 @@ class IdUndecidedError extends Error {
  * it, for its file may have been renamed there and not been scanned yet. Throws IdUndecidedError when that cannot be told.
  */
 async function mayTakeId(id: string, space: string, relPath: string): Promise<boolean> {
-  const holder = await idHolder(id);
-  if (!holder) return !(await leftByEarlierPage(id, space, false));
-  if (holder.space_slug === space && holder.path === relPath) return true;
-  const file = await holderFile(holder);
-  if (file === 'there') return false;
-  if (file === 'unknown') throw new IdUndecidedError(id);
-  if (holder.space_slug === space) return true;
-  if (!(await holderCarriesId(id, holder.space_slug))) return false;
-  const look = await lookFor(id, holder.space_slug, space);
-  if (!look) throw new IdUndecidedError(id);
-  return look === 'gone' && !(await leftByEarlierPage(id, space, false));
+  try {
+    const holder = await idHolder(id);
+    if (!holder) return !(await leftByEarlierPage(id, space, false));
+    if (holder.space_slug === space && holder.path === relPath) return true;
+    const file = await holderFile(holder);
+    if (file === 'there') return false;
+    if (file === 'unknown') throw new IdUndecidedError(id);
+    if (holder.space_slug === space) return true;
+    if (!(await holderCarriesId(id, holder.space_slug))) return false;
+    const look = await lookFor(id, holder.space_slug, space);
+    if (!look) throw new IdUndecidedError(id);
+    return look === 'gone' && !(await leftByEarlierPage(id, space, false));
+  } catch (err) {
+    if (err instanceof SpaceOwnershipLostError && err.space !== space) throw new IdUndecidedError(id);
+    throw err;
+  }
 }
 
 /** Whether the file of the page `id` of `space` has the id in it; one that never had it cannot have brought it elsewhere, nor be found by it. */
@@ -1353,7 +1361,8 @@ async function listDirs(dir: string): Promise<string[]> {
   try {
     const dirents = await spaceFs.readdir(dir, { withFileTypes: true });
     return dirents.filter((d) => d.isDirectory() && !d.name.startsWith('.')).map((d) => d.name);
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     return [];
   }
 }
@@ -1384,7 +1393,8 @@ async function peekTitleFromRoot(dir: string): Promise<string | null> {
       const raw = await spaceFs.readFile(path.join(dir, filename), 'utf8');
       const title = extractH1(matter(raw).content);
       if (title) return title;
-    } catch {
+    } catch (err) {
+      rethrowRefusal(err);
       /* try the next filename */
     }
   }
@@ -1405,7 +1415,7 @@ export async function registerReposOnBoot(onlySlugs?: readonly string[]): Promis
     // Dot-prefixed names (listDirs drops them) are hidden or temp dirs. An empty directory is a leftover reservation (uniqueSpaceSlug), not a space. Any other name registers as it is: a dropped-in folder or Obsidian vault keeps its name.
     if (slug.startsWith('.')) continue;
     const dir = path.join(REPOS_DIR, slug);
-    if ((await spaceFs.readdir(dir).catch(() => [])).length === 0) {
+    if ((await spaceFs.readdir(dir).catch(unlessRefused([]))).length === 0) {
       // eslint-disable-next-line no-console
       console.warn(`[boot] skipped repo "${slug}": the directory is empty or unreadable`);
       continue;
@@ -1484,7 +1494,8 @@ async function refreshRootPathCache(): Promise<void> {
 async function holdsNativeFolioMeta(dirAbs: string): Promise<boolean> {
   try {
     return (await spaceFs.readdir(dirAbs, { withFileTypes: true })).some((e) => e.isFile() && !e.name.startsWith('.') && e.name.endsWith('.folio'));
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     return false;
   }
 }
@@ -1493,7 +1504,8 @@ async function holdsNativeFolioMeta(dirAbs: string): Promise<boolean> {
 async function isObsidianVault(dirAbs: string): Promise<boolean> {
   try {
     return (await spaceFs.stat(path.join(dirAbs, '.obsidian'))).isDirectory();
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     return false;
   }
 }
@@ -1563,7 +1575,8 @@ async function carriedId(abs: string): Promise<string | undefined> {
   if (kind !== 'doc' && kind !== 'table' && kind !== 'form' && kind !== 'board') return undefined;
   try {
     return idInFile(kind, (await readInOwnRepo(abs)).toString('utf8'));
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     return undefined;
   }
 }
@@ -1606,8 +1619,13 @@ async function refusedTwin(entry: PageIndexEntry, stat: { mtime: Date; size: num
   if (!rule && !left) return undefined;
   const settling = settle && rule?.space_slug === entry.space;
   if (!settling && !moved.has(carried) && !left) {
-    const holder = await idHolder(carried);
-    if (holder && (await holderFile(holder)) === 'there') return undefined;
+    try {
+      const holder = await idHolder(carried);
+      if (holder && (await holderFile(holder)) === 'there') return undefined;
+    } catch (err) {
+      if (err instanceof SpaceOwnershipLostError && err.space !== entry.space) throw new IdUndecidedError(carried);
+      throw err;
+    }
   }
   const known = left && (left.last_path === entry.relPath || (left.file_mtime && new Date(left.file_mtime).getTime() === stat.mtime.getTime() && Number(left.file_size) === stat.size));
   const prefix = childPrefixOf({ path: entry.relPath, kind: entry.kind, isIndex: entry.isIndex });
@@ -1634,7 +1652,8 @@ async function indexDocFile(space: string, relPath: string, abs: string, mtime: 
   let raw: string;
   try {
     raw = await spaceFs.readFile(abs, 'utf8');
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     return null;
   }
   // gray-matter THROWS on YAML it can't parse — and hand-written frontmatter
@@ -1729,7 +1748,8 @@ async function indexBoardFile(space: string, relPath: string, abs: string, mtime
   let raw: string;
   try {
     raw = await spaceFs.readFile(abs, 'utf8');
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     return null;
   }
   // `order` is read straight back out of the file's own comment block, so an
@@ -1961,7 +1981,8 @@ async function indexBinaryFile(kind: 'pdf' | 'office' | 'base', space: string, r
   let size: number;
   try {
     size = (await spaceFs.stat(abs)).size;
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     return null;
   }
   const id = await resolveIndexOnlyId(kind, space, relPath, abs, size);
@@ -2020,7 +2041,8 @@ async function indexCanvasFile(space: string, relPath: string, abs: string, mtim
   let size: number;
   try {
     size = (await spaceFs.stat(abs)).size;
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     return null;
   }
   const id = await resolveIndexOnlyId('canvas', space, relPath, abs, size);
@@ -2053,6 +2075,7 @@ async function readCanvasDocument(abs: string, onReadError?: () => void): Promis
   try {
     raw = (await readInOwnRepo(abs)).toString('utf8');
   } catch (err) {
+    rethrowRefusal(err);
     const code = (err as NodeJS.ErrnoException | null)?.code;
     if (typeof code === 'string' && code !== 'ENOENT' && code !== 'ENOTDIR') onReadError?.();
     return undefined;
@@ -2068,7 +2091,8 @@ export async function readCanvasRaw(id: string): Promise<{ text: string } | { er
   let size: number;
   try {
     size = (await spaceFs.stat(entry.absPath)).size;
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     throw notFound('page');
   }
   if (size > CANVAS_MAX_BYTES) {
@@ -2105,7 +2129,7 @@ export async function reindexSidecarProperties(entry: PageIndexEntry, data: Reco
 export async function rewriteCanvasFile(id: string, transform: (raw: string) => string): Promise<boolean> {
   const entry = await requireEntry(id);
   if (entry.kind !== 'canvas') throw badRequest('page is not a canvas');
-  const raw = await spaceFs.readRepoTextFile(entry.absPath).catch(() => null);
+  const raw = await spaceFs.readRepoTextFile(entry.absPath).catch(unlessRefused(null));
   if (raw === null || raw.length > CANVAS_MAX_BYTES) return false;
   const next = transform(raw);
   if (next === raw) return false;
@@ -2115,7 +2139,7 @@ export async function rewriteCanvasFile(id: string, transform: (raw: string) => 
     const fresh = await indexCanvasFile(entry.space, entry.relPath, entry.absPath, stat.mtime);
     if (fresh && !fresh.contentUnread) {
       await upsertPagesIndexRow(fresh, stat.mtime, stat.size);
-      const sidecar = await propsSidecar.readSidecarText(spaceDir(entry.space), entry.relPath).catch(() => null);
+      const sidecar = await propsSidecar.readSidecarText(spaceDir(entry.space), entry.relPath).catch(unlessRefused(null));
       await pageIndex.indexCanvasMeta({ id: fresh.id, space: fresh.space, relPath: fresh.relPath }, fresh.canvasDoc ?? { nodes: [], edges: [] }, propsSidecar.parseSidecar(sidecar).data);
     } else {
       markPageMetaStale(entry.space, entry.id);
@@ -2148,7 +2172,7 @@ function indexBaseFile(space: string, relPath: string, abs: string, mtime: Date)
  * Searchable by its title and the visible text of its entry page.
  */
 async function indexArtifactDir(space: string, relPath: string, abs: string, fingerprint: { mtime: Date; size: number }): Promise<PageIndexEntry | null> {
-  const st = await spaceFs.lstat(abs).catch(() => null);
+  const st = await spaceFs.lstat(abs).catch(unlessRefused(null));
   if (!st?.isDirectory()) return null;
   const id = await resolveIndexOnlyId('artifact', space, relPath, abs, fingerprint.size);
   const existing = await queryOne<{ sort_order: number | null }>('SELECT sort_order FROM pages_index WHERE id = $1', [id]);
@@ -2181,7 +2205,7 @@ function bundleCopyFilter(rootAbs: string): (src: string) => Promise<boolean> {
   return async (src) => {
     if (path.resolve(src) === root) return true;
     if (path.basename(src).startsWith('.')) return false;
-    const st = await spaceFs.lstat(src).catch(() => null);
+    const st = await spaceFs.lstat(src).catch(unlessRefused(null));
     return !!st && !st.isSymbolicLink();
   };
 }
@@ -2272,7 +2296,8 @@ async function indexTableFile(space: string, relPath: string, abs: string, mtime
   let raw: string;
   try {
     raw = await spaceFs.readFile(abs, 'utf8');
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     return null;
   }
 
@@ -2371,7 +2396,8 @@ async function indexFormFile(space: string, relPath: string, abs: string, mtime:
   let raw: string;
   try {
     raw = await spaceFs.readFile(abs, 'utf8');
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     return null;
   }
 
@@ -2531,7 +2557,7 @@ export async function scanPaths(space: string, scope: ScanScope): Promise<ScanSt
       return await scanSpaceImpl(space, undefined, undefined, scope);
     } catch (err) {
       if (err instanceof ScanScopeRefused) return scanSpace(space);
-      if (isConnectionFailure(err)) throw err;
+      if (isConnectionFailure(err) || err instanceof SpaceOwnershipLostError) throw err;
       // eslint-disable-next-line no-console
       console.error(`[scan] ${space}: scoped scan failed, scanning the whole space:`, err);
       return scanSpace(space);
@@ -2685,17 +2711,18 @@ async function scanSpaceBody(space: string, scanGen: number, hadOtherActive: boo
     const code = (err as NodeJS.ErrnoException | null)?.code;
     return code === 'ENOENT' || code === 'ENOTDIR';
   };
+  const isOwnSpaceRefusal = (err: unknown): boolean => err instanceof SpaceOwnershipLostError && err.space === space;
   const sidecars = scope
     ? new Map<string, string>()
     : await propsSidecar.listSidecars(root, () => { scanIncomplete = true; }).catch((err) => {
-        if (isConnectionFailure(err)) throw err;
+        if (isConnectionFailure(err) || isOwnSpaceRefusal(err)) throw err;
         scanIncomplete = true;
         return new Map<string, string>();
       });
   const sidecarTextOf = async (relPath: string): Promise<string | null> =>
     scope
       ? await propsSidecar.readSidecarText(root, relPath, () => { scanIncomplete = true; }).catch((err) => {
-          if (isConnectionFailure(err)) throw err;
+          if (isConnectionFailure(err) || isOwnSpaceRefusal(err)) throw err;
           scanIncomplete = true;
           return null;
         })
@@ -2708,6 +2735,7 @@ async function scanSpaceBody(space: string, scanGen: number, hadOtherActive: boo
     try {
       st = await spaceFs.lstat(abs);
     } catch (err) {
+      rethrowRefusal(err);
       if (!isMissingFsErr(err)) scanIncomplete = true;
       return;
     }
@@ -2716,7 +2744,7 @@ async function scanSpaceBody(space: string, scanGen: number, hadOtherActive: boo
 
   if (onProgress && !scope) {
     async function count(absDir: string, isRoot: boolean): Promise<void> {
-      const dirents = await spaceFs.readdir(absDir, { withFileTypes: true }).catch(() => []);
+      const dirents = await spaceFs.readdir(absDir, { withFileTypes: true }).catch(unlessRefused([]));
       for (const dirent of dirents) {
         // `.agent/` at the space's CONTENT ROOT is the one dotfile exception
         // (owner spec, 21.09.2026) — see the matching comment in walk() below.
@@ -2783,6 +2811,7 @@ async function scanSpaceBody(space: string, scanGen: number, hadOtherActive: boo
     try {
       stat = await spaceFs.stat(abs);
     } catch (err) {
+      rethrowRefusal(err);
       if (!isMissingFsErr(err)) scanIncomplete = true;
       return;
     }
@@ -2860,7 +2889,7 @@ async function scanSpaceBody(space: string, scanGen: number, hadOtherActive: boo
         let indexedStat = stat;
         if (mark.rewritten) {
           idsStamped++;
-          indexedStat = (await spaceFs.stat(abs).catch(() => null)) ?? stat;
+          indexedStat = (await spaceFs.stat(abs).catch(unlessRefused(null))) ?? stat;
         }
         await upsertPagesIndexRow(entry, entry.contentUnread ? null : indexedStat.mtime, indexedStat.size, give, ruled.get(entry.id), { ruled: give !== undefined || scope?.ruled?.has(entry.id), byFolio: claimed === entry.id });
         if (ruled.has(entry.id) && ruled.get(entry.id)!.path !== entry.relPath) movedRuled.add(entry.id);
@@ -2874,6 +2903,7 @@ async function scanSpaceBody(space: string, scanGen: number, hadOtherActive: boo
         if (!mark.rewritten) await lateWrite.recordExternalFileGeneration(abs).catch(() => undefined);
       }
     } catch (err) {
+      if (isOwnSpaceRefusal(err)) throw err;
       failedFiles++;
       lastFailure = err;
       // eslint-disable-next-line no-console
@@ -2916,6 +2946,7 @@ async function scanSpaceBody(space: string, scanGen: number, hadOtherActive: boo
     try {
       st = await spaceFs.lstat(abs);
     } catch (err) {
+      rethrowRefusal(err);
       if (!isMissingFsErr(err)) scanIncomplete = true;
       return;
     }
@@ -2956,6 +2987,7 @@ async function scanSpaceBody(space: string, scanGen: number, hadOtherActive: boo
         if (give) appliedRules.add(give);
       }
     } catch (err) {
+      if (isOwnSpaceRefusal(err)) throw err;
       failedFiles++;
       lastFailure = err;
       // eslint-disable-next-line no-console
@@ -2990,6 +3022,7 @@ async function scanSpaceBody(space: string, scanGen: number, hadOtherActive: boo
     try {
       dirents = await spaceFs.readdir(absDir, { withFileTypes: true });
     } catch (err) {
+      rethrowRefusal(err);
       if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT' || relDir !== '') scanIncomplete = true;
       return;
     }
@@ -3056,7 +3089,7 @@ async function scanSpaceBody(space: string, scanGen: number, hadOtherActive: boo
         await visitArtifactDir(abs, rel);
         continue;
       }
-      const dirNames = await spaceFs.readdir(path.dirname(abs)).catch(() => [] as string[]);
+      const dirNames = await spaceFs.readdir(path.dirname(abs)).catch(unlessRefused([] as string[]));
       await visitPageFile(abs, rel, path.basename(rel), dirNames.includes('index.md') || dirNames.includes('index.mdx'), 'pages');
     }
     for (const dir of scope.dirs ?? []) {
@@ -3138,7 +3171,7 @@ async function scanSpaceBody(space: string, scanGen: number, hadOtherActive: boo
     if (filePaths.length > 0) touched.linksDirty = true;
   } catch (err) {
     recordStaleLinksSpace(space);
-    if (isConnectionFailure(err)) throw err;
+    if (isConnectionFailure(err) || isOwnSpaceRefusal(err)) throw err;
     scanIncomplete = true;
     // eslint-disable-next-line no-console
     console.error(`[scan] ${space}: could not update the files index:`, err);
@@ -3169,7 +3202,7 @@ async function scanSpaceBody(space: string, scanGen: number, hadOtherActive: boo
         pendingMeta.push({ id: row.id, relPath: row.path, body: '', frontmatter: data, canvas });
       }
     } catch (err) {
-      if (isConnectionFailure(err)) throw err;
+      if (isConnectionFailure(err) || isOwnSpaceRefusal(err)) throw err;
       scanIncomplete = true;
       // eslint-disable-next-line no-console
       console.error(`[scan] ${space}: could not compare the property sidecars:`, err);
@@ -4017,7 +4050,7 @@ async function defaultDocExt(space: string, parentPath: string): Promise<'.md' |
   const root = spaceDir(space);
   let dir = parentPath;
   for (;;) {
-    const names = await spaceFs.readdir(path.join(root, dir)).catch(() => [] as string[]);
+    const names = await spaceFs.readdir(path.join(root, dir)).catch(unlessRefused([] as string[]));
     let mdx = 0;
     let md = 0;
     for (const name of names) {
@@ -4562,6 +4595,7 @@ async function discardSpaceReservation(slug: string, cause?: unknown): Promise<v
     console.error(`[spaces] could not remove the git token of failed creation "${slug}":`, err);
   });
   await spaceFs.rm(repoDir(slug), { recursive: true, force: true }).catch((err) => {
+    rethrowRefusal(err);
     // eslint-disable-next-line no-console
     console.error(`[spaces] could not remove the directory of failed creation "${slug}":`, err);
   });
@@ -5068,7 +5102,8 @@ export async function patchEntryContent(entry: PageIndexEntry, newBody: string):
 async function readFrontmatterData(abs: string): Promise<Record<string, unknown>> {
   try {
     return matter(await spaceFs.readRepoTextFile(abs)).data as Record<string, unknown>;
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     return {};
   }
 }
@@ -6090,7 +6125,7 @@ async function scanMoved(space: string, left: boolean, moves: ReadonlyArray<read
   for (const [from, to] of moves) {
     const isDir = (await isDirectory(to)) && !isArtifactDirName(path.basename(to));
     (isDir ? scope.dirs : scope.files).push(rel(to));
-    if (isDir) await query('DELETE FROM space_files WHERE space_slug = $1 AND starts_with(path, $2)', [space, `${rel(from)}/`]);
+    if (isDir) await spaceQuery(space, 'DELETE FROM space_files WHERE space_slug = $1 AND starts_with(path, $2)', [space, `${rel(from)}/`]);
   }
   await scanPaths(space, scope);
 }
@@ -6297,7 +6332,8 @@ async function isSameFile(a: string, b: string): Promise<boolean> {
   try {
     const [sa, sb] = await Promise.all([spaceFs.stat(a), spaceFs.stat(b)]);
     return sa.ino === sb.ino && sa.dev === sb.dev;
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     return false;
   }
 }
@@ -6305,7 +6341,8 @@ async function isSameFile(a: string, b: string): Promise<boolean> {
 async function isDirectory(abs: string): Promise<boolean> {
   try {
     return (await spaceFs.stat(abs)).isDirectory();
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     return false;
   }
 }
@@ -6597,7 +6634,10 @@ async function sweepCopyRules(space: string): Promise<void> {
     // Only a confirmed absence: an unreadable path keeps its rule.
     const absent = await spaceFs.lstat(path.join(spaceDir(space), row.last_path)).then(
       () => false,
-      (err: NodeJS.ErrnoException) => err.code === 'ENOENT' || err.code === 'ENOTDIR',
+      (err: NodeJS.ErrnoException) => {
+        rethrowRefusal(err);
+        return err.code === 'ENOENT' || err.code === 'ENOTDIR';
+      },
     );
     if (settled && absent) gone.push(row.page_id);
   }
@@ -6996,7 +7036,7 @@ async function filesInCopy(fromSpace: string, srcDirAbs: string, toSpace: string
   const copied: CopiedFile[] = [];
   for (const row of rows) {
     const to = `${toDir ? `${toDir}/` : ''}${row.path.slice(fromDir ? fromDir.length + 1 : 0)}`;
-    if (await spaceFs.stat(path.join(spaceDir(toSpace), to)).then((s) => s.isFile(), () => false)) copied.push({ from: row.path, to });
+    if (await spaceFs.stat(path.join(spaceDir(toSpace), to)).then((s) => s.isFile(), unlessRefused(false))) copied.push({ from: row.path, to });
   }
   return copied;
 }
@@ -7841,8 +7881,8 @@ export async function deletePage(id: string, deletedBy: string | null, assertMay
     // disk or DB.
     const root = spaceDir(space);
     const props = [
-      ...(await propsSidecar.sidecarsUnder(root, relFromSpace, entry.isIndex).catch(() => new Map<string, string>())),
-      ...(childDirRelPath ? await propsSidecar.sidecarsUnder(root, childDirRelPath, true).catch(() => new Map<string, string>()) : []),
+      ...(await propsSidecar.sidecarsUnder(root, relFromSpace, entry.isIndex).catch(unlessRefused(new Map<string, string>()))),
+      ...(childDirRelPath ? await propsSidecar.sidecarsUnder(root, childDirRelPath, true).catch(unlessRefused(new Map<string, string>())) : []),
     ].map(([p, content]) => ({ path: p, content }));
     const record: TrashRecord = {
       spaceSlug: space,
@@ -7971,6 +8011,7 @@ export async function deleteSpace(space: string, deletedBy: string | null = null
       try {
         await spaceFs.renameRepoPath(destAbs, repoAbs);
       } catch (backErr) {
+        rethrowRefusal(backErr);
         // eslint-disable-next-line no-console
         console.error(`[trash] could not move ${destAbs} back to ${repoAbs} after losing the database connection; keeping trash row ${trashId}:`, backErr);
         throw err;
@@ -8022,6 +8063,7 @@ export async function deleteSpace(space: string, deletedBy: string | null = null
         try {
           await spaceFs.renameRepoPath(destAbs, repoAbs);
         } catch (backErr) {
+          rethrowRefusal(backErr);
           // eslint-disable-next-line no-console
           console.error(`[trash] could not move ${destAbs} back to ${repoAbs} after a failed space deletion; keeping trash row ${trashId}:`, backErr);
           throw err;

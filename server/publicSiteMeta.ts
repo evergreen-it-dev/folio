@@ -17,12 +17,13 @@
  *
  * Per-page SEO fields come from the page's own front matter, read at render
  * time (pages_index has no description) and cached by mtime: `title`,
- * `description`, `image` / `cover`, `unlisted`. Never throws: any failure
- * leaves the caller with the plain shell.
+ * `description`, `image` / `cover`, `unlisted`. Ordinary read failures leave
+ * the caller with the plain shell; `SpaceOwnershipLostError` still propagates.
  */
 import path from 'node:path';
 import * as yamlModule from 'js-yaml';
 import * as spaceFs from './cluster/spaceFs.js';
+import { rethrowRefusal, unlessRefused } from './cluster/spaceContext.js';
 import { readRepoTextFile } from './cluster/spaceFs.js';
 import { PUBLIC_SITE_PATH_PREFIX } from '../shared/contracts.js';
 import { loadYaml } from '../shared/yamlLimits.js';
@@ -104,7 +105,8 @@ export async function pageSeoFields(entry: Pick<PageIndexEntry, 'absPath' | 'kin
     if (fmCache.size >= FM_CACHE_MAX) fmCache.clear();
     fmCache.set(entry.absPath, { mtimeMs: st.mtimeMs, size: st.size, value });
     return value;
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     return { unlisted: false };
   }
 }
@@ -171,7 +173,7 @@ export async function resolvePublicSiteHead(hostname: string | undefined, pathna
       rest = m[2] ?? '';
     }
     const route = routeOf(rest, hostMode);
-    const site = await readSiteSettings(record.slug).catch(() => ({}) as Awaited<ReturnType<typeof readSiteSettings>>);
+    const site = await readSiteSettings(record.slug).catch(unlessRefused({} as Awaited<ReturnType<typeof readSiteSettings>>));
     const siteTitle = site.title?.trim() || record.name;
     const base = canonicalSiteBase(record, requestOrigin);
     const origin = new URL(base).origin;
@@ -180,7 +182,7 @@ export async function resolvePublicSiteHead(hostname: string | undefined, pathna
 
     const assetAbs = async (name: string | undefined): Promise<string | undefined> => {
       if (!name) return undefined;
-      const st = await statSiteAsset(record!.slug, name).catch(() => null);
+      const st = await statSiteAsset(record!.slug, name).catch(unlessRefused(null));
       return st ? siteAssetUrl(record!.slug, name, st.version) : undefined;
     };
     const favicon = await assetAbs(site.favicon);
@@ -233,7 +235,8 @@ export async function resolvePublicSiteHead(hostname: string | undefined, pathna
         : {}),
     };
     return { site: { slug: record.slug, name: record.name, hostMode, seo }, status };
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     return undefined;
   }
 }

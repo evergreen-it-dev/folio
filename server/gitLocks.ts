@@ -18,6 +18,7 @@ import { randomUUID } from 'node:crypto';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
 import * as spaceFs from './cluster/spaceFs.js';
+import { rethrowRefusal, unlessRefused } from './cluster/spaceContext.js';
 import * as cluster from './cluster/index.js';
 import { runGit } from './cluster/gitExec.js';
 import { isRedisReady, withGitSpaceLock } from './db/redis.js';
@@ -72,7 +73,7 @@ interface GitDirs {
   shared: string | null;
 }
 
-const real = (p: string): Promise<string> => spaceFs.realpath(p).catch(() => path.resolve(p));
+const real = (p: string): Promise<string> => spaceFs.realpath(p).catch(unlessRefused(path.resolve(p)));
 
 /** Null: no repository here, or a `.git` that cannot be shown to belong to this folder. */
 async function gitDirsOf(space: string, dir: string): Promise<GitDirs | null> {
@@ -92,7 +93,7 @@ async function gitDirsOf(space: string, dir: string): Promise<GitDirs | null> {
   const target = /^gitdir: (.+)$/m.exec(await spaceFs.readFile(dotGit, 'utf8'))?.[1]?.trim();
   if (!target) return leftAlone('.git is not a gitdir pointer');
   const own = path.resolve(dir, target);
-  const read = (name: string) => spaceFs.readFile(path.join(own, name), 'utf8').then((s) => s.trim(), () => null);
+  const read = (name: string) => spaceFs.readFile(path.join(own, name), 'utf8').then((s) => s.trim(), unlessRefused(null));
   const commondir = await read('commondir');
   if (commondir !== null) {
     // A linked worktree: `gitdir` inside points back at the `.git` file that may use it.
@@ -101,7 +102,7 @@ async function gitDirsOf(space: string, dir: string): Promise<GitDirs | null> {
     return { own, shared: path.resolve(own, commondir) };
   }
   // A submodule or separate git dir: its config names the work tree it serves.
-  const worktree = await runGit(dir, ['config', '--file', path.join(own, 'config'), '--get', 'core.worktree']).then((s) => s.trim(), () => '');
+  const worktree = await runGit(dir, ['config', '--file', path.join(own, 'config'), '--get', 'core.worktree']).then((s) => s.trim(), unlessRefused(''));
   if (!worktree || (await real(path.resolve(own, worktree))) !== (await real(dir))) return leftAlone(`${own} does not name this folder as its work tree`);
   return { own, shared: null };
 }
@@ -163,7 +164,7 @@ async function gitProcessIn(dirs: readonly string[], ignore: (argv: readonly str
     if (process.platform === 'linux') {
       for (const pid of await spaceFs.readdir('/proc')) {
         if (!/^\d+$/.test(pid)) continue;
-        const comm = await spaceFs.readFile(`/proc/${pid}/comm`, 'utf8').catch(() => '');
+        const comm = await spaceFs.readFile(`/proc/${pid}/comm`, 'utf8').catch(unlessRefused(''));
         if (!isGitCommand(comm)) continue;
         try {
           const command = (await spaceFs.readFile(`/proc/${pid}/cmdline`, 'utf8')).split('\0');
@@ -196,7 +197,8 @@ async function gitProcessIn(dirs: readonly string[], ignore: (argv: readonly str
         if (inside(cwd) || (await pointsInside(cwd, command.slice(1)))) return 'running';
       }
     }
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     return 'unknown';
   }
   return unknown ? 'unknown' : 'none';
@@ -218,7 +220,7 @@ const ageText = (ms: number): string => {
   return s < 120 ? `${s}s` : s < 7200 ? `${Math.round(s / 60)}m` : `${Math.round(s / 3600)}h`;
 };
 
-const present = (p: string): Promise<boolean> => spaceFs.lstat(p).then(() => true, () => false);
+const present = (p: string): Promise<boolean> => spaceFs.lstat(p).then(() => true, unlessRefused(false));
 
 /** Not searched for locks; `worktrees` and `modules` hold those of other work trees. */
 const OTHER_LOCKS = ['objects', 'folio-stale-locks', 'folio-held', 'folio-quarantine', 'worktrees', 'modules', 'lfs'];
@@ -228,7 +230,8 @@ const mayWrite = (): boolean => !cluster.isClusterMode() || cluster.getHeldLease
 /**
  * Moves the abandoned lock files of one space aside, then finishes what the killed git left half done, without
  * resetting or checking out anything: uncommitted edits stay in the work tree for the next ordinary commit. The
- * caller holds the space's git lock. Returns the locks moved (paths inside the git dir). Never throws.
+ * caller holds the space's git lock. Returns the locks moved (paths inside the git dir). Never throws for ordinary
+ * errors (logs and returns); SpaceOwnershipLostError propagates.
  */
 export async function releaseStaleLocks(space: string, dir: string = path.join(REPOS_DIR, space)): Promise<string[]> {
   const moved: string[] = [];
@@ -247,7 +250,7 @@ export async function releaseStaleLocks(space: string, dir: string = path.join(R
     const now = await volumeNow(gitDir);
     const old: { lock: string; rel: string; age: number; mtime: number }[] = [];
     for (const lock of locks) {
-      const st = await spaceFs.lstat(lock).catch(() => null);
+      const st = await spaceFs.lstat(lock).catch(unlessRefused(null));
       if (!st) continue;
       const rel = path.relative(gitDir, lock);
       const age = now - st.mtimeMs;
@@ -269,13 +272,14 @@ export async function releaseStaleLocks(space: string, dir: string = path.join(R
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     for (const { lock, rel, age, mtime } of old) {
       // Re-read: another git may have replaced it since.
-      if (!mayWrite() || (await spaceFs.lstat(lock).then((s) => s.mtimeMs, () => null)) !== mtime) continue;
+      if (!mayWrite() || (await spaceFs.lstat(lock).then((s) => s.mtimeMs, unlessRefused(null))) !== mtime) continue;
       if (!(await quarantineLock(gitDir, lock, stamp))) continue;
       moved.push(rel);
       warn(`removed abandoned lock ${rel}, ${ageText(age)} old (kept in folio-stale-locks)`);
     }
     if (moved.length > 0 && mayWrite()) await settleInterrupted(space, dir, gitDir, warn);
   } catch (err) {
+    rethrowRefusal(err);
     // eslint-disable-next-line no-console
     console.error(`[git-locks] ${space}: could not check or repair the repository:`, err);
   }
@@ -290,9 +294,10 @@ export async function runningGitLock(dir: string): Promise<string | undefined> {
   try {
     ({ mtimeMs } = await spaceFs.lstat(lock));
   } catch (err) {
+    rethrowRefusal(err);
     return ['ENOENT', 'ENOTDIR'].includes((err as NodeJS.ErrnoException).code ?? '') ? undefined : lock;
   }
-  const now = await volumeNow(gitDir).catch(() => undefined);
+  const now = await volumeNow(gitDir).catch(unlessRefused(undefined));
   return now !== undefined && now - mtimeMs >= STALE_LOCK_AGE_MS ? undefined : lock;
 }
 
@@ -379,6 +384,7 @@ export async function recoverInterruptedMerge(space: string, dir: string, { forc
     else failedRecoveries.delete(dir);
     return merge;
   } catch (err) {
+    rethrowRefusal(err);
     check();
     // eslint-disable-next-line no-console
     console.error(`[git-locks] ${space}: an interrupted merge could not be settled:`, err);

@@ -33,6 +33,7 @@
  */
 import path from 'node:path';
 import * as spaceFs from './cluster/spaceFs.js';
+import { rethrowRefusal } from './cluster/spaceContext.js';
 import { propertyTypeSchema, type PropertyType, type SpacePropertyTypesResponse } from '../shared/contracts.js';
 import { sqlParam, visiblePagesSql, type PageViewer } from './accessSql.js';
 import { query } from './db/pool.js';
@@ -87,7 +88,8 @@ async function readObsidianTypes(space: string): Promise<string | null> {
     const st = await spaceFs.lstat(abs);
     if (!st.isFile() || st.size > TYPES_FILE_MAX_BYTES) return null;
     return await spaceFs.readFile(abs, 'utf8');
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     return null;
   }
 }

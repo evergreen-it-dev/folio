@@ -1550,7 +1550,12 @@ PostgreSQL, not in Git.
   their space to `assertPathAllowed` before each call. No mode checks that name
   yet (`requireSpaceContext` in `spaceContext.ts` turns the check on), so today
   the functions do what `node:fs`, `atomicWrite.ts`, `repoBoundary.ts` and
-  `lateWrite.ts` did. `spaceFsGuard.test.ts` fails on a file that goes around it.
+  `lateWrite.ts` did. `spaceFsGuard.test.ts` fails on a file that goes around it
+  or on a direct `spaceFs` / `gitExec` call handled blindly without inspecting
+  the error beyond `console.*` (see `blindHandlers` in `spaceFsGuard.test.ts`
+  for the exact AST rules, including its no-op `.catch`/`.then` cleanup
+  exemption; use `rethrowRefusal` or `unlessRefused` from
+  `server/cluster/spaceContext.ts`).
   It does not see the one exception: `/files/:space/*` answers with
   `reply.sendFile` (`server/fileAccess.ts`), so `@fastify/static` opens the file
   itself, after `spaceFs.realpath` and `spaceFs.open` have named the space.
@@ -1571,18 +1576,24 @@ PostgreSQL, not in Git.
   outside. Await what the callback starts: a query after the end throws
   `SpaceTxClosedError`. A failed query undoes the transaction even when its error
   is caught, and `spaceTx` then throws; wrap one that may fail in `withTransaction`.
-- A page id moves to another space only while the row of its holder is locked
-  (`upsertPagesIndexRow`): the look for the holder's file and the takeover are one
-  transaction, so of two spaces that claim the id the second is refused.
+- A page id moves to another space only when its `pages_index` row is still at
+  the `(space_slug, path)` checked before `mayTakeId` (`upsertPagesIndexRow`),
+  so of two spaces that claim the id at once the second is refused and a space
+  that finds its own renamed file keeps the id.
 - A save whose file was written and whose index update failed is a
   `FileWrittenError`, a 500. `errorHandler.ts` answers with 503 and `Retry-After`
   only when the cause is a `SpaceOwnershipLostError`, never for another 503.
+  `SpaceOwnershipLostError` returns a neutral 503 message without the space
+  slug; `server/errorHandler.ts` logs `space` and `detail` server-side.
 - Cluster mode: a file under `data/repos` changes only through
   `writeFileAtomic` or `renameRepoPath`, `copyRepoPath`, `removeRepoPath` and
   `replaceRepoDir` (`lateWrite.ts`, called through `spaceFs.ts`);
   `server/cluster/repoWriteGuard.test.ts` fails on a new raw call. Readers of a
   repo file a stale write could have replaced use `readRepoTextFile` /
-  `readRepoBytes`, and commits go through `lateWrite.commitAllVerified`.
+  `readRepoBytes`, and commits go through `lateWrite.commitAllVerified`. After a
+  fence (`cluster.getHeldLease()` is null), `server/git.ts` does not run
+  `git diff` / `git merge --abort` or move `.git/folio-held` files on a stopped
+  merge.
   Nothing a pod does without the lease touches `data/`, `ydoc_state` or an
   `ai_runs` row of another pod; a standby only renews its own `cluster_pods`
   row. The sweeper never deletes under `data/repos` and never time-prunes

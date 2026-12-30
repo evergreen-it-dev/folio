@@ -36,6 +36,7 @@ import { gfm } from 'turndown-plugin-gfm';
 import { JSDOM, type DomAttr, type DomDocument, type DomElement, type DomNode, type DomTableElement } from 'jsdom';
 import { ulid } from 'ulidx';
 import * as spaceFs from './cluster/spaceFs.js';
+import { rethrowRefusal } from './cluster/spaceContext.js';
 import { mkdirInRepo, writeFileAtomic } from './cluster/spaceFs.js';
 import { matter } from '../shared/frontMatter.js';
 import { confluenceTargetSpaceModeSchema, type ConfluenceSource, type ImportJob, type User } from '../shared/contracts.js';
@@ -2742,7 +2743,8 @@ export async function chooseRootBaseDir(
     try {
       await spaceFs.stat(path.join(spaceDir, rel));
       return true;
-    } catch {
+    } catch (err) {
+      rethrowRefusal(err);
       return false;
     }
   };

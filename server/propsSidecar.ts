@@ -23,7 +23,7 @@
  * (the scan skips dot folders).
  */
 import path from 'node:path';
-import { SpaceOwnershipLostError } from './cluster/spaceContext.js';
+import { rethrowRefusal, unlessRefused } from './cluster/spaceContext.js';
 import * as spaceFs from './cluster/spaceFs.js';
 import { readRepoTextFile, removeRepoPath, repairIfStaleLateWrite, writeFileAtomic } from './cluster/spaceFs.js';
 import type { PageKind } from '../shared/contracts.js';
@@ -75,6 +75,7 @@ async function dirsAreSafe(contentRoot: string, relDir: string, onReadError?: ()
   try {
     await assertInsideOwnRepo(path.join(contentRoot, relDir));
   } catch (err) {
+    rethrowRefusal(err);
     if (!(err instanceof HttpError)) onReadError?.();
     return false;
   }
@@ -86,7 +87,7 @@ async function dirsAreSafe(contentRoot: string, relDir: string, onReadError?: ()
       if (st.isSymbolicLink() || !st.isDirectory()) return false;
     } catch (err) {
       if (isMissingFsErr(err)) return true;
-      if (err instanceof SpaceOwnershipLostError) throw err; // the client asks again; "no properties" would be a wrong answer
+      rethrowRefusal(err); // the client asks again; "no properties" would be a wrong answer
       onReadError?.();
       return false;
     }
@@ -179,7 +180,8 @@ async function pruneEmptyDirs(contentRoot: string, relDir: string): Promise<void
   while (dir.startsWith(`${SIDECAR_DIR}/`)) {
     try {
       await spaceFs.rmdir(absOf(contentRoot, dir));
-    } catch {
+    } catch (err) {
+      rethrowRefusal(err);
       return; // not empty (or gone): stop
     }
     dir = path.posix.dirname(dir);
@@ -192,13 +194,13 @@ export async function putSidecarText(contentRoot: string, pageRelPath: string, t
   const rel = sidecarRelPath(pageRelPath);
   const abs = absOf(contentRoot, rel);
   if (text === null || text === '') {
-    const st = await spaceFs.lstat(abs).catch(() => null);
+    const st = await spaceFs.lstat(abs).catch(unlessRefused(null));
     if (st && (st.isFile() || st.isSymbolicLink())) await removeRepoPath(abs);
     await pruneEmptyDirs(contentRoot, path.posix.dirname(rel));
     return rel;
   }
   await ensureSidecarDirs(contentRoot, path.posix.dirname(rel));
-  const st = await spaceFs.lstat(abs).catch(() => null);
+  const st = await spaceFs.lstat(abs).catch(unlessRefused(null));
   if (st?.isSymbolicLink()) await removeRepoPath(abs);
   await writeFileAtomic(abs, text);
   return rel;
@@ -214,6 +216,7 @@ export async function listSidecars(contentRoot: string, onReadError?: () => void
     try {
       dirents = await spaceFs.readdir(absDir, { withFileTypes: true });
     } catch (err) {
+      rethrowRefusal(err);
       if (!isMissingFsErr(err)) onReadError?.();
       return;
     }
@@ -233,6 +236,7 @@ export async function listSidecars(contentRoot: string, onReadError?: () => void
       try {
         st = await spaceFs.lstat(abs);
       } catch (err) {
+        rethrowRefusal(err);
         if (!isMissingFsErr(err)) onReadError?.();
         continue;
       }

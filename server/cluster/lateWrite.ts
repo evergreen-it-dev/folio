@@ -21,6 +21,7 @@ import { badRequest, pageSaving } from '../errors.js';
 import * as cluster from './index.js';
 import type { HeldLease } from './index.js';
 import { gitOk, runGit, runGitBytes } from './gitExec.js';
+import { rethrowRefusal, unlessRefused } from './spaceContext.js';
 
 /** Covers every Markdown doc, table, board, form, canvas, base and sidecar; larger files are tracked by hash only. */
 export const MAX_LOSSLESS_GENERATION_BYTES = 4 * 1024 * 1024;
@@ -712,7 +713,8 @@ async function restoreBytes(loc: RepoLoc, expectedHash: string): Promise<Buffer 
     // HEAD may predate an accepted but uncommitted generation.
     const bytes = await runGitBytes(path.join(REPOS_DIR, loc.spaceSlug), ['show', `HEAD:${loc.relPath}`]);
     return sha256Hex(bytes) === expectedHash ? bytes : null;
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     return null;
   }
 }
@@ -1088,7 +1090,8 @@ async function staleBlobSet(space: string, term: bigint): Promise<StaleSet> {
 async function blobSha(dir: string, rev: string, relPath: string): Promise<string | null> {
   try {
     return sha256Hex(await runGitBytes(dir, ['cat-file', 'blob', `${rev}:${relPath}`]));
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     return null;
   }
 }
@@ -1108,7 +1111,7 @@ async function commitContaminated(dir: string, sha: string, stale: StaleSet): Pr
 /** Any commit reachable from HEAD that holds a stale blob at its path (local-only spaces, before pruning). */
 async function historyContaminated(dir: string, stale: StaleSet): Promise<boolean> {
   for (const [p, hashes] of stale) {
-    const shas = (await runGit(dir, ['rev-list', 'HEAD', '--', p]).catch(() => '')).split('\n').filter(Boolean);
+    const shas = (await runGit(dir, ['rev-list', 'HEAD', '--', p]).catch(unlessRefused(''))).split('\n').filter(Boolean);
     for (const sha of shas) {
       const h = await blobSha(dir, sha, p);
       if (hashes.has(h ?? '')) return true;
@@ -1118,13 +1121,13 @@ async function historyContaminated(dir: string, stale: StaleSet): Promise<boolea
 }
 
 async function hasOrigin(dir: string): Promise<boolean> {
-  return (await runGit(dir, ['remote']).catch(() => '')).split('\n').some((l) => l.trim() === 'origin');
+  return (await runGit(dir, ['remote']).catch(unlessRefused(''))).split('\n').some((l) => l.trim() === 'origin');
 }
 
 async function headSha(dir: string): Promise<string | null> {
   return runGit(dir, ['rev-parse', '--verify', '-q', 'HEAD']).then(
     (s) => s.trim() || null,
-    () => null,
+    unlessRefused(null),
   );
 }
 

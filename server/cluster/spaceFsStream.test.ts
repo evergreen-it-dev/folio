@@ -2,8 +2,13 @@ import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import type { User } from '../../shared/contracts.js';
+import * as git from '../git.js';
+import * as gitSync from '../gitSync.js';
 import { putSidecarText, readSidecarText } from '../propsSidecar.js';
 import { REPOS_DIR } from '../reposDir.js';
+import * as spaceAppearance from '../spaceAppearance.js';
+import * as storage from '../storage.js';
 import { parseClusterConfig } from './config.js';
 import * as cluster from './index.js';
 import { requireSpaceContext, runWithSpaceContext, SpaceOwnershipLostError } from './spaceContext.js';
@@ -63,7 +68,6 @@ describe('spaceFs', () => {
     await expect(spaceFs.readRepoTextFile(at('link/hostname'))).rejects.toMatchObject({ status: 400 });
     await expect(spaceFs.writeFileAtomic(at('link/x'), 'x')).rejects.toMatchObject({ status: 400 });
     cluster.configureCluster(parseClusterConfig({ FOLIO_CLUSTER_MODE: 'hot-standby', FOLIO_SECRET: 'x'.repeat(32) }));
-    // No lease held.
     await expect(spaceFs.readRepoTextFile(at('page.md'))).rejects.toMatchObject({ status: 503 });
     await expect(spaceFs.removeRepoPath(at('page.md'))).rejects.toMatchObject({ status: 503 });
     expect(await fs.readFile(at('page.md'), 'utf8')).toBe('hello page');
@@ -72,6 +76,7 @@ describe('spaceFs', () => {
   it('finds the space of a path', () => {
     expect(spaceFs.spaceSlugForPath(at('a/b.md'))).toBe(space);
     expect(spaceFs.spaceSlugForPath(root)).toBe(space);
+    expect(spaceFs.spaceSlugForPath(Buffer.concat([Buffer.from(`${root}/`), Buffer.from([0x80, 0xff])]))).toBe(space);
     for (const p of [REPOS_DIR, path.dirname(REPOS_DIR), `${REPOS_DIR}-other/x`, at('../../assets/x'), '/etc/hostname']) expect(spaceFs.spaceSlugForPath(p), p).toBeNull();
   });
 
@@ -98,5 +103,25 @@ describe('spaceFs', () => {
     requireSpaceContext(true);
     await expect(readSidecarText(root, 'page.pdf')).rejects.toBeInstanceOf(SpaceOwnershipLostError);
     await expect(putSidecarText(root, 'page.pdf', 'owner: a\n')).rejects.toBeInstanceOf(SpaceOwnershipLostError);
+  });
+
+  it('does not take the refusal of a space for a missing file', async () => {
+    requireSpaceContext(true);
+    const viewer = { id: 'u1', email: 'u@acme.example', name: 'U', isAdmin: false } as User;
+    const looks: Array<() => Promise<unknown>> = [
+      () => git.hasHeldFiles(root),
+      () => git.hasHeldFiles(root, 'page.md'),
+      () => git.isGitRepo(root),
+      () => git.readConflictLedger(root),
+      () => git.canPutBack(root, 'new.md'),
+      () => gitSync.getSpaceConflicts(space, viewer),
+      () => spaceAppearance.inlineAssetImages(space, '<img src="logo.png">'),
+      () => storage.resolveFolioMetaPath(root, space, 'docs'), // pathExists of storage.ts
+    ];
+    for (const look of looks) {
+      await expect(look(), String(look)).rejects.toBeInstanceOf(SpaceOwnershipLostError);
+      await expect(runWithSpaceContext({ kind: 'space', space: 'another' }, look), String(look)).rejects.toBeInstanceOf(SpaceOwnershipLostError);
+      await runWithSpaceContext({ kind: 'space', space }, look);
+    }
   });
 });

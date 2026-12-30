@@ -4,6 +4,7 @@ import type { FastifyInstance } from 'fastify';
 import type { Table } from 'mdast';
 import { Resvg } from '@resvg/resvg-js';
 import { openInOwnRepo } from './cluster/spaceFs.js';
+import { rethrowRefusal, unlessRefused } from './cluster/spaceContext.js';
 import { probeImage } from './export/imageSize.js';
 import { resolveShareScope } from './export/shareScope.js';
 import { sanitizeSvgForEmbedding } from './export/headerFooterImages.js';
@@ -192,7 +193,7 @@ async function boardDrawing(entry: PageIndexEntry): Promise<string | undefined> 
 }
 
 async function pageDrawing(entry: PageIndexEntry): Promise<string> {
-  const board = entry.kind === 'board' ? await boardDrawing(entry).catch(() => undefined) : undefined;
+  const board = entry.kind === 'board' ? await boardDrawing(entry).catch(unlessRefused(undefined)) : undefined;
   return board ?? docDrawing(entry);
 }
 
@@ -225,7 +226,8 @@ export async function renderLinkPreviewImage(entry: PageIndexEntry, layout: 'lin
       cache.set(key, png);
     }
     return png;
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     return undefined;
   }
 }

@@ -63,6 +63,7 @@ import path from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import * as fastifyStaticModule from '@fastify/static';
 import * as spaceFs from './cluster/spaceFs.js';
+import { rethrowRefusal, unlessRefused } from './cluster/spaceContext.js';
 import { openInOwnRepo, readRepoTextFile, readRepoTextFileOptional } from './cluster/spaceFs.js';
 import type { LinkSyntax, User } from '../shared/contracts.js';
 import * as session from './auth/session.js';
@@ -479,6 +480,7 @@ export function userMayReadFile(user: User, space: string, ignorePageId?: string
     return requireUnindexedFileAccess(user, space, relPath, ignorePageId).then(
       () => true,
       (err) => {
+        rethrowRefusal(err);
         if (err instanceof HttpError) return false;
         throw err;
       },
@@ -492,6 +494,7 @@ export function sessionMayReadFile(request: FastifyRequest, space: string): MayR
     requireSessionFileAccess(request, space, relPath).then(
       () => true,
       (err) => {
+        rethrowRefusal(err);
         if (err instanceof HttpError) return false;
         throw err;
       },
@@ -564,12 +567,13 @@ export async function unindexedRestrictedIds(space: string, relPath: string): Pr
 async function frontmatterId(space: string, relPath: string): Promise<string | undefined> {
   if (!/\.mdx?$/i.test(relPath)) return undefined;
   const abs = path.join(storage.getSpaceDir(space), relPath);
-  const stat = await spaceFs.stat(abs).catch(() => null);
+  const stat = await spaceFs.stat(abs).catch(unlessRefused(null));
   if (!stat?.isFile() || stat.size > 4 * 1024 * 1024) return undefined;
   try {
     const id: unknown = matter(await readRepoTextFile(abs), {}).data.id;
     return typeof id === 'string' && id ? id : undefined;
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     return undefined;
   }
 }
@@ -664,7 +668,8 @@ async function isPlainFileInside(root: string, relPath: string): Promise<boolean
     const [realRoot, realFile] = await Promise.all([spaceFs.realpath(root), spaceFs.realpath(path.join(root, relPath))]);
     if (realFile !== path.join(realRoot, relPath)) return false;
     return (await spaceFs.stat(realFile)).isFile();
-  } catch {
+  } catch (err) {
+    rethrowRefusal(err);
     return false;
   }
 }

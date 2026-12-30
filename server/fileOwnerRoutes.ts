@@ -9,6 +9,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { readRepoTextFile } from './cluster/spaceFs.js';
+import { unlessRefused } from './cluster/spaceContext.js';
 import { recordAudit } from './audit.js';
 import * as session from './auth/session.js';
 import { queryOne } from './db/pool.js';
@@ -57,7 +58,7 @@ export function registerFileOwnerRoutes(app: FastifyInstance): void {
     const { id } = request.params as { id: string };
     const entry = await session.requirePageRole(request, id, 'editor');
     session.requireCookieAuth(request);
-    const text = (entry.kind === 'doc' ? collab.getLiveText(id) : undefined) ?? (await readRepoTextFile(entry.absPath).catch(() => ''));
+    const text = (entry.kind === 'doc' ? collab.getLiveText(id) : undefined) ?? (await readRepoTextFile(entry.absPath).catch(unlessRefused('')));
     const offered = await fileOwners.offers(request.authUser!, entry.space, id, await sourceReferences(text, entry.relPath, entry.space));
     return { files: offered, git: offered.length > 0 && (await git.hasRemote(storage.getRepoDir(entry.space))) };
   });

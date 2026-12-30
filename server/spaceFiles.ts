@@ -29,6 +29,7 @@
  * caller may read (accessSql.ts visiblePagesSql, `_templates/` excluded like
  * every other index read).
  */
+import { rethrowRefusal } from './cluster/spaceContext.js';
 import * as spaceFs from './cluster/spaceFs.js';
 import { spaceQuery } from './cluster/spaceTx.js';
 import type { SpaceFileInfo, SpaceFilesResponse } from '../shared/contracts.js';
@@ -146,8 +147,9 @@ export async function addScannedFiles(space: string, files: readonly ScannedFile
 /**
  * One file written outside a scan (a repo-mode upload): indexed now, and the
  * links that could mean it re-resolved. Best effort — the next scan corrects
- * whatever this misses; never throws. Returns false when indexing failed so
- * the caller can mark the space as needing a full scan.
+ * whatever this misses. Ordinary errors are logged and return false so the
+ * caller can mark the space as needing a full scan; SpaceOwnershipLostError
+ * propagates.
  */
 export async function recordFile(space: string, relPath: string, abs: string): Promise<boolean> {
   try {
@@ -158,6 +160,7 @@ export async function recordFile(space: string, relPath: string, abs: string): P
     await pageIndex.resolveLinks(space, { changedPaths: [relPath] });
     return true;
   } catch (err) {
+    rethrowRefusal(err);
     // eslint-disable-next-line no-console
     console.error(`[files] could not index ${space}/${relPath}:`, err);
     return false;

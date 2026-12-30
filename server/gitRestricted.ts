@@ -17,6 +17,7 @@
  */
 import path from 'node:path';
 import * as spaceFs from './cluster/spaceFs.js';
+import { rethrowRefusal, unlessRefused } from './cluster/spaceContext.js';
 import { renameRepoPath } from './cluster/spaceFs.js';
 import { query } from './db/pool.js';
 import { childPrefixSql, closedPagesSql, rulePrefixSql } from './access/roleSql.js';
@@ -124,7 +125,7 @@ export async function restrictedSetForDir(dir: string): Promise<RestrictedSet | 
 async function exists(abs: string): Promise<boolean> {
   return spaceFs.lstat(abs).then(
     () => true,
-    () => false,
+    unlessRefused(false),
   );
 }
 
@@ -251,6 +252,7 @@ export async function settleBeforeWork(space: string): Promise<'none' | 'held' |
       left = (await recoverInterruptedMerge(space, dir, { signal: recoveryLimit() })) === 'left';
       if (!left) await settleLeftovers(space, dir);
     }).catch((err) => {
+      rethrowRefusal(err);
       // eslint-disable-next-line no-console
       console.error(`[scan] ${space}: could not settle what a sync left behind:`, err);
     });

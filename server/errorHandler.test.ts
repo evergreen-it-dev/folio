@@ -1,11 +1,11 @@
 import Fastify from 'fastify';
 import { describe, expect, it } from 'vitest';
-import { SpaceOwnershipLostError } from './cluster/spaceContext.js';
+import { assertSpaceContextAllowed, requireSpaceContext, SpaceOwnershipLostError } from './cluster/spaceContext.js';
 import { sendError } from './errorHandler.js';
 import { FileWrittenError, HttpError, pageSaving, spaceSettling } from './errors.js';
 
-async function answerTo(err: Error) {
-  const app = Fastify();
+async function answerTo(err: Error, log?: (line: string) => void) {
+  const app = Fastify(log ? { logger: { level: 'warn', stream: { write: log } } } : {});
   app.setErrorHandler(sendError);
   app.get('/', () => {
     throw err;
@@ -20,6 +20,31 @@ describe('the answer to a save whose file was written and whose index update fai
     const lost = new SpaceOwnershipLostError('team');
     expect(await answerTo(new FileWrittenError(lost))).toEqual({ status: 503, retryAfter: '2', body: { error: lost.message, code: 'space_ownership_lost' } });
     expect(await answerTo(lost)).toMatchObject({ status: 503, retryAfter: '2' });
+  });
+
+  it('does not name the space, which the client may not know', async () => {
+    requireSpaceContext(true);
+    let refused: unknown;
+    try {
+      assertSpaceContextAllowed('secret-plans');
+    } catch (err) {
+      refused = err;
+    } finally {
+      requireSpaceContext(false);
+    }
+    expect(refused).toMatchObject({ space: 'secret-plans', detail: 'used outside a space context' });
+    for (const err of [refused as Error, new SpaceOwnershipLostError('secret-plans'), new FileWrittenError(refused)]) {
+      const lines: string[] = [];
+      const reply = await answerTo(err, (line) => lines.push(line));
+      expect(reply).toEqual({ status: 503, retryAfter: '2', body: { error: 'space is moving to another server, try again', code: 'space_ownership_lost' } });
+      // The log does, once.
+      const { detail } = (err instanceof FileWrittenError ? err.cause : err) as SpaceOwnershipLostError;
+      expect(lines).toHaveLength(1);
+      expect(JSON.parse(lines[0])).toMatchObject({ space: 'secret-plans', ...(detail && { detail }), msg: 'space is moving to another server, try again' });
+    }
+    const lines: string[] = [];
+    await answerTo(pageSaving(), (line) => lines.push(line));
+    expect(lines).toEqual([]);
   });
 
   it('is 500 for any other cause, another 503 included', async () => {
