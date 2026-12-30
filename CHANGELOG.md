@@ -2,6 +2,12 @@
 
 Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- The install templates for CapRover, CasaOS, Dokploy and Umbrel install 0.4.21.
+
 ## [0.4.21] - 2026-12-30
 
 It fixes two problems with restricted pages that we found ourselves, so please update. Search finds Thai words, an interrupted Git merge recovers by itself, and edits made while the database is down are kept.
