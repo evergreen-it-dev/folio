@@ -17,6 +17,7 @@ Migrations 091 and 092 run on start. 091 rebuilds the search index of the pages 
 
 - **Search finds Thai words inside unspaced text** (contributed by [@VocanicZ](https://github.com/VocanicZ), #129). Thai is written without spaces between words, so a word was found only when a whole run started with it. It is now found wherever it stands, tone marks included, also far down a long page. Migration 091 rebuilds the search index of the pages that contain Thai.
 - **Change a saved Git token once, for all your spaces.** "Git access" in the user menu could only add and delete a token. A token can now be changed there, and Folio then offers to replace it in the spaces you administer on that host. It checks the new token with the repository of each space and keeps the current one where the check fails.
+- **Declarative HTTP route and MCP tool routing metadata (`server/cluster/routeConfig.ts`).** Classifies every HTTP route, WebSocket upgrade path, MCP tool, and MCP method for future multi-pod routing, enforced by completeness tests (`routeCompleteness.test.ts`, `mcpCompleteness.test.ts`). Nothing reads this metadata at runtime yet.
 
 ### Changed
 

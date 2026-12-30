@@ -924,6 +924,11 @@ over on a crash, a `SIGTERM` or a rolling upgrade. Code: `server/cluster/`.
   usable against an NFS or CephFS volume for a soak).
   `FOLIO_CLUSTER_TEST_STALL_WRITE=<marker>=<ms>` holds a write carrying the
   marker between its record and its disk write; test use only.
+- **Routing metadata.** `server/cluster/routeConfig.ts` declares for every HTTP
+  route and MCP tool which pod may serve it once spaces have owners (stage 3).
+  Nothing reads it at run time yet. A new or removed route or tool needs its
+  entry changed: `routeCompleteness.test.ts` and `mcpCompleteness.test.ts` fail
+  on a missing entry and on a stale one.
 
 ### Offline
 
