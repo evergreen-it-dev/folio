@@ -38,7 +38,10 @@ beforeAll(async () => {
   member = await mk('member');
 }, 60_000);
 
-afterEach(() => void vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 
 afterAll(async () => {
   await gitSync.flushAllPendingSyncs();
@@ -327,6 +330,238 @@ describe('nothing below a restricted page is open between index writes', { timeo
     await storage.scanSpace(other);
     expect(await holdsIn(other)).toEqual([]);
     await expectClosed(other, 3);
+  });
+
+  /**
+   * `run` while the copy of a frozen pod keeps the rules of `places` in a new space, and its lock. `put` writes a file as that
+   * copy does, `release` ends its session.
+   */
+  async function frozenCopy(places: string[], run: (space: string, put: (rel: string, text: string) => Promise<void>, release: () => Promise<void>) => Promise<void>): Promise<void> {
+    const space = await makeSpace();
+    const token = `frozen${count}`;
+    const release = await storage.lockCopy(token);
+    try {
+      for (const [n, rel] of places.entries()) {
+        await query(`INSERT INTO page_access (page_id, owner_id, space_slug, last_path) VALUES ($1, $2, $3, $4)`, [`copying-${token}-${n}`, owner.id, space, rel]);
+      }
+      const put = async (rel: string, text: string): Promise<void> => {
+        const to = path.join(storage.getSpaceDir(space), rel);
+        await fs.mkdir(path.dirname(to), { recursive: true });
+        await fs.writeFile(to, text);
+      };
+      await run(space, put, release);
+    } finally {
+      await release();
+    }
+  }
+  const idAt = async (space: string, rel: string) => (await storage.getEntryIdByExactPath(space, rel))!;
+  const memberReads = async (space: string, id: string) => (await pageAccess.readablePageIds(member.id, space, false)).has(id);
+  const ownerReads = async (space: string, id: string) => (await pageAccess.readablePageIds(owner.id, space, true)).has(id);
+
+  it('a form made from a table waits for a copy to the same folder, and does not take its rule', async () => {
+    const space = await makeSpace();
+    await fs.mkdir(path.join(storage.getSpaceDir(space), 'box'));
+    await fs.writeFile(path.join(storage.getSpaceDir(space), 'box/index.md'), `---\nid: box-${space}\n---\n# Box\n`);
+    await storage.scanSpace(space);
+    const secret = await storage.createPage({ space, parentPath: '', title: 'Box', kind: 'table' });
+    const form = await storage.createFormFromTable(secret.id);
+    expect((await storage.requireEntry(form.id)).relPath).toBe('box/box.form.md');
+    await storage.renameFormDirect(form.id, 'TOPSECRET');
+    await restrict(`box-${space}`);
+    const other = await makeSpace();
+    const table = await storage.createPage({ space: other, parentPath: '', title: 'Box', kind: 'table' });
+    let made: Promise<Array<{ id: string }>> | undefined;
+    let early: unknown;
+    vi.spyOn(lateWrite, 'copyRepoPath').mockImplementation(async (from, to) => {
+      made = Promise.all([storage.createFormFromTable(table.id), storage.createFormFromTable(table.id)]);
+      early = await Promise.race([made, new Promise((resolve) => setTimeout(resolve, 500, 'waits'))]);
+      // Stops with a child there, without its parent.
+      await fs.mkdir(to, { recursive: true });
+      await fs.copyFile(path.join(from, 'box.form.md'), path.join(to, 'box.form.md'));
+      throw new Error('stopped');
+    });
+    await expect(storage.copyPage(`box-${space}`, other, '', undefined, true, await scopeFor(`box-${space}`))).rejects.toThrow('stopped');
+    vi.restoreAllMocks();
+    const own = await made!;
+    await storage.scanSpace(other);
+    expect(await leaks(other)).toEqual([]);
+    expect(await query(`SELECT 1 FROM pages_index WHERE space_slug = $1 AND plain_text LIKE '%TOPSECRET%'`, [other])).toHaveLength(1);
+    expect(early).toBe('waits');
+    const entries = await Promise.all(own.map(({ id }) => storage.requireEntry(id)));
+    expect(entries.map((e) => e.relPath).sort()).toEqual(['box/box-2.form.md', 'box/box-3.form.md']);
+    for (const { id } of own) expect(await memberReads(other, id)).toBe(true);
+  });
+
+  /** The places of a copy, one for each way to make a page, and what the copy writes there. `plain.md` carries no id. */
+  const COPIED: Record<string, string> = {
+    'vault.md': '---\nid: copied-vault\n---\n# Vault\n\nTOPSECRET\n',
+    'plain.md': '# Plain\n\nTOPSECRET\n',
+    'sketch.excalidraw.svg': '<svg xmlns="http://www.w3.org/2000/svg"><!-- TOPSECRET --></svg>\n',
+    'sheet.table.md': '# Sheet\n\nTOPSECRET\n',
+    'grid/grid.form.md': '# Grid\n\nTOPSECRET\n',
+    'poll/poll.table.md': '# Poll\n\nTOPSECRET\n',
+    'List.base': 'views: []\n',
+    'deck.pdf': '%PDF-1.4 TOPSECRET',
+    'demo.artifact/index.html': '<title>TOPSECRET</title>',
+    'open.md': '# Open\n\nTOPSECRET\n',
+  };
+  const PLACES = Object.keys(COPIED).map((rel) => rel.replace('/index.html', ''));
+  const putAll = async (put: (rel: string, text: string) => Promise<void>) => {
+    for (const [rel, text] of Object.entries(COPIED)) await put(rel, text.replace('copied-vault', `copied-vault-${count}`));
+  };
+
+  /** Makes a page of every kind whose own name is one of PLACES; returns where each one went. */
+  async function makeEveryKind(space: string): Promise<storage.PageIndexEntry[]> {
+    const make = (title: string, kind: 'doc' | 'board' | 'table' | 'form' | 'base', parentPath = '') => storage.createPage({ space, parentPath, title, kind });
+    const elsewhere = await make('Open', 'doc', 'shelf');
+    const grid = await make('Grid', 'table');
+    const made = [
+      await make('Vault', 'doc'),
+      await make('Plain', 'doc'),
+      await make('Sketch', 'board'),
+      await make('Sheet', 'table'),
+      await storage.createFormFromTable(grid.id),
+      await make('Poll', 'form'),
+      await make('List', 'base'),
+      await storage.uploadFilePage(space, '', 'deck.pdf', '.pdf', Buffer.from('%PDF-1.4')),
+      await storage.createArtifactPage(space, '', 'demo', async (dir) => {
+        await fs.mkdir(dir);
+        await fs.writeFile(path.join(dir, 'index.html'), '<title>Demo</title>');
+      }),
+      await storage.copyPage(elsewhere.id, space, '', undefined, true, await scopeFor(elsewhere.id)),
+    ];
+    return Promise.all(made.map(({ id }) => storage.requireEntry(id)));
+  }
+
+  it.each([
+    ['has not written yet', false, false],
+    ['has not written yet (light footprint, stable ids)', false, true],
+    ['wrote, and somebody deleted', true, false],
+    ['wrote, and somebody deleted (light footprint, stable ids)', true, true],
+  ])('a page made or copied to where a frozen copy %s gets another name and stays open, and the file of the copy is closed', async (_, wrote, light) => {
+    if (light) vi.stubEnv('FOLIO_STABLE_IDS', '1');
+    await frozenCopy(PLACES, async (space, put) => {
+      if (light) await storage.setSpaceScanSettings(space, { lightFootprint: true });
+      if (wrote) {
+        await putAll(put);
+        await storage.scanSpace(space);
+        for (const rel of PLACES) {
+          expect(await memberReads(space, await idAt(space, rel)), rel).toBe(false);
+          await trash(await idAt(space, rel));
+        }
+      }
+      const made = await makeEveryKind(space);
+      expect(made.map((page) => page.relPath)).toEqual([
+        'vault-2.md', 'plain-2.md', 'sketch-2.excalidraw.svg', 'sheet-2.table.md', 'grid/grid-2.form.md', 'poll-2.form.md', 'List-2.base', 'deck-2.pdf', 'demo-2.artifact', 'open-2.md',
+      ]);
+      expect(await pathsOf(space)).toContain('poll-2/poll.table.md');
+      await storage.scanSpace(space);
+      for (const page of made) expect(await memberReads(space, page.id), page.relPath).toBe(true);
+      // The pod goes on.
+      await putAll(put);
+      await storage.scanSpace(space);
+      expect(await leaks(space)).toEqual([]);
+      for (const rel of PLACES) {
+        expect(await memberReads(space, await idAt(space, rel)), rel).toBe(false);
+        expect(await ownerReads(space, await idAt(space, rel)), rel).toBe(true);
+      }
+      for (const page of made) {
+        expect((await storage.requireEntry(page.id)).relPath).toBe(page.relPath);
+        expect(await memberReads(space, page.id), page.relPath).toBe(true);
+      }
+    });
+  });
+
+  it('a name asked for exactly is refused where a frozen copy may still write, in either extension', async () => {
+    await frozenCopy(['2026-01-02.mdx'], async (space, _put, release) => {
+      const make = () => storage.createPage({ space, parentPath: '', title: '2026-01-02', kind: 'doc', fileStem: '2026-01-02' }, { exactName: true });
+      await expect(make()).rejects.toMatchObject({ status: 409 });
+      await release();
+      expect((await storage.requireEntry((await make()).id)).relPath).toBe('2026-01-02.md');
+    });
+  });
+
+  it('a page does not move, and is not renamed, to where a frozen copy may still write, until the copy is over', async () => {
+    const places = ['plans.md', 'tree/inner.md', 'box/deep/inner.md', 'notes.md', 'twig/inner.md', 'crate/inner.md', 'deck.docx'];
+    await frozenCopy(places, async (space, _put, release) => {
+      const put = async (rel: string) => {
+        await fs.mkdir(path.join(storage.getSpaceDir(space), path.dirname(rel)), { recursive: true });
+        await fs.writeFile(path.join(storage.getSpaceDir(space), rel), `# ${rel}\n`);
+      };
+      // `tree` and `leaf` have their pages beside them, `box` and `chest` are folders with an index page.
+      for (const rel of ['shelf/plans.md', 'shelf/tree.md', 'shelf/tree/own.md', 'shelf/box/index.md', 'draft.md', 'leaf.md', 'leaf/own.md', 'chest/index.md']) await put(rel);
+      await storage.scanSpace(space);
+      const deck = await storage.uploadFilePage(space, '', 'deck.pdf', '.pdf', Buffer.from('%PDF-1.4'));
+      const at = (rel: string) => idAt(space, rel);
+      const ids = { plans: await at('shelf/plans.md'), tree: await at('shelf/tree.md'), box: await at('shelf/box/index.md'), draft: await at('draft.md'), leaf: await at('leaf.md'), chest: await at('chest/index.md') };
+      const steps: Array<[to: string, id: string, run: () => Promise<unknown>]> = [
+        ['plans.md', ids.plans, () => storage.movePage(ids.plans, '')],
+        ['tree.md', ids.tree, () => storage.movePage(ids.tree, '')],
+        ['box/index.md', ids.box, () => storage.movePage(ids.box, '')],
+        ['notes.md', ids.draft, () => storage.renamePageSlug(ids.draft, 'notes')],
+        ['twig.md', ids.leaf, () => storage.renamePageSlug(ids.leaf, 'twig')],
+        ['crate/index.md', ids.chest, () => storage.renamePageSlug(ids.chest, 'crate')],
+        ['deck.docx', deck.id, () => storage.changeFilePageExtension(deck.id, '.docx')],
+      ];
+      const before = (await pathsOf(space)).sort();
+      for (const [to, , run] of steps) await expect(run(), to).rejects.toMatchObject({ status: 409, message: 'a copy is in progress at this location' });
+      await storage.scanSpace(space);
+      expect((await pathsOf(space)).sort()).toEqual(before);
+      await release();
+      for (const [to, id, run] of steps) {
+        await run();
+        expect((await storage.requireEntry(id)).relPath).toBe(to);
+        expect(await memberReads(space, id), to).toBe(true);
+      }
+      expect(await holdsIn(space)).toEqual([]);
+    });
+  });
+
+  it('a folder does not move, and is not renamed, while a frozen copy may still write into it, until the copy is over', async () => {
+    const places = ['box/vault.md', 'leaf/vault.md'];
+    await frozenCopy(places, async (space, put, release) => {
+      // `box` is a folder with an index page, `leaf` has its pages beside it.
+      for (const rel of ['box/index.md', 'leaf.md', 'leaf/own.md']) await put(rel, `# ${rel}\n`);
+      await storage.scanSpace(space);
+      const ids = { box: await idAt(space, 'box/index.md'), leaf: await idAt(space, 'leaf.md') };
+      const steps: Array<[to: string, id: string, run: () => Promise<unknown>]> = [
+        ['shelf/box/index.md', ids.box, () => storage.movePage(ids.box, 'shelf')],
+        ['shelf/leaf.md', ids.leaf, () => storage.movePage(ids.leaf, 'shelf')],
+        ['shelf/crate/index.md', ids.box, () => storage.renamePageSlug(ids.box, 'crate')],
+        ['shelf/twig.md', ids.leaf, () => storage.renamePageSlug(ids.leaf, 'twig')],
+      ];
+      const before = (await pathsOf(space)).sort();
+      for (const [to, , run] of steps) await expect.soft(run(), to).rejects.toMatchObject({ status: 409, message: 'a copy is in progress at this location' });
+      expect(await holdsIn(space)).toEqual(places);
+      expect((await pathsOf(space)).sort()).toEqual(before);
+      // The pod goes on.
+      for (const rel of places) await put(rel, '# Vault\n\nTOPSECRET\n');
+      await storage.scanSpace(space);
+      expect(await leaks(space)).toEqual([]);
+      for (const rel of places) {
+        expect(await memberReads(space, await idAt(space, rel)), rel).toBe(false);
+        expect(await ownerReads(space, await idAt(space, rel)), rel).toBe(true);
+        await trash(await idAt(space, rel));
+      }
+      expect(await holdsIn(space)).toEqual(places);
+      await release();
+      for (const [to, id, run] of steps) {
+        await run();
+        expect((await storage.requireEntry(id)).relPath).toBe(to);
+        expect(await memberReads(space, id), to).toBe(true);
+      }
+      expect(await holdsIn(space)).toEqual([]);
+    });
+  });
+
+  it('a place is free again as soon as the frozen copy is over', async () => {
+    await frozenCopy(['vault.md'], async (space, _put, release) => {
+      expect((await doc(space, '', 'Vault')).relPath).toBe('vault-2.md');
+      await release();
+      const page = await doc(space, '', 'Vault');
+      expect(page.relPath).toBe('vault.md');
+      expect(await memberReads(space, page.id)).toBe(true);
+    });
   });
 
   it('a full scan while a copy has its files on disk shows none of them, and the copy completes', async () => {

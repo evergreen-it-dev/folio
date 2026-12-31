@@ -8,6 +8,11 @@ Notable changes to Folio. Versions follow [Semantic Versioning](https://semver.o
 
 - The install templates for CapRover, CasaOS, Dokploy and Umbrel install 0.4.21.
 
+### Fixed
+
+- **A new page no longer gets the restriction of a copy that froze.** With `FOLIO_CLUSTER_MODE=hot-standby`, when a server froze while it copied restricted pages, a page created at or moved to a place of that copy was restricted to the person who had copied. While such a copy may still write, a new page there now gets the next free name, and a move or rename to it, or of a folder it writes into, is refused.
+- Two forms created from one table at the same moment no longer overwrite each other.
+
 ## [0.4.21] - 2026-12-30
 
 It fixes two problems with restricted pages that we found ourselves, so please update. Search finds Thai words, an interrupted Git merge recovers by itself, and edits made while the database is down are kept.
