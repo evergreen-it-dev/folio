@@ -689,6 +689,8 @@ brain: what people write and what agents learn end up on the same pages. More:
 [an LLM wiki in Markdown, Git and MCP](https://foliowiki.online/blog/llm-wiki-markdown-git-mcp-for-teams/).
 
 [![evergreen-it-dev/folio MCP server](https://glama.ai/mcp/servers/evergreen-it-dev/folio/badges/score.svg)](https://glama.ai/mcp/servers/evergreen-it-dev/folio)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-evergreen-it-dev-folio-10654578/badge.svg)](https://www.tensorblock.co/mcp/servers/github-evergreen-it-dev-folio-10654578)
+
 
 **MCP server.** 59 tools over `/mcp`: list and search spaces, read, write and move
 pages, build forms, edit data table columns and views, convert a canvas to a board, read a page's outline, tags, properties and links, list a space's tags and

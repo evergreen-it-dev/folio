@@ -145,6 +145,8 @@ compartido del equipo: lo que escriben las personas y lo que aprenden los
 agentes acaba en las mismas páginas.
 
 [![evergreen-it-dev/folio MCP server](https://glama.ai/mcp/servers/evergreen-it-dev/folio/badges/score.svg)](https://glama.ai/mcp/servers/evergreen-it-dev/folio)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-evergreen-it-dev-folio-10654578/badge.svg)](https://www.tensorblock.co/mcp/servers/github-evergreen-it-dev-folio-10654578)
+
 
 **Servidor MCP.** 59 herramientas en `/mcp`: listar y buscar espacios, leer,
 escribir y mover páginas, formularios, tablas de datos, pizarras, bases de
